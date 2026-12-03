@@ -1614,8 +1614,10 @@ await scenario('catalogue outage: every SIMBAD mirror down — one clear message
   await waitFor(page, () => document.getElementById('detail-panel').hidden, null, 20000, 'detail panel closing after the failed lookup');
   let shown = (await toasts(page)).filter((t) => /error/.test(t.kind));
   assert(shown.length === 1, `exactly one error toast for a failed tap, got ${JSON.stringify(shown)}`);
-  assert(/unreachable right now/.test(shown[0].text) && !/HTTP \d/.test(shown[0].text),
-    `the message must say the source is unreachable (no raw HTTP code), got "${shown[0].text}"`);
+  // A bare tap has no record of its own to fall back on: one fixed plain
+  // sentence, never the error's text.
+  assert(shown[0].text.startsWith('No details are available for that object right now.') && !/HTTP|SIMBAD|\d/.test(shown[0].text),
+    `a failed bare tap gets the one fixed sentence (no raw error text), got "${shown[0].text}"`);
 
   // A live catalogue layer: one message in plain words, and its switch
   // goes back to off instead of sitting on with nothing drawn.
@@ -2874,7 +2876,10 @@ await scenario('tap: a Gaia source is matched within arcseconds, or shown as its
   await watchToasts(page);
   const radii = [];
   let empty = true;
+  let fail = null;   // 'refuses' (HTTP 400) or 'down'
   await page.route((u) => SIMBAD_HOSTS.test(u.hostname), (route) => {
+    if (fail === 'refuses') return route.fulfill({ status: 400, headers: CORS, body: 'cannot parse this query' });
+    if (fail === 'down') return route.abort('connectionrefused');
     const u = new URL(route.request().url());
     const q = u.searchParams.get('query') || '';
     const m = /CIRCLE\('ICRS', [\d.-]+, [\d.-]+, ([\d.e-]+)\)/.exec(q);
@@ -2884,10 +2889,10 @@ await scenario('tap: a Gaia source is matched within arcseconds, or shown as its
         empty ? [] : [[42, 'HD 3765', '*', 10.2, 40.1, 50, 'K2V', 0.0001]]);
     return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body });
   });
-  const tapGaia = (src) => page.evaluate((s) => window.__aladin.callbacksByEventName.objectClicked({
-    ra: 10.6847, dec: 41.2691, catalog: { name: 'Gaia DR3' },
-    data: { Source: s, RA_ICRS: 10.6847, DE_ICRS: 41.2691, Gmag: 17.346, BPmag: 18.1, RPmag: 16.6, Plx: 0.2, e_Plx: 0.3 }
-  }), src);
+  const tapGaia = (src, ra = 10.6847, dec = 41.2691) => page.evaluate(([s, r, d]) => window.__aladin.callbacksByEventName.objectClicked({
+    ra: r, dec: d, catalog: { name: 'Gaia DR3' },
+    data: { Source: s, RA_ICRS: r, DE_ICRS: d, Gmag: 17.346, BPmag: 18.1, RPmag: 16.6, Plx: 0.2, e_Plx: 0.3 }
+  }), [src, ra, dec]);
   await tapGaia('387221123456789');
   await waitFor(page, () => /Gaia DR3 387221123456789/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'the source\'s own record');
   let panel = await page.evaluate(() => document.getElementById('detail-content').textContent);
@@ -2908,6 +2913,27 @@ await scenario('tap: a Gaia source is matched within arcseconds, or shown as its
   await tapRawObject(page, 10.6847, 41.2691);
   await page.waitForTimeout(1500);
   assert(radii[0] === 0.02, `a bare tap keeps the 72" radius, got ${radii.join(', ')}`);
+  // The lookup itself fails (SIMBAD refuses the query, or cannot be
+  // reached): the tapped source's own record still opens, saying SIMBAD
+  // could not be checked. No error message, and never the error's own text.
+  await page.evaluate(() => document.getElementById('detail-close').click());
+  for (const [how, src, ra] of [['refuses', '387221000000400', 11.5], ['down', '387221000000503', 12.5]]) {
+    fail = how;
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    await tapGaia(src, ra, 41.5);
+    await waitFor(page, (s) => !document.getElementById('detail-panel').hidden &&
+      (document.querySelector('#detail-content h3')?.textContent || '').includes(`Gaia DR3 ${s}`), src, 20000,
+    `the source's own record when SIMBAD ${how}`);
+    panel = await page.evaluate(() => document.getElementById('detail-content').textContent);
+    assert(/17\.35 \(Gaia G\)/.test(panel), `SIMBAD ${how}: the panel must show the source's own record: ${panel.slice(0, 200)}`);
+    assert(/SIMBAD could not be checked/.test(panel) && !/no SIMBAD object within/.test(panel),
+      `SIMBAD ${how}: the credit must say SIMBAD could not be checked, not that it has nothing there: ${panel.slice(-220)}`);
+    await page.waitForTimeout(600); // a late message or a closing panel would show here
+    const said = await toasts(page);
+    assert(said.length === 0, `SIMBAD ${how}: no message when the source's own record is shown, got ${JSON.stringify(said)}`);
+    assert(!/HTTP|\b400\b|unreachable|refused/i.test(panel), `SIMBAD ${how}: no raw error text in the panel: ${panel.slice(-220)}`);
+    assert(await page.evaluate(() => !document.getElementById('detail-panel').hidden), `SIMBAD ${how}: the panel must stay open`);
+  }
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

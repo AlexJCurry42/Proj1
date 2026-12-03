@@ -144,8 +144,9 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
     `ORDER BY dist ASC`;
 
   // Through the mirror failover (js/services.js): the CfA mirror first while
-  // the CDS host is down. A total failure throws with a plain message —
-  // "SIMBAD is unreachable right now" — which the tap handler shows once.
+  // the CDS host is down. A failure throws with a `kind` (js/net.js); the
+  // tap handler has its own fixed wording for it (js/app.js) and never
+  // shows the error's message.
   const { data: json, mirror } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, query), { parse: parseTapJson });
   const rows = json.data || [];
   if (!rows.length) {
