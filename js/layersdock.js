@@ -7,7 +7,7 @@
 // — Solar System included — lazy-creates or stays hidden until its switch is
 // flipped, and the user's choices persist.
 
-import { showToast } from './ui.js';
+import { showToast } from './toast.js';
 import { initGaiaHips, initGalaxiesLayer, initSimbadBlackHolesLayer, loadMessierNgc, loadNgcFull, loadExoplanets } from './catalogs.js';
 import { loadStellarBlackHoles, loadFlagshipSupermassive, initMilliquasLayer } from './blackholes.js';
 import { initPlanetsLayer } from './planetslayer.js';

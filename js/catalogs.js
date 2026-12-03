@@ -3,7 +3,7 @@
 // NASA Exoplanet Archive layer.
 
 import { fetchJSON, fetchText, fetchFromMirrors } from './net.js';
-import { showToast } from './ui.js';
+import { showToast } from './toast.js';
 import { makeGlowDot, makePlanetIcon } from './markers.js';
 import { makeConeLayer, layerFailMsg } from './conesearch.js';
 import { tapQueryUrl, parseTapJson, parseHipsCatalogProperties, serviceCredit } from './services.js';

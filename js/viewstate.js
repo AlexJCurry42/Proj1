@@ -6,7 +6,8 @@
 // "what is the camera allowed to show, and how do we describe it?" —
 // extracted from app.js, which now only boots and wires.
 
-import { showToast, toSexagesimalRA, toSexagesimalDec } from './ui.js';
+import { showToast } from './toast.js';
+import { toSexagesimalRA, toSexagesimalDec } from './coordformat.js';
 import { SURVEYS, STOP } from './spectrum.js';
 import { readPref, writePref } from './prefs.js';
 import { motionOK } from './motion.js';

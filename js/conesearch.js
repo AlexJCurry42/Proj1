@@ -5,7 +5,7 @@
 // the one-shot failure handling, the wide-field hint, and the query shutoff
 // while the layer is hidden.
 
-import { showToast } from './ui.js';
+import { showToast } from './toast.js';
 
 /**
  * The plain-language failure line for a live layer: what failed, why, and

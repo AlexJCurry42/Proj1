@@ -29,7 +29,8 @@
 // keeps itself in step by listening for the event, which also fires when
 // the map is left from the inside (Escape, eviction, a lost context).
 
-import { showToast, makeDismissable } from '../ui.js';
+import { showToast } from '../toast.js';
+import { makeDismissable } from '../gestures.js';
 import { acquireView, releaseView } from '../cameraowner.js';
 import { appNow, onTimeChange } from '../clock.js';
 import { computeSunPosition } from '../planets.js';

@@ -5,7 +5,8 @@
 
 import { runSearch, supersedeSearch, getHistory, addToHistory, flyTo, parseCoordinates } from './search.js';
 import { querySuggestions, suggestionCoords, findLocalMatch } from './suggest.js';
-import { renderDetailPanel, currentDetailEpoch, humanObjectType } from './ui.js';
+import { renderDetailPanel, currentDetailEpoch } from './detailpanel.js';
+import { humanObjectType } from './simbad.js';
 import { serviceCredit } from './services.js';
 
 function debounce(fn, ms) {

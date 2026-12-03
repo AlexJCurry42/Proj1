@@ -6,23 +6,36 @@
 // and are explicitly labeled as illustrations, not observations.
 
 import { fetchJSON } from './net.js';
-import { openLightbox } from './ui.js';
+import { openLightbox } from './lightbox.js';
 import { motionOK } from './motion.js';
 import { matchKeysFor } from './objnames.js';
 
+/**
+ * A curated render entry (data/renders.json): untrusted JSON, so its params are loose.
+ * @typedef {{title: string | null, type: string, params: Record<string, any>, blurb: string | null,
+ *   match?: string[], photo?: any, [key: string]: any}} RenderEntry
+ */
+/**
+ * The one canvas, context and program shared by every panel.
+ * @typedef {{canvas: HTMLCanvasElement, gl: WebGLRenderingContext, U: Record<string, WebGLUniformLocation | null>, raf: number | null, t0: number}} SharedRenderer
+ */
+
+/** @type {Record<string, number>} */
 const TYPE_IDS = { rocky: 0, gas_giant: 1, ice_giant: 2, lava: 3, star: 4, black_hole: 5, cloudy: 6, black_hole_binary: 7 };
 
+/** @type {Promise<{entries: RenderEntry[]}> | null} */
 let rendersPromise = null;
 function loadRenders() {
   rendersPromise ??= fetchJSON('data/renders.json').catch(() => ({ entries: [] }));
   return rendersPromise;
 }
 
+/** @param {unknown} name @param {unknown[] | null} [aliases] @param {string} [typeLabel] @returns {Promise<RenderEntry | null>} */
 export async function findRenderFor(name, aliases = [], typeLabel = '') {
   const { entries } = await loadRenders();
   const keys = matchKeysFor(name, aliases);
   for (const e of entries) {
-    if (e.match.some(m => keys.includes(m))) return e;
+    if (/** @type {string[]} */ (e.match).some(m => keys.includes(m))) return e;   // every curated entry has match
   }
   // Every black hole gets the signature render even without a curated entry.
   if (/black hole/i.test(typeLabel)) {
@@ -34,12 +47,14 @@ export async function findRenderFor(name, aliases = [], typeLabel = '') {
 // Stable Wikimedia Commons entry point: needs only the exact filename (no
 // hash paths), and its thumbnail service converts even TIFF sources to web
 // formats at the requested width.
+/** @param {string} file @param {number} [width] */
 function commonsUrl(file, width = 900) {
   return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=${width}`;
 }
 
 /** The file's description page on Commons: the authoritative record of its
  *  author and licence, which the caption links to. Commons titles use
+ * @param {string} file
  *  underscores for spaces; everything else is percent-encoded. */
 export function commonsPageUrl(file) {
   return `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(String(file).replace(/ /g, '_'))}`;
@@ -49,6 +64,7 @@ export function commonsPageUrl(file) {
  * Fill a caption element with the photo's attribution: kind, author/credit,
  * licence name and a link to the Commons file page. Built from text nodes
  * and a DOM-created anchor only, so no data string is ever parsed as markup.
+ * @param {HTMLElement} cap @param {{kind?: string, license?: string, file: string, credit: string}} photo
  */
 export function fillPhotoCaption(cap, photo) {
   const kind = photo.kind === 'art' ? "Artist's impression" : 'Photograph';
@@ -68,6 +84,7 @@ export function fillPhotoCaption(cap, photo) {
  * a real photograph where one exists, an official artist's impression next,
  * and the procedural WebGL render as generator-of-last-resort — which is
  * also the live fallback if the photograph fails to load.
+ * @param {HTMLElement} containerEl @param {{name?: string, aliases?: string[], typeLabel?: string, render?: RenderEntry}} detailObj @param {Element | null} [anchorEl]
  */
 export async function attachRenderIfFamous(containerEl, detailObj, anchorEl = null) {
   try {
@@ -103,14 +120,15 @@ export async function attachRenderIfFamous(containerEl, detailObj, anchorEl = nu
       // replaced) must not re-parent the shared canvas into a detached
       // wrap — that would silently stop the LIVE panel's render loop.
       if (!media.isConnected) return;
-      if (!entry.type) { wrap.remove(); return; }
+      const found = /** @type {RenderEntry} */ (entry);   // checked above, before this was defined
+      if (!found.type) { wrap.remove(); return; }
       const shared = getSharedRenderer();
       if (!shared) { wrap.remove(); return; } // no WebGL on this device
       media.innerHTML = '';
-      shared.canvas.setAttribute('aria-label', `Illustrative render of ${detailObj.name || entry.title || 'object'}`);
+      shared.canvas.setAttribute('aria-label', `Illustrative render of ${detailObj.name || found.title || 'object'}`);
       media.appendChild(shared.canvas);
       cap.textContent = 'Illustrative render from published parameters — not an observed image.';
-      startRender(shared, entry);
+      startRender(shared, found);
     }
 
     // Insert into the DOM before mounting: the render loop stops itself when
@@ -141,7 +159,7 @@ export async function attachRenderIfFamous(containerEl, detailObj, anchorEl = nu
     }
   } catch (err) {
     // A failed render must never break the detail panel.
-    console.warn('Object media skipped:', err.message);
+    console.warn('Object media skipped:', /** @type {Error} */ (err).message);
   }
 }
 
@@ -348,6 +366,7 @@ void main() {
   gl_FragColor = vec4(col * alpha, alpha);
 }`;
 
+/** @param {string} hex @returns {number[]} */
 function hexToVec3(hex) {
   const h = hex.replace('#', '');
   return [
@@ -359,24 +378,29 @@ function hexToVec3(hex) {
 
 // Blackbody temperature -> approximate RGB (Tanner Helland's fit), so star
 // renders carry scientifically plausible color for their published T_eff.
+/** @param {number} kelvin @returns {number[]} */
 function kelvinToRGB(kelvin) {
   const k = Math.min(Math.max(kelvin, 1000), 40000) / 100;
   let r, g, b;
   r = k <= 66 ? 255 : 329.698727446 * Math.pow(k - 60, -0.1332047592);
   g = k <= 66 ? 99.4708025861 * Math.log(k) - 161.1195681661 : 288.1221695283 * Math.pow(k - 60, -0.0755148492);
   b = k >= 66 ? 255 : (k <= 19 ? 0 : 138.5177312231 * Math.log(k - 10) - 305.0447927307);
+  /** @param {number} v */
   const clamp = v => Math.min(255, Math.max(0, v)) / 255;
   return [clamp(r), clamp(g), clamp(b)];
 }
 
+/** @param {unknown} str */
 function seedFrom(str) {
   let h = 0;
   for (const c of String(str || 'x')) h = (h * 31 + c.charCodeAt(0)) % 997;
   return h / 100;
 }
 
+/** @param {WebGLRenderingContext} gl @param {number} type @param {string} src */
 function compile(gl, type, src) {
   const sh = gl.createShader(type);
+  if (!sh) throw new Error('Shader compile failed: the context is lost');
   gl.shaderSource(sh, src);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
@@ -389,6 +413,7 @@ function compile(gl, type, src) {
 // re-parented into each new detail panel. Browsers cap live WebGL contexts
 // (~16), so a context per panel-open would eventually start losing contexts —
 // and recompiling the shader on every open is pure waste.
+/** @type {SharedRenderer | null} */
 let sharedRenderer = null;
 
 function getSharedRenderer() {
@@ -428,6 +453,7 @@ function getSharedRenderer() {
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(0, 0, 0, 0);
 
+  /** @type {SharedRenderer['U']} */
   const U = {};
   for (const name of ['uTime', 'uType', 'uColA', 'uColB', 'uRings', 'uCaps', 'uSeed', 'uInclK', 'uInner', 'uJet', 'uDim', 'uQ']) {
     U[name] = gl.getUniformLocation(prog, name);
@@ -437,6 +463,7 @@ function getSharedRenderer() {
   return sharedRenderer;
 }
 
+/** @param {SharedRenderer} shared @param {RenderEntry} entry */
 function startRender(shared, entry) {
   const { gl, U, canvas } = shared;
   const params = entry.params || {};

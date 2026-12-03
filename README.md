@@ -229,7 +229,14 @@ js/searchui.js        Search box UX: recents, suggestions, submit flow
 js/suggest.js         Instant search suggestions from the curated catalogues
 js/objnames.js        One canonical spelling for object names
 js/descriptions.js    Bundled two-sentence object descriptions
-js/ui.js              Detail panel, toasts, tours, About panel, red-light toggle
+js/ui.js              Global keyboard, About panel, red-light toggle
+js/toast.js           Toasts: one at a time
+js/detailpanel.js     The object detail panel
+js/tours.js           "Show me something cool" flights
+js/simbad.js          SIMBAD object types and cone search for the panel
+js/lightbox.js        The enlarged-image lightbox
+js/gestures.js        Swipe-to-dismiss for cards, toasts and phone sheets
+js/coordformat.js     Sexagesimal RA/Dec for display
 js/guide.js           First-run guided tour of the interface
 js/render3d.js        WebGL procedural renders (planets, stars, black holes)
 

@@ -19,7 +19,7 @@ import { raDecToVec, angularSepDeg } from './astro.js';
 import { TYPE_STYLE } from './catalogs.js';
 import { getOverlay, haloText } from './overlay.js';
 import { cardAppear } from './sound.js';
-import { makeDismissable } from './ui.js';
+import { makeDismissable } from './gestures.js';
 import { findDescriptionFor, descriptionCredit } from './descriptions.js';
 import { facts } from './testhooks.js';
 

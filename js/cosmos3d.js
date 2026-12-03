@@ -25,7 +25,8 @@
 
 import { parseDesiWebPacked } from './desidata.js';
 import { initEarth } from './earth3d.js';
-import { showToast, makeDismissable } from './ui.js';
+import { showToast } from './toast.js';
+import { makeDismissable } from './gestures.js';
 import { motionOK } from './motion.js';
 import { acquireView, releaseView } from './cameraowner.js';
 import { setDockCollapsed } from './dock.js';

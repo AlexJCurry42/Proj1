@@ -311,11 +311,13 @@ check clean; an error is fixed, never silenced with `@ts-ignore` or
 `@ts-nocheck`. A cast (`/** @type {T} */ (x)`) is used only where an
 invariant the compiler cannot see guarantees it, and the line says which.
 
-Checked today (50 files, the list in `jsconfig.json`):
+Checked today (63 files, the list in `jsconfig.json`):
 
 - `js/`: `version`, `nightboot`, `swboot`, `prefs`, `motion`, `clock`,
   `cameraowner`, `surveys`, `bootband`, `services`, `net`, `tilesignal`,
-  `testhooks`, `skylayers`,
+  `testhooks`, `skylayers`, `gestures`, `toast`, `coordformat`, `simbad`,
+  `lightbox`, `sound`, `constellation`, `objnames`, `descriptions`,
+  `render3d`, `detailpanel`, `tours`, `ui`,
   `astro`, `observer`, `planets`, `markers`, `overlay`, `grid`,
   `starbloom`, `planetslayer`, `markerfade`, `timesky`, `horizon`;
 - `js/universe/`: `units`, `tiers`, `geometry`, `data`, `upc`, `sbf`,
@@ -325,14 +327,14 @@ Checked today (50 files, the list in `jsconfig.json`):
 - `js/types/`: every contract file (below) and `conformance.js`.
 
 Not yet (errors under the same settings, December 2026): the rest of `js/`
-about 1,130 (largest: `spectrum.js` 127, `cosmos3d.js` 169, `ui.js` 111,
-`layersdock.js` 86), the rest of `js/universe/` about 230 (`mode.js` 112,
+about 870 (largest: `cosmos3d.js` 169, `spectrum.js` 89, `layersdock.js` 88,
+`searchui.js` 62, `catalogs.js` 55), the rest of `js/universe/` about 230 (`mode.js` 112,
 `probe.js` 52, `scale.js` 36, `markers.js` 27), and `sw.js` 34 (a worker: it
 needs the `webworker` library in a configuration of its own). Most are
 parameters without a type. `js/vendor/satellite/` (122) is vendored and
 hash-checked, so it is never edited: `js/iss.js` joins with a declaration
-file for it. `js/ui.js` is imported by most interface modules, so it is the
-gate for them (search, catalogues, the dock, the mode).
+file for it. `js/ui.js` used to gate most interface modules; split into
+toasts, the detail panel, tours and the rest, it no longer does.
 
 ### Interfaces
 

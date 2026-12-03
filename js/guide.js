@@ -6,7 +6,7 @@
 // swipe throws the card away. Runs once, ever (pref 'uiguide').
 
 import { readPref, writePref } from './prefs.js';
-import { makeDismissable } from './ui.js';
+import { makeDismissable } from './gestures.js';
 import { cardAppear } from './sound.js';
 import { LOCATION_PRIVACY_NOTE } from './observer.js';
 

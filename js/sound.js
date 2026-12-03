@@ -15,8 +15,11 @@
 
 import { facts } from './testhooks.js';
 
+/** @type {AudioContext | null} */
 let ctx = null;
+/** @type {GainNode | null} */
 let master = null;
+/** @type {AudioBuffer | null} */
 let noiseBuf = null;
 let enabled = true;
 
@@ -28,24 +31,27 @@ let enabled = true;
 // context's clock.
 const IDLE_MS = 2000;
 let lastEnd = 0;
+/** @type {ReturnType<typeof setTimeout> | null} */
 let idleTimer = null;
 function scheduleSuspend() {
   if (!ctx) return;
-  clearTimeout(idleTimer);
+  clearTimeout(idleTimer ?? undefined);
   const tail = Math.max(0, lastEnd - ctx.currentTime) * 1000;
   idleTimer = setTimeout(() => {
     idleTimer = null;
     if (ctx && ctx.state === 'running') quiet(ctx.suspend());
   }, tail + IDLE_MS);
 }
+/** @param {number} t */
 const noteEnd = (t) => { if (t > lastEnd) lastEnd = t; };
 // Older WebKit's suspend()/resume() return nothing rather than a promise.
+/** @param {Promise<void> | void | undefined} p */
 const quiet = (p) => { try { p?.catch?.(() => {}); } catch (err) { /* ditto */ } };
 
 function ensureCtx() {
   if (ctx) return ctx;
   try {
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx = new (window.AudioContext || /** @type {any} */ (window).webkitAudioContext)();
   } catch (err) {
     return null;
   }
@@ -96,6 +102,7 @@ for (const ev of ['pointerdown', 'touchend', 'click']) {
  * created inside that same tap. Left to the next gesture instead, a sound
  * that plays before one (the crosshair's touch) would start the context
  * outside a gesture, and on iOS it would stay silent.
+ * @param {unknown} v @param {{gesture?: boolean}} [opts]
  */
 export function setSfxEnabled(v, { gesture = false } = {}) {
   enabled = !!v;
@@ -104,7 +111,7 @@ export function setSfxEnabled(v, { gesture = false } = {}) {
     return; // the next sound resumes a sleeping context
   }
   // Off: let the hardware sleep now.
-  if (ctx) { clearTimeout(idleTimer); idleTimer = null; if (ctx.state === 'running') quiet(ctx.suspend()); }
+  if (ctx) { clearTimeout(idleTimer ?? undefined); idleTimer = null; if (ctx.state === 'running') quiet(ctx.suspend()); }
 }
 
 function gate() {
@@ -130,16 +137,17 @@ function gate() {
 // milliseconds of linear ramp (click-free), decays are setTargetAtTime
 // exponentials (how real struck and blown objects actually die away).
 
+/** @param {AudioContext} c @param {number} t0 @param {{peak: number, a?: number, decayAt?: number | null, tau: number}} shape */
 function bus(c, t0, { peak, a = 0.004, decayAt = null, tau }) {
   const g = c.createGain();
   g.gain.setValueAtTime(0.0001, t0);
   g.gain.linearRampToValueAtTime(peak, t0 + a);
   g.gain.setTargetAtTime(0.0001, decayAt ?? (t0 + a), tau);
-  g.connect(master);
+  g.connect(/** @type {GainNode} */ (master));   // ensureCtx() made it with the context
   return g;
 }
 
-/** A filtered noise event — the palette's backbone (taps, air, swells). */
+/** A filtered noise event — the palette's backbone (taps, air, swells). @param {AudioContext} c @param {number} t0 @param {{dur: number, type?: BiquadFilterType, f0: number, f1?: number | null, q?: number, peak: number, a?: number, decayAt?: number | null, tau: number}} shape */
 function airNoise(c, t0, { dur, type = 'bandpass', f0, f1 = null, q = 0.8, peak, a = 0.006, decayAt = null, tau }) {
   const src = c.createBufferSource();
   src.buffer = noiseBuf;
@@ -163,6 +171,7 @@ function airNoise(c, t0, { dur, type = 'bandpass', f0, f1 = null, q = 0.8, peak,
 }
 
 /** A muted struck partial: sine through a lowpass, dying exponentially —
+ * @param {AudioContext} c @param {number} t0 @param {{f: number, peak: number, tau: number, lp?: number, a?: number}} shape
  *  stacked inharmonically it reads as glass/marimba, never as a beep. */
 function struck(c, t0, { f, peak, tau, lp = 2600, a = 0.003 }) {
   const o = c.createOscillator();
@@ -180,6 +189,7 @@ function struck(c, t0, { f, peak, tau, lp = 2600, a = 0.003 }) {
 }
 
 /** The signature "muted glass tap": a breath of high air + two quiet
+ * @param {AudioContext} c @param {number} t0 @param {number} [f] @param {number} [level]
  *  inharmonic partials (1 : 2.756, a struck bar's ratio). */
 function glassTap(c, t0, f = 1180, level = 1) {
   airNoise(c, t0, { dur: 0.02, type: 'highpass', f0: 3000, q: 0.7, peak: 0.05 * level, a: 0.002, tau: 0.008 });

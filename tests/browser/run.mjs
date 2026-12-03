@@ -1746,7 +1746,7 @@ await scenario('center ID: a known object under the crosshair pops its card', as
   assert(m2.credit && m2.credit.includes('en.wikipedia.org'), 'card description must carry its attribution link');
   // …and the detail panel fills its description slot the same way.
   const panel = await page.evaluate(async () => {
-    const { renderDetailPanel } = await import('/js/ui.js');
+    const { renderDetailPanel } = await import('/js/detailpanel.js');
     renderDetailPanel({ name: 'M2', typeLabel: 'Globular cluster', ra: 323.3625, dec: -0.8233 });
     await new Promise((r) => setTimeout(r, 700));
     const slot = document.querySelector('#detail-content .desc-slot');
@@ -2335,7 +2335,7 @@ await scenario('cosmic web: on a phone the legend stays clear of Earth, closes, 
   assert(!overlaps(leg, await page.locator('#cosmos-info').boundingBox()), 'the legend must not cover its own control');
   // A message during the visit (a long one, wrapping to three lines) must
   // not sit on the legend, nor on Back to the sky.
-  await page.evaluate(async () => (await import('./js/ui.js')).showToast(
+  await page.evaluate(async () => (await import('./js/toast.js')).showToast(
     'A long message that wraps onto three lines on a phone screen, the way a real failure message does here.', 'error', 30000));
   await page.waitForTimeout(500);
   const toastBox = await page.locator('.toast').boundingBox();

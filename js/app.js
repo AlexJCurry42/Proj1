@@ -6,12 +6,13 @@
 // This file decides ORDER: chrome first (a sky-engine failure must still
 // leave a working shell), then the engine, then everything that needs it.
 
+import { initAboutModal, initRedlightToggle, initKeyboard } from './ui.js';
+import { showToast } from './toast.js';
 import {
-  showToast, renderDetailPanel, showDetailLoading, closeDetailPanel,
-  currentDetailEpoch, fetchSimbadNear, humanObjectType,
-  initTours, initAboutModal, initRedlightToggle,
-  initDetailPanelClose, initKeyboard
-} from './ui.js';
+  renderDetailPanel, showDetailLoading, closeDetailPanel, currentDetailEpoch, initDetailPanelClose
+} from './detailpanel.js';
+import { fetchSimbadNear, humanObjectType } from './simbad.js';
+import { initTours } from './tours.js';
 import { initUiGuide } from './guide.js';
 import { primeConstellations } from './constellation.js';
 import { SURVEYS, initSpectrumBar } from './spectrum.js';

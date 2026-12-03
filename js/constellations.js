@@ -17,7 +17,7 @@
 //   split, or the projection draws a line across the entire sky.
 
 import { fetchJSON } from './net.js';
-import { showToast } from './ui.js';
+import { showToast } from './toast.js';
 import { getOverlay, tracePath, haloText } from './overlay.js';
 import { normRa, subdivide, centroidOf, smoothstep, clamp01 } from './astro.js';
 

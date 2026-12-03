@@ -18,7 +18,8 @@ import { eciToEcf, ecfToLookAngles, degreesToRadians } from './vendor/satellite/
 import { altAzToRaDec, R2D } from './astro.js';
 import { appNow, timeOffsetMs } from './clock.js';
 import { fetchText } from './net.js';
-import { showToast, renderDetailPanel } from './ui.js';
+import { showToast } from './toast.js';
+import { renderDetailPanel } from './detailpanel.js';
 import { getOverlay, haloText } from './overlay.js';
 
 /** The ISS entry from the TLE snapshot. Scans by NAME rather than assuming

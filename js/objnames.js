@@ -9,6 +9,7 @@
 // lookup keys; change one and you must change the other.
 
 /** Canonical lowercase spelling; catalog designations collapse to one form
+ * @param {unknown} s @returns {string}
  *  ("m31", "ngc 224", "ic 434"). */
 export function normalizeName(s) {
   // Whitespace collapses FIRST: the prefix rules are ^-anchored, and a
@@ -28,6 +29,7 @@ export function normalizeName(s) {
 
 /** Every plausible lookup key for a name and its aliases: the whole string,
  *  each side of an em-dash compound, and any parenthesized designation —
+ * @param {unknown} name @param {unknown[] | null} [aliases] @returns {string[]}
  *  all normalized, deduplicated, in caller order. */
 export function matchKeysFor(name, aliases = []) {
   const raw = [name, ...(aliases || [])].flatMap((s) => {

@@ -10,6 +10,7 @@
 import { fetchJSON } from './net.js';
 import { D2R, R2D } from './astro.js';
 
+/** @type {Record<string, string>} */
 const NAMES = {
   and: 'Andromeda', ant: 'Antlia', aps: 'Apus', aqr: 'Aquarius', aql: 'Aquila',
   ara: 'Ara', ari: 'Aries', aur: 'Auriga', boo: 'Boötes', cae: 'Caelum',
@@ -41,7 +42,7 @@ const ZETA = (2306.2181 * T + 0.30188 * T * T + 0.017998 * T ** 3) * AS;
 const ZEE = (2306.2181 * T + 1.09468 * T * T + 0.018203 * T ** 3) * AS;
 const THETA = (2004.3109 * T - 0.42665 * T * T - 0.041833 * T ** 3) * AS;
 
-/** J2000 degrees → B1875 { raH (hours), dec (degrees) }. */
+/** J2000 degrees → B1875 { raH (hours), dec (degrees) }. @param {number} raDeg @param {number} decDeg */
 export function toB1875(raDeg, decDeg) {
   const a = raDeg * D2R, d = decDeg * D2R;
   const A = Math.cos(d) * Math.sin(a + ZETA);
@@ -56,6 +57,7 @@ export function toB1875(raDeg, decDeg) {
  * Pure zone scan (Roman 1987): first row, in catalog order, whose
  * declination floor and RA span contain the B1875 position. Exported
  * separately so the unit tests can drive it with the file from disk.
+ * @param {Iterable<[number, number, number, string]>} zones @param {number} raDeg @param {number} decDeg @returns {string | null}
  */
 export function zoneLookup(zones, raDeg, decDeg) {
   const { raH, dec } = toB1875(raDeg, decDeg);
@@ -67,7 +69,9 @@ export function zoneLookup(zones, raDeg, decDeg) {
   return null;
 }
 
+/** @type {[number, number, number, string][] | null} */
 let zones = null;  // null = not loaded yet; [] = unavailable (row omitted)
+/** @type {Promise<void> | null} */
 let loading = null;
 
 export function primeConstellations() {
@@ -85,7 +89,7 @@ export function primeConstellations() {
   return loading;
 }
 
-/** Full constellation name at a J2000 position, or null until data is in. */
+/** Full constellation name at a J2000 position, or null until data is in. @param {number} raDeg @param {number} decDeg @returns {string | null} */
 export function constellationAt(raDeg, decDeg) {
   if (!zones || !zones.length) { primeConstellations(); return null; }
   if (!Number.isFinite(raDeg) || !Number.isFinite(decDeg)) return null;

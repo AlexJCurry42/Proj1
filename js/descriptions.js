@@ -10,6 +10,7 @@ import { fetchJSON } from './net.js';
 import { matchKeysFor } from './objnames.js';
 import { findRenderFor } from './render3d.js';
 
+/** @type {Promise<{index: Record<string, number>, articles: [string, string][]} | null> | null} */
 let promise = null;
 function load() {
   // Action-generated: the file legitimately doesn't exist until the first
@@ -25,7 +26,7 @@ function load() {
   return promise;
 }
 
-/** Look up a bundled description: { text, title, url } or null. */
+/** Look up a bundled description: { text, title, url } or null. @param {unknown} name @param {unknown[] | null} [aliases] @returns {Promise<{title: string, text: string, url: string} | null>} */
 export async function findDescriptionFor(name, aliases = []) {
   const data = await load();
   if (!data) return null;
@@ -42,6 +43,7 @@ export async function findDescriptionFor(name, aliases = []) {
 }
 
 /** The attribution CC BY-SA requires wherever an extract is shown: a link
+ * @param {{url: string}} d
  *  back to the source article. */
 export function descriptionCredit(d) {
   const a = document.createElement('a');
@@ -57,6 +59,7 @@ export function descriptionCredit(d) {
  * Fill the detail panel's description slot (fire-and-forget). Objects whose
  * render entry carries a hand-written blurb keep it — the curated voice
  * wins over the encyclopedia's — so this only fills the silence.
+ * @param {HTMLElement | null} slotEl @param {{name?: string, aliases?: string[], typeLabel?: string}} obj
  */
 export async function attachDescription(slotEl, obj) {
   if (!slotEl) return;

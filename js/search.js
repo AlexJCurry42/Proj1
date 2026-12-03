@@ -1,7 +1,7 @@
 // Project Planetarium — search box: Sesame name resolution (through its
 // mirrors, js/services.js) + coordinate parsing.
 
-import { showToast } from './ui.js';
+import { showToast } from './toast.js';
 import { fetchFromMirrors } from './net.js';
 import { motionOK } from './motion.js';
 

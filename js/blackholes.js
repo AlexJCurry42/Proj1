@@ -3,7 +3,7 @@
 // a live VizieR Milliquas AGN/quasar cone search).
 
 import { fetchJSON, fetchFromMirrors } from './net.js';
-import { showToast } from './ui.js';
+import { showToast } from './toast.js';
 import { makeGlowDot, makeBlackHoleIcon } from './markers.js';
 import { makeConeLayer, layerFailMsg } from './conesearch.js';
 import { tapQueryUrl, parseTapJson, serviceCredit } from './services.js';

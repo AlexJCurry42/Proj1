@@ -10,7 +10,7 @@
 // away through its centre, which catalogue queries and shared links carry:
 // LOCATION_PRIVACY_NOTE (js/observer.js) is what the app tells people.
 
-import { showToast } from './ui.js';
+import { showToast } from './toast.js';
 import { flyTo } from './search.js';
 import { D2R, R2D, altAzToRaDec, zenithRaDec, raDecToVec, vecToRaDec, vecMix } from './astro.js';
 import { appNow, isTimeShifted } from './clock.js';
