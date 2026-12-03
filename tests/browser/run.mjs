@@ -597,7 +597,10 @@ await scenario('spectrum: a multi-stop tap is one direct fade, no intermediate s
         // re-installs its hardcoded DSS2 default whenever a survey fetch
         // fails (an offline / sandboxed run flails that way on a loop) —
         // that resilience noise is not what this scenario asserts about.
-        if (new Error().stack.includes('/js/spectrum.js')) {
+        // Nor is the boot watchdog's mirror failover (forceBase), which
+        // re-homes the BASE when the boot host is unreachable.
+        const stack = new Error().stack;
+        if (stack.includes('/js/spectrum.js') && !stack.includes('forceBase')) {
           window.__layerCalls.push(String(la[0]?.id || la[0]));
         }
         return om(...la);
@@ -609,10 +612,10 @@ await scenario('spectrum: a multi-stop tap is one direct fade, no intermediate s
   await page.click('#spectrum-collapse');
   await page.waitForTimeout(500);
   const track = await page.locator('#spectrum-track').boundingBox();
-  await page.mouse.click(track.x + track.width / 2, track.y + 14); // top stop: Fermi, 4 stops from the 2MASS boot survey
+  await page.mouse.click(track.x + track.width / 2, track.y + 14); // top stop: Fermi, 5 stops from the 2MASS boot survey
   await page.waitForTimeout(1600);
   const calls = await page.evaluate(() => window.__layerCalls);
-  assert(!calls.some((c) => /SDSS|PanSTARRS|DSS2/.test(c)), `intermediate surveys touched: ${calls.join(', ')}`);
+  assert(!calls.some((c) => /SDSS|PanSTARRS|DSS|Gaia/.test(c)), `intermediate surveys touched: ${calls.join(', ')}`);
   const survey = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('survey'));
   assert(survey === 'P/Fermi/color', `should settle on Fermi, got ${survey}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);

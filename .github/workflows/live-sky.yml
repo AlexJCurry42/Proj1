@@ -1,0 +1,42 @@
+# Manual check that each spectrum-rail band really PAINTS in a browser, from
+# the live survey servers. Network-dependent by design, so it is never run on
+# push: an outage upstream must not redden a code change. Prints a small
+# screenshot per band (base64 JPEG) in the job log.
+
+name: Live sky imagery
+
+on:
+  workflow_dispatch:
+    inputs:
+      surveys:
+        description: 'Comma-separated band names to check (empty = all), e.g. Gaia,DSS2'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  live-sky:
+    name: Paint every band from the live servers
+    # Same pinned OS + Playwright pair as browser-tests.yml (see the note there).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('.github/workflows/browser-tests.yml') }}
+      - name: Install Playwright + chromium (pinned)
+        run: |
+          npm i --no-save playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Paint each band
+        env:
+          SURVEYS_ONLY: ${{ inputs.surveys }}
+        run: node tests/live-sky.mjs

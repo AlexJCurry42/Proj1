@@ -428,6 +428,10 @@ await test('survey table: every band loads from explicit mirrors, never a dead C
   const ids = SURVEYS.map((s) => s.id);
   assert.equal(new Set(ids).size, ids.length, 'survey ids must be unique (they key permalinks and prefs)');
   assert.ok(surveyIndex('P/2MASS/color') >= 0, '2MASS is the boot default and must stay on the rail');
+  // The saved-position migration in app.js (rail8) assumes Gaia was inserted
+  // at position 4, straight after DSS2. Moving it needs a new migration.
+  assert.equal(surveyIndex('P/Gaia/color'), 4, 'Gaia must stay at rail position 4 (see the rail8 migration)');
+  assert.equal(surveyIndex('P/DSS2/color'), 3, 'DSS2 must stay at rail position 3');
   for (const s of SURVEYS) {
     assert.ok(Array.isArray(s.urls) && s.urls.length > 0, `${s.name} has no mirror to load from`);
     for (const u of s.urls) {

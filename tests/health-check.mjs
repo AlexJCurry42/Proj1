@@ -28,7 +28,7 @@ const COMMONS_FILEPATH = 'https://commons.wikimedia.org/wiki/Special:FilePath/';
 // The imagery surveys on the spectrum rail. Imported, not copied: the table
 // this checks is the one the app loads (js/surveys.js is DOM-free).
 import { SURVEYS } from '../js/surveys.js';
-const HIPS_SURVEYS = SURVEYS.map((sv) => sv.id);
+const HIPS_SURVEYS = SURVEYS.map((sv) => sv.registry || sv.id);
 
 // Availability vs drift: a timeout, 5xx or 429 means the SERVICE is having
 // a moment — the runner reports it as a warning and moves on. Only a
@@ -166,7 +166,7 @@ check('NASA Exoplanet Archive TAP — pscomppars columns (snapshot Action)', asy
 // ------------------------------------------------------- HiPS surveys ---
 // Every spectrum-rail survey must still exist in the CDS MocServer registry
 // with a live HiPS service URL.
-check('CDS MocServer — all 7 spectrum-rail HiPS surveys exist', async () => {
+check(`CDS MocServer — all ${SURVEYS.length} spectrum-rail HiPS surveys exist`, async () => {
   const missing = [];      // 200 responses without the survey: real drift
   const unreachable = [];  // timeouts/5xx: the registry is down, not the surveys
   for (const id of HIPS_SURVEYS) {

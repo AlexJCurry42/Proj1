@@ -729,10 +729,12 @@ export function initAboutModal() {
     <ul>
       <li><strong>Aladin Lite v3.9.0-beta</strong> &mdash; CDS, Observatoire de Strasbourg &amp; CNRS. Bundled with this app; LGPL-3.0-or-later, <a href="https://github.com/cds-astro/aladin-lite" target="_blank" rel="noopener">source</a></li>
       <li><strong>satellite.js</strong> (SGP4 propagation) &mdash; MIT license, bundled</li>
-      <li>DSS2, SDSS9, 2MASS, AllWISE/unWISE, Pan-STARRS DR1, DESI Legacy Surveys DR10, Fermi and radio HiPS surveys, distributed via the CDS HiPS service</li>
+      <li>DSS2, SDSS9, 2MASS, AllWISE, Pan-STARRS DR1, Fermi and NVSS radio HiPS surveys, created by CDS and served from mirrors at NASA/IPAC, ESA, CSIRO, STScI and China-VO</li>
+      <li><strong>Gaia DR4 star map</strong> &mdash; ESA/Gaia/DPAC, served by ESA's ESASky (the DR3 map is the fallback). Built from the measured brightness of the individual stars Gaia observed, not from photographs</li>
     </ul>
     <p class="hint">Why do bright stars look blotchy up close? The DSS2 optical imagery comes from photographic sky-survey plates: a bright star saturated the emulsion, and the red and blue exposures were taken years apart, so their images don't quite align — the orange/blue/black cores are plate artifacts, not real structure. Other bands (2MASS, Pan-STARRS) have their own, different bright-star artifacts. The <strong>Clean bright stars</strong> checkbox (layer dock → Display) covers those cores with a synthetic glow — positioned, sized and colored from the Yale Bright Star Catalogue — and can be switched off any time to see the raw observations.</p>
     <p class="hint">Want the sharpest possible view of a region? Slide the spectrum rail to <strong>Pan-STARRS</strong> — a modern CCD survey, far deeper and cleaner than the classic photographic DSS2 (it covers the sky north of declination −30°). Every stop on the rail is real observational data, displayed exactly as the archives serve it — no post-processing — so image quality is set by each survey's telescope and era, not by your screen.</p>
+    <p class="hint">The <strong>Gaia</strong> stop is a different kind of picture. ESA's Gaia spacecraft never photographed the sky: it measured the position, brightness and colour of each star individually, and this map adds up that measured light. It has no plate seams or saturated star cores, but it stops being sharp sooner than DSS2 when you zoom in, and nebulae and galaxies show only where Gaia resolved individual points in them.</p>
     <h3>Catalogs</h3>
     <ul>
       <li><strong>SIMBAD</strong> astronomical database &mdash; CDS, Strasbourg</li>

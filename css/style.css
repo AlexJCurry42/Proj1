@@ -621,8 +621,8 @@ input[type="range"]::-moz-range-thumb{
   position: absolute; top: 15px; bottom: 15px; left: 50%; transform: translateX(-50%);
   width: 4px; border-radius: 2px;
   background: linear-gradient(180deg,
-    #a58bff 0%, #7fa8ff 16.7%, #e9eef6 33.3%, #f2ede2 50%,
-    #ffd9a0 66.7%, #ff9d6b 83.3%, #c96a4a 100%);
+    #a58bff 0%, #7fa8ff 14.3%, #e9eef6 28.6%, #f2ede2 42.9%,
+    #f8e4c2 57.1%, #ffd9a0 71.4%, #ff9d6b 85.7%, #c96a4a 100%);
   opacity: 0.85;
 }
 #spectrum-dots{ position: absolute; inset: 0; }

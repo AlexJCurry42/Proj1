@@ -37,6 +37,22 @@ export const SURVEYS = [
       'https://casda.csiro.au/hips/DSS2/color',
       'https://skies.esac.esa.int/DSSColor',
       'https://stpubdata.s3.us-east-1.amazonaws.com/mast/skybackgrounds/DSSColor'] },
+  // Gaia is not a camera survey: the spacecraft measured each star one by one,
+  // and ESA paints this map by summing the measured light of the billions of
+  // stars per pixel (red, green, blue = Gaia's RP, G, BP bands). It has none
+  // of DSS2's plate seams or burnt-out star cores.
+  //
+  // First choice is the Gaia DR4 map (data release of 2 December 2026, 66
+  // months of observations, twice the tile depth of DR3). ESA serves it, but
+  // had not yet listed it in any HiPS registry when this was added — it was
+  // found by probing (tools/probe-hips.mjs). The DR3 map is the fallback.
+  // `id` is release-neutral so saved positions and links survive the next
+  // release. `registry` is the family's ID in the public HiPS registry, for
+  // the health check; it names DR3 until DR4 is registered.
+  { id: 'P/Gaia/color', name: 'Gaia', band: 'Optical — every star Gaia measured, one by one', minFov: 0.25,
+    registry: 'P/GAIA/DR3-RGB',
+    urls: ['https://skies.esac.esa.int/Gaia/dr4/RGB',
+      'https://skies.esac.esa.int/Gaia/dr3/RGB'] },
   { id: 'P/2MASS/color', name: '2MASS', band: 'Near-infrared — through the dust', minFov: 0.14,
     urls: ['https://irsa.ipac.caltech.edu/data/hips/CDS/2MASS/Color'] },
   { id: 'P/allWISE/color', name: 'AllWISE', band: 'Mid-infrared — warm dust & AGN glow', minFov: 0.2,

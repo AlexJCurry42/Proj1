@@ -245,7 +245,8 @@ app's code.
 | Source | Used for | Citation |
 |---|---|---|
 | **Aladin Lite** | Sky rendering, HiPS tile streaming, progressive catalogs | CDS, Observatoire astronomique de Strasbourg, CNRS/Université de Strasbourg |
-| **DSS2, SDSS9, 2MASS, AllWISE, Pan-STARRS DR1, Fermi, NVSS** (HiPS) | Imagery layers | Distributed via the CDS HiPS service; see each survey's own citation guidelines |
+| **DSS2, SDSS9, 2MASS, AllWISE, Pan-STARRS DR1, Fermi, NVSS** (HiPS) | Imagery layers | Created by CDS; served from mirrors at NASA/IPAC, ESA, CSIRO, STScI and China-VO (`js/surveys.js`); see each survey's own citation guidelines |
+| **Gaia DR4 star map** (HiPS; DR3 map as fallback) | Imagery layer (the Gaia stop on the spectrum rail) | ESA/Gaia/DPAC, served by ESA ESASky (`skies.esac.esa.int`). This work has made use of data from the European Space Agency (ESA) mission Gaia, processed by the Gaia Data Processing and Analysis Consortium (DPAC) |
 | **SIMBAD** | Progressive object catalog, the all-known-galaxies layer, and on-demand object detail lookups | CDS, Strasbourg, via SIMBAD TAP (`simbad.cds.unistra.fr/simbad/sim-tap/sync`) |
 | **Gaia DR3** | Progressive stellar catalog | ESA / Gaia Data Processing and Analysis Consortium (DPAC), via CDS HiPS catalog service |
 | **VizieR / Milliquas (VII/294)** | AGN & quasar cone-search layer | CDS, Strasbourg, via VizieR TAP (`tapvizier.cds.unistra.fr`) |

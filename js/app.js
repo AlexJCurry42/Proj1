@@ -86,6 +86,19 @@ async function main() {
     writePref('spectrum', prefSpectrum);
   }
   writePref('rail7', true);
+  // The rail then gained a Gaia stop after DSS2 (position 4), so every stop
+  // from 2MASS down moved one further along. Same one-time conversion, the
+  // other way: a saved 2MASS must still open on 2MASS. (Runs after the
+  // rail7 step so an install coming straight from the 8-stop DESI rail gets
+  // both conversions in order.)
+  if (typeof prefSpectrum === 'number' && readPref('rail8', false) !== true) {
+    const old = Math.round(prefSpectrum / STOP);
+    if (old >= 4) {
+      prefSpectrum = (old + 1) * STOP;
+      writePref('spectrum', prefSpectrum);
+    }
+  }
+  writePref('rail8', true);
   // 2MASS (near-infrared) is the default survey. Existing installs carry a
   // saved spectrum position from the DSS2-default era, so the new default is
   // applied ONCE via a migration flag — after that, the user's own choice

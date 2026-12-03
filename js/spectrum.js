@@ -390,6 +390,20 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
       const i = SURVEYS.findIndex((sv) => sv.id === id);
       if (i < 0) return false;
       url = url || SURVEYS[i].urls[0];
+      // If the person has already picked another band while the boot survey
+      // was failing, that choice wins: mend the base underneath it and leave
+      // their overlay and the rail exactly where they put them. (Recovery
+      // used to snap the rail to the rescue band, undoing a tap made a
+      // second earlier.)
+      if (liveLayer || Math.round(target / STOP) !== baseIdx) {
+        try {
+          aladin.setBaseImageLayer(url);
+        } catch (err) {
+          return false;
+        }
+        baseIdx = i;
+        return true;
+      }
       settleFade();
       const prev = liveLayer;
       liveLayer = null;
