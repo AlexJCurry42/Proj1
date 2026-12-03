@@ -3191,7 +3191,25 @@ await scenario('engine logo: hidden and never a tab stop; Aladin Lite credited i
 });
 
 await scenario('location denied: plain words, never the raw browser error', async () => {
-  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  // The browser's own prompt answers the request. Headless Chromium as
+  // pinned in CI leaves it pending for good (no answer at all, and the
+  // Geolocation timeout only starts once permission is given), where newer
+  // builds deny at once: a prompt that has not answered in 3 s is answered
+  // here as a user's "Don't allow" would be (code 1), and said so below.
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false,
+    beforeGoto: (c) => c.addInitScript(() => {
+      const geo = navigator.geolocation;
+      if (!geo) return;
+      const real = geo.getCurrentPosition.bind(geo);
+      geo.getCurrentPosition = (ok, fail, opts) => {
+        let answered = false;
+        const once = (fn) => (arg) => { if (!answered) { answered = true; fn?.(arg); } };
+        const t = setTimeout(once(() => { window.__geoPromptUnanswered = true; fail?.({ code: 1, message: 'User denied Geolocation' }); }), 3000);
+        real(once((p) => { clearTimeout(t); ok?.(p); }), once((e) => { clearTimeout(t); fail?.(e); }), opts);
+      };
+    })
+  });
   await page.click('#skynow-btn');
   // The consent card comes up once the permission state is known (a busy
   // runner can take a while); where the state is not 'prompt' the error
@@ -3202,6 +3220,7 @@ await scenario('location denied: plain words, never the raw browser error', asyn
   if (await card()) await page.click('#loc-accept');
   await page.waitForFunction(() => !!document.querySelector('.toast-error .toast-msg'), null, { timeout: 15000 })
     .catch(() => { throw new Error('a denied location never said so in a toast'); });
+  if (await page.evaluate(() => !!window.__geoPromptUnanswered)) console.log('      the browser never answered the location prompt: answered as a denial after 3 s');
   const msg = await page.evaluate(() => document.querySelector('.toast-error .toast-msg').textContent);
   assert(/Sky Now needs your location/.test(msg) && /tap Sky Now again/.test(msg),
     `a denial must say in plain words how to allow location: ${msg}`);
