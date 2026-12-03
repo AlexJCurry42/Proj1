@@ -1,2 +1,4 @@
 tests/browser/.cache/
 __pycache__/
+# Agent worktrees (local scratch copies of the repo; never commit)
+.claude/worktrees/
