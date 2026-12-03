@@ -45,8 +45,7 @@ export function initSearchUI(aladin) {
   const busyEl = document.createElement('span');
   busyEl.className = 'search-busy';
   busyEl.textContent = 'Searching…';
-  busyEl.hidden = true;
-  busyEl.style.cssText = 'flex-shrink:0;font-size:12px;color:var(--text-secondary);white-space:nowrap;';
+  busyEl.hidden = true;   // styled by .search-busy in css/style.css
   searchForm.appendChild(busyEl);
   function setBusy(on) {
     busyEl.hidden = !on;

@@ -231,6 +231,8 @@ select option, select optgroup{
 }
 #search-input::placeholder{ color: var(--text-tertiary); }
 #search-input::-webkit-search-cancel-button{ -webkit-appearance: none; }
+/* "Searching…" while a network lookup is in flight (js/searchui.js). */
+.search-busy{ flex-shrink: 0; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 #search-form:focus-within{
   border-color: rgba(10, 132, 255, 0.55);
   box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.15);
@@ -601,6 +603,18 @@ input[type="range"]::-moz-range-thumb{
   background: linear-gradient(180deg,
     #cfe0ff 0%, #f1f2f4 30%, #ffd29a 62%, #b8452e 100%);
 }
+/* The collapsed rail pill names the band on screen under its glyph
+   (js/spectrum.js adds the span). It must fit the 56-px pill on one line,
+   so the glyph draws 12 px tall instead of 20 while folded and the pill
+   keeps its 78-px height. The loading rule needs the ID to outrank
+   `#spectrum-rail.collapsed .pill-glyph`, which sets opacity 1. */
+.spectrum-pill-name{
+  font-size: 9px; line-height: 10px; font-weight: 650; letter-spacing: 0.01em;
+  color: var(--text-secondary); white-space: nowrap;
+  max-width: 52px; overflow: hidden; margin-top: 0;
+}
+#spectrum-rail.collapsed .spectrum-glyph{ height: 12px; margin-top: 0; }
+#spectrum-rail.collapsed .spectrum-pill-name.loading{ opacity: 0.55; }
 
 /* The detail panel shares the right edge on desktop: the rail and the
    bottom bar glide aside so nothing sits under the panel. */
@@ -867,7 +881,8 @@ input[type="range"]::-moz-range-thumb{
       chain tuned so white lands on (239, 12, 12) and every grey on the
       same red ray (G and B about 5% of R), keeping tonal steps. No step
       clamps, so the result is the same whether a browser applies the
-      functions one by one or folds them into one matrix.
+      functions one by one or folds them into one matrix. The far brighter
+      3-D view needs its own chain, next to the sky's below.
    (The old sky filter, sepia(1) saturate(6) hue-rotate(-50deg), turned a
    white star into (217, 198, 170): near-white light in night mode.) */
 body.redlight{
@@ -883,10 +898,19 @@ body.redlight{
   --liquid-edge: inset 0 1px 0 rgba(255, 69, 58, 0.16), inset 0 -1px 0 rgba(255, 69, 58, 0.04);
   --sheen: linear-gradient(transparent, transparent);
 }
-/* Sky and overlays: luminance to red, lifted so the sky keeps its presence
+/* The two picture filters. Every red-mode rule lives in this section except
+   one component variant kept beside its base rule (#crosshair, below).
+   Sky and overlays: luminance to red, lifted so the sky keeps its presence
    (the lift only clips the brightest stars, still pure red). */
 body.redlight #aladin-lite-div,
 body.redlight #overlay-canvas{ filter: var(--red-filter) brightness(1.4); }
+/* The 3-D view (js/cosmos3d.js) and the legend's two colour-key dots, the
+   only colour its chrome carries. Not the sky's chain: this view is far
+   brighter, and sepia → saturate on bright input clips and came out ORANGE
+   (Earth measured rgb 217,144,106). Going to grey and down in level first
+   keeps every colour here (blue/green Earth, warm galaxies, blue quasars,
+   white) deep red: green and blue stay under ~40% of red. */
+body.redlight :is(#cosmos-canvas, #cosmos-legend .cosmos-dot){ filter: grayscale(1) brightness(0.4) sepia(1) saturate(20) hue-rotate(-35deg) brightness(0.85); }
 body.redlight :is(.glass-panel, .glass-btn, #search-form, .dropdown-list, .toast){
   background: rgba(28, 4, 4, 0.75) !important;
   border-color: rgba(255, 69, 58, 0.25) !important;
@@ -1519,13 +1543,7 @@ body.cosmos-on #aladin-lite-div, body.cosmos-on #overlay-canvas{ visibility: hid
 body.cosmos-on :is(#view-toggle, #share-btn, #cool-btn, #bottom-bar, #spectrum-rail,
   #spectrum-chip, #zoom-stack, #coords-hud, #time-panel, #time-chip, #crosshair,
   #center-card, #detail-panel, #loc-card){ display: none !important; }
-/* Night vision covers the 3-D view too (and the legend's two colour-key
-   dots, the only colour the chrome carries). Not the sky's exact chain:
-   this view is far brighter, and sepia → saturate on bright input clips and
-   came out ORANGE (Earth measured rgb 217,144,106). Going to grey and down
-   in level first keeps every colour here (blue/green Earth, warm galaxies,
-   blue quasars, white) deep red: green and blue stay under ~40% of red. */
-body.redlight :is(#cosmos-canvas, #cosmos-legend .cosmos-dot){ filter: grayscale(1) brightness(0.4) sepia(1) saturate(20) hue-rotate(-35deg) brightness(0.85); }
+/* Night vision in 3-D: see the 3-D rule in the red-light section. */
 /* In the top bar's row, centred, in the space "Show me something cool"
    vacates: clear of the layer dock below it on every screen size. */
 #cosmos-exit{

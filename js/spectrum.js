@@ -81,20 +81,15 @@ export function initSpectrumBar(aladin, {
 
   // The collapsed pill names the band on screen: a short label under the
   // gradient glyph (aria-hidden; the button's own label says it to assistive
-  // technology). It reuses the glyph's show-when-collapsed styling.
+  // technology). It reuses the glyph's show-when-collapsed styling; its own
+  // look, the shorter folded glyph and the dimmed loading state are in
+  // css/style.css (.spectrum-pill-name).
   const PILL_SHORT = { 'Pan-STARRS': 'PS1' };
   const pillName = document.createElement('span');
   pillName.id = 'spectrum-pill-name';
   pillName.className = 'pill-glyph spectrum-pill-name';
   pillName.setAttribute('aria-hidden', 'true');
   (rail.querySelector('.spectrum-glyph') || collapseBtn).insertAdjacentElement('afterend', pillName);
-  // Until the stylesheet carries rules for it, the label's look is set here
-  // (small, secondary, one line, inside the 56-px pill), and the pill keeps
-  // its 78-px height by drawing the gradient glyph above the name 12 px
-  // tall instead of 20 while folded (cleared on expand).
-  pillName.style.cssText = 'font-size:9px;line-height:10px;font-weight:650;letter-spacing:0.01em;'
-    + 'color:var(--text-secondary);white-space:nowrap;max-width:52px;overflow:hidden;margin-top:0';
-  const glyph = rail.querySelector('.spectrum-glyph');
   let pillState = '';
   function updatePill() {
     const sv = SURVEYS[appliedIdx];
@@ -104,8 +99,6 @@ export function initSpectrumBar(aladin, {
     pillState = state;
     pillName.textContent = PILL_SHORT[sv.name] || sv.name;
     pillName.classList.toggle('loading', chipLoading);
-    pillName.style.opacity = c && chipLoading ? '0.55' : '';
-    if (glyph) { glyph.style.height = c ? '12px' : ''; glyph.style.marginTop = c ? '0' : ''; }
     collapseBtn.setAttribute('aria-label', c
       ? `Expand the spectrum control, currently ${sv.name}${chipLoading ? ' (loading)' : ''}`
       : 'Collapse the spectrum control');
