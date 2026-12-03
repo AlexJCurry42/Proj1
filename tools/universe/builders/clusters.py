@@ -35,6 +35,10 @@ PROBE_CATEGORICAL = ("BEST_Z_TYPE", "redshiftType", "SPECZ", "VALIDATION", "cata
 PROBE_EXTRA_FITS = {
     "eRASS1 superclusters (Liu et al. 2024)":
         "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/LiuA_DR1/erass1sc.fits",
+    # Candidate extra source for the most distant SZ clusters (DATA-DESIGN.md 2.8 table).
+    "SPT-3G + SPTpol deep joint (Kornoelje et al. 2025, arXiv:2503.17271)":
+        "https://pole.uchicago.edu/public/data/spt3g_deep_cluster_sample/"
+        "SPT3G_pol_Deep_joint_catalog.fits",
 }
 
 
@@ -84,25 +88,27 @@ def probe(cache_dir: Path) -> int:
         except Exception as error:      # noqa: BLE001 - a probe reports and moves on
             print(f"    FAILED: {error}")
             continue
-        rows = len(next(iter(columns.values())))
-        print(f"    rows {rows:,}  columns {len(columns)}")
-        print(sources.describe_columns(columns))
-        for name in ("redshift", "REDSHIFT", "BEST_Z", "z"):
-            if name in columns:
-                values = np.asarray(columns[name], float)
-                print(f"    {name} > 0: {int(np.sum(values > 0)):,}; max {np.nanmax(values):.3f}")
-        for name in PROBE_CATEGORICAL:
-            if name in columns:
-                print(f"    {name} values: {Counter(columns[name].tolist()).most_common(12)}")
+        summarise(columns)
     for label, url in PROBE_EXTRA_FITS.items():
         print(f"\n=== {label}: {url}")
         try:
-            columns = sources.read_fits_table(sources.download(url, cache_dir))
-            print(f"    rows {len(next(iter(columns.values()))):,}  columns {len(columns)}")
-            print(sources.describe_columns(columns))
+            summarise(sources.read_fits_table(sources.download(url, cache_dir)))
         except Exception as error:      # noqa: BLE001
             print(f"    FAILED: {error}")
     return 0
+
+
+def summarise(columns: dict) -> None:
+    """Rows, columns, redshift coverage and categorical values of one table."""
+    print(f"    rows {len(next(iter(columns.values()))):,}  columns {len(columns)}")
+    print(sources.describe_columns(columns))
+    for name in ("redshift", "REDSHIFT", "BEST_Z", "z", "Z", "z_spec", "ZSPEC"):
+        if name in columns and columns[name].dtype.kind == "f":
+            values = columns[name]
+            print(f"    {name} > 0: {int(np.sum(values > 0)):,}; max {np.nanmax(values):.3f}")
+    for name in PROBE_CATEGORICAL:
+        if name in columns:
+            print(f"    {name} values: {Counter(columns[name].tolist()).most_common(12)}")
 
 
 def main(argv=None) -> int:
