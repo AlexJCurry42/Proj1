@@ -71,15 +71,25 @@ def accuracy_sentence(opts: Options, names: list[str]) -> str:
 
 
 def load_sources(opts: Options) -> tuple[Catalog, dict]:
-    parts, reports = [], {}
+    """Every source is attempted even when an earlier one failed, so the ones that
+    answered are cached and the next run asks only the one that did not."""
+    from .net import FetchError
+    parts, reports, failed = [], {}, []
     for name in opts.sources:
         module = importlib.import_module(f'{__package__}.{SOURCE_MODULES[name]}')
         t0 = time.time()
-        cat, report = module.load(opts.sample)
+        try:
+            cat, report = module.load(opts.sample)
+        except FetchError as err:
+            failed.append(f'{name}: {err}')
+            _log(f'{name}: FAILED {err}')
+            continue
         report['seconds'] = round(time.time() - t0, 1)
         reports[name] = report
         _log(f'{name}: {report}')
         parts.append(cat)
+    if failed:
+        raise SystemExit('sources not available: ' + '; '.join(failed))
     return Catalog.concat(parts), reports
 
 
@@ -192,6 +202,16 @@ def run(out_dir: Path, opts: Options) -> dict:
     total = sum(e['bytes'] for e in entries)
     for e in entries:
         _log(f"wrote {e['path']}: {e['count']} points, {e['bytes']} bytes, fraction {e['fraction']}")
+    from . import diagnostics
+    diag_dir = out_dir / 'web' / 'diag'
+    diag = [diagnostics.slab_image(diag_dir / 'slab_equator_500.png', xyz, cls, extent=500.0),
+            diagnostics.slab_image(diag_dir / 'slab_equator_200.png', xyz, cls, extent=200.0,
+                                   half_thickness=5.0)]
+    for r in (110.0, 1020.0):
+        k = int(np.searchsorted(edges, r, side='right') - 1)
+        if 0 <= k < len(edges) - 1:
+            diag.append(diagnostics.coverage_image(diag_dir / f'coverage_{int(r)}.png', coverage, k))
+    _log(f'diagnostics: {diag}')
     names = [credits[k]['short'] for k in present]
     fragment = {'credits': {k: {f: credits[k][f] for f in ('short', 'text', 'url', 'license')}
                             for k in present},
@@ -205,6 +225,7 @@ def run(out_dir: Path, opts: Options) -> dict:
                'distance_mpc': [float(distance.min()), float(distance.max())],
                'completeness': npz, 'environment': None if env is None else env['report'],
                'populations': coverage.populations, 'checks': checks['lines'],
+               'check_info': checks['info'], 'diagnostics': diag,
                'seconds': round(time.time() - started, 1)}
     (out_dir / 'webreal-build-report.json').write_text(json.dumps(summary, indent=1, default=str))
     _log(f'done: {len(entries)} files, {total} bytes, {summary["seconds"]} s')

@@ -108,8 +108,72 @@ def _print_matching(label: str, url: str, words: tuple[str, ...], context: int =
                     print(f'  {j:4d}| {lines[j][:1500]}')
 
 
+FULL_PAGES = (
+    ('DESI acknowledgments', 'https://data.desi.lbl.gov/doc/acknowledgments/', 36, 62),
+    ('SDSS-IV acknowledgement', 'https://www.sdss4.org/collaboration/citing-sdss/', 40, 132),
+    ('HEASARC milliquas', 'https://heasarc.gsfc.nasa.gov/W3Browse/all/milliquas.html', 0, 400),
+    ('NED velocity correction help', 'https://ned.ipac.caltech.edu/help/velc_help.html', 0, 112),
+)
+ARXIV_QUERY = ('http://export.arxiv.org/api/query?search_query=au:Mould+AND+'
+               'ti:%22Combining+the+Constraints+on+the+Hubble+Constant%22&max_results=5')
+
+
+def _mould_source() -> None:
+    """The appendix of Mould et al. 2000 from its arXiv source, as published."""
+    import re
+    feed = net.get_bytes(ARXIV_QUERY).decode('utf-8', 'replace')
+    ids = re.findall(r'<id>http://arxiv.org/abs/([^<]+)</id>', feed)
+    titles = re.findall(r'<title>([^<]+)</title>', feed)
+    print(f'[arXiv] ids {ids} titles {titles}')
+    for arxiv_id in ids[:1]:
+        raw = net.get_bytes(f'https://export.arxiv.org/e-print/{arxiv_id}', max_bytes=64 << 20)
+        texts = []
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw), mode='r:*') as tar:
+                for member in tar.getmembers():
+                    if member.isfile() and member.name.endswith('.tex'):
+                        texts.append((member.name, tar.extractfile(member).read()))
+        except tarfile.TarError:
+            texts.append(('main', gzip.decompress(raw) if raw[:2] == b'\x1f\x8b' else raw))
+        for name, data in texts:
+            lines = data.decode('latin-1').splitlines()
+            print(f'  --- {name}: {len(lines)} lines')
+            start = next((i for i, line in enumerate(lines) if 'appendix' in line.lower()), None)
+            hits = [i for i, line in enumerate(lines)
+                    if re.search(r'Shapley|Great Attractor|Virgo|gamma|V_\{?fid|triple', line)]
+            shown = set()
+            for i in ([*range(start, min(len(lines), start + 220))] if start is not None else []) + hits:
+                for j in range(max(0, i - 2), min(len(lines), i + 3)):
+                    if j not in shown:
+                        shown.add(j)
+                        print(f'  {j:5d}| {lines[j][:300]}')
+
+
 def run_extra(cache_dir: Path) -> None:
     """`--probe-extra`: Milliquas at HEASARC, acknowledgement texts, the flow model's source."""
+    _section('Full texts')
+    for label, url, first, last in FULL_PAGES:
+        def show(label=label, url=url, first=first, last=last) -> None:
+            lines = _page_text(url).splitlines()
+            print(f'[{label}] {url}: {len(lines)} lines')
+            for i in range(first, min(last, len(lines))):
+                print(f'  {i:4d}| {lines[i][:2000]}')
+        _guard(label, show)
+    _section('Mould et al. 2000 (arXiv source)')
+    _guard('Mould 2000', _mould_source)
+
+    def milliquas_columns() -> None:
+        from . import tap
+        cols = tap.query_votable(HEASARC_TAP, "SELECT column_name, datatype, unit, description "
+                                 "FROM TAP_SCHEMA.columns WHERE table_name = 'milliquas'")
+        for row in cols:
+            print('  ' + ' | '.join(str(row[c]) for c in cols.colnames))
+        types = tap.query_votable(HEASARC_TAP, 'SELECT broad_type, COUNT(*) AS n FROM milliquas '
+                                  'GROUP BY broad_type')
+        for row in types:
+            print(f'  broad_type {row["broad_type"]!s:8} {row["n"]}')
+    _section('Milliquas columns')
+    _guard('milliquas columns', milliquas_columns)
     _section('Milliquas at HEASARC (TAP)')
     _guard('milliquas columns', lambda: _tap(
         'milliquas columns', HEASARC_TAP,
