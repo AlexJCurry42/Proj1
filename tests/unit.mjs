@@ -2431,6 +2431,77 @@ await test('universe/handover: one rule set for every fade, and nothing narrower
   assert.deepEqual([0, 200, 400, 9000].map(H.arrivalFade), [0, 0.5, 1, 1]);
 });
 
+await test('universe/handover: H8 brightness from the eye under an exposure that deepens smoothly with scale; H9 and H7', () => {
+  const H = U.handover;
+  const { PC_M, MPC_M } = U.units;
+  // Apparent magnitude: equal at 10 pc, 5 fainter per factor of 10 in distance.
+  assert.equal(H.apparentMagnitude(4.8, 10 * PC_M), 4.8);
+  assert.ok(Math.abs(H.apparentMagnitude(4.8, 100 * PC_M) - 9.8) < 1e-12);
+  // The exposure: the naked eye's limit near home, deeper with scale, flat beyond the ends.
+  assert.equal(H.magLimit(1e7), 6.5); assert.equal(H.magLimit(1e15), 6.5); assert.equal(H.magLimit(1e30), 30);
+  let last = -Infinity;
+  for (let x = 14; x <= 26; x += 0.01) {
+    const m = H.magLimit(10 ** x);
+    assert.ok(m >= last - 1e-12, 'monotonic');
+    if (last > -Infinity) assert.ok(m - last <= H.MAX_EXPOSURE_SLOPE * 0.01 + 1e-9, `at most ${H.MAX_EXPOSURE_SLOPE} magnitudes a decade at 10^${x.toFixed(2)}`);
+    last = m;
+  }
+  // Light: 0 at the limit, full MAG_RANGE brighter, linear between.
+  const lim = 6.5;
+  assert.equal(H.apparentLight(lim, 10 * PC_M, lim), 0);
+  assert.equal(H.apparentLight(lim - H.MAG_RANGE, 10 * PC_M, lim), 1);
+  assert.equal(H.apparentLight(lim - H.MAG_RANGE / 2, 10 * PC_M, lim), 0.5);
+  // Seen from Earth, a Sun-like star at 1.3 pc is a bright naked-eye star; at 300 pc it is gone.
+  assert.ok(H.apparentLight(4.8, 1.3 * PC_M, H.magLimit(1e7)) > 0.5);
+  assert.equal(H.apparentLight(4.8, 300 * PC_M, H.magLimit(1e7)), 0);
+  // At the Local Group's scale (eye about 1.8 Mpc out) Andromeda is full and a dwarf at 1 Mpc shows, fainter.
+  const lg = H.magLimit(10 ** 22.75);
+  assert.equal(H.apparentLight(-21, 2 * MPC_M, lg), 1);
+  const dwarf = H.apparentLight(-8, 1.8 * MPC_M, lg);
+  assert.ok(dwarf > 0.2 && dwarf < 0.9, `dwarf ${dwarf}`);
+  // H9: luminosity below 10^23.5, census above 10^24, half a decade between (H6).
+  assert.equal(H.censusWeight(10 ** 23.4), 0); assert.equal(H.censusWeight(10 ** 24.1), 1);
+  assert.equal(H.CENSUS_TO_LOG - H.CENSUS_FROM_LOG, H.MIN_FADE_DECADES);
+  // H7: the hole in eye space, units of d; none when there is nothing to mask.
+  const fs = U.camera.frameState({ focus: [0, 0, 0], logD: 24, yaw: 0.3, pitch: 0.2 }, PHONE_VIEW);
+  const h = H.holeUniform(fs, { centreM: [0, 0, 0], radiusM: 13 * MPC_M });
+  assert.ok(Math.abs(Math.hypot(h[0], h[1], h[2]) - 1) < 1e-12 && Math.abs(h[3] - 13 * MPC_M / 1e24) < 1e-15);
+  assert.deepEqual(H.holeUniform(fs, null), [0, 0, 0, 0]);
+});
+
+await test('universe/localgroup: LVDB items become an int32 lattice with magnitude, size, kind and the sphere the web leaves to them', async () => {
+  const LG = await import('../js/universe/localgroup.js');
+  const { MPC_M, PC_M } = U.units;
+  const env = {
+    layer: 'localvolume', unit: 'Mpc', origin: 'SSB', outer_radius_Mpc: 13,
+    items: [
+      { id: 'curated:milky_way', name: 'Milky Way', kind: 'spiral', MV: -21, xyz_Mpc: [0, 0, 0.008] },
+      { id: 'lvdb:m31', name: 'Andromeda', kind: 'spiral', MV: -21.5, rhalf_arcmin: 60, dist_kpc: 776.25, xyz_Mpc: [0.6, 0.12, 0.47] },
+      { id: 'lvdb:dra', name: 'Draco', kind: 'dwarf_spheroidal', MV: -8.8, rhalf_arcmin: null, dist_kpc: 76, xyz_Mpc: [-0.004, 0.062, 0.043] },
+      { id: 'lvdb:x', name: 'No brightness', kind: 'dwarf_irregular', MV: null, xyz_Mpc: [1, 2, 3] }
+    ]
+  };
+  const r = LG.localVolumePoints(env);
+  assert.equal(r.count, 3, 'the Milky Way is drawn by its own layer, not as a point');
+  assert.ok(r.set.points instanceof Int32Array && r.set.points.length === 12 && r.set.simulated === false);
+  assert.equal(r.set.lattice.stepM, PC_M);
+  assert.equal(r.set.points[0], Math.round(0.6 * MPC_M / PC_M));
+  const cls = (i) => r.set.points[i * 4 + 3];
+  assert.equal(cls(0) & 7, 0, 'a spiral is a plain galaxy'); assert.equal(cls(1) & 7, U.data.KIND_RED_GALAXY, 'a dwarf spheroidal is drawn amber');
+  assert.equal((cls(0) >> 8) & 15, 8, 'source: LVDB'); assert.ok(cls(0) & 0x40, 'distance independent of redshift');
+  const s = LG.LOCALVOLUME_ATTR_SCALES;
+  const value = (name, i) => s[name].min + r.set.attrs[name][i] / s[name].max_bin * (s[name].max - s[name].min);
+  assert.ok(Math.abs(value('abs_mag', 0) + 21.5) < 0.06 && Math.abs(value('abs_mag', 1) + 8.8) < 0.06);
+  assert.equal(r.set.attrs.abs_mag[2], s.abs_mag.missing, 'no M_V: stored as not measured');
+  // Andromeda's half-light radius: 776.25 kpc x tan(1 deg) = 13.55 kpc.
+  assert.ok(Math.abs(LG.halfLightRadiusPc(env.items[1]) - 13549.5) < 1);
+  assert.ok(Math.abs(10 ** value('log_radius_pc', 0) / 13549.5 - 1) < 0.03);
+  assert.equal(r.set.attrs.log_radius_pc[1], s.log_radius_pc.missing, 'no angular size: a point');
+  assert.deepEqual(r.markers.map((m) => m.name), ['Andromeda'], 'named from M_V -14 and brighter');
+  assert.deepEqual(r.hole, { origin: 'SSB', radiusM: 13 * MPC_M });
+  assert.equal(LG.localVolumePoints({ ...env, outer_radius_Mpc: undefined }).hole, null, 'no stated extent: the web is not cut');
+});
+
 await test('universe/labels: the record and the six statuses are a closed vocabulary', () => {
   const { labelRecord, labelText, LABEL_STATUS, LABEL_KINDS } = U.labels;
   assert.deepEqual(Object.keys(LABEL_STATUS), ['established', 'debated', 'single-study', 'model-derived', 'schematic', 'simulated']);

@@ -93,6 +93,7 @@ const SHELL = [
   'js/universe/layers/edge.js',
   'js/universe/layers/points.js',
   'js/universe/loader.js',
+  'js/universe/localgroup.js',
   'js/universe/markers.js',
   'js/universe/mode.js',
   'js/universe/scale.js',

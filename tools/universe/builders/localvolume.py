@@ -10,6 +10,7 @@ never disagree.
   python tools/universe/builders/localvolume.py --sample
   python tools/universe/builders/localvolume.py [--exclusions tools/universe/curated/localvolume_exclusions.csv]
   python tools/universe/builders/localvolume.py --lvdb-file comb_all.csv   (no network; sha256 still checked)
+  python tools/universe/builders/localvolume.py --probe-rc3   (which services serve RC3, and its columns)
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tools.universe.builders.nearby import adapter, lvdb, net
+from tools.universe.builders.nearby import adapter, lvdb, net, rc3
 from tools.universe.builders.nearby.report import Report
 
 LAYER = "localvolume"
@@ -132,7 +133,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lvdb-file", type=Path, help="read comb_all.csv from this file instead of the network")
     parser.add_argument("--exclusions", type=Path,
                         help=f"also write {EXCLUSIONS_NAME} here (for committing to tools/universe/curated/)")
+    parser.add_argument("--probe-rc3", action="store_true", help="report RC3's services and columns, and stop")
     args = parser.parse_args(argv)
+    if args.probe_rc3:
+        rc3.probe(print)
+        return 0
 
     report = Report(f"localvolume.json from LVDB {lvdb.RELEASE}" + (" (sample)" if args.sample else ""))
     if args.lvdb_file:

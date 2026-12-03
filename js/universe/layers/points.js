@@ -13,7 +13,7 @@
 // interface.
 
 import { pointsVertex, POINTS_FRAGMENT, WEB_APPEARANCE } from '../shaders/points.js';
-import { arrivalFade } from '../handover.js';
+import { arrivalFade, holeUniform } from '../handover.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
 /** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
@@ -68,14 +68,19 @@ function packAttributes(names, attrs, scales, count) {
  * @param {number} [options.light]  light per point before fades (the renderer stream replaces this with measured exposure)
  * @param {import('../shaders/points.js').PointAppearance} [options.appearance]
  *        how its measured points look, and which byte attributes that needs (default: the galaxy web's)
+ * @param {(fs:FrameState) => ({centreM: readonly number[], radiusM: number} | null)} [options.hole]
+ *        rule H7: a sphere (world metres) another layer draws better, left empty; null: none
+ * @param {(fs:FrameState) => Record<string, number>} [options.uniforms]
+ *        values for the float uniforms the appearance declares, per frame (built from handover.js rules)
  * @returns {Layer & {addPoints:(set: PointSet) => void, setRealOnly:(on: boolean) => void}}
  */
-export function createPointLayer({ id, fade = () => 1, light = 1, appearance = WEB_APPEARANCE }) {
+export function createPointLayer({ id, fade = () => 1, light = 1, appearance = WEB_APPEARANCE, hole = () => null, uniforms = () => ({}) }) {
   const attributeCount = appearance.attributes.length;
   // Set by init(), which the registry calls before anything else.
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
   /** @type {Program} */ let program;
+  let maxPointPx = 64;
   /**
    * @typedef {{vao: WebGLVertexArrayObject, count: number, lattice: PointSet['lattice'], simulated: boolean,
    *   arrivedMs: number, buffer: WebGLBuffer, type: number, bytesPerPoint: number,
@@ -95,6 +100,7 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
       renderer = r;
       gl = r.gl;
       program = r.program(pointsVertex(appearance), POINTS_FRAGMENT);
+      maxPointPx = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)?.[1] || maxPointPx;
     },
 
     /** Add points to draw (a PointSet). They fade in over ARRIVAL_FADE_MS. */
@@ -135,10 +141,14 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
 
     light(fs, pass) {
       if (prepared?.fs !== fs || !prepared.visible.length) return;
-      const { uniforms, attributes } = program;
+      const { uniforms: u, attributes } = program;
       gl.useProgram(program.handle);
       renderer.bindFrame(program, fs);
-      gl.uniform1f(uniforms.uPointPx, POINT_PX * pass.pxScale);
+      gl.uniform1f(u.uPointPx, POINT_PX * pass.pxScale);
+      gl.uniform1f(u.uHalfViewPx ?? null, fs.cssH / 2 * pass.pxScale);
+      gl.uniform1f(u.uMaxPointPx ?? null, maxPointPx);
+      gl.uniform4fv(u.uHole, holeUniform(fs, hole(fs)));
+      for (const [name, value] of Object.entries(uniforms(fs))) gl.uniform1f(u[name] ?? null, value);
       for (const s of prepared.visible) {
         // Over budget: draw every k-th point. Files are in Morton order, so
         // a strided read is spatially even, and each point drawn carries k
@@ -147,14 +157,14 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
         const n = Math.floor(s.count / k);
         const origin = fs.origins[s.lattice.origin];
         renderer.bindLattice(program, fs, s.lattice.centreM.map((c, i) => origin[i] + c), s.lattice.stepM);
-        gl.uniform1f(uniforms.uLight, light * prepared.alpha * arrivalFade(prepared.now - s.arrivedMs) * k);
+        gl.uniform1f(u.uLight, light * prepared.alpha * arrivalFade(prepared.now - s.arrivedMs) * k);
         gl.bindVertexArray(s.vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, s.buffer);
         gl.vertexAttribIPointer(attributes.aPoint, 4, s.type, k * s.bytesPerPoint, 0);
         if (s.attributes) {
-          gl.uniform4fv(uniforms.uAttrMin, s.attributes.min);
-          gl.uniform4fv(uniforms.uAttrScale, s.attributes.scale);
-          gl.uniform4fv(uniforms.uAttrMissing, s.attributes.missing);
+          gl.uniform4fv(u.uAttrMin, s.attributes.min);
+          gl.uniform4fv(u.uAttrScale, s.attributes.scale);
+          gl.uniform4fv(u.uAttrMissing, s.attributes.missing);
           gl.bindBuffer(gl.ARRAY_BUFFER, s.attributes.buffer);
           gl.vertexAttribPointer(attributes.aAttr, attributeCount, gl.UNSIGNED_BYTE, true, k * attributeCount, 0);
         }

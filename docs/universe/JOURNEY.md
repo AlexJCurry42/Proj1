@@ -2,7 +2,8 @@
 
 Design for decision 26 (owner's words in DECISIONS.md). Read with DECISIONS.md
 (it wins), ENGINE-DESIGN.md 2.4 (hand-over rules H1 to H7), 3 (camera), 7
-(time), and FORMATS.md. Status: proposed, for the project manager's go-ahead.
+(time), and FORMATS.md. Status: approved by the project manager (with the
+rulings recorded in section 8); being built in the order of section 7.
 
 ## 0. The idea in five lines
 
@@ -21,22 +22,42 @@ Design for decision 26 (owner's words in DECISIONS.md). Read with DECISIONS.md
 5. Where data is deferred (decision 24) the scale gets a stand-in that is
    labelled as one and can be swapped out without changing anything else.
 
-## 1. Two new shared rules (handover.js, with GLSL twins in shaders/chunks.js)
+## 1. Two new shared rules (normative; handover.js, GLSL twins in shaders/chunks.js)
 
-- **H8 Apparent brightness.** A point source of absolute magnitude M at
-  distance r from the EYE (not the focus) has m = M + 5 log10(r / 10 pc). Its
-  light is 10^(-0.4 (m - m_ref(d))), capped at the existing per-point cap.
-  The exposure m_ref(d) = M_REF0 + 5 log10(d / D_REF), so the camera exposes
-  for the distance it looks at, like an automatic camera. Used by stars, the
-  Sun seen as a star, and Local Group galaxies (M_V). Physical reason: things
-  fade with the inverse square of distance. The constants are set once from
-  the fixture sweep, then locked by a unit test.
-- **H9 From luminosity to census.** The galaxy surveys give positions with no
-  luminosity, so the web draws each galaxy with equal light (a count of
-  galaxies). A layer that has luminosities (Local Group) blends from H8
-  light to equal light over log d 23.5 to 24.0. Below that range you see
-  galaxies as bright or faint as they are; above it the Local Volume is part
-  of the same web texture as the surveys.
+Approved by the project manager. The code is the reference; the browser
+scenario "the GPU twins of H8 ... H9 and H7" proves the GLSL matches it.
+
+- **H8 Apparent brightness.** A source of absolute magnitude M at distance r
+  from the EYE (not the focus) has m = M + 5 log10(r / 10 pc)
+  (`apparentMagnitude`). The camera's exposure is a limiting magnitude
+  m_lim(d) (`magLimit`), piecewise linear in log10 d through the anchors of
+  `EXPOSURE_CURVE`: the naked eye's 6.5 up to 10^15 m, then deeper with
+  scale, at most `MAX_EXPOSURE_SLOPE` = 5 magnitudes per decade (so nothing
+  switches, H6). Light = clamp((m_lim - m) / `MAG_RANGE`, 0, 1) with
+  MAG_RANGE = 8 (`apparentLight`): linear in magnitude, as a star chart.
+  - A brighter source is a larger dot: 1 + 2 light^2 times the point size
+    (`apparentSizeScale`).
+  - A source drawn wider than a point because it is resolved (H1: a galaxy's
+    true size) keeps its surface brightness: its magnitude per sprite is
+    raised by 5 log10(sprite / point).
+  - H5 does not apply to these sources: H8 already dims them with distance.
+  - Used by the nearby stars (abs_g) and the Local Volume (M_V); the Sun as
+    a star joins with the Solar System step.
+  - The curve's anchors were set on the fixture and must be re-checked on
+    the real star and galaxy builds (the fixture's stars are synthetic and
+    five times sparser than the real ones).
+- **H9 From luminosity to census.** The surveys give positions with no
+  luminosity, so the web draws each galaxy with equal light. A layer with
+  luminosities blends from H8 light to the web's light per point over log10 d
+  23.5 to 24.0 (`censusWeight`), so the Local Volume becomes part of the same
+  web texture.
+- **H7, made concrete (`holeUniform`).** A point layer may be given a sphere
+  it leaves empty. The survey web leaves the Local Volume's stated sphere
+  (`outer_radius_Mpc`, 13 Mpc) to the measured distances; a build that states
+  no radius cuts nothing.
+- **Names follow visibility.** A marker with a known magnitude is named only
+  while it draws at `NAME_MIN_LIGHT` or more (markers.js), so labels never
+  float over galaxies too faint to see at the current scale.
 
 No layer may add a distance test of its own (layer.js rule 2). Every fade
 below names its rule and range.
@@ -326,3 +347,13 @@ its neighbours) is extended down to 10^2 m.
 7. **Milky Way schematic size values.** *Recommend the data engineer adds
    the disc falloff and bulge size with citations; until then the schematic
    shows only the plane and the centre.*
+
+**Rulings (project manager, 3 December; working assumptions put to the
+owner, built so that a change of mind is a small change):** 1 the seven
+scales in the owner's words; 2 yes, a separate naked-eye Hipparcos stand-in
+layer with distance quality flagged; 3 the over-pull gesture, impossible to
+trigger by an ordinary zoom-out, with a "keep pulling to leave Earth" hint
+and a settle-back on early release; 4 land under the point facing the
+camera; 5 true-size lit spheres, labelled; 6 fix the Moon first, checked
+against Horizons on a runner; 7 plane and centre only until two cited values
+are verified on a runner.

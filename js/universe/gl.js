@@ -18,6 +18,7 @@
 // already carry the light target's scale).
 
 import { VERTEX_HEAD } from './shaders/chunks.js';
+import { magLimit, TEN_PC_M } from './handover.js';
 
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
 /** @typedef {import('../types/map-engine.js').Program} Program */
@@ -133,12 +134,15 @@ export function createRenderer(canvas) {
 
     // ---- the frame state on the GPU: the only way a layer positions anything ----
 
-    /** Set uRot, uProj and uD. Call once per program per frame, after gl.useProgram. */
+    /** Set uRot, uProj, uD and the exposure (uMagLimit, uLogDOver10pc). Call once per program per frame, after gl.useProgram. */
     bindFrame(program, fs) {
       gl.uniformMatrix3fv(program.uniforms.uRot, false, fs.rot);
       gl.uniform2f(program.uniforms.uProj, fs.fx, fs.fy);
       // A program that does not use uD has no location for it; WebGL ignores a null location.
       gl.uniform1f(program.uniforms.uD ?? null, fs.d);
+      // Rule H8: the camera's exposure for this frame, and log10(d / 10 pc) for apparent magnitudes.
+      gl.uniform1f(program.uniforms.uMagLimit ?? null, magLimit(fs.d));
+      gl.uniform1f(program.uniforms.uLogDOver10pc ?? null, Math.log10(fs.d / TEN_PC_M));
     },
     /** Set the lattice uniforms for one file or buffer: its centre (world metres, float64) and step (metres). */
     bindLattice(program, fs, centreM, stepM) {

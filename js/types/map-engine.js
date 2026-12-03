@@ -190,6 +190,15 @@
  * @property {() => void} dispose
  */
 
-/** What is in the map: its layers. @typedef {{layers: LayerRegistry, dispose: () => void}} Scene */
+/**
+ * What is in the map: its layers.
+ * @typedef {Object} Scene
+ * @property {LayerRegistry} layers
+ * @property {(layer: string, envelope: any) => (import('../universe/markers.js').Marker[] | null)} addJson
+ *           A JSON layer the scene draws or names (FORMATS.md 5): it takes the
+ *           envelope and returns the named markers it brings, or null for a
+ *           layer it does not handle.
+ * @property {() => void} dispose
+ */
 
 export {};

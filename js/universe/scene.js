@@ -6,9 +6,12 @@
 import { createLayerRegistry } from './layer.js';
 import { createEdgeLayer } from './layers/edge.js';
 import { createPointLayer } from './layers/points.js';
-import { regionFade } from './handover.js';
+import { regionFade, censusWeight } from './handover.js';
 import { WEB_REAL, WEB_FILL } from './data.js';
 import { KPC_M } from './units.js';
+import { STAR_APPEARANCE, GALAXY_APPEARANCE } from './shaders/points.js';
+import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
+import { markersFromEnvelope } from './markers.js';
 
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
 /** @typedef {import('../types/map-engine.js').Scene} Scene */
@@ -48,8 +51,18 @@ const webFade = (() => {
   return (/** @type {FrameState} */ fs) => region(fs) * webExposure(fs.d);
 })();
 
-/** The data layers this scene draws points for: file jobs for any other point layer are not fetched. */
-export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL]);
+export const STARS_NEAR = 'stars_near', STARS_NAMED = 'stars_named';
+// Rule H4 for the measured stars around the Sun (about 100 pc): the bubble
+// fades as the EYE leaves it, 10^19.3 to 10^20.1 m from home (ENGINE-DESIGN
+// 2.4), because beyond it nothing is measured: the fade is the edge of the
+// data, said plainly in the legend (JOURNEY.md T3). Home is Earth; the Sun's
+// 1 AU offset is nothing at this scale.
+const STARS_FADE = { anchorM: [0, 0, 0], fromLog: 19.3, toLog: 20.1, fadeOut: true };
+
+/** The data layers this scene draws points for, in the order they load: file jobs for any other point layer are not fetched. */
+export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL, STARS_NEAR]);
+/** JSON layers the scene itself turns into drawing (the rest are markers only). */
+export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED]);
 
 /**
  * Build the layers of one map session on a renderer.
@@ -58,7 +71,31 @@ export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL]);
  */
 export function createScene(renderer) {
   const layers = createLayerRegistry(renderer);
+  // Rule H7: inside the sphere the Local Volume covers, its measured
+  // distances replace the surveys' redshift distances. Empty until it loads.
+  /** @type {{origin: 'SSB'|'heliocentre'|'geocentre', radiusM: number} | null} */
+  let localHole = null;
+  /** @param {FrameState} fs */
+  const webHole = (fs) => localHole && { centreM: fs.origins[localHole.origin], radiusM: localHole.radiusM };
   layers.add(createEdgeLayer());
-  for (const id of POINT_LAYERS) layers.add(createPointLayer({ id, fade: webFade, light: WEB_LIGHT }));
-  return { layers, dispose: () => layers.dispose() };
+  for (const id of [WEB_REAL, WEB_FILL]) layers.add(createPointLayer({ id, fade: webFade, light: WEB_LIGHT, hole: webHole }));
+  layers.add(createPointLayer({ id: STARS_NEAR, appearance: STAR_APPEARANCE, fade: regionFade(STARS_FADE) }));
+  // Rule H9: each galaxy as bright as it is, blending into one web point's light.
+  const localVolume = createPointLayer({ id: LOCALVOLUME, appearance: GALAXY_APPEARANCE,
+    uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: WEB_LIGHT * webFade(fs) }) });
+  layers.add(localVolume);
+  return {
+    layers,
+    addJson(layer, envelope) {
+      if (layer === LOCALVOLUME) {
+        const lv = localVolumePoints(envelope);
+        localVolume.addPoints(lv.set);
+        localHole = lv.hole;
+        return lv.markers;
+      }
+      if (layer === STARS_NAMED) return markersFromEnvelope('stars_named', envelope);
+      return null;
+    },
+    dispose: () => layers.dispose()
+  };
 }

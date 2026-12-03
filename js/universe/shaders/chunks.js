@@ -22,7 +22,7 @@
 // bindLocal (gl.js) from the frame state; a layer never computes them.
 
 import { NEAR_D } from '../camera.js';
-import { BACKGROUND_FROM_D } from '../handover.js';
+import { BACKGROUND_FROM_D, MAG_RANGE, BRIGHT_SIZE_GAIN } from '../handover.js';
 
 // GLSL ES has no implicit int-to-float conversion: a float literal needs its point.
 /** @param {number} x */
@@ -56,6 +56,34 @@ vec4 projectEye(vec3 eyeSpace) {
 // so a near view is not painted over by everything behind it.
 float backgroundFalloff(float w) {
   return min(1.0, ${float(BACKGROUND_FROM_D)} / max(w, ${float(NEAR_D)}));
+}
+
+// Rule H8 (handover.js apparentLight): the camera's limiting magnitude for
+// this frame is uMagLimit (magLimit(d)); a source is 0 at the limit and full
+// ${float(MAG_RANGE)} magnitudes brighter.
+uniform float uMagLimit;
+uniform float uLogDOver10pc;   // log10(d / 10 pc)
+
+// |v| without overflow: eye-space vectors reach 1e20, whose square float32 cannot hold.
+float safeLength(vec3 v) {
+  float s = max(max(abs(v.x), abs(v.y)), abs(v.z));
+  return s > 0.0 ? s * length(v / s) : 0.0;
+}
+
+// Apparent magnitude of absolute magnitude absMag at eyeSpace (units of d from the eye).
+float apparentMagnitude(float absMag, vec3 eyeSpace) {
+  // log10(r / 10 pc) = log2(|eyeSpace|) / log2(10) + log10(d / 10 pc), so nothing large is ever formed.
+  return absMag + 5.0 * (log2(max(safeLength(eyeSpace), 1e-30)) * ${(1 / Math.log2(10)).toFixed(9)} + uLogDOver10pc);
+}
+
+float apparentLight(float mag) {
+  return clamp((uMagLimit - mag) / ${float(MAG_RANGE)}, 0.0, 1.0);
+}
+
+// Rule H8 (handover.js apparentSizeScale): brighter sources are larger dots.
+float apparentSizeScale(float light) {
+  float l = clamp(light, 0.0, 1.0);
+  return 1.0 + ${float(BRIGHT_SIZE_GAIN)} * l * l;
 }
 `;
 

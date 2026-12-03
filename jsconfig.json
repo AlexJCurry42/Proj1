@@ -48,6 +48,8 @@
     "js/universe/layers/points.js",
     "js/universe/layers/edge.js",
     "js/universe/scene.js",
+    "js/universe/markers.js",
+    "js/universe/localgroup.js",
     "js/motion.js",
     "js/astro.js",
     "js/observer.js",

@@ -14,6 +14,8 @@
 
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK } from './chunks.js';
 import { CLS_KIND_MASK, CLS_SOURCE_SHIFT, CLS_SOURCE_MASK, SOURCE_SIMULATED, KIND_RED_GALAXY, KIND_QUASAR } from '../data.js';
+import { NEAR_D } from '../camera.js';
+import { PC_M } from '../units.js';
 
 /** @param {string} hex */
 const rgb = (hex) => `vec3(${[1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255).toFixed(4)).join(', ')})`;
@@ -44,7 +46,19 @@ export const MAX_POINT_ATTRIBUTES = 4;
  *           `value` holds the declared attributes in their physical units (decoded with the file's
  *           header.attr_scales); `measured` is false where the file says the value is missing;
  *           `eyeSpace` is the point from the eye in units of d, so its true distance is
- *           length(eyeSpace) * uD metres. May use any function of FRAME_CHUNK.
+ *           length(eyeSpace) * uD metres. May use any function of FRAME_CHUNK. A source with an
+ *           absolute magnitude uses apparentMagnitude() + gWidenMag and apparentLight() (rule H8).
+ * @property {boolean} [photometric]
+ *           true when the light is apparentLight() of a magnitude (rule H8): the dot then grows with
+ *           its light (apparentSizeScale), as stars do on a chart, and rule H5 does not apply (H8
+ *           already dims the source with its distance from the eye).
+ * @property {string} [radius]
+ *           GLSL defining
+ *             float pointRadiusM(vec4 value, bvec4 measured)
+ *           the source's physical radius in metres (0: a point). The sprite is then drawn at its
+ *           true size (rule H1), never smaller than a point, and gWidenMag holds how many
+ *           magnitudes fainter each sprite pixel is than if all the light were in a point: so a
+ *           resolved glow keeps its surface brightness, whatever its distance.
  */
 
 /** The galaxy web: colour by type (owner decision: never by distance), one unit of light each. */
@@ -55,6 +69,59 @@ vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
   int kind = cls & ${CLS_KIND_MASK};
   return kind == ${KIND_QUASAR} ? ${rgb(POINT_COLOURS.quasar)}
     : kind == ${KIND_RED_GALAXY} ? ${rgb(POINT_COLOURS.redGalaxy)} : ${rgb(POINT_COLOURS.galaxy)};
+}
+`
+});
+
+/** The colour of a star from its measured BP-RP colour index (Gaia): blue-white, white, yellow, orange, red. */
+const STAR_COLOUR_GLSL = `
+vec3 starColour(float bpRp) {
+  vec3 c = mix(vec3(0.66, 0.76, 1.0), vec3(1.0, 0.97, 0.92), smoothstep(-0.3, 0.6, bpRp));
+  c = mix(c, vec3(1.0, 0.86, 0.62), smoothstep(0.6, 1.4, bpRp));
+  return mix(c, vec3(1.0, 0.62, 0.42), smoothstep(1.4, 3.0, bpRp));
+}
+`;
+/** A star whose absolute magnitude the file does not give is drawn as if this faint (most such stars are faint red dwarfs). */
+export const STAR_UNMEASURED_ABS_MAG = 15;
+
+/** Stars (stars_near): measured brightness and colour, seen from the eye (rule H8). */
+export const STAR_APPEARANCE = Object.freeze({
+  photometric: true,
+  attributes: Object.freeze(['abs_g', 'bp_rp']),
+  glsl: `${STAR_COLOUR_GLSL}
+vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
+  float absMag = measured.x ? value.x : ${STAR_UNMEASURED_ABS_MAG.toFixed(1)};
+  vec3 colour = measured.y ? starColour(value.y) : vec3(1.0);
+  return colour * apparentLight(apparentMagnitude(absMag, eyeSpace));
+}
+`
+});
+
+/** A galaxy with no measured luminosity is drawn as if this faint (an ultra-faint dwarf). */
+export const GALAXY_UNMEASURED_ABS_MAG = -6;
+/**
+ * Galaxies with measured luminosity and size (the Local Volume): a glow of
+ * their measured half-light radius (rule H1: drawn to twice that radius),
+ * as bright as they look from the eye (H8), blending into the web's equal
+ * light per galaxy at large scales (H9: uCensus, the weight, and
+ * uCensusLight, the web's light per point). Colour by type, as the web.
+ */
+export const GALAXY_APPEARANCE = Object.freeze({
+  photometric: true,
+  attributes: Object.freeze(['abs_mag', 'log_radius_pc']),
+  radius: `
+float pointRadiusM(vec4 value, bvec4 measured) {
+  return measured.y ? 2.0 * exp2(value.y * ${Math.log2(10)}) * ${PC_M.toExponential(6)} : 0.0;
+}
+`,
+  glsl: `
+uniform float uCensus;
+uniform float uCensusLight;
+vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
+  vec3 colour = (cls & ${CLS_KIND_MASK}) == ${KIND_RED_GALAXY} ? ${rgb(POINT_COLOURS.redGalaxy)} : ${rgb(POINT_COLOURS.galaxy)};
+  float absMag = measured.x ? value.x : ${GALAXY_UNMEASURED_ABS_MAG.toFixed(1)};
+  float own = apparentLight(apparentMagnitude(absMag, eyeSpace) + gWidenMag);
+  return colour * mix(own, uCensusLight, uCensus);
 }
 `
 });
@@ -72,21 +139,36 @@ ${n ? `in vec4 aAttr;            // the declared byte attributes, as bin / 255
 uniform vec4 uAttrMin;    // value = min + bin * scale, per attribute (header.attr_scales)
 uniform vec4 uAttrScale;
 uniform vec4 uAttrMissing; // the bin that means "not measured", or -1` : ''}
-uniform float uPointPx;   // sprite diameter in target pixels
+uniform float uPointPx;   // sprite diameter of a point source, target pixels
+uniform float uHalfViewPx; // half the target's height, pixels
+uniform float uMaxPointPx; // the largest sprite the GPU draws
 uniform float uLight;     // light per point, after the layer's fades
+uniform vec4 uHole;       // rule H7: centre (eye space) and radius (units of d) left empty; radius 0: none
 out vec3 vLight;
+float gWidenMag = 0.0;    // rule H8 for a resolved glow: 5 log10(sprite / point)
+${appearance.radius || ''}
 ${appearance.glsl}
 void main() {
   vec3 eyeSpace = latticeToEye(aPoint.xyz);
   gl_Position = projectEye(eyeSpace);
-  gl_PointSize = uPointPx;
   ${n ? `vec4 bin = floor(aAttr * 255.0 + 0.5);
   vec4 value = uAttrMin + bin * uAttrScale;
   bvec4 measured = notEqual(bin, uAttrMissing);` : `vec4 value = vec4(0.0);
   bvec4 measured = bvec4(false);`}
+  float px = uPointPx;
+  ${appearance.radius ? `// Rule H1: true size, from the physical radius, the depth and the projection.
+  float rPx = pointRadiusM(value, measured) / uD / max(gl_Position.w, ${NEAR_D.toExponential()}) * uProj.y * uHalfViewPx;
+  px = clamp(2.0 * rPx, uPointPx, uMaxPointPx);
+  gWidenMag = 5.0 * log2(px / uPointPx) * ${Math.LOG10E / Math.LOG2E};` : ''}
   bool simulated = ((aPoint.w >> ${CLS_SOURCE_SHIFT}) & ${CLS_SOURCE_MASK}) == ${SOURCE_SIMULATED};
   vec3 light = simulated ? ${rgb(POINT_COLOURS.simulated)} * ${SIMULATED_LIGHT.toFixed(2)} : pointLight(aPoint.w, value, measured, eyeSpace);
-  vLight = light * uLight * backgroundFalloff(gl_Position.w);
+  float kept = uHole.w > 0.0 && safeLength(eyeSpace - uHole.xyz) < uHole.w ? 0.0 : 1.0;
+  ${appearance.photometric ? `// Rule H8: a bright source is a larger dot; a resolved glow keeps its true size (H1) when that is larger.
+  px = max(px, uPointPx * apparentSizeScale(max(light.r, max(light.g, light.b))));` : ''}
+  gl_PointSize = px;
+  // Rule H5 is for sources of unknown luminosity (the web's census points); a source with a
+  // magnitude is already as faint as its distance from the eye makes it (H8), so H5 would count it twice.
+  vLight = light * uLight * ${appearance.photometric ? '1.0' : 'backgroundFalloff(gl_Position.w)'} * kept;
 }
 `;
 }

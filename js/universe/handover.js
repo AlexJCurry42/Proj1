@@ -9,13 +9,23 @@
 //   H3  Children collapse into their parent as they converge: childAlpha.
 //   H4  A layer that IS a region fades by where the eye is: regionFade.
 //   H5  Far background does not paint over the foreground: backgroundFalloff.
+//       For sources of unknown luminosity only; H8 replaces it where the
+//       luminosity is known.
 //   H6  Nothing switches. Every fade is a smoothstep at least
 //       MIN_FADE_DECADES wide, which is what regionFade enforces.
-//   H7  Overlaps are masked in the data or the shader, never drawn twice.
-//       (A rule for layers; there is nothing to share until two overlap.)
+//   H7  Overlaps are masked in the data or the shader, never drawn twice:
+//       holeUniform gives a point layer the sphere it must leave empty.
+//   H8  Apparent brightness: a source of known absolute magnitude is as
+//       bright as it looks from the EYE, under an exposure that deepens
+//       with the scale (magLimit, apparentLight).
+//   H9  Luminosity to census: galaxies with luminosities blend into the
+//       web's one light per galaxy over a fixed range (censusWeight).
+//   docs/universe/JOURNEY.md section 1 is the normative text for H8 and H9.
 //
 // A layer's visibility is a product of these. A layer-specific "if the
 // camera is nearer than X, hide" is a bug by the contract.
+
+import { PC_M } from './units.js';
 
 /** Hermite smoothstep from 0 at `lo` to 1 at `hi`. @param {number} lo @param {number} hi @param {number} x */
 export function smoothstep(lo, hi, x) {
@@ -100,4 +110,98 @@ export const ARRIVAL_FADE_MS = 400;
 /** @param {number} elapsedMs */
 export function arrivalFade(elapsedMs) {
   return Math.max(0, Math.min(1, elapsedMs / ARRIVAL_FADE_MS));
+}
+
+// ---- H7: masked overlaps ----
+
+/**
+ * H7. The sphere a point layer leaves empty because another layer draws
+ * what is inside it better (the Local Volume's measured distances inside
+ * the surveys' redshift distances), as the point program's uHole: centre
+ * from the eye in units of d, radius in units of d. Radius 0 masks nothing.
+ * @param {import('../types/map-engine.js').FrameState} fs
+ * @param {{centreM: readonly number[], radiusM: number} | null | undefined} hole  world metres
+ * @returns {number[]} [x, y, z, r]
+ */
+export function holeUniform(fs, hole) {
+  if (!hole || !(hole.radiusM > 0)) return [0, 0, 0, 0];
+  const c = hole.centreM;
+  return [(c[0] - fs.eye[0]) / fs.d, (c[1] - fs.eye[1]) / fs.d, (c[2] - fs.eye[2]) / fs.d, hole.radiusM / fs.d];
+}
+
+// ---- H8: apparent brightness ----
+
+/** Ten parsecs, m: where apparent and absolute magnitude agree. */
+export const TEN_PC_M = 10 * PC_M;
+/**
+ * H8. The camera's exposure: the faintest apparent magnitude that still
+ * draws, as anchors [log10 d, magnitude], linear in log d between them and
+ * flat beyond the ends. Near home it is the naked eye's limit, so the stars
+ * look as they do in the sky; it deepens with the scale, like a longer
+ * exposure for a larger scene, so the solar neighbourhood shows as a cloud
+ * of stars from outside and the Local Group's dwarfs show at its scale.
+ * Monotonic and at most MAX_EXPOSURE_SLOPE magnitudes per decade, so a zoom
+ * brightens things gradually and nothing switches (H6).
+ */
+export const EXPOSURE_CURVE = Object.freeze([
+  [15, 6.5], [17.3, 8], [18.6, 12], [20, 13], [20.9, 16], [22.75, 24], [24.5, 30]
+].map((a) => Object.freeze(a)));
+/** Magnitudes per decade of distance the exposure may change at most. */
+export const MAX_EXPOSURE_SLOPE = 5;
+/** H8. A source this many magnitudes brighter than the limit draws at full light. */
+export const MAG_RANGE = 8;
+
+/** H8. The limiting magnitude for a camera at distance `d` (m) from its focus. @param {number} d */
+export function magLimit(d) {
+  const x = Math.log10(d), c = EXPOSURE_CURVE;
+  if (!(x > c[0][0])) return c[0][1];
+  for (let i = 1; i < c.length; i++) {
+    if (x <= c[i][0]) return c[i - 1][1] + (c[i][1] - c[i - 1][1]) * (x - c[i - 1][0]) / (c[i][0] - c[i - 1][0]);
+  }
+  return c[c.length - 1][1];
+}
+
+/** Apparent magnitude of a source of absolute magnitude `absMag` at `distM` metres. @param {number} absMag @param {number} distM */
+export function apparentMagnitude(absMag, distM) {
+  return absMag + 5 * Math.log10(distM / TEN_PC_M);
+}
+
+/**
+ * H8. Light (0..1) of a source `distM` metres from the eye under the limit
+ * `mLim`: 0 at the limit, 1 from MAG_RANGE magnitudes brighter, linear in
+ * magnitude between, so equal steps of magnitude are equal steps of
+ * brightness, as on a star chart. A source resolved into a glow keeps its
+ * surface brightness: its magnitude per sprite is raised by 5 log10 of how
+ * many times wider than a point it is drawn (shaders/points.js). The GLSL
+ * twin is apparentLight() in shaders/chunks.js.
+ * @param {number} absMag @param {number} distM @param {number} mLim
+ */
+export function apparentLight(absMag, distM, mLim) {
+  return Math.max(0, Math.min(1, (mLim - apparentMagnitude(absMag, distM)) / MAG_RANGE));
+}
+
+/** H8. A source at full light is drawn this many times wider than a faint one. */
+export const BRIGHT_SIZE_GAIN = 2;
+
+/**
+ * H8. How many times wider than a faint point a source of light `light`
+ * (0..1, apparentLight) is drawn: 1 + BRIGHT_SIZE_GAIN x light^2, so the
+ * brightest stars are larger dots, as on a star chart and in the sky view,
+ * while faint ones stay points. The GLSL twin is apparentSizeScale() in
+ * shaders/chunks.js.
+ * @param {number} light
+ */
+export function apparentSizeScale(light) {
+  const l = Math.max(0, Math.min(1, light));
+  return 1 + BRIGHT_SIZE_GAIN * l * l;
+}
+
+// ---- H9: luminosity to census ----
+
+/** H9. log10 d (m) over which galaxies with luminosities blend into the web's equal light per galaxy. */
+export const CENSUS_FROM_LOG = 23.5, CENSUS_TO_LOG = 24.0;
+
+/** H9. 0: each galaxy as bright as it is (H8); 1: each galaxy one equal unit, like a survey point. @param {number} d */
+export function censusWeight(d) {
+  return smoothstep(CENSUS_FROM_LOG, CENSUS_TO_LOG, Math.log10(d));
 }

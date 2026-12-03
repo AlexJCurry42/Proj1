@@ -2991,6 +2991,113 @@ await scenario('universe map: decoded point files and the edge draw through the 
   await ctx.close();
 });
 
+await scenario('universe map: the GPU twins of H8 (brightness from the eye), H1 (true-size glow, same surface brightness), H9 and H7 match handover.js', async () => {
+  const { ctx, page } = await universeLab();
+  const r = await page.evaluate(async () => {
+    const { createRenderer } = await import('./js/universe/gl.js');
+    const { frameState } = await import('./js/universe/camera.js');
+    const { pointsVertex, STAR_APPEARANCE, GALAXY_APPEARANCE } = await import('./js/universe/shaders/points.js');
+    const { FRAGMENT_HEAD } = await import('./js/universe/shaders/chunks.js');
+    const H = await import('./js/universe/handover.js');
+    const { PC_M, MPC_M } = await import('./js/universe/units.js');
+    const renderer = createRenderer(document.getElementById('c'));
+    const viewport = renderer.resize();
+    const gl = renderer.gl;
+    const NO_FRAGMENT = `${FRAGMENT_HEAD}out vec4 o;\nvoid main() { o = vec4(0.0); }\n`;
+    // Run a point program's real vertex shader, through the renderer's real
+    // uniform path, and capture what it hands the rasteriser.
+    function capture(appearance, { view, points, stepM, attrs, attrMin, attrScale, attrMissing, uniforms = {}, hole = [0, 0, 0, 0] }) {
+      const program = renderer.program(pointsVertex(appearance), NO_FRAGMENT, { feedback: ['vLight', 'gl_PointSize'] });
+      const fs = frameState(view, viewport);
+      const n = points.length / 4;
+      gl.useProgram(program.handle);
+      renderer.bindFrame(program, fs);
+      renderer.bindLattice(program, fs, [0, 0, 0], stepM);
+      const u = program.uniforms;
+      gl.uniform1f(u.uPointPx, 1.6); gl.uniform1f(u.uHalfViewPx ?? null, fs.cssH / 2); gl.uniform1f(u.uMaxPointPx ?? null, 4096);
+      gl.uniform1f(u.uLight, 1); gl.uniform4fv(u.uHole, hole);
+      for (const [k, v] of Object.entries(uniforms)) gl.uniform1f(u[k] ?? null, v);
+      gl.uniform4fv(u.uAttrMin, attrMin); gl.uniform4fv(u.uAttrScale, attrScale); gl.uniform4fv(u.uAttrMissing, attrMissing);
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      renderer.buffer(gl.ARRAY_BUFFER, points);
+      gl.enableVertexAttribArray(program.attributes.aPoint);
+      gl.vertexAttribIPointer(program.attributes.aPoint, 4, gl.INT, 0, 0);
+      renderer.buffer(gl.ARRAY_BUFFER, attrs);
+      gl.enableVertexAttribArray(program.attributes.aAttr);
+      gl.vertexAttribPointer(program.attributes.aAttr, 2, gl.UNSIGNED_BYTE, true, 0, 0);
+      const outs = [new Float32Array(n * 3), new Float32Array(n)].map((a) => ({ a, b: renderer.buffer(gl.TRANSFORM_FEEDBACK_BUFFER, a, gl.STREAM_READ) }));
+      const tf = gl.createTransformFeedback();
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tf);
+      outs.forEach((o, i) => gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, o.b));
+      gl.enable(gl.RASTERIZER_DISCARD);
+      gl.beginTransformFeedback(gl.POINTS);
+      gl.drawArrays(gl.POINTS, 0, n);
+      gl.endTransformFeedback();
+      gl.disable(gl.RASTERIZER_DISCARD);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+      outs.forEach((o, i) => {
+        gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, i, null);
+        gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, o.b);
+        gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, o.a);
+      });
+      gl.deleteTransformFeedback(tf);
+      gl.bindVertexArray(null);
+      return { fs, light: [...outs[0].a].filter((_, i) => i % 3 === 0), size: [...outs[1].a] };
+    }
+    const out = {};
+    // H8: white stars (colour index not measured) of one absolute magnitude
+    // at 1.3 to 120 pc along +X, seen from Earth (the naked-eye exposure) and
+    // from 10^18.6 m (a deeper one), against the CPU rule.
+    const step = 0.004 * PC_M, distPc = [1.3, 4, 12, 30, 60, 120];
+    const pts = Int32Array.from(distPc.flatMap((p) => [Math.round(p * PC_M / step), 0, 0, 4]));
+    const absBin = Math.round((1.5 + 5) / 25 * 255);
+    const starAttrs = Uint8Array.from(distPc.flatMap(() => [absBin, 255]));
+    const starMag = -5 + absBin * 25 / 255;
+    out.stars = [];
+    for (const logD of [7.5, 18.6]) {
+      const view = { focus: [0, 0, 0], logD, yaw: Math.PI, pitch: 0 };   // the eye on -X, looking along +X
+      const c = capture(STAR_APPEARANCE, { view, points: pts, stepM: step, attrs: starAttrs,
+        attrMin: [-5, -0.5, 0, 0], attrScale: [25 / 255, 5 / 254, 0, 0], attrMissing: [-1, 255, -1, -1] });
+      distPc.forEach((p, i) => {
+        const eyeDist = Math.round(p * PC_M / step) * step + 10 ** logD;
+        const cpu = H.apparentLight(starMag, eyeDist, H.magLimit(10 ** logD));
+        out.stars.push({ logD, p, gpu: c.light[i], cpu, size: c.size[i], cpuSize: 1.6 * H.apparentSizeScale(cpu) });
+      });
+    }
+    // H1 and surface brightness: a galaxy of M_V -18 with a 2 kpc half-light
+    // radius, seen from 20 and 40 kpc: drawn at its true size, same brightness per pixel.
+    const g = Int32Array.from([0, 0, 0, 0]);
+    const gAttrs = Uint8Array.from([Math.round((-18 + 24) / 26 * 254), Math.round(Math.log10(2000) / 5 * 254)]);
+    const rPc = 10 ** (gAttrs[1] * 5 / 254);
+    const gScale = { attrMin: [-24, 0, 0, 0], attrScale: [26 / 254, 5 / 254, 0, 0], attrMissing: [255, 255, -1, -1] };
+    // One camera (one exposure), 20 kpc from the first copy; the second copy is 20 kpc farther along the view.
+    const gc = capture(GALAXY_APPEARANCE, { view: { focus: [0, 0, 0], logD: Math.log10(20000 * PC_M), yaw: Math.PI, pitch: 0 },
+      points: Int32Array.from([0, 0, 0, 0, 20000, 0, 0, 0]), stepM: PC_M, attrs: Uint8Array.from([...gAttrs, ...gAttrs]), ...gScale, uniforms: { uCensus: 0, uCensusLight: 0 } });
+    out.glow = [20, 40].map((kpc, i) => ({ kpc, light: gc.light[i], size: gc.size[i], expectSize: 2 * 2 * rPc / (kpc * 1000) * gc.fs.fy * gc.fs.cssH / 2 }));
+    // H9 at the census end: the light is exactly uCensusLight (times the warm galaxy colour, red 0xfa).
+    out.census = capture(GALAXY_APPEARANCE, { view: { focus: [0, 0, 0], logD: 22, yaw: 0, pitch: 0 }, points: g, stepM: PC_M, attrs: gAttrs, ...gScale,
+      uniforms: { uCensus: 1, uCensusLight: 0.123 } }).light[0];
+    // H7: of two galaxies 5 and 20 Mpc out, a 13 Mpc hole about Earth removes the first only.
+    const two = Int32Array.from([5e6, 0, 0, 0, 2e7, 0, 0, 0]);
+    const hv = { focus: [0, 0, 0], logD: 24.5, yaw: 0.3, pitch: 0.1 };
+    out.hole = capture(GALAXY_APPEARANCE, { view: hv, points: two, stepM: PC_M, attrs: Uint8Array.from([0, 255, 0, 255]), ...gScale,
+      uniforms: { uCensus: 1, uCensusLight: 0.5 }, hole: H.holeUniform(frameState(hv, viewport), { centreM: [0, 0, 0], radiusM: 13 * MPC_M }) }).light;
+    return out;
+  });
+  for (const s of r.stars) {
+    assert(Math.abs(s.gpu - s.cpu) < 2e-3, `H8 twin at 10^${s.logD} m, ${s.p} pc: GPU ${s.gpu} vs CPU ${s.cpu}`);
+    assert(Math.abs(s.size - s.cpuSize) < 1e-3, `H8 dot size at 10^${s.logD} m, ${s.p} pc: GPU ${s.size} vs CPU ${s.cpuSize}`);
+  }
+  assert(r.stars.some((s) => s.cpu > 0.5) && r.stars.some((s) => s.cpu === 0) && r.stars.some((s) => s.cpu > 0.05 && s.cpu < 0.95), `the cases span the range: ${JSON.stringify(r.stars)}`);
+  for (const g of r.glow) assert(Math.abs(g.size / g.expectSize - 1) < 0.02, `H1: the glow is drawn at its true size: ${JSON.stringify(g)}`);
+  assert(r.glow[0].light > 0.05 && Math.abs(r.glow[0].light - r.glow[1].light) < 2e-3, `surface brightness is the same at twice the distance: ${JSON.stringify(r.glow)}`);
+  assert(Math.abs(r.census - 0.123 * 0xfa / 255) < 1e-4, `H9: at the census end a galaxy carries the web's light: ${r.census}`);
+  assert(r.hole[0] === 0 && r.hole[1] > 0, `H7: the galaxy inside the sphere is masked, the one outside is not: ${r.hole}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 // The map's data: universe/meta.json and its build directory are served from
 // the data foundation's fixture build (tests/fixtures/universe/), the same
 // way the live site serves a real build from universe/.
@@ -2999,7 +3106,8 @@ await scenario('universe map: decoded point files and the edge draw through the 
 const routeUniverseFixture = (ctx) => ctx.route((url) => url.pathname.startsWith('/universe/'), async (route) => {
   const rel = new URL(route.request().url()).pathname.slice('/universe/'.length);
   try {
-    const body = await readFile(path.join(ROOT, 'tests/fixtures/universe', rel));
+    // UNIVERSE_DATA_DIR serves another build in place of the fixture (an engineer looking at real data); never set in CI.
+    const body = await readFile(path.join(process.env.UNIVERSE_DATA_DIR || path.join(ROOT, 'tests/fixtures/universe'), rel));
     await route.fulfill({ body, contentType: rel.endsWith('.json') ? 'application/json' : 'application/octet-stream' });
   } catch (err) {
     await route.fulfill({ status: 404, body: 'not found' });
@@ -3074,6 +3182,82 @@ await scenario('universe map: ?universe=1 opens the map on the whole universe, d
   d = await universeDebug(page);
   assert(!d.live && !d.canvas && !d.releasePending, `the GPU session must be released after the grace period: ${JSON.stringify(d)}`);
   assert(await page.evaluate(() => !document.getElementById('cosmos-canvas') && !document.getElementById('universe-marks')), 'no map canvas or overlay remains');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: the Local Group and the nearby stars are drawn from the fixture, each as bright as it looks from the eye, and named', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: routeUniverseFixture });
+  await cosmosOn(page);
+  const shots = process.env.UNIVERSE_SHOTS;
+  const shot = async (name) => { if (shots) { await mkdir(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, `${name}.png`) }); } };
+  let d;
+  for (let i = 0; i < 120; i++) {
+    d = await universeDebug(page);
+    if (d.data?.layers?.localvolume?.state === 'ready' && d.data?.layers?.stars_near?.state === 'ready' && d.data?.layers?.stars_named?.state === 'ready') break;
+    await page.waitForTimeout(250);
+  }
+  assert(d.data.layers.localvolume.state === 'ready' && d.data.layers.stars_near.state === 'ready', `the two layers load: ${JSON.stringify(d.data.layers)}`);
+  const MPC_M = 3.0856775814913673e22, PC_M = MPC_M / 1e6;
+  // Andromeda in the middle of the Local Group's scale (the ladder's rung, 10^22.75 m), seen from the side so Earth is off-centre.
+  const m31 = [0.5621, 0.106, 0.5019].map((x) => x * MPC_M);
+  const settle = async (view) => {
+    await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), view);
+    await page.waitForTimeout(700);   // past the 400 ms arrival fade
+    return universeDebug(page);
+  };
+  // Light on the CANVAS only: the marker overlay (dots and names) is hidden while measuring.
+  const canvasShot = async (clip) => {
+    await page.evaluate(() => { document.getElementById('universe-marks').style.visibility = 'hidden'; });
+    try { return decodePng(await page.screenshot(clip ? { clip } : {})); }
+    finally { await page.evaluate(() => { document.getElementById('universe-marks').style.visibility = ''; }); }
+  };
+  const brightAround = async (p, radius = 6) => {
+    const img = await canvasShot({ x: Math.round(p.x) - radius, y: Math.round(p.y) - radius, width: 2 * radius, height: 2 * radius });
+    let best = 0;
+    for (let k = 0; k < img.data.length; k += img.ch) best = Math.max(best, img.data[k] + img.data[k + 1] + img.data[k + 2]);
+    return best;
+  };
+  const markerNames = () => page.evaluate(() => [...document.querySelectorAll('#universe-marks > div')].filter((m) => m.style.display !== 'none').map((m) => m.textContent));
+  const projectOnPage = (posM) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), posM);
+
+  d = await settle({ focus: m31, logD: 22.75, yaw: 0.9, pitch: 0.35 });
+  assert(d.layers.localvolume.drawn === 5, `every fixture galaxy is drawn: ${JSON.stringify(d.layers.localvolume)}`);
+  const lmc = await projectOnPage([0.0027, 0.0169, -0.0465].map((x) => x * MPC_M));
+  const m31p = await projectOnPage(m31);
+  assert(m31p && Math.abs(m31p.x - 195) < 2 && Math.abs(m31p.y - 422) < 2, `Andromeda is at the centre: ${JSON.stringify(m31p)}`);
+  assert(await brightAround(m31p) > 60, 'Andromeda glows at its place');
+  const names = await markerNames();
+  assert(names.some((n) => /Andromeda \(M31\)/.test(n)) && names.some((n) => /Triangulum/.test(n)) && names.some((n) => /Earth/.test(n)), `the major galaxies and Earth are named: ${names}`);
+  assert(lmc && await brightAround(lmc) > 150, 'the Large Magellanic Cloud, beside the Milky Way, is bright');
+  assert(/million light-years/.test(d.readout), `the readout speaks millions of light-years: ${d.readout}`);
+  await shot('local-group');
+
+  // H9: pulled far back the Local Group is part of the web's census; up close a galaxy carries its own light.
+  // The nearby stars: Sirius in the middle at the nearby-star scale (10^17.3 m, 6 light-years), Earth beside it.
+  const sirius = [-0.4943, 2.4768, -0.7585].map((x) => x * PC_M);
+  d = await settle({ focus: sirius, logD: 17.3, yaw: 0.9, pitch: 0.35 });
+  assert(d.layers.stars_near.drawn > 1000, `the measured stars are drawn: ${JSON.stringify(d.layers.stars_near)}`);
+  await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+  await shot('nearby-stars');
+  const img = await canvasShot();
+  let stars = 0;
+  for (let y = 140; y < img.h - 90; y += 1) for (let x = 0; x < img.w; x += 1) { const k = (y * img.w + x) * img.ch; if (img.data[k] + img.data[k + 1] + img.data[k + 2] > 150) stars++; }
+  // The fixture holds 9,000 synthetic stars, mostly faint (five times sparser than the real build): a few shine here.
+  assert(stars > 8, `stars shine at the nearby-star scale: ${stars} bright pixels`);
+  const siriusP = await projectOnPage(sirius);
+  assert(await brightAround(siriusP) > 200, 'Sirius shines at its place');
+  const starNames = await markerNames();
+  assert(starNames.some((n) => /Sirius/.test(n)) && starNames.some((n) => /Earth/.test(n)), `named stars and Earth are marked: ${starNames}`);
+  assert(d.layers.localvolume.drawn === 5 && /light-years/.test(d.readout), `the galaxies stay in the scene (faint, far away): ${d.readout}`);
+  await shot('nearby-stars');
+
+  // From outside the bubble (10^18.8 m) the stars are a cloud; by 10^20.3 m they have handed over (rule H4).
+  d = await settle({ focus: [0, 0, 0], logD: 18.8, yaw: 0.5, pitch: 0.4 });
+  assert(d.layers.stars_near.drawn > 1000, 'the bubble is drawn from outside');
+  await shot('star-bubble');
+  d = await settle({ focus: [0, 0, 0], logD: 20.3, yaw: 0.5, pitch: 0.4 });
+  assert(d.layers.stars_near.drawn === 0, `beyond the measured bubble its stars have faded out: ${JSON.stringify(d.layers.stars_near)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

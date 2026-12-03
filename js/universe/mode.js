@@ -36,7 +36,7 @@ import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
 import { createRenderer } from './gl.js';
 import { createCamera, project, sizePx, metresPerPx, VIEWS } from './camera.js';
-import { createScene, POINT_LAYERS } from './scene.js';
+import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS } from './scene.js';
 import { detectTier, lowerTier, fixedGovernor } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
 import { META_URL, readMeta, planFiles, createLoadSession, WEB_FILL } from './data.js';
@@ -212,14 +212,16 @@ async function startData() {
   }
   if (renderer !== mine) return;   // the session ended while meta.json was in flight
   try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
-  const wanted = new Set([...POINT_LAYERS, ...MARKER_LAYERS]);
-  const { jobs } = planFiles(meta, { metaUrl, tier: DATA_TIER, layerOrder: [...POINT_LAYERS, ...MARKER_LAYERS] });
+  const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...MARKER_LAYERS];
+  const wanted = new Set(order);
+  const { jobs } = planFiles(meta, { metaUrl, tier: DATA_TIER, layerOrder: order });
   load = createLoadSession({ jobs: jobs.filter((j) => wanted.has(j.layer)), loader: createFetchLoader() });
   load.on('file', ({ job, data }) => {
     if (job.format === 'upc1') {
-      scene.layers.get(job.layer)?.addPoints({ points: data.points, lattice: latticeOf(data.header), simulated: job.simulated });
+      scene.layers.get(job.layer)?.addPoints({ points: data.points, lattice: latticeOf(data.header), simulated: job.simulated,
+        attrs: data.attrs, attrScales: data.header.attr_scales || null });
     } else if (job.format === 'json') {
-      marks.set(job.layer, markersFromEnvelope(job.layer, data));
+      marks.set(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
     }
     invalidate();
   });
@@ -530,6 +532,30 @@ export function universeDebug() {
     gpu: renderer ? renderer.live() : null,
     ...stats
   };
+}
+
+/**
+ * Jump the camera to a pose: the test suite's and a measurer's lever (a
+ * person moves the camera with the input module and the flights).
+ * @param {Partial<import('../types/map-engine.js').View>} view
+ */
+export function universeSetView(view) {
+  camera.set(view);
+  invalidate();
+}
+
+/**
+ * Where a world point (metres, geocentric ICRS) is on the page in the last
+ * frame drawn, in CSS px, or null if it is behind the camera or no frame
+ * has been drawn.
+ * @param {readonly number[]} posM
+ */
+export function universeProject(posM) {
+  if (!active || !lastFs || !canvas) return null;
+  const p = project(lastFs, posM);
+  if (!p) return null;
+  const rect = canvas.getBoundingClientRect();
+  return { x: rect.left + p.x, y: rect.top + p.y, w: p.w };
 }
 
 /** Shorten (or restore) the release grace period: the test suite's lever. */
