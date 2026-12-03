@@ -43,8 +43,8 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
 
   // Horizon & compass: YOUR horizon on the sky — ON by default (it's the
   // main defense against getting lost in the spherical views). Needs
-  // location (on-device only); if permission is declined the switch turns
-  // itself back off and never nags. Alongside the drawn overlay comes the
+  // location; if permission is declined the switch turns itself back off
+  // and never nags. Alongside the drawn overlay comes the
   // horizon LOCK: while the user pans, the view gently re-levels so their
   // zenith reads as up.
   const horizonRef = { ctl: null, busy: false };

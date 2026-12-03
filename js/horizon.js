@@ -6,7 +6,8 @@
 //
 // Draws on the unified overlay engine; a 10 s time bucket in the dirty
 // signature keeps the line pinned as the sky rotates (~0.25°/minute).
-// Privacy: the observer's location is consumed entirely on-device.
+// Privacy: the observer's location is only drawn with here (what the app
+// may say about it: LOCATION_PRIVACY_NOTE in js/observer.js).
 
 import { getOverlay, haloText } from './overlay.js';
 import { altAzToRaDec, zenithRaDec, raDecToVec, vecToRaDec, D2R, R2D } from './astro.js';

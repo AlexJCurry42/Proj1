@@ -4,8 +4,11 @@
 // local sidereal time). Tap again, or drag the sky, to stop. Devices without
 // motion sensors (or denied permission) fall back to a one-shot zenith view.
 //
-// Privacy: location and motion sensors are consumed entirely on-device;
-// nothing is transmitted anywhere.
+// Privacy: the location arrives already rounded (js/observer.js) and is
+// never stored or sent as a location, and the motion sensors are read on the
+// device only. But a view pointed straight up gives the rounded location
+// away through its centre, which catalogue queries and shared links carry:
+// LOCATION_PRIVACY_NOTE (js/observer.js) is what the app tells people.
 
 import { showToast } from './ui.js';
 import { flyTo } from './search.js';
