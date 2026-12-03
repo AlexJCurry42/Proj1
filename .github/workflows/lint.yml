@@ -1,5 +1,6 @@
 # Project Planetarium — static analysis: ESLint (security-invariant rules,
-# see eslint.config.mjs) plus CodeQL's JavaScript security queries.
+# see eslint.config.mjs), the JSDoc type check (jsconfig.json; see
+# docs/ARCHITECTURE.md, Type checking) and CodeQL's JavaScript security queries.
 
 name: Static analysis
 
@@ -11,6 +12,8 @@ on:
       - 'tests/**'
       - 'tools/**'
       - 'eslint.config.mjs'
+      - 'jsconfig.json'
+      - 'package.json'
       - '.github/workflows/lint.yml'
   schedule:
     - cron: '30 6 * * 1' # weekly CodeQL pass even without pushes
@@ -38,6 +41,23 @@ jobs:
           package-manager-cache: false   # no lockfile here: never auto-cache
       - name: Lint
         run: npx --yes eslint@9.39.0 .
+
+  types:
+    name: Type check (JSDoc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false   # no lockfile here: never auto-cache
+      # The compiler version is pinned in package.json's script; it is fetched
+      # for this run only and nothing it reads is changed or shipped.
+      - name: Type check
+        run: npm run typecheck
 
   codeql:
     name: CodeQL security queries

@@ -289,6 +289,33 @@ bumped together by hand; a unit test fails if they differ.
 | `tests/health-check.mjs` | replays every live call against the real hosts; verdicts OK, DEGRADED or OUTAGE (warnings, green) and DRIFT or FAIL (the job fails) | daily and on demand, never on push |
 | `tests/live-sky.mjs` | boots the real app on each band against the live servers and checks the sky disc is lit | on demand (`live-sky.yml`) |
 | ESLint, CodeQL | security invariants | pushes; CodeQL also weekly |
+| `npm run typecheck` | static types from JSDoc (below) | pushes |
+
+### Type checking
+
+Types are written as JSDoc comments in the plain modules, so what ships is
+still the JavaScript a reader can open; nothing is compiled or bundled. The
+TypeScript compiler only reads it: `npm run typecheck` runs a pinned version
+(`package.json`) with `jsconfig.json` (`checkJs`, `strict`, `noEmit`), and CI
+runs the same command (`lint.yml`, job "Type check (JSDoc)").
+
+The check covers an explicit list of files (`files` in `jsconfig.json`),
+which only ever grows. A module joins when it and every module it imports
+check clean; an error is fixed, never silenced with `@ts-ignore` or
+`@ts-nocheck`. A cast (`/** @type {T} */ (x)`) is used only where an
+invariant the compiler cannot see guarantees it, and the line says which.
+
+Checked today: `js/version.js`, `js/nightboot.js`, `js/swboot.js`,
+`js/prefs.js`, `js/clock.js`, `js/surveys.js`, `js/bootband.js`,
+`js/services.js`, `js/net.js`, `js/tilesignal.js`, and in `js/universe/`
+`units.js`, `tiers.js`, `geometry.js`, `data.js`, `upc.js`, `sbf.js`.
+
+Not yet (errors under the same settings, December 2026): the rest of `js/`
+about 1,390, the rest of `js/universe/` about 370, `js/universe/layers/` 94,
+`js/universe/shaders/` 3, and `sw.js` 34 (a worker: it needs the
+`webworker` library in a configuration of its own). Most are parameters
+without a type. `js/vendor/satellite/` (122) is vendored and hash-checked,
+so it is never edited: `js/iss.js` joins with a declaration file for it.
 
 Manual tools, each with an on-demand workflow because development sandboxes
 cannot reach most astronomy hosts: `tools/probe-hips.mjs` (which hosts
