@@ -103,7 +103,9 @@ def validate(report: Report, ra, dec, dist, abs_g, sample: bool) -> None:
     report.check("star count in range", lo <= n <= hi, f"{n:,} in [{lo:,}, {hi:,}]")
     report.check("no NaN position or magnitude", bool(np.isfinite(dist).all() and np.isfinite(abs_g).all()))
     report.check("every star within 100 pc", bool(dist.max() <= 100.0), f"max {dist.max():.4f} pc")
-    report.check("every star brighter than M = 8", bool(abs_g.max() < 8.0), f"max {abs_g.max():.2f}")
+    selected = (abs_g < MAX_ABS_G) | (dist < ALL_STARS_WITHIN_PC)
+    report.check(f"every star brighter than M = {MAX_ABS_G:g} or within {ALL_STARS_WITHIN_PC:g} pc",
+                 bool(selected.all()), f"{int((~selected).sum())} not")
     if sample:
         return
     for name, (kra, kdec, kd, tol) in KNOWN.items():
@@ -132,7 +134,8 @@ def main(argv: list[str] | None = None) -> int:
     g, service = gaia.fetch_first_available(args.gaia_service or ["irsa", "esa"], where, cache=cache,
                                             chunked=not args.sample, log=report.log)
     report.stage(f"Gaia DR3 rows from {gaia.SERVICES[service].name}", len(g["source_id"]))
-    bright = ((starmath.absolute_mag(g["phot_g_mean_mag"], g["parallax"]) < MAX_ABS_G)
+    # A star without a G magnitude cannot be given abs_g (the block has no missing bin).
+    bright = np.isfinite(g["phot_g_mean_mag"]) & ((starmath.absolute_mag(g["phot_g_mean_mag"], g["parallax"]) < MAX_ABS_G)
               | (starmath.distance_pc(g["parallax"]) < ALL_STARS_WITHIN_PC))
     g = {name: column[bright] for name, column in g.items()}
     report.stage(f"Gaia stars with M_G < {MAX_ABS_G:g} or within {ALL_STARS_WITHIN_PC:g} pc", len(g["source_id"]))
