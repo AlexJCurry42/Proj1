@@ -1,0 +1,53 @@
+# Project Planetarium — the DEPLOYED site through its own service worker, in
+# headless WebKit (the closest CI proxy for iOS Safari) and Chromium
+# (tests/live-check.mjs). Every other browser check drives a local server;
+# this one loads the real pages, gzip and CDN included, and prints what the
+# worker did, the versions, every error, and what ?universe=1 shows.
+# Manual, plus a push that changes the check itself: it touches the live
+# site (one visitor's worth of requests per engine). (A workflow that is not
+# yet on the default branch cannot be dispatched; the push covers that.)
+
+name: Live check
+
+on:
+  push:
+    paths:
+      - '.github/workflows/live-check.yml'
+      - 'tests/live-check.mjs'
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Site to check (an https folder URL ending in /); empty: the live site'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
+    runs-on: ubuntu-24.04   # pinned with Playwright, as in browser-tests.yml
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install Playwright + ${{ matrix.engine }}
+        run: |
+          npm i --no-save playwright@1.56.1
+          npx playwright install --with-deps ${{ matrix.engine }}
+      - name: Load the site (${{ matrix.engine }})
+        env:
+          BROWSER_ENGINE: ${{ matrix.engine }}
+          # Data, never spliced into the command; live-check.mjs validates it.
+          LIVE_URL: ${{ inputs.url }}
+        run: node tests/live-check.mjs
