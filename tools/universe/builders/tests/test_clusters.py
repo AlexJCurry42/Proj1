@@ -26,6 +26,7 @@ def test_designations():
     assert assemble.designation("ABELL1656") == "Abell 1656"
     assert assemble.designation("A426") == "Abell 426"
     assert assemble.designation("ABELLS0373") == "Abell S373"
+    assert assemble.designation("ABELL373S") == "Abell S373"
     assert assemble.designation("ACT-CL J0102.7-4915") == "ACT-CL J0102.7-4915"
     assert assemble.match_key("SPT-CL J0658-5556") == assemble.match_key("SPT-CLJ0658-5556")
 

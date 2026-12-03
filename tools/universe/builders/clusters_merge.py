@@ -33,9 +33,10 @@ from tools.universe.builders.clusters_sources import (
 MATCH_THETA500_FRACTION = 0.5          # DATA-DESIGN.md 2.8
 MATCH_DZ_PER_1PZ = 0.02                # DATA-DESIGN.md 2.8
 # The largest radius ever tried, whatever theta500 says: two rich clusters can
-# sit 15 arcmin apart at low z (Abell 3558 / 3556 in the Shapley core), so a
+# sit under an arcdegree apart at low z (Abell 3556 / 3558 / 3562 in the Shapley
+# core, 50-70 arcmin), so a
 # cap keeps a nearby giant from swallowing its neighbours.
-MATCH_MAX_ARCMIN = 12.0
+MATCH_MAX_ARCMIN = 20.0
 DELTA_500 = 500.0                      # M500: mean density 500 x critical
 
 KIND_RANK = {SPECTROSCOPIC: 0, UNRECORDED: 1, PHOTOMETRIC: 2}

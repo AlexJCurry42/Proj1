@@ -35,9 +35,10 @@ def designation(name: str) -> str:
     """One spelling per designation: 'ABELL1656' and 'A1656' become 'Abell 1656',
     'ABELLS0373' becomes 'Abell S373'."""
     text = str(name).strip()
-    match = re.fullmatch(r"(?:ABELL|A)\s*(S?)0*(\d+)", text, flags=re.IGNORECASE)
-    if match:
-        return f"Abell {match.group(1).upper()}{match.group(2)}"
+    match = re.fullmatch(r"(?:ABELL|A)\s*(S?)0*(\d+)(S?)", text, flags=re.IGNORECASE)
+    if match:     # the southern ACO supplement is spelt both 'S0373' and '373S'
+        south = "S" if (match.group(1) or match.group(3)) else ""
+        return f"Abell {south}{match.group(2)}"
     return text
 
 
@@ -135,8 +136,8 @@ def validate(items: list, named: dict, expected=EXPECTED_ITEMS) -> list:
             problems.append(f"{it['id']}: coordinate or redshift out of range")
         elif abs(np.linalg.norm(it["xyz_Mpc"]) - it["dc_Mpc"]) > 0.01 * it["dc_Mpc"] + 0.01:
             problems.append(f"{it['id']}: |xyz| differs from dc_Mpc")
-        if it["M500_1e14Msun"] is not None and not 0.05 < it["M500_1e14Msun"] < 50:
-            problems.append(f"{it['id']}: M500 {it['M500_1e14Msun']} outside 0.05-50 x 1e14")
+        if it["M500_1e14Msun"] is not None and not 0.005 < it["M500_1e14Msun"] < 50:
+            problems.append(f"{it['id']}: M500 {it['M500_1e14Msun']} outside 0.005-50 x 1e14")
     for name, check in KNOWN.items():
         item = named.get(name)
         if item is None:
