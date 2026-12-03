@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       keyword:
-        description: 'Keyword to look for in the survey registries (letters, digits, space, . _ -)'
+        description: 'Keyword(s) to look for in the survey registries, comma separated (letters, digits, space, . _ -)'
         required: true
         default: 'gaia'
       extra_urls:
@@ -23,7 +23,7 @@ jobs:
   probe:
     name: Probe HiPS registries
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Probe
