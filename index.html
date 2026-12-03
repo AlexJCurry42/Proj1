@@ -25,11 +25,12 @@
 <title>Project Planetarium</title>
 <meta name="description" content="Project Planetarium — stars, galaxies, nebulae, exoplanets and black holes across the whole sky, powered by Aladin Lite and CDS/NASA data." />
 
-<!-- Warm up the critical origins: the HiPS tile server gets a full
-     preconnect; services queried later get cheap DNS prefetch. (The
-     exoplanet archive is deliberately absent — its TAP has no CORS, so
-     the browser never contacts it; only the Action does.) -->
-<link rel="preconnect" href="https://alasky.cds.unistra.fr" crossorigin />
+<!-- Warm up the critical origins: the boot survey's HiPS tile server
+     (2MASS, served by IRSA) gets a full preconnect; services queried later
+     get cheap DNS prefetch. (The exoplanet archive is deliberately absent —
+     its TAP has no CORS, so the browser never contacts it; only the Action
+     does.) -->
+<link rel="preconnect" href="https://irsa.ipac.caltech.edu" crossorigin />
 <link rel="dns-prefetch" href="https://axel.u-strasbg.fr" />
 <link rel="dns-prefetch" href="https://simbad.cds.unistra.fr" />
 <link rel="dns-prefetch" href="https://cds.unistra.fr" />

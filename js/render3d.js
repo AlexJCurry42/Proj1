@@ -38,6 +38,31 @@ function commonsUrl(file, width = 900) {
   return `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(file)}?width=${width}`;
 }
 
+/** The file's description page on Commons: the authoritative record of its
+ *  author and licence, which the caption links to. Commons titles use
+ *  underscores for spaces; everything else is percent-encoded. */
+export function commonsPageUrl(file) {
+  return `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(String(file).replace(/ /g, '_'))}`;
+}
+
+/**
+ * Fill a caption element with the photo's attribution: kind, author/credit,
+ * licence name and a link to the Commons file page. Built from text nodes
+ * and a DOM-created anchor only, so no data string is ever parsed as markup.
+ */
+export function fillPhotoCaption(cap, photo) {
+  const kind = photo.kind === 'art' ? "Artist's impression" : 'Photograph';
+  const licence = photo.license ? `, ${photo.license}` : '';
+  const a = document.createElement('a');
+  a.href = commonsPageUrl(photo.file);
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.style.color = 'inherit';
+  a.style.textDecoration = 'underline';
+  a.textContent = photo.license ? 'file page on Wikimedia Commons' : 'licence on Wikimedia Commons';
+  cap.replaceChildren(document.createTextNode(`${kind} — ${photo.credit}${licence}. `), a, document.createTextNode('.'));
+}
+
 /**
  * Insert the best available media for a famous object into the detail panel:
  * a real photograph where one exists, an official artist's impression next,
@@ -105,9 +130,10 @@ export async function attachRenderIfFamous(containerEl, detailObj, anchorEl = nu
       // Tap to enlarge: same image at higher resolution in a lightbox.
       img.style.cursor = 'zoom-in';
       img.addEventListener('click', () =>
-        openLightbox(commonsUrl(entry.photo.file, 1600), `${entry.title || detailObj.name} — ${entry.photo.credit}`));
+        openLightbox(commonsUrl(entry.photo.file, 1600),
+          `${entry.title || detailObj.name} — ${entry.photo.credit}${entry.photo.license ? `, ${entry.photo.license}` : ''}`));
       media.appendChild(img);
-      cap.textContent = `${entry.photo.kind === 'art' ? "Artist's impression" : 'Photograph'} — ${entry.photo.credit}. Via Wikimedia Commons.`;
+      fillPhotoCaption(cap, entry.photo);
     } else if (entry.type) {
       mountProcedural();
     } else {
