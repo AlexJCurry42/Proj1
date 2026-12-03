@@ -412,6 +412,15 @@ def write_manifest_fragment(out_dir: Path, builder: str, *, files: list[dict], c
 
 # --- Run environment (the dev and build workflows set these) ------------------
 
+def build_id() -> str:
+    """The build id written into headers.
+
+    TEMPORARY: tools.universe.meta will define the id (date + hash of all
+    inputs). Until then it is $UNIVERSE_BUILD, or "dev" for development runs.
+    """
+    return os.environ.get("UNIVERSE_BUILD", "dev")
+
+
 def out_dir() -> Path:
     """Where a builder writes its files: $UNIVERSE_OUT, or ./out locally."""
     path = Path(os.environ.get("UNIVERSE_OUT", "out"))
