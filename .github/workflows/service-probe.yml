@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 'Optional comma list: simbad,vizier,vizierasu,milliquasalt,sesame,gaiahips,gaiatap,nedtap (blank = all)'
+        description: 'Optional comma list: simbad,vizier,vizierasu,milliquasalt,sesame,gaiahips,gaiatap,nedtap,simbadlink (blank = all)'
         required: false
         default: ''
       timeout_ms:

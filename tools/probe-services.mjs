@@ -186,6 +186,12 @@ const nedQ = `SELECT TOP 5 prefname, pretype, ra, dec FROM NEDTAP.objdir WHERE p
 add('nedtap', 'galaxies', tap('https://ned.ipac.caltech.edu/tap/sync', nedQ), anyJsonCols);
 add('nedtap', 'galaxies-votable', tap('https://ned.ipac.caltech.edu/tap/sync', nedQ, 'votable'), anyJsonCols);
 
+// The detail panel's outbound SIMBAD link (a navigation, so no CORS needed).
+for (const h of ['simbad.cds.unistra.fr', 'simbad.harvard.edu']) {
+  add('simbadlink', h, `https://${h}/simbad/sim-basic?Ident=M31`, (text) => /Andromeda|M\s+31/i.test(text)
+    ? { ok: true, note: 'page names M 31' } : { ok: false, note: text.slice(0, 120).replace(/\s+/g, ' ') });
+}
+
 // ---------------------------------------------------------------- runner --
 const short = (e) => String(e?.cause?.code || e?.cause?.message || e?.name || e?.message || e).slice(0, 60);
 const active = probes.filter((p) => !wanted || wanted.has(p.service));
@@ -217,7 +223,7 @@ async function run(p) {
     const shape = res.ok ? p.check(text, ctype) : { ok: false, note: text.slice(0, 160).replace(/\s+/g, ' ') };
     const okAcao = (a) => a === '*' || a === ORIGIN;
     const cors = okAcao(acao) && hops.every((h) => okAcao(h.acao));
-    const verdict = res.ok && cors && shape.ok ? 'USABLE' : res.ok && cors && shape.adapter ? 'needs adapter' : 'not usable';
+    const verdict = res.ok && (cors || p.service === 'simbadlink') && shape.ok ? 'USABLE' : res.ok && cors && shape.adapter ? 'needs adapter' : 'not usable';
     const redirected = hops.map((h) => `${h.status} (ACAO=${h.acao || 'NONE'}) -> ${h.to.slice(0, 110)}`).join(' ; ');
     return { ...p, net: true, status: res.status, acao, ms, redirected, note: shape.note, verdict };
   } catch (e) {
@@ -240,7 +246,9 @@ await Promise.all([...byHost.values()].map(async (chain) => {
     if (dead) { results.push({ ...p, status: 0, acao: null, ms: 0, note: `skipped (host ${dead})`, verdict: 'unreachable' }); continue; }
     const r = await run(p);
     results.push(r);
-    if (!r.net) dead = r.note;
+    // Only a failure to CONNECT condemns the host; a slow query timing out
+    // says nothing about the next query on the same host.
+    if (!r.net && /ENOTFOUND|ECONNREFUSED|CONNECT_TIMEOUT|EAI_AGAIN/.test(r.note)) dead = r.note;
   }
 }));
 
