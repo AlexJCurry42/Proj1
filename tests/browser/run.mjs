@@ -16,6 +16,7 @@
 
 import { createServer } from 'node:http';
 import zlib from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { readFile, mkdir, rm, copyFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -65,11 +66,24 @@ async function prepareFixture() {
 }
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.csv': 'text/csv', '.txt': 'text/plain', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+// Knobs for the service-worker scenarios (the server runs in this process):
+//   down   — every request is dropped (the connection is destroyed): offline
+//   delay  — pathname -> ms before answering (a weak signal)
+//   body   — pathname -> replacement body (a deploy, or a changed data file)
+//   hits   — pathname -> requests seen (a 304 counts too)
+// Every response carries an ETag, and a matching If-None-Match gets a 304,
+// the way GitHub Pages answers.
+const SRV = { down: false, delay: {}, body: {}, hits: {} };
+const resetServer = () => { SRV.down = false; SRV.delay = {}; SRV.body = {}; SRV.hits = {}; };
 function startServer() {
   return new Promise((resolve) => {
     const srv = createServer(async (req, res) => {
       try {
         let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+        const asked = p;
+        SRV.hits[asked] = (SRV.hits[asked] || 0) + 1;
+        if (SRV.down) { req.socket.destroy(); return; }
+        if (SRV.delay[asked]) await new Promise((r) => setTimeout(r, SRV.delay[asked]));
         if (p === '/' || p === '/engine-test.html') p = '/tests/browser/.cache/engine-test.html';
         const file = path.join(ROOT, p);
         // Boundary-safe containment: a bare startsWith(ROOT) also matches a
@@ -77,8 +91,10 @@ function startServer() {
         // and absolute re-roots (loopback test tool, but do it right).
         const rel = path.relative(ROOT, file);
         if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('traversal');
-        const body = await readFile(file);
-        res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+        const body = SRV.body[asked] != null ? Buffer.from(SRV.body[asked]) : await readFile(file);
+        const etag = `"${createHash('sha1').update(body).digest('hex').slice(0, 16)}"`;
+        if (req.headers['if-none-match'] === etag) { res.writeHead(304, { etag }); res.end(); return; }
+        res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', etag });
         res.end(body);
       } catch (err) {
         res.writeHead(404);
@@ -243,6 +259,9 @@ async function makeSkyImages(browser) {
 // info: { url, sv, idx, mirror, base, cds } (sv is null for a host path
 // that is not one of the table's mirrors; those are always refused).
 const ALL_LIVE = () => 'live';
+// The tile formats a band's fake `properties` lists (default jpeg); a
+// scenario may set one and must clear it.
+const SKY_FORMATS = {};
 const CORS = { 'access-control-allow-origin': '*' };
 async function routeSky(ctx, policy = ALL_LIVE) {
   await ctx.route(SURVEY_HOST_RE, async (route) => {
@@ -264,7 +283,7 @@ async function routeSky(ctx, policy = ALL_LIVE) {
           body: [
             `creator_did = ivo://CDS/${m.sv.id}`, `obs_title = ${m.sv.name} (test fixture)`,
             'hips_frame = equatorial', 'hips_order = 3', 'hips_order_min = 0',
-            'hips_tile_width = 512', 'hips_tile_format = jpeg', 'dataproduct_type = image',
+            'hips_tile_width = 512', `hips_tile_format = ${SKY_FORMATS[m.sv.id] || 'jpeg'}`, 'dataproduct_type = image',
             `moc_sky_fraction = ${partial ? '0.4' : '1'}`, ''
           ].join('\n')
         });
@@ -322,9 +341,12 @@ const SKY_PROBE = (patienceMs) => {
 
 async function newPage(browser, baseURL, {
   geolocation = true, guide = false, viewport = { width: 600, height: 700 },
-  sky = ALL_LIVE, hash = '', settle = 3000, patienceMs = 0, beforeGoto = null
+  sky = ALL_LIVE, hash = '', settle = 3000, patienceMs = 0, beforeGoto = null, sw = false
 } = {}) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+  // The service worker registers on 127.0.0.1 (js/swboot.js). It is blocked
+  // unless a scenario opts in, so its caching never changes what the other
+  // scenarios measure.
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, serviceWorkers: sw ? 'allow' : 'block' });
   if (geolocation) {
     await ctx.grantPermissions(['geolocation'], { origin: baseURL });
     await ctx.setGeolocation({ latitude: 37.77, longitude: -122.42 });
@@ -584,7 +606,7 @@ await scenario('boot: lean fetch budget, no dead chrome, zero errors (granted ge
 // This drives exactly that case — app.js never loads — and requires the
 // cover to come off anyway and leave something actionable on screen.
 await scenario('boot cover: lifts even if the app never reports ready', async () => {
-  const ctx = await browser.newContext({ viewport: { width: 600, height: 700 } });
+  const ctx = await browser.newContext({ viewport: { width: 600, height: 700 }, serviceWorkers: 'block' });
   const page = await ctx.newPage();
   await page.route('**/js/app.js', (r) => r.abort());
   await page.goto(`${baseURL}/engine-test.html`, { waitUntil: 'domcontentloaded' });
@@ -1956,6 +1978,514 @@ await scenario('sound effects: gestures tick, boot is silent, checkbox mutes', a
   assert((await sfx()) === muted, 'no ticks while Sound effects is off');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
+});
+
+// ============================== performance & integration follow-ups ===
+const tileBand = (u) => (/\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\./.test(u) ? bandOfUrl(u)?.name || '?' : null);
+const pan = (page) => page.evaluate(() => { const [ra, dec] = window.__aladin.getRaDec(); window.__aladin.gotoRaDec(ra + 25, dec + 10); });
+async function darkestWhile(page, ms) {
+  let darkest = Infinity;
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) darkest = Math.min(darkest, (await skyBand(page)).luma);
+  return darkest;
+}
+
+// A layer hidden under an opaque band — even at opacity 0 — still fetched
+// and decoded every tile the view needed (one pan: 5 tiles of the hidden
+// base plus 5 of the band on screen, on this fake sky). Once an all-sky band
+// has painted it becomes the only layer; a partial band, or one with gaps
+// (SPHEREx), keeps the all-sky base beneath it. Never fewer than one layer,
+// never a dark frame, setBaseImageLayer never called.
+await scenario('sky: a painted all-sky band becomes the only layer — one band\'s tiles per pan, never black', async () => {
+  const tiles = [];
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  ctx.on('request', (r) => { const b = tileBand(r.url()); if (b) tiles.push(b); });
+  await page.evaluate(() => {
+    const a = window.__aladin;
+    window.__baseCalls = 0;
+    const ob = a.setBaseImageLayer.bind(a);
+    a.setBaseImageLayer = (...la) => { window.__baseCalls++; return ob(...la); };
+    a.setFoV(20);
+  });
+  await page.waitForTimeout(1500);
+  await openRail(page);
+  const step = async (key, n, id) => {
+    await pressRail(page, key, n);
+    await waitForBand(page, id, 15000, `stepping to ${SV(id).name}: `);
+    return darkestWhile(page, 6000);   // through the consolidation
+  };
+  let darkest = await step('ArrowUp', 2, DSS2);                   // 2MASS → Gaia → DSS2
+  let layers = await engineLayers(page);
+  assert(layers.length === 1 && SV(DSS2).urls.includes(layers[0][1]), `DSS2 should be the only layer once painted: ${JSON.stringify(layers)}`);
+  tiles.length = 0;
+  await pan(page);
+  await page.waitForTimeout(3500);
+  const by = tiles.reduce((m, b) => ({ ...m, [b]: (m[b] || 0) + 1 }), {});
+  console.log(`      tiles for one pan with DSS2 on screen: ${JSON.stringify(by)}`);
+  assert(by.DSS2 > 0 && Object.keys(by).length === 1, `one pan must fetch only the band on screen: ${JSON.stringify(by)}`);
+  await waitForBand(page, DSS2, 5000, 'after the pan: ');
+  darkest = Math.min(darkest, await step('End', 1, 'P/allWISE/color'));
+  layers = await engineLayers(page);
+  assert(layers.length === 1 && SV('P/allWISE/color').urls.includes(layers[0][1]), `AllWISE should now be the only layer: ${JSON.stringify(layers)}`);
+  // A partial band keeps an all-sky base under it.
+  darkest = Math.min(darkest, await step('Home', 1, 'P/SDSS9/color'));
+  layers = await engineLayers(page);
+  assert(layers.length === 2 && SV('P/allWISE/color').urls.includes(layers[0][1]) && SV('P/SDSS9/color').urls.includes(layers[1][1]),
+    `SDSS9 must ride above an all-sky base: ${JSON.stringify(layers)}`);
+  // SPHEREx (gaps) keeps one too.
+  const sph = SURVEYS.findIndex((s) => s.id === 'P/SPHEREx/color');
+  darkest = Math.min(darkest, await step('ArrowDown', sph, 'P/SPHEREx/color'));
+  layers = await engineLayers(page);
+  assert(layers.length === 2 && SV('P/SPHEREx/color').urls.includes(layers[1][1]), `SPHEREx must keep a base under it: ${JSON.stringify(layers)}`);
+  const st = await railState(page);
+  assert(darkest > 30, `the disc went dark (luma ${darkest.toFixed(0)})`);
+  assert(st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers: ${st.layersZero}`);
+  assert((await page.evaluate(() => window.__baseCalls)) === 0, 'setBaseImageLayer must never be called');
+  assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t) || OUTAGE_RE.test(t)), `no failure toast: ${st.toasts.join(' | ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// After consolidation the watchdog still guards the sky: the band that is
+// now the base can be rescued like any base.
+await scenario('watchdog: after the user\'s band became the base, a sky with no layer is rescued', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false, patienceMs: 2000 });
+  await openRail(page);
+  await pressRail(page, 'ArrowUp', 2);
+  await waitForBand(page, DSS2, 15000, 'DSS2: ');
+  await page.waitForFunction(() => window.__aladin.getStackLayers().length === 1, null, { timeout: 15000 })
+    .catch(() => { throw new Error('DSS2 never became the only layer'); });
+  // Something outside the rail removes the last layer: black. The watchdog
+  // must notice and put a sky back.
+  await page.evaluate(() => { const a = window.__aladin; a.removeImageLayer(a.getStackLayers()[0]); });
+  await page.waitForFunction(() => window.__aladin.getStackLayers().length >= 1, null, { timeout: 30000 })
+    .catch(() => { throw new Error('a sky with no image layer was never rescued'); });
+  const got = await skyBand(page);
+  await page.waitForTimeout(3000);
+  const after = await skyBand(page);
+  assert(after.luma > 30, `still dark after the rescue (${got.name} → ${after.name})`);
+  await ctx.close();
+});
+
+// The boot cover lifted 0.7 s after the engine's first descriptor event —
+// success or failure — so it could come off seconds before any sky had
+// painted. It now waits for the first real tile (the sky ceiling is
+// lengthened here so the tile signal alone is watched).
+await scenario('boot cover: stays up while tiles are delayed, lifts once the first tile lands', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0,
+    sky: ({ url }) => (/\/Norder\d+\//.test(url) ? { after: 4500, then: 'live' } : 'live'),
+    beforeGoto: (c) => c.addInitScript(() => {
+      window.__dsaBootCeilingMs = 30000;
+      new MutationObserver(() => {
+        if (!window.__coverGoneAt && !document.getElementById('boot-screen') && document.body) window.__coverGoneAt = performance.now();
+      }).observe(document, { childList: true, subtree: true });
+    })
+  });
+  await page.waitForFunction(() => !!window.__coverGoneAt, null, { timeout: 40000 })
+    .catch(() => { throw new Error('the boot cover never lifted'); });
+  const t = await page.evaluate(() => {
+    const es = performance.getEntriesByType('resource');
+    const props = es.filter((e) => /\/properties$/.test(e.name)).map((e) => e.responseEnd);
+    const tiles = es.filter((e) => /\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\./.test(e.name)).map((e) => e.responseEnd);
+    return { gone: window.__coverGoneAt, firstTile: Math.min(...tiles), firstProps: Math.min(...props), signal: window.__bootFirstTile };
+  });
+  console.log(`      descriptor ${t.firstProps.toFixed(0)} ms, first tile ${t.firstTile.toFixed(0)} ms, cover gone ${t.gone.toFixed(0)} ms`);
+  assert(t.gone > t.firstTile, `the cover lifted ${(t.firstTile - t.gone).toFixed(0)} ms BEFORE the first tile`);
+  assert(t.gone - t.firstProps > 2500, `the cover lifted only ${(t.gone - t.firstProps).toFixed(0)} ms after the descriptor: the old signal`);
+  assert(t.gone - t.firstTile < 2500, `the cover lingered ${(t.gone - t.firstTile).toFixed(0)} ms after the first tile`);
+  await waitForBand(page, TWOMASS, 10000, 'after the cover lifted: ');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// Night vision must be on before the boot bar paints, not when ui.js runs.
+await scenario('boot cover: night-vision red mode is on before the boot bar starts (storage errors guarded)', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 600, height: 700 }, serviceWorkers: 'block' });
+  await routeSky(ctx);
+  await ctx.addInitScript(() => {
+    try { localStorage.setItem('dsa-redlight', '1'); localStorage.setItem('dsa-uiguide', 'true'); } catch (e) { /* private */ }
+    // The moment the boot bar starts (it defines window.__boot, then its
+    // first frame paints the bar): is the class already on? (The cover's
+    // markup precedes js/bootbar.js in index.html, so while that script is
+    // still downloading the browser may paint the cover once uncoloured —
+    // closing that needs the class applied from a script ahead of the
+    // markup; see the report to the interface engineer.)
+    let boot;
+    Object.defineProperty(window, '__boot', {
+      configurable: true,
+      get() { return boot; },
+      set(v) { boot = v; window.__redAtBoot = document.body.classList.contains('redlight'); }
+    });
+  });
+  const page = await ctx.newPage();
+  await page.goto(`${baseURL}/engine-test.html`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__redAtBoot !== undefined, null, { timeout: 10000 });
+  // …long before any module has run (ui.js is what applied it until now).
+  const r = await page.evaluate(() => ({ atBoot: window.__redAtBoot, bar: getComputedStyle(document.getElementById('boot-fill')).width }));
+  assert(r.atBoot === true, 'body must carry the redlight class before the boot bar starts');
+  // The preference read must survive storage being unavailable.
+  const ctx2 = await browser.newContext({ viewport: { width: 600, height: 700 }, serviceWorkers: 'block' });
+  await routeSky(ctx2);
+  await ctx2.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError'); } });
+  });
+  const p2 = await ctx2.newPage();
+  const errs = [];
+  p2.on('pageerror', (e) => errs.push(e.message));
+  await p2.goto(`${baseURL}/engine-test.html`, { waitUntil: 'domcontentloaded' });
+  await p2.waitForTimeout(500);
+  assert(await p2.evaluate(() => typeof window.__boot?.done === 'function'), 'the boot bar must still start without storage');
+  assert(!errs.some((m) => /bootbar|localStorage|denied/i.test(m)), `storage errors escaped: ${errs.join('; ')}`);
+  await ctx.close();
+  await ctx2.close();
+});
+
+// The rail's accessibility: the hidden slider is inert while collapsed; its
+// value grows upward like the thumb; the value text names the band; a tap
+// is announced once; the collapsed pill names the band, to sight and to
+// assistive technology.
+await scenario('rail: accessible — inert when folded, value up is up, band named and announced, pill says the band', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  let a = await page.evaluate(() => {
+    const t = document.getElementById('spectrum-track');
+    return { inert: t.inert, pill: document.getElementById('spectrum-pill-name')?.textContent,
+      label: document.getElementById('spectrum-collapse').getAttribute('aria-label') };
+  });
+  assert(a.inert === true, 'the collapsed rail\'s slider must be inert');
+  assert(a.pill === '2MASS', `the collapsed pill should name 2MASS, says "${a.pill}"`);
+  assert(/currently 2MASS/.test(a.label), `the expand button should name the band: "${a.label}"`);
+  // Tab order: the folded slider is skipped.
+  const snap = await page.accessibility?.snapshot?.({ interestingOnly: true }).catch(() => null);
+  if (snap) assert(!JSON.stringify(snap).includes('Choose a sky survey'), 'the folded slider is still in the accessibility tree');
+  await openRail(page);
+  a = await page.evaluate(() => {
+    const t = document.getElementById('spectrum-track');
+    return { inert: t.inert, now: +t.getAttribute('aria-valuenow'), min: +t.getAttribute('aria-valuemin'), max: +t.getAttribute('aria-valuemax'), text: t.getAttribute('aria-valuetext') };
+  });
+  assert(a.inert === false, 'the open rail\'s slider must not be inert');
+  assert(a.min === 1 && a.max === SURVEYS.length, `range should be 1..${SURVEYS.length}: ${a.min}..${a.max}`);
+  assert(/^2MASS: Near-infrared/.test(a.text), `value text should name the band: "${a.text}"`);
+  await pressRail(page, 'ArrowUp');
+  await page.waitForFunction(() => /^Gaia:/.test(document.getElementById('spectrum-track').getAttribute('aria-valuetext')), null, { timeout: 5000 });
+  const up = await page.evaluate(() => +document.getElementById('spectrum-track').getAttribute('aria-valuenow'));
+  assert(up === a.now + 1, `Arrow Up (a screen reader's increment) must increase the value: ${a.now} → ${up}`);
+  const gaiaText = await page.evaluate(() => document.getElementById('spectrum-track').getAttribute('aria-valuetext'));
+  assert(/^Gaia: Visible light/.test(gaiaText), `"Optical" reads as visible light, like the rail's end label: "${gaiaText}"`);
+  // A tap is announced politely, once, after it settles.
+  await page.evaluate(() => document.activeElement?.blur());
+  const track = await page.locator('#spectrum-track').boundingBox();
+  await page.mouse.click(track.x + track.width / 2, track.y + track.height - 14);   // the bottom stop
+  await page.waitForTimeout(1500);
+  const live = await page.evaluate(() => {
+    const el = document.getElementById('spectrum-live');
+    return { text: el?.textContent, polite: el?.getAttribute('aria-live') };
+  });
+  const last = SURVEYS[SURVEYS.length - 1].name;
+  assert(live.polite === 'polite' && live.text === `Sky imagery: ${last}`, `a tap must be announced: ${JSON.stringify(live)}`);
+  // Folding again: inert, and the pill follows the band.
+  await page.click('#spectrum-collapse');
+  await page.waitForTimeout(500);
+  a = await page.evaluate(() => ({ inert: document.getElementById('spectrum-track').inert,
+    pill: document.getElementById('spectrum-pill-name').textContent,
+    label: document.getElementById('spectrum-collapse').getAttribute('aria-label'),
+    pillBox: document.getElementById('spectrum-pill-name').getBoundingClientRect().toJSON(),
+    rail: document.getElementById('spectrum-rail').getBoundingClientRect().toJSON() }));
+  assert(a.inert === true && a.pill === last && a.label.includes(`currently ${last}`), `folded again: ${JSON.stringify(a)}`);
+  assert(a.pillBox.width > 0 && a.pillBox.bottom <= a.rail.bottom && a.pillBox.right <= a.rail.right,
+    `the pill's name must fit inside the pill: ${JSON.stringify(a)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// A heavy band takes a while: the chip stays up and says so, calmly, until
+// the band has arrived; then it goes as usual.
+await scenario('rail: a slow band shows a calm loading state until it arrives', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, patienceMs: 15000,
+    sky: ({ sv, url }) => (sv.id === 'P/Gaia/color' && /\/Norder\d+\//.test(url) ? { after: 6000, then: 'live' } : 'live')
+  });
+  await openRail(page);
+  await pressRail(page, 'ArrowUp');   // 2MASS → Gaia
+  await page.waitForTimeout(3500);    // past the chip's usual 2 s
+  let c = await page.evaluate(() => {
+    const chip = document.getElementById('spectrum-chip');
+    return { visible: chip.classList.contains('visible'), loading: chip.classList.contains('loading'), band: document.getElementById('spectrum-band').textContent };
+  });
+  assert(c.visible && c.loading && /Loading Gaia/.test(c.band), `while Gaia loads the chip must say so: ${JSON.stringify(c)}`);
+  await waitForBand(page, TWOMASS, 1000, 'meanwhile the previous band stays: ');
+  await waitForBand(page, 'P/Gaia/color', 15000, 'Gaia arrives: ');
+  await page.waitForTimeout(3000);
+  c = await page.evaluate(() => {
+    const chip = document.getElementById('spectrum-chip');
+    return { visible: chip.classList.contains('visible'), loading: chip.classList.contains('loading'), band: document.getElementById('spectrum-band').textContent };
+  });
+  assert(!c.loading && !c.visible && c.band === SV('P/Gaia/color').band, `once arrived the chip settles and goes: ${JSON.stringify(c)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// Given several tile formats the engine picks PNG over JPEG; for an all-sky
+// band with no transparency to keep, the rail asks for the lighter JPEG.
+await scenario('rail: an all-sky band offering JPEG and PNG is loaded as JPEG; a partial band keeps PNG', async () => {
+  SKY_FORMATS['P/Gaia/color'] = 'png jpeg';
+  SKY_FORMATS['P/SDSS9/color'] = 'png jpeg';
+  try {
+    const asked = [];
+    const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+    ctx.on('request', (r) => { const u = r.url(); if (tileBand(u)) asked.push(`${bandOfUrl(u).name} ${u.split('.').pop()}`); });
+    await openRail(page);
+    await pressRail(page, 'ArrowUp');
+    await waitForBand(page, 'P/Gaia/color', 15000, 'Gaia: ');
+    await pressRail(page, 'Home');
+    await waitForBand(page, 'P/SDSS9/color', 15000, 'SDSS9: ');
+    const gaia = asked.filter((x) => x.startsWith('Gaia '));
+    const sdss = asked.filter((x) => x.startsWith('SDSS9 '));
+    assert(gaia.length && gaia.every((x) => x.endsWith('jpg')), `Gaia should be fetched as JPEG: ${gaia.join(', ')}`);
+    assert(sdss.length && sdss.every((x) => x.endsWith('png')), `SDSS9 (partial) keeps PNG: ${sdss.join(', ')}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    await ctx.close();
+  } finally {
+    delete SKY_FORMATS['P/Gaia/color'];
+    delete SKY_FORMATS['P/SDSS9/color'];
+  }
+});
+
+// A tap on a catalogue source with a precise position asks SIMBAD within a
+// few arcseconds, credits the mirror that answered, and when nothing is
+// there shows the source's own record instead of an error.
+await scenario('tap: a Gaia source is matched within arcseconds, or shown as itself', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  const radii = [];
+  let empty = true;
+  await page.route((u) => SIMBAD_HOSTS.test(u.hostname), (route) => {
+    const u = new URL(route.request().url());
+    const q = u.searchParams.get('query') || '';
+    const m = /CIRCLE\('ICRS', [\d.-]+, [\d.-]+, ([\d.e-]+)\)/.exec(q);
+    if (m) radii.push(Number(m[1]));
+    const body = /allfluxes/.test(q) ? tapJson(['V'], [[11.2]])
+      : tapJson(['oid', 'main_id', 'otype', 'ra', 'dec', 'plx_value', 'sp_type', 'dist'],
+        empty ? [] : [[42, 'HD 3765', '*', 10.2, 40.1, 50, 'K2V', 0.0001]]);
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body });
+  });
+  const tapGaia = (src) => page.evaluate((s) => window.__aladin.callbacksByEventName.objectClicked({
+    ra: 10.6847, dec: 41.2691, catalog: { name: 'Gaia DR3' },
+    data: { Source: s, RA_ICRS: 10.6847, DE_ICRS: 41.2691, Gmag: 17.346, BPmag: 18.1, RPmag: 16.6, Plx: 0.2, e_Plx: 0.3 }
+  }), src);
+  await tapGaia('387221123456789');
+  await waitFor(page, () => /Gaia DR3 387221123456789/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'the source\'s own record');
+  let panel = await page.evaluate(() => document.getElementById('detail-content').textContent);
+  assert(/17\.35 \(Gaia G\)/.test(panel), `the panel must show the source's own magnitude: ${panel.slice(0, 200)}`);
+  assert(/no SIMBAD object within 5″/.test(panel), 'the panel must say why it shows the catalogue record');
+  assert(!/Distance/.test(panel), 'a parallax with a 150 % error must not be turned into a distance');
+  assert(radii.length && radii.every((r) => r <= 6 / 3600 && r > 0), `a catalogue source must be matched within arcseconds: ${radii.join(', ')}`);
+  assert(!(await toasts(page)).some((t) => /error/.test(t.kind)), 'no error toast when SIMBAD simply has nothing there');
+  // A match: SIMBAD's record, credited to the mirror that answered.
+  empty = false;
+  radii.length = 0;
+  await tapGaia('387221999999999');
+  await waitFor(page, () => /HD 3765/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'the SIMBAD match');
+  panel = await page.evaluate(() => document.getElementById('detail-content').textContent);
+  assert(/Source: SIMBAD .*via SIMBAD TAP cone search/.test(panel) && /Harvard|CfA|CDS/.test(panel), `credit must name the mirror: ${panel.slice(-200)}`);
+  // A bare tap (no catalogue position) keeps the wider radius.
+  radii.length = 0;
+  await tapRawObject(page, 10.6847, 41.2691);
+  await page.waitForTimeout(1500);
+  assert(radii[0] === 0.02, `a bare tap keeps the 72" radius, got ${radii.join(', ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// The ISS module and its 16-file satellite library are not loaded at boot
+// (Solar System starts off); switching the layer on loads them.
+await scenario('lazy ISS: the satellite library loads only when Solar System is switched on', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);   // geolocation granted: the observer is known
+  const loaded = () => page.evaluate(() => performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\/js\/(iss\.js|vendor\/satellite\/)/.test(n)).length);
+  await page.waitForTimeout(1500);
+  assert((await loaded()) === 0, 'iss.js / the satellite library must not load at boot');
+  // The horizon layer (on by default) has the observer; switch Solar System on.
+  await flipRow(page, 'Solar System');
+  await page.waitForFunction(() => performance.getEntriesByType('resource').some((e) => /\/js\/iss\.js/.test(e.name)), null, { timeout: 10000 })
+    .catch(() => { throw new Error('switching Solar System on never loaded js/iss.js'); });
+  await page.waitForTimeout(1500);
+  assert((await loaded()) >= 10, 'the satellite library should have loaded with iss.js');
+  await page.waitForFunction(() => {
+    const li = [...document.querySelectorAll('#layer-dock-list li')].find((el) => el.querySelector('.toggle-text')?.textContent === 'Solar System');
+    return li?.querySelector('.toggle-count')?.textContent === '12';
+  }, null, { timeout: 10000 }).catch(() => { throw new Error('the ISS never joined the Solar System count'); });
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// Sound effects off: no AudioContext at all. On: created on the first
+// gesture, suspended two seconds after the last sound, resumed by the next.
+await scenario('sound: no audio context while muted; the context sleeps when idle and wakes for a sound', async () => {
+  const spyAudio = (c) => c.addInitScript(() => {
+    const O = window.AudioContext;
+    window.__acs = [];
+    window.AudioContext = class extends O { constructor(...a) { super(...a); window.__acs.push(this); } };
+  });
+  // Muted (saved off) — taps make no context.
+  let { ctx, page } = await newPage(browser, baseURL, {
+    beforeGoto: async (c) => {
+      await spyAudio(c);
+      await c.addInitScript(() => { try { localStorage.setItem('dsa-layers', JSON.stringify({ 'Sound effects': false })); } catch (e) { /* private */ } });
+    }
+  });
+  const muted = await rowState(page, 'Sound effects');
+  assert(muted.checked === false, `premise: the saved preference mutes sound (${JSON.stringify(muted)})`);
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(200);
+  await page.click('#dock-collapse');
+  await flipRow(page, 'Coordinate grid');
+  await page.waitForTimeout(300);
+  assert((await page.evaluate(() => window.__acs.length)) === 0, 'no AudioContext may exist while sound effects are off');
+  await ctx.close();
+  // On: a tick, then sleep, then wake.
+  ({ ctx, page } = await newPage(browser, baseURL, { beforeGoto: spyAudio }));
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(120);
+  await flipRow(page, 'Coordinate grid');
+  await page.waitForTimeout(300);
+  let s = await page.evaluate(() => ({ n: window.__acs.length, state: window.__acs[0]?.state, sfx: window.__sfx || 0 }));
+  assert(s.n === 1 && s.state === 'running' && s.sfx >= 1, `a gesture with sound on makes one running context: ${JSON.stringify(s)}`);
+  await page.waitForTimeout(3000);
+  s = await page.evaluate(() => ({ n: window.__acs.length, state: window.__acs[0]?.state }));
+  assert(s.state === 'suspended', `the context must sleep two seconds after the last sound: ${JSON.stringify(s)}`);
+  await flipRow(page, 'Coordinate grid');
+  await page.waitForTimeout(300);
+  s = await page.evaluate(() => ({ n: window.__acs.length, state: window.__acs[0]?.state }));
+  assert(s.n === 1 && s.state === 'running', `the next sound wakes the same context: ${JSON.stringify(s)}`);
+  // Muting suspends it at once.
+  await flipRow(page, 'Sound effects');
+  await page.waitForTimeout(300);
+  s = await page.evaluate(() => window.__acs[0]?.state);
+  assert(s === 'suspended', `muting must let the audio hardware sleep: ${s}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// ---- the service worker (opted in: every other scenario blocks it) ----
+const SW_SRC = await readFile(path.join(ROOT, 'sw.js'), 'utf8');
+const SW_VERSION = /const VERSION = '([^']+)'/.exec(SW_SRC)[1];
+const swCaches = (page) => page.evaluate(async () => {
+  const out = {};
+  for (const k of await caches.keys()) out[k] = (await (await caches.open(k)).keys()).map((r) => new URL(r.url).pathname + new URL(r.url).search);
+  return out;
+});
+async function swSession() {
+  resetServer();
+  const { ctx, page } = await newPage(browser, baseURL, {
+    sw: true, geolocation: false, settle: 0,
+    beforeGoto: (c) => c.addInitScript(() => {
+      try { sessionStorage.setItem('loads', String(Number(sessionStorage.getItem('loads') || 0) + 1)); } catch (e) { /* private */ }
+    })
+  });
+  await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 60000 })
+    .catch(() => { throw new Error('the service worker never took control on 127.0.0.1'); });
+  // A load under the worker's control, so data goes through it too.
+  await page.reload();
+  await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+  await page.waitForTimeout(2500);
+  return { ctx, page };
+}
+const loads = (page) => page.evaluate(() => Number(sessionStorage.getItem('loads') || 0));
+
+await scenario('service worker: offline start, and a slow network falls back to the cached page in seconds', async () => {
+  const { ctx, page } = await swSession();
+  try {
+    // Offline: the installed app still starts, and the sky (routed) paints.
+    SRV.down = true;
+    await page.reload();
+    await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
+      .catch(() => { throw new Error('offline start failed: the engine never came up from the cache'); });
+    await waitForBand(page, TWOMASS, 20000, 'offline start: ');
+    SRV.down = false;
+    // A weak signal: the page answers after 9 s. The cached page shows
+    // after the 2.5 s race; the late answer still refreshes the cache.
+    const marker = '<meta name="dsa-test-fresh" content="yes" />';
+    SRV.body['/engine-test.html'] = (await readFile(path.join(CACHE, 'engine-test.html'), 'utf8')).replace('</head>', `${marker}\n</head>`);
+    SRV.delay['/engine-test.html'] = 9000;
+    const t0 = Date.now();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const took = Date.now() - t0;
+    const fresh = await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]'));
+    assert(took < 6000, `the page took ${took} ms: the navigation must fall back to the cache after ~2.5 s`);
+    assert(!fresh, 'the slow answer cannot have been shown that fast');
+    console.log(`      slow network: page shown after ${took} ms`);
+    await page.waitForTimeout(9000);
+    const cached = await page.evaluate(async (v) => (await (await (await caches.open(v)).match('./'))?.text()) || '', SW_VERSION);
+    assert(cached.includes('dsa-test-fresh'), 'the late network answer must refresh the cached page');
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { resetServer(); await ctx.close(); }
+});
+
+await scenario('service worker: data outlives a deploy, the 10 MB map is checked at most daily, one reload per version', async () => {
+  const { ctx, page } = await swSession();
+  try {
+    const fetchBin = () => page.evaluate(async () => {
+      const r = await fetch('data/desi_web.bin');
+      const b = new Uint8Array(await r.arrayBuffer());
+      return { status: r.status, size: b.length, head: String.fromCharCode(...b.slice(0, 7)) };
+    });
+    const hits = () => SRV.hits['/data/desi_web.bin'] || 0;
+    const first = await fetchBin();
+    assert(first.status === 200 && first.size > 1e6, `premise: the galaxy map loads (${JSON.stringify(first)})`);
+    await page.waitForTimeout(500);
+    const h1 = hits();
+    await fetchBin();
+    await fetchBin();
+    await page.waitForTimeout(800);
+    assert(hits() === h1, `a recent copy must not be fetched again (${hits() - h1} more requests)`);
+    // A day later: one conditional request; an unchanged file costs a 304.
+    const age = () => page.evaluate(async () => (await caches.open('dsa-data')).put('/data/desi_web.bin?dsa-checked', new Response('0')));
+    await age();
+    const kept = await fetchBin();
+    await page.waitForTimeout(1500);
+    assert(hits() === h1 + 1 && kept.size === first.size, `a day-old copy is revalidated once and kept: ${hits() - h1} requests`);
+    await fetchBin();
+    await page.waitForTimeout(500);
+    assert(hits() === h1 + 1, 'after a 304 the copy counts as fresh again');
+    // A genuinely changed file reaches the user on the next use.
+    SRV.body['/data/desi_web.bin'] = 'CHANGED-map';
+    await age();
+    await fetchBin();
+    await page.waitForTimeout(1500);
+    const changed = await fetchBin();
+    assert(changed.head === 'CHANGED', `a changed data file must reach the user: ${JSON.stringify(changed)}`);
+    delete SRV.body['/data/desi_web.bin'];
+
+    // A deploy: a new VERSION. Exactly one reload, the old shell cache gone,
+    // the runtime data untouched.
+    const before = await swCaches(page);
+    assert((before['dsa-data'] || []).includes('/data/tours.json'), `small data should be in the data cache: ${JSON.stringify(Object.keys(before))}`);
+    const deploy = async (v) => {
+      const n = await loads(page);
+      SRV.body['/sw.js'] = SW_SRC.replace(`'${SW_VERSION}'`, `'${v}'`);
+      await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.update())).catch(() => { /* the reload can cut it short */ });
+      await page.waitForFunction((x) => Number(sessionStorage.getItem('loads') || 0) > x, n, { timeout: 60000 })
+        .catch(() => { throw new Error(`the ${v} update never reloaded the page`); });
+      await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+      await page.waitForTimeout(6000);   // a loop would show here
+      return (await loads(page)) - n;
+    };
+    const r1 = await deploy('dsa-shell-vTEST1');
+    assert(r1 === 1, `the update must reload exactly once, reloaded ${r1} times`);
+    const after = await swCaches(page);
+    assert(after['dsa-shell-vTEST1'] && !after[SW_VERSION], `the old shell cache must go: ${JSON.stringify(Object.keys(after))}`);
+    for (const f of ['/data/tours.json', '/data/desi_web.bin']) {
+      assert((after['dsa-data'] || []).includes(f), `${f} must survive the version bump: ${JSON.stringify(after['dsa-data'])}`);
+    }
+    const h2 = hits();
+    await fetchBin();
+    await page.waitForTimeout(500);
+    assert(hits() === h2, 'after a deploy the 10 MB map must come from the cache, not the network');
+    // A second deploy in the same tab session reloads once more.
+    const r2 = await deploy('dsa-shell-vTEST2');
+    assert(r2 === 1, `a second deploy in the same session must reload exactly once too, reloaded ${r2} times`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { resetServer(); await ctx.close(); }
 });
 
 // ---------------------------------------------------------------- done ---

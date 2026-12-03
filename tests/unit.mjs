@@ -9,6 +9,7 @@
 // are exercised in a real browser via the Playwright harness instead.
 
 import { strict as assert } from 'node:assert';
+import { readFileSync, readdirSync } from 'node:fs';
 
 import {
   D2R, R2D, normRa, wrap180, clamp01, smoothstep,
@@ -1060,6 +1061,153 @@ await test('health check: gatherService probes the real query, canaries only on 
   // The Gaia check must demand a CATALOGUE descriptor, not any HiPS.
   assert.equal(hc.hipsCatalogShape('hips_tile_format = png\ndataproduct_type = image').ok, false);
   assert.equal(hc.hipsCatalogShape('dataproduct_type = catalog\nhips_order = 10').ok, true);
+});
+
+await test('health check: HEALPix tile maths — NESTED round trip, known faces, frames, in-coverage tile', async () => {
+  const hc = await import('./health-check.mjs');
+  // Every pixel centre maps back to its own pixel, orders 0–6.
+  for (let order = 0; order <= 6; order++) {
+    const n = 12 * 4 ** order;
+    for (let p = 0; p < n; p++) {
+      const { theta, phi } = hc.pix2angNest(order, p);
+      assert.equal(hc.ang2pixNest(order, theta, phi), p, `order ${order} pixel ${p}`);
+    }
+  }
+  // The twelve base faces where the scheme puts them: 0–3 round the north
+  // pole (face k spans longitudes k·90°…k·90°+90°), 4–7 on the equator
+  // (face 4 centred on longitude 0), 8–11 round the south pole.
+  for (let k = 0; k < 4; k++) {
+    assert.equal(hc.ang2pixNest(0, 0.1, (k * 90 + 45) * D2R), k);
+    assert.equal(hc.ang2pixNest(0, Math.PI / 2, k * 90 * D2R + 0.01), 4 + k);
+    assert.equal(hc.ang2pixNest(0, Math.PI - 0.1, (k * 90 + 45) * D2R), 8 + k);
+  }
+  // Not circular: any position lies within one pixel of the centre of the
+  // pixel it is assigned (pixel size at order 3 ≈ 7.3°), at random points.
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 2000; i++) {
+    const ra = rnd() * 360, dec = Math.asin(2 * rnd() - 1) * R2D;
+    const p = hc.ang2pixNest(3, (90 - dec) * D2R, ra * D2R);
+    const c = hc.pix2angNest(3, p);
+    const sep = angularSepDeg(raDecToVec(ra, dec), raDecToVec(c.phi * R2D, 90 - c.theta * R2D));
+    assert.ok(sep < 7.4, `(${ra.toFixed(2)}, ${dec.toFixed(2)}) is ${sep.toFixed(2)}° from its pixel's centre`);
+  }
+  // Galactic frame: Sgr A* sits at the galactic centre, the NGP at b = 90°.
+  const sgr = hc.equatorialToGalactic(266.41683, -29.007811);
+  nearAngle(sgr.l, 359.944, 0.01, 'Sgr A* l');
+  near(sgr.b, -0.046, 0.01, 'Sgr A* b');
+  near(hc.equatorialToGalactic(192.85948, 27.12825).b, 90, 0.01, 'NGP b');
+  // The probe tile: the band's own frame, format and order range.
+  assert.equal(hc.probeTilePath('hips_order = 9\nhips_frame = equatorial\nhips_tile_format = jpeg'), 'Norder3/Dir0/Npix172.jpg');
+  assert.match(hc.probeTilePath('hips_order = 11\nhips_frame = galactic\nhips_tile_format = png jpeg'), /^Norder3\/Dir0\/Npix\d+\.png$/);
+  assert.match(hc.probeTilePath('hips_order = 2\nhips_tile_format = jpeg'), /^Norder2\//, 'never deeper than the HiPS goes');
+  assert.match(hc.probeTilePath('hips_order = 9\nhips_order_min = 4\nhips_tile_format = jpeg'), /^Norder4\//, 'never shallower either');
+  const deep = hc.probeTilePath('hips_order = 12\nhips_order_min = 6\nhips_tile_format = jpeg');
+  const deepPix = Number(/Npix(\d+)/.exec(deep)[1]);
+  assert.equal(deep, `Norder6/Dir${Math.floor(deepPix / 10000) * 10000}/Npix${deepPix}.jpg`, 'Dir is the pixel index rounded down to 10 000');
+  // M51 (the probe position) is in the northern sky, inside SDSS, Pan-STARRS
+  // and the DESI Legacy Surveys' footprint; the old fixed Npix0 was not.
+  const m51 = hc.ang2pixNest(3, (90 - 47.1952) * D2R, 202.4696 * D2R);
+  assert.notEqual(m51, 0);
+});
+
+await test('health check: a CDS-only band with no live mirror is an outage, a multi-host band a failure', async () => {
+  const hc = await import('./health-check.mjs');
+  const down = [{ host: 'alasky.cds.unistra.fr', ok: false, note: 'descriptor 404' }];
+  // CDS not serving a band only CDS hosts: nothing here can fix it.
+  assert.equal(hc.bandVerdict('unWISE', down, { cdsOnly: true }).verdict, 'OUTAGE');
+  assert.equal(hc.finalExitCode([{ name: 'u', ...hc.bandVerdict('unWISE', down, { cdsOnly: true }) }]), 0);
+  // CDS serves the descriptor but the tile fails: our path or data no longer fits.
+  assert.equal(hc.bandVerdict('unWISE', [{ host: 'alasky.cds.unistra.fr', ok: false, served: true, note: 'tile 404' }], { cdsOnly: true }).verdict, 'FAIL');
+  // Several hosts and none live: still a hard failure.
+  assert.equal(hc.bandVerdict('DSS2', [{ host: 'a', ok: false, note: 'x' }, { host: 'b', ok: false, note: 'y' }]).verdict, 'FAIL');
+  // A single non-CDS host down: a failure (another mirror can be found).
+  assert.equal(hc.bandVerdict('Pan-STARRS', [{ host: 'mast', ok: false, note: 'x' }]).verdict, 'FAIL');
+  assert.equal(hc.bandVerdict('SPHEREx', [{ host: 'alasky', ok: true }], { cdsOnly: true }).verdict, 'OK');
+  // The flag comes from the survey table: exactly the three CDS-only bands.
+  const { SURVEYS } = await import('../js/surveys.js');
+  assert.deepEqual(SURVEYS.filter((sv) => sv.cdsOnly).map((sv) => sv.name), ['DESI LS', 'SPHEREx', 'unWISE']);
+  const src = readFileSync(new URL('./health-check.mjs', import.meta.url), 'utf8');
+  assert.ok(!/Fermi|NVSS/.test(src), 'the health check still names a band that left the rail');
+  assert.ok(!/\/Norder3\/Dir0\/Npix0\.\$\{/.test(src), 'the fixed out-of-coverage tile probe is back');
+});
+
+await test('about panel: the imagery credits and band text match the survey table', async () => {
+  const { SURVEYS } = await import('../js/surveys.js');
+  const ui = readFileSync(new URL('../js/ui.js', import.meta.url), 'utf8');
+  const about = ui.slice(ui.indexOf('<h3>Imagery &amp; sky rendering</h3>'), ui.indexOf('<h3>Catalogs</h3>'));
+  assert.ok(about.length > 200, 'imagery section not found');
+  for (const sv of SURVEYS) assert.ok(about.includes(sv.name), `${sv.name} missing from the imagery credits`);
+  assert.match(about, /nine bands, from visible light to infrared/);
+  assert.ok(SURVEYS.length === 9, 'update "nine bands" in js/ui.js');
+  assert.match(about, /DESI Legacy Surveys, SPHEREx and unWISE are served by CDS in Strasbourg alone/);
+  assert.match(about, /SPHEREx<\/strong> &mdash; NASA\/JPL-Caltech\/IPAC/);
+  assert.match(about, /unWISE<\/strong> &mdash; NASA\/IPAC, reprocessing by D\. Lang, A\. Meisner and D\. Schlegel/);
+  // No user-visible text may name a band that left the rail.
+  const files = ['index.html', ...readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js')).map((f) => `js/${f}`)];
+  for (const f of files) {
+    const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');   // comments are not user-visible
+    if (f === 'js/bootband.js') continue;   // legacy survey IDs for old saved prefs, never shown
+    assert.ok(!/\b(Fermi|NVSS)\b|gamma[- ]ray|\bradio (survey|band|HiPS)/i.test(text), `${f} still names a removed band in user-visible text`);
+  }
+});
+
+await test('service worker: runtime data lives outside the versioned shell cache', () => {
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  const data = /const DATA_CACHE = '([^']+)'/.exec(sw)?.[1];
+  assert.ok(data, 'DATA_CACHE missing');
+  assert.ok(data.startsWith('dsa-') && !data.startsWith('dsa-shell-'),
+    `${data}: must carry the app's own prefix but not the versioned one activation clears`);
+  assert.match(sw, /k\.startsWith\('dsa-shell-'\) && k !== VERSION/, 'activation must still clear only old shell caches');
+  const nav = Number(/const NAV_TIMEOUT_MS = (\d+)/.exec(sw)?.[1]);
+  assert.ok(nav >= 1500 && nav <= 4000, `navigation timeout ${nav} ms`);
+  // The page's reset must clear the data cache too.
+  assert.ok(readFileSync(new URL('../js/bootbar.js', import.meta.url), 'utf8').includes(`k === '${data}'`), 'bootbar reset must clear the data cache');
+});
+
+await test('boot graph: modulepreload hints match the static module graph; the satellite library stays lazy', () => {
+  const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const norm = (base, rel) => new URL(rel, `https://x/${base}`).pathname.slice(1);
+  const deps = (f) => [...read(f).matchAll(/^\s*(?:import|export)\s[^;]*?from\s*['"](\.[^'"]+)['"]|^\s*import\s*['"](\.[^'"]+)['"]/gm)]
+    .map((m) => norm(f, m[1] || m[2]));
+  const seen = new Set(['js/app.js']);
+  const queue = ['js/app.js'];
+  while (queue.length) for (const d of deps(queue.shift())) if (!seen.has(d)) { seen.add(d); queue.push(d); }
+  seen.delete('js/app.js');
+  const html = read('index.html');
+  const head = html.slice(0, html.indexOf('</head>'));
+  const hints = [...head.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)].map((m) => m[1]);
+  // The 2.4 MB engine first: it is the long pole of a cold start.
+  assert.equal(hints[0], 'js/vendor/aladin/aladin.js', 'the engine must be the first hint');
+  assert.equal(new Set(hints).size, hints.length, 'duplicate modulepreload hints');
+  const missing = [...seen].filter((f) => !hints.includes(f));
+  const extra = hints.slice(1).filter((f) => !seen.has(f));
+  assert.deepEqual(missing, [], `boot modules without a modulepreload hint in index.html: ${missing.join(', ')}`);
+  assert.deepEqual(extra, [], `modulepreload hints for modules the boot graph no longer loads: ${extra.join(', ')}`);
+  const sw = read('sw.js');
+  for (const h of hints) assert.ok(sw.includes(`'${h}'`), `${h} is preloaded but not in the service worker's SHELL`);
+  // The ISS (and its 16-file satellite library) loads only when the Solar
+  // System layer is switched on.
+  assert.ok(!seen.has('js/iss.js'), 'js/iss.js is back in the static boot graph');
+  assert.ok(![...seen].some((f) => f.startsWith('js/vendor/satellite/')), 'the satellite library is back in the boot graph');
+});
+
+await test('observer: a refused or failed fix keeps the GeolocationPositionError code', async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    for (const [code, message] of [[1, 'User denied Geolocation'], [3, 'Timeout expired']]) {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { geolocation: { getCurrentPosition: (ok, fail) => fail({ code, message }) } }
+      });
+      const obsMod = await import(`../js/observer.js?fail=${code}`);
+      await assert.rejects(obsMod.requestObserver(), (e) => e instanceof Error && e.code === code && e.message === message);
+    }
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'navigator', saved);
+    else delete globalThis.navigator;
+  }
 });
 
 // ------------------------------------------------------------- summary ---
