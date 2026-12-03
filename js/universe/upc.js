@@ -60,18 +60,63 @@ export const CLS_SOURCES = Object.freeze(['desi_dr1', 'sdss_dr17', '6dfgs', '2mr
   '2dfgrs', 'gaia_dr3', 'hipparcos', 'lvdb', 'model', null, null, null, null, null, 'simulated']);
 export const CLS_SOURCE_SIMULATED = 15;
 
+/** @param {number} c */
 export const clsKind = (c) => c & 7;
-/** Environment 0..3. Only meaningful where clsEnvClassified(c) is true. */
+/** Environment 0..3. Only meaningful where clsEnvClassified(c) is true. @param {number} c */
 export const clsEnv = (c) => (c >> 3) & 3;
+/** @param {number} c */
 export const clsGroupCompressed = (c) => ((c >> 5) & 1) === 1;
+/** @param {number} c */
 export const clsDistanceIndependent = (c) => ((c >> 6) & 1) === 1;
+/** @param {number} c */
 export const clsEnvClassified = (c) => ((c >> 7) & 1) === 1;
+/** @param {number} c */
 export const clsSource = (c) => (c >> 8) & 15;
+/** @param {number} c */
 export const clsIsSimulated = (c) => ((c >> 8) & 15) === CLS_SOURCE_SIMULATED;
+
+/**
+ * A checked UPC1 header (docs/universe/FORMATS.md). Its top level may carry
+ * further fields; everything nested is closed.
+ * @typedef {Object} UpcHeader
+ * @property {string} layer
+ * @property {number} tier
+ * @property {[number, number] | null} fraction
+ * @property {number} count
+ * @property {string} unit
+ * @property {'ICRS'} frame
+ * @property {string} origin
+ * @property {{ center: [number, number, number], step: number }} lattice
+ * @property {'morton'} order
+ * @property {number} posBytes
+ * @property {{ name: string, enc: 'rle-u16' | 'u8', bytes: number }[]} attrs
+ * @property {boolean} simulated
+ * @property {string} source
+ * @property {string} license
+ * @property {string[]} credit_ids
+ * @property {string} build
+ * @property {boolean} [schematic]
+ * @property {Record<string, AttrScale>} [attr_scales]
+ */
+/**
+ * How the bytes of one u8 attribute map to physical values.
+ * @typedef {{ min: number, max: number, max_bin: number, missing?: number }} AttrScale
+ */
+/**
+ * A decoded UPC1 file.
+ * @typedef {Object} UpcFile
+ * @property {UpcHeader} header
+ * @property {number} count
+ * @property {Int16Array} points  x, y, z, cls per point
+ * @property {Record<string, Uint8Array>} attrs  the u8 blocks by name
+ */
 
 /**
  * Build a cls word from its fields (tests and tools; the pipeline writes the
  * real ones). env: 0..3, or null/undefined for "not classified".
+ * @param {{ kind?: number, env?: number | null, groupCompressed?: boolean,
+ *   distanceIndependent?: boolean, source?: number }} [fields]
+ * @returns {number}
  */
 export function makeCls({ kind = 0, env = null, groupCompressed = false, distanceIndependent = false, source = 0 } = {}) {
   const c = (kind & 7) | (env === null ? 0 : ((env & 3) << 3) | 0x80) |
@@ -79,7 +124,10 @@ export function makeCls({ kind = 0, env = null, groupCompressed = false, distanc
   return checkCls(c);
 }
 
-/** Throw unless `c` is a well-formed cls word; returns it. */
+/**
+ * Throw unless `c` is a well-formed cls word; returns it.
+ * @param {number} c @returns {number}
+ */
 export function checkCls(c) {
   if (!Number.isInteger(c) || c < 0 || c > 0xffff) throw new Error(`cls ${c} is not a 16-bit value`);
   if (c >> 12) throw new Error(`cls 0x${c.toString(16)}: reserved bits 12-15 are set`);
@@ -93,6 +141,7 @@ export function checkCls(c) {
  * Physical value of one byte of a scaled attribute block:
  * min + bin / max_bin × (max − min), or NaN for the missing marker.
  * `scale` is header.attr_scales[name].
+ * @param {AttrScale} scale @param {number} bin @returns {number}
  */
 export function attrValue(scale, bin) {
   if (scale.missing !== undefined && bin === scale.missing) return NaN;
@@ -101,9 +150,13 @@ export function attrValue(scale, bin) {
 
 // ------------------------------------------------------------- framing ---
 
+/** @param {unknown} x @returns {x is number} */
 const isInt = (x) => Number.isInteger(x);
+/** @param {unknown} x @returns {x is number} */
 const isNum = (x) => typeof x === 'number' && Number.isFinite(x);
+/** @param {unknown} x */
 const isStr = (x) => typeof x === 'string' && x.trim() !== '';
+/** @param {unknown} x @returns {x is Record<string, any>} */
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const ID = /^[a-z0-9][a-z0-9_]*$/;
 const BUILD = /^u-[0-9]{8}-[0-9a-f]{7}$/;
@@ -112,6 +165,7 @@ const BUILD = /^u-[0-9]{8}-[0-9a-f]{7}$/;
  * Throw unless `obj` is an object with exactly `keys` (plus any of
  * `optional`). Objects nested inside a header are closed; only the header's
  * top level may carry extra fields.
+ * @param {unknown} obj @param {string[]} keys @param {string} what @param {string[]} [optional]
  */
 export function exactKeys(obj, keys, what, optional = []) {
   if (!isObj(obj)) throw new Error(`header: ${what} must be an object`);
@@ -124,7 +178,10 @@ export function exactKeys(obj, keys, what, optional = []) {
 /**
  * The framing UPC1 and SBF1 share: magic, uint32 header length, JSON header
  * padded with spaces. Returns { header, body } where body is the offset of
- * the first byte after the header (always a multiple of 4).
+ * the first byte after the header (always a multiple of 4). The header is
+ * untrusted JSON: the format's own check gives it its type.
+ * @param {unknown} buffer @param {string} magic
+ * @returns {{ header: Record<string, any>, body: number }}
  */
 export function readHeader(buffer, magic) {
   if (!(buffer instanceof ArrayBuffer)) throw new Error('expected an ArrayBuffer');
@@ -143,25 +200,32 @@ export function readHeader(buffer, magic) {
   try {
     header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, end)));
   } catch (err) {
-    throw new Error(`header is not UTF-8 JSON: ${err.message}`);
+    throw new Error(`header is not UTF-8 JSON: ${/** @type {Error} */ (err).message}`);
   }
   if (!isObj(header)) throw new Error('header is not a JSON object');
   return { header, body: 8 + hlen };
 }
 
-/** The provenance fields every file of a build carries. */
+/**
+ * The provenance fields every file of a build carries.
+ * @param {Record<string, any>} h  an untrusted header
+ */
 export function checkProvenance(h) {
   if (typeof h.simulated !== 'boolean') throw new Error('header: simulated must be true or false');
   if (!isStr(h.source)) throw new Error('header: source missing');
   if (!isStr(h.license)) throw new Error('header: license missing');
   if (!Array.isArray(h.credit_ids) || h.credit_ids.length === 0 ||
-      !h.credit_ids.every((c) => typeof c === 'string' && ID.test(c)) ||
+      !h.credit_ids.every((/** @type {unknown} */ c) => typeof c === 'string' && ID.test(c)) ||
       new Set(h.credit_ids).size !== h.credit_ids.length) {
     throw new Error('header: credit_ids must be a non-empty list of distinct ids');
   }
   if (typeof h.build !== 'string' || !BUILD.test(h.build)) throw new Error('header: bad build id');
 }
 
+/**
+ * @param {Record<string, any>} h  an untrusted header
+ * @returns {asserts h is UpcHeader}
+ */
 function checkHeader(h) {
   if (typeof h.layer !== 'string' || !ID.test(h.layer)) throw new Error('header: bad layer');
   if (!isInt(h.tier) || h.tier < 0) throw new Error('header: bad tier');
@@ -182,7 +246,7 @@ function checkHeader(h) {
   if (!isInt(h.posBytes) || h.posBytes < 3 * h.count || h.posBytes > 9 * h.count) throw new Error('header: posBytes impossible for count');
   if (!Array.isArray(h.attrs) || h.attrs.length === 0) throw new Error('header: attrs missing');
   const names = new Set();
-  h.attrs.forEach((a, i) => {
+  h.attrs.forEach((/** @type {any} */ a, /** @type {number} */ i) => {
     exactKeys(a, ['name', 'enc', 'bytes'], `attrs[${i}]`);
     if (typeof a.name !== 'string' || !ID.test(a.name) || !isInt(a.bytes) || a.bytes < 1) throw new Error(`header: bad attrs[${i}]`);
     if (names.has(a.name)) throw new Error(`header: attribute "${a.name}" repeats`);
@@ -214,8 +278,8 @@ function checkHeader(h) {
 
 /**
  * Parse a UPC1 ArrayBuffer.
- * @returns {{header:object, count:number, points:Int16Array,
- *            attrs:Object<string, Uint8Array>}}
+ * @param {ArrayBuffer} buffer
+ * @returns {UpcFile}
  * Throws on anything malformed, including a file whose `simulated` flag and
  * per-point sources disagree.
  */
@@ -226,6 +290,7 @@ export function parseUPC(buffer) {
   const posBytes = header.posBytes;
 
   // Lay the blocks out first: the total must be exactly the file.
+  /** @param {number} n */
   const pad4 = (n) => (n + 3) & ~3;
   const posStart = body;
   let p = pad4(posStart + posBytes);
@@ -238,6 +303,7 @@ export function parseUPC(buffer) {
     throw new Error(`length mismatch: ${buffer.byteLength} bytes, the header describes ${p}`);
   }
   const all = new Uint8Array(buffer);
+  /** @param {number} from @param {number} to @param {string} what */
   const needZero = (from, to, what) => {
     for (let i = from; i < to; i++) if (all[i] !== 0) throw new Error(`padding after ${what} is not zero`);
   };
@@ -328,6 +394,7 @@ export function parseUPC(buffer) {
   }
 
   // ---- further blocks: one byte per point, returned by name ---------------
+  /** @type {Record<string, Uint8Array>} */
   const attrs = {};
   for (let k = 1; k < header.attrs.length; k++) {
     const name = header.attrs[k].name;
@@ -351,13 +418,14 @@ export function parseUPC(buffer) {
  * lists. `entry` is the file's object in meta.files. Throws on any
  * difference in layer, tier, fraction, count, unit, origin or — above all —
  * the simulated flag.
+ * @param {UpcHeader} header @param {unknown} entry
  */
 export function checkAgainstManifest(header, entry) {
   if (!isObj(entry) || entry.format !== 'upc1') throw new Error('manifest entry is not a UPC1 file');
   if (header.simulated !== entry.simulated) {
     throw new Error(`simulated flag disagreement: file says ${header.simulated}, meta.json says ${entry.simulated}`);
   }
-  for (const key of ['layer', 'tier', 'count', 'unit', 'origin']) {
+  for (const key of /** @type {const} */ (['layer', 'tier', 'count', 'unit', 'origin'])) {
     if (header[key] !== entry[key]) throw new Error(`manifest disagreement on ${key}: file ${header[key]}, meta.json ${entry[key]}`);
   }
   const a = header.fraction, b = entry.fraction;

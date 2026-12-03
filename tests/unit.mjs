@@ -2525,6 +2525,10 @@ await test('universe/data: the plan obeys the equal-fraction rule on every tier,
   assert.deepEqual(tiersOf(plan('phone'), 'stars'), [0]);
   assert.deepEqual(tiersOf(plan('tablet'), 'stars'), [0, 1]);
   assert.deepEqual(tiersOf(plan('desktop', true), 'stars'), [0, 1]);
+  // A sampled tier above an unsampled one continues no interval: it ends the
+  // layer's run (found by the type check: this used to throw a TypeError).
+  const mixed = readMeta(fakeMeta((m) => { m.files.find((f) => f.layer === 'stars' && f.tier === 1).fraction = [0, 0.5]; return m; }));
+  assert.deepEqual(tiersOf(plan('desktop', false, mixed), 'stars'), [0]);
   assert.throws(() => plan('watch'), /unknown tier/);
 });
 

@@ -46,8 +46,46 @@ export const SBF_H_SCALE = 0.1;
 export const SBF_H_OFFSET = -2;
 export const SBF_H_UNKNOWN = 255;
 
+/** @param {unknown} x @returns {x is number} */
 const isInt = (x) => Number.isInteger(x);
 
+/**
+ * A checked SBF1 header (docs/universe/FORMATS.md).
+ * @typedef {Object} SbfHeader
+ * @property {'smallbodies'} layer
+ * @property {number} count
+ * @property {number} epoch_tdb_jd
+ * @property {'AU'} unit
+ * @property {'ecliptic-J2000'} frame
+ * @property {'heliocentre'} origin
+ * @property {{ id: number, key: string, count: number }[]} classes
+ * @property {{ index: number, name: string }[]} named
+ * @property {false} simulated
+ * @property {string} source
+ * @property {string} license
+ * @property {string[]} credit_ids
+ * @property {string} build
+ */
+/**
+ * A decoded SBF1 file. The integer columns are the stored counts: multiply
+ * by the SBF_* scales.
+ * @typedef {Object} SbfFile
+ * @property {SbfHeader} header
+ * @property {number} count
+ * @property {Float32Array} a
+ * @property {Uint16Array} e
+ * @property {Uint16Array} inc
+ * @property {Uint16Array} node
+ * @property {Uint16Array} peri
+ * @property {Uint16Array} M
+ * @property {Uint8Array} H
+ * @property {Uint8Array} cls
+ */
+
+/**
+ * @param {Record<string, any>} h  an untrusted header
+ * @returns {asserts h is SbfHeader}
+ */
 function checkHeader(h) {
   if (h.layer !== 'smallbodies') throw new Error(`header: layer must be "smallbodies", got "${h.layer}"`);
   if (!isInt(h.count) || h.count < 1 || h.count > 0x7fffffff) throw new Error('header: bad count');
@@ -57,7 +95,7 @@ function checkHeader(h) {
   }
   if (!Array.isArray(h.classes) || h.classes.length !== SBF_CLASSES.length) throw new Error('header: classes must list every class');
   let total = 0;
-  h.classes.forEach((c, i) => {
+  h.classes.forEach((/** @type {any} */ c, /** @type {number} */ i) => {
     exactKeys(c, ['id', 'key', 'count'], `classes[${i}]`);
     if (c.id !== i || c.key !== SBF_CLASSES[i] || !isInt(c.count) || c.count < 0) {
       throw new Error(`header: bad classes[${i}]`);
@@ -67,7 +105,7 @@ function checkHeader(h) {
   if (total !== h.count) throw new Error('header: class counts do not add up to count');
   if (!Array.isArray(h.named)) throw new Error('header: named must be a list');
   let last = -1;
-  h.named.forEach((n, i) => {
+  h.named.forEach((/** @type {any} */ n, /** @type {number} */ i) => {
     exactKeys(n, ['index', 'name'], `named[${i}]`);
     if (!isInt(n.index) || n.index <= last || n.index >= h.count ||
         typeof n.name !== 'string' || n.name.trim() === '') {
@@ -80,12 +118,9 @@ function checkHeader(h) {
 }
 
 /**
- * Parse an SBF1 ArrayBuffer.
- * @returns {{header:object, count:number, a:Float32Array, e:Uint16Array,
- *            inc:Uint16Array, node:Uint16Array, peri:Uint16Array,
- *            M:Uint16Array, H:Uint8Array, cls:Uint8Array}}
- * The integer columns are the stored counts: multiply by the SBF_* scales.
- * Throws on anything malformed.
+ * Parse an SBF1 ArrayBuffer. Throws on anything malformed.
+ * @param {ArrayBuffer} buffer
+ * @returns {SbfFile}
  */
 export function parseSBF(buffer) {
   const { header, body } = readHeader(buffer, SBF_MAGIC);
@@ -127,6 +162,7 @@ export function parseSBF(buffer) {
 /**
  * Body i in physical units: a in AU, angles in radians, H in magnitudes
  * (NaN when unknown), cls as the class key, name if the header names it.
+ * @param {SbfFile} sbf @param {number} i
  */
 export function sbfBody(sbf, i) {
   if (!isInt(i) || i < 0 || i >= sbf.count) throw new Error(`no body ${i}`);

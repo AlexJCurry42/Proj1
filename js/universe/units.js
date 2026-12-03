@@ -27,11 +27,13 @@ export const KPC_M = PC_M * 1e3;
 export const MPC_M = PC_M * 1e6;
 
 /** Metres per unit, for every unit a data file's header may state (DATA-DESIGN A1). */
+/** @type {Readonly<Record<string, number>>} */
 export const UNIT_M = Object.freeze({ km: M_PER_KM, AU: AU_M, pc: PC_M, kpc: KPC_M, Mpc: MPC_M });
 
 /**
  * Metres per unit of a data file. Throws on a unit the contract does not
  * define: a silently assumed unit would misplace a whole layer.
+ * @param {string} unit @returns {number}
  */
 export function unitMetres(unit) {
   const m = UNIT_M[unit];

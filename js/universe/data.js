@@ -55,10 +55,52 @@ const F_EPS = 1e-9;
 
 // ---- meta.json ----
 
+/**
+ * One entry of meta.json's `files` (docs/universe/FORMATS.md section 4), as
+ * readMeta() has checked it.
+ * @typedef {Object} MetaFile
+ * @property {string} id
+ * @property {string} path         relative to meta.base
+ * @property {'upc1'|'sbf1'|'json'|'image'} format
+ * @property {string} layer
+ * @property {number|null} tier
+ * @property {[number, number]|null} fraction
+ * @property {number} [count]
+ * @property {string|null} [unit]
+ * @property {string|null} [origin]
+ * @property {boolean} simulated
+ * @property {number} bytes
+ * @property {string} sha256
+ * @property {string} [decoded_sha256]  UPC1 only
+ * @property {string} [license]
+ * @property {string[]} [credit_ids]
+ * @property {number} [width]        image only
+ * @property {number} [height]       image only
+ * @property {string} [media_type]   image only
+ */
+/**
+ * A checked, deeply frozen meta.json. Only what the engine relies on is
+ * spelled out; FORMATS.md section 4 is the full contract.
+ * @typedef {Object} Meta
+ * @property {1} format
+ * @property {string} build
+ * @property {string} base           "<build>/", relative to meta.json's URL
+ * @property {boolean} [fixture]
+ * @property {Record<string, number>} constants
+ * @property {Record<string, number>} cosmology
+ * @property {{ z: number[], dc_Mpc: number[], lookback_Gyr: number[], age_Gyr: number[] }} [distance_table]
+ * @property {MetaFile[]} files
+ * @property {Record<string, { short: string, text: string, url: string|null, license: string }>} [credits]
+ * @property {Record<string, string>} [accuracy]
+ */
+
 const FORMATS = Object.freeze(['upc1', 'sbf1', 'json', 'image']);
+/** @param {string} what @returns {never} */
 const fail = (what) => { throw new Error(`meta.json: ${what}`); };
+/** @param {number} a @param {number} b @param {string} what */
 const agree = (a, b, what) => { if (!(Math.abs(a - b) <= 1e-9 * Math.abs(b))) fail(`${what} is ${a}, the engine has ${b}`); };
 
+/** @param {any} f  an untrusted files entry @param {Set<string>} seen */
 function checkFile(f, seen) {
   const where = `files entry ${JSON.stringify(f?.id)}`;
   if (typeof f?.id !== 'string' || !f.id) fail('a files entry has no id');
@@ -91,6 +133,8 @@ function checkFile(f, seen) {
  * Check a parsed meta.json and return it deeply frozen. Throws with the
  * reason on anything the engine cannot rely on: a build that fails here is
  * treated as absent, exactly as a missing file is.
+ * @param {any} json  the parsed, untrusted meta.json
+ * @returns {Meta}
  */
 export function readMeta(json) {
   if (json?.format !== META_FORMAT) fail(`format ${json?.format}, this engine reads ${META_FORMAT}`);
@@ -115,10 +159,11 @@ export function readMeta(json) {
   const seen = new Set();
   for (const f of json.files) checkFile(f, seen);
   for (const f of json.files) {
-    if (f.tier === null && json.files.some((g) => g !== f && g.layer === f.layer)) fail(`files entry ${JSON.stringify(f.id)}: an untiered file must be its layer's only file`);
+    if (f.tier === null && json.files.some((/** @type {any} */ g) => g !== f && g.layer === f.layer)) fail(`files entry ${JSON.stringify(f.id)}: an untiered file must be its layer's only file`);
   }
+  /** @param {unknown} o @returns {unknown} */
   const freeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(freeze); } return o; };
-  return freeze(json);
+  return /** @type {Meta} */ (freeze(json));
 }
 
 // ---- the plan ----
@@ -150,12 +195,23 @@ export function readMeta(json) {
 // predecessor is absent is dropped with everything above it: for a sampled
 // layer it would not be a uniform sample, and for any layer the lower tier
 // is what the higher one refines.
+/** @param {MetaFile} f */
 const tierOf = (f) => f.tier ?? 0;   // an untiered file is its layer's tier 0
+/** @typedef {MetaFile & { fraction: [number, number] }} SampledFile */
+/** @param {MetaFile} f @returns {f is SampledFile} */
+const isSampled = (f) => !!f.fraction;
+/** @param {MetaFile[]} files @returns {MetaFile[]} */
 function tiersOf(files) {
+  /** @type {MetaFile[]} */
   const run = [];
   for (const f of [...files].sort((a, b) => tierOf(a) - tierOf(b))) {
     if (tierOf(f) !== run.length) break;
-    if (f.fraction && Math.abs(f.fraction[0] - (run.length ? run[run.length - 1].fraction[1] : 0)) > F_EPS) break;
+    if (f.fraction) {
+      // A sampled tier continues the interval of the one below it; above an
+      // unsampled tier it continues nothing, so it is not a uniform sample.
+      const below = run.length ? run[run.length - 1].fraction?.[1] : 0;
+      if (below === undefined || Math.abs(f.fraction[0] - below) > F_EPS) break;
+    }
     run.push(f);
   }
   return run;
@@ -180,7 +236,7 @@ function tiersOf(files) {
  * of every layer in `layerOrder` (the scene lists first what its opening
  * view shows), then refinements step by step.
  *
- * @param {ReturnType<typeof readMeta>} meta
+ * @param {Meta} meta
  * @param {{metaUrl:string, tier:'phone'|'tablet'|'desktop', realOnly?:boolean, layerOrder?:string[]}} options
  *        `metaUrl` is the absolute URL meta.json was fetched from.
  * @returns {{jobs:FileJob[], fraction:number, totalBytes:number}}
@@ -189,16 +245,20 @@ function tiersOf(files) {
 export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = [WEB_REAL, WEB_FILL] }) {
   const budget = BUDGETS[tier];
   if (!budget) throw new Error(`unknown tier "${tier}"`);
+  /** @type {Map<string, MetaFile[]>} */
   const byLayer = new Map();
   for (const f of meta.files) {
     if (realOnly && f.simulated) continue;
-    if (!byLayer.has(f.layer)) byLayer.set(f.layer, []);
-    byLayer.get(f.layer).push(f);
+    const list = byLayer.get(f.layer) || [];
+    byLayer.set(f.layer, list);
+    list.push(f);
   }
-  const sampled = (layer) => tiersOf(byLayer.get(layer) || []).filter((f) => f.fraction);
+  /** @param {string} layer */
+  const sampled = (layer) => tiersOf(byLayer.get(layer) || []).filter(isSampled);
   const real = sampled(WEB_REAL), fill = sampled(WEB_FILL);
   const paired = !realOnly && fill.length > 0;
   const limit = realOnly ? budget.realOnlyFraction : budget.fraction;
+  /** @param {SampledFile[]} run @param {number} h */
   const endsAt = (run, h) => run.some((f) => Math.abs(f.fraction[1] - h) <= F_EPS);
   // The fractions the web may stop at: tier boundaries of the real web
   // within the device's limit and, with the fill on, of the fill as well.
@@ -206,7 +266,9 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
   const stops = real.map((f) => f.fraction[1]).filter((h) => h <= limit + F_EPS && (!paired || endsAt(fill, h)));
   const fraction = stops.length ? stops[stops.length - 1] : 0;
 
+  /** @type {FileJob[]} */
   const jobs = [];
+  /** @param {string} layer */
   const rank = (layer) => { const i = layerOrder.indexOf(layer); return i < 0 ? layerOrder.length : i; };
   for (const [layer, files] of byLayer) {
     const web = layer === WEB_REAL || layer === WEB_FILL;
@@ -214,7 +276,8 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
     // sampled or by priority, takes its tiers up to the device's detail tier.
     const run = tiersOf(files).filter((f) => (web ? f.fraction && f.fraction[1] <= fraction + F_EPS : tierOf(f) <= budget.detailTier));
     run.forEach((f, index) => {
-      const step = web ? stops.findIndex((h) => f.fraction[1] <= h + F_EPS) : index;
+      // A web file passed the filter above only with a fraction.
+      const step = web ? stops.findIndex((h) => /** @type {SampledFile} */ (f).fraction[1] <= h + F_EPS) : index;
       jobs.push({
         id: f.id, url: new URL(meta.base + f.path, metaUrl).href, format: f.format, layer, tier: f.tier,
         fraction: f.fraction || null, bytes: f.bytes, sha256: f.sha256, decodedSha256: f.decoded_sha256 ?? null,
@@ -231,7 +294,7 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
     || rank(a.layer) - rank(b.layer)
     || a.bytes - b.bytes
     || (a.id < b.id ? -1 : 1));
-  return { jobs: jobs.map(Object.freeze), fraction, totalBytes: jobs.reduce((n, j) => n + j.bytes, 0) };
+  return { jobs: jobs.map((j) => Object.freeze(j)), fraction, totalBytes: jobs.reduce((n, j) => n + j.bytes, 0) };
 }
 
 // ---- measured is measured, simulated is simulated ----
@@ -243,9 +306,11 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
  * that mixed simulated points into a measured file, or the reverse, throws
  * here and the file is treated as missing.
  * @param {FileJob} job
- * @param {{header:Object, points:Int16Array}} decoded  parseUPC's result (points: x, y, z, cls per point)
+ * @param {{ header: { layer: string, simulated: boolean, count: number }, points: Int16Array }} decoded
+ *        parseUPC's result (points: x, y, z, cls per point)
  */
 export function verifyDecoded(job, { header, points }) {
+  /** @param {string} what @returns {never} */
   const bad = (what) => { throw new Error(`${job.id}: ${what}`); };
   if (header.layer !== job.layer) bad(`header says layer ${header.layer}, the file list says ${job.layer}`);
   if (header.simulated !== job.simulated) bad(`header says simulated ${header.simulated}, the file list says ${job.simulated}`);
@@ -282,6 +347,23 @@ export function verifyDecoded(job, { header, points }) {
  */
 
 /**
+ * What each event of a load session carries.
+ * @typedef {Object} LoadEvents
+ * @property {{ loadedBytes: number, totalBytes: number }} progress
+ * @property {{ job: FileJob, data: any }} file
+ * @property {{ layer: string } & LayerLoadState} layer
+ * @property {{ failed: FileJob[] }} done
+ */
+/**
+ * @typedef {Object} LoadSession
+ * @property {<K extends keyof LoadEvents>(type: K, fn: (detail: LoadEvents[K]) => void) => () => boolean} on
+ * @property {() => void} start   Begin loading. Calling it twice does nothing.
+ * @property {() => void} cancel  Stop: in-flight loads are aborted and no further event is emitted.
+ * @property {() => { loadedBytes: number, totalBytes: number, layers: Record<string, LayerLoadState> }} state
+ *           A snapshot for the legend and the debug hook.
+ */
+
+/**
  * Run a plan through a loader.
  *
  * Events (on(type, fn) returns an unsubscribe function):
@@ -296,20 +378,28 @@ export function verifyDecoded(job, { header, points }) {
  *
  * @param {{jobs:FileJob[], loader:Loader, concurrency?:number}} options
  *        `concurrency` matches the decode pool (two workers by design).
+ * @returns {LoadSession}
  */
 export function createLoadSession({ jobs, loader, concurrency = 2 }) {
+  /** @type {{ [K in keyof LoadEvents]: Set<(detail: LoadEvents[K]) => void> }} */
   const listeners = { progress: new Set(), file: new Set(), layer: new Set(), done: new Set() };
+  /** @template {keyof LoadEvents} K @param {K} type @param {LoadEvents[K]} detail */
   const emit = (type, detail) => {
-    for (const fn of listeners[type]) {
+    for (const fn of /** @type {Set<(detail: LoadEvents[K]) => void>} */ (listeners[type])) {
       try { fn(detail); } catch (err) { /* one bad listener must not stall the load */ }
     }
   };
   const abort = new AbortController();
   const totalBytes = jobs.reduce((n, j) => n + j.bytes, 0);
+  /** @type {Map<FileJob, number>} */
   const loaded = new Map();        // job -> bytes received so far
+  /** @type {Map<FileJob, any>} */
   const results = new Map();       // job -> decoded payload, until its step is delivered
+  /** @type {FileJob[]} */
   const failed = [];
+  /** @type {Map<string, { delivered: number, brokenAt: number }>} */
   const chains = new Map();        // chain -> { delivered: next step to deliver, brokenAt: first failed step }
+  /** @type {Map<string, LayerLoadState>} */
   const layers = new Map();        // layer -> LayerLoadState
   let next = 0, running = 0, started = false, finished = false;
 
@@ -317,14 +407,23 @@ export function createLoadSession({ jobs, loader, concurrency = 2 }) {
     if (!chains.has(j.chain)) chains.set(j.chain, { delivered: 0, brokenAt: Infinity });
     if (!layers.has(j.layer)) layers.set(j.layer, { state: 'loading', fraction: 0, simulated: j.simulated });
   }
+  // Every job's chain and layer were registered just above, so these two
+  // lookups always find one.
+  /** @param {string} id */
+  const chainOf = (id) => /** @type {{ delivered: number, brokenAt: number }} */ (chains.get(id));
+  /** @param {string} id */
+  const layerOf = (id) => /** @type {LayerLoadState} */ (layers.get(id));
+  /** @param {string} chain @param {number} step */
   const stepJobs = (chain, step) => jobs.filter((j) => j.chain === chain && j.step === step);
+  /** @param {string} layer @param {Partial<LayerLoadState>} patch */
   const setLayer = (layer, patch) => {
-    const st = Object.assign(layers.get(layer), patch);
+    const st = Object.assign(layerOf(layer), patch);
     emit('layer', { layer, ...st });
   };
 
+  /** @param {string} chainId */
   function deliver(chainId) {
-    const chain = chains.get(chainId);
+    const chain = chainOf(chainId);
     for (;;) {
       const group = stepJobs(chainId, chain.delivered);
       if (!group.length || chain.delivered >= chain.brokenAt || !group.every((j) => results.has(j))) return;
@@ -341,19 +440,21 @@ export function createLoadSession({ jobs, loader, concurrency = 2 }) {
     }
   }
 
+  /** @param {FileJob} job */
   function breakChain(job) {
-    const chain = chains.get(job.chain);
+    const chain = chainOf(job.chain);
     chain.brokenAt = Math.min(chain.brokenAt, job.step);
     failed.push(job);
     // What was loaded past the break can never be delivered: let it go.
     for (const j of [...results.keys()]) if (j.chain === job.chain && j.step >= chain.brokenAt) results.delete(j);
     for (const j of jobs) {
-      if (j.chain === job.chain && layers.get(j.layer).state === 'loading' && chain.brokenAt <= chain.delivered) {
+      if (j.chain === job.chain && layerOf(j.layer).state === 'loading' && chain.brokenAt <= chain.delivered) {
         setLayer(j.layer, { state: 'unavailable' });
       }
     }
   }
 
+  /** @param {FileJob} job */
   async function run(job) {
     try {
       const data = await loader.load(job, {
@@ -377,7 +478,7 @@ export function createLoadSession({ jobs, loader, concurrency = 2 }) {
   function pump() {
     while (running < concurrency && next < jobs.length) {
       const job = jobs[next++];
-      if (job.step >= chains.get(job.chain).brokenAt) continue;   // its chain ended below it
+      if (job.step >= chainOf(job.chain).brokenAt) continue;   // its chain ended below it
       running++;
       run(job).finally(() => { running--; pump(); });
     }
@@ -390,8 +491,9 @@ export function createLoadSession({ jobs, loader, concurrency = 2 }) {
   return {
     on(type, fn) {
       if (!listeners[type]) throw new Error(`unknown event "${type}"`);
-      listeners[type].add(fn);
-      return () => listeners[type].delete(fn);
+      const set = /** @type {Set<typeof fn>} */ (listeners[type]);
+      set.add(fn);
+      return () => set.delete(fn);
     },
     /** Begin loading. Calling it twice does nothing. */
     start() { if (!started) { started = true; pump(); } },

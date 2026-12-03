@@ -13,7 +13,10 @@ let extraRate = 0;   // play speed minus 1; the offset accrues at this rate.
                      // does, which is what makes 1× motion exact.
 let nominalMult = 0; // 0 = stopped; ≥ 1 = playing at that × real time
 let rateAnchor = 0;
-let ticker = null;
+/** @type {ReturnType<typeof setInterval> | undefined} */
+let ticker;
+/** @typedef {(now: Date, offsetMs: number) => void} TimeListener */
+/** @type {Set<TimeListener>} */
 const subs = new Set();
 
 // While playing, the offset grows continuously; fold the growth in lazily so
@@ -50,6 +53,7 @@ export function isTimeShifted() {
 /**
  * Scrub the app clock to a Date, or back to real time with `null`.
  * Stops any running playback. Subscribers fire only on an actual change.
+ * @param {Date | null} dateOrNull
  */
 export function setAppTime(dateOrNull) {
   accrue();
@@ -63,7 +67,7 @@ export function setAppTime(dateOrNull) {
     extraRate = 0;
     rateAnchor = Date.now();
     clearInterval(ticker);
-    ticker = null;
+    ticker = undefined;
   }
   const next = dateOrNull ? dateOrNull.getTime() - Date.now() : 0;
   if (next === offsetMs && !wasPlaying) return;
@@ -77,6 +81,7 @@ export function setAppTime(dateOrNull) {
  * offset frozen so accuracy is by construction, not by arithmetic).
  * Anything below 1 stops playback and freezes the offset where it is.
  * While playing, subscribers are ticked twice a second so layers follow.
+ * @param {number} mult
  */
 export function setPlaySpeed(mult) {
   accrue();
@@ -84,7 +89,7 @@ export function setPlaySpeed(mult) {
   extraRate = mult > 1 ? mult - 1 : 0;
   rateAnchor = Date.now();
   clearInterval(ticker);
-  ticker = null;
+  ticker = undefined;
   // Tick period scales with speed: 500 ms at fast-lapse (the Moon visibly
   // races), stretching to 5 s at exactly 1× — where the sky moves 0.004°/s
   // and 2 Hz subscriber fan-out (catalog rebuilds, chip re-renders) was
@@ -98,7 +103,10 @@ export function playSpeed() {
   return nominalMult;
 }
 
-/** Subscribe to clock scrubs; returns an unsubscribe function. */
+/**
+ * Subscribe to clock scrubs; returns an unsubscribe function.
+ * @param {TimeListener} fn @returns {() => boolean}
+ */
 export function onTimeChange(fn) {
   subs.add(fn);
   return () => subs.delete(fn);

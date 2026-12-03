@@ -10,6 +10,7 @@
 // Latitude-longitude grid of the unit sphere, +Z up (the celestial pole), in
 // float64. The seam column is duplicated, so a texture coordinate can run
 // 0..1 without one strip interpolating backwards across the whole map.
+/** @param {number} lonSegments @param {number} latSegments */
 function sphereGrid(lonSegments, latSegments) {
   const row = lonSegments + 1;
   const xyz = new Float64Array(row * (latSegments + 1) * 3);

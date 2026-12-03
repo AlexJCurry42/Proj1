@@ -37,7 +37,10 @@
  *  answer long before any imagery, so they are never evidence of a tile. */
 export const TILE_PATH = /\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\.(jpe?g|png|webp)(\?|$)/i;
 
-/** 'allsky' or 'tile' for a tile URL, null for anything else. */
+/**
+ * 'allsky' or 'tile' for a tile URL, null for anything else.
+ * @param {unknown} url @returns {'allsky' | 'tile' | null}
+ */
 export const tileKind = (url) => {
   const m = TILE_PATH.exec(String(url || ''));
   return m ? (/^Allsky$/i.test(m[1]) ? 'allsky' : 'tile') : null;
@@ -49,9 +52,13 @@ export const tileKind = (url) => {
 
 const D2R = Math.PI / 180;
 // Interleave the bits of v into the even bit positions.
+/** @param {number} v */
 const spread = (v) => { let r = 0; for (let b = 0; b < 30; b++) if (v & (1 << b)) r += 2 ** (2 * b); return r; };
 
-/** NESTED HEALPix pixel index at `order` for colatitude theta, longitude phi (radians). */
+/**
+ * NESTED HEALPix pixel index at `order` for colatitude theta, longitude phi (radians).
+ * @param {number} order @param {number} theta @param {number} phi @returns {number}
+ */
 export function ang2pixNest(order, theta, phi) {
   const nside = 2 ** order;
   const z = Math.cos(theta), za = Math.abs(z);
@@ -73,7 +80,10 @@ export function ang2pixNest(order, theta, phi) {
   return face * nside * nside + spread(ix) + 2 * spread(iy);
 }
 
-/** ICRS (J2000) RA/Dec in degrees → galactic { l, b } in degrees. */
+/**
+ * ICRS (J2000) RA/Dec in degrees → galactic { l, b } in degrees.
+ * @param {number} ra @param {number} dec @returns {{ l: number, b: number }}
+ */
 export function equatorialToGalactic(ra, dec) {
   const R = [[-0.0548755604, -0.8734370902, -0.4838350155],
     [0.4941094279, -0.4448296300, 0.7469822445],
@@ -83,7 +93,10 @@ export function equatorialToGalactic(ra, dec) {
   return { l: ((Math.atan2(g[1], g[0]) / D2R) + 360) % 360, b: Math.asin(Math.max(-1, Math.min(1, g[2]))) / D2R };
 }
 
-/** `Norder…/Dir…/Npix…` for a cell (no extension). */
+/**
+ * `Norder…/Dir…/Npix…` for a cell (no extension).
+ * @param {number} order @param {number} ipix @returns {string}
+ */
 export const tilePath = (order, ipix) => `Norder${order}/Dir${Math.floor(ipix / 10000) * 10000}/Npix${ipix}`;
 
 // ---- a survey's `properties` ----
@@ -98,10 +111,12 @@ export const tilePath = (order, ipix) => `Norder${order}/Dir${Math.floor(ipix / 
 // must probe the format that will be requested: tileFormat() is the one
 // place that choice is made, and js/spectrum.js sets its answer on the layer.
 
+/** @param {unknown} text @param {string} key @returns {string} */
 const prop = (text, key) => new RegExp(`^\\s*${key}\\s*=\\s*(.*?)\\s*$`, 'm').exec(String(text || ''))?.[1] || '';
 
 /**
  * What the app needs from a `properties` file.
+ * @param {unknown} text
  * @returns {{formats: string[], coverOrder: number, frame: string}}
  *   formats — `hips_tile_format`, lower-case; coverOrder — the order whose
  *   tiles say where the survey has data (3, the order every HiPS has,
@@ -109,6 +124,7 @@ const prop = (text, key) => new RegExp(`^\\s*${key}\\s*=\\s*(.*?)\\s*$`, 'm').ex
  *   `hips_frame`, lower-case.
  */
 export function parseProperties(text) {
+  /** @param {string} key @param {number} fallback */
   const int = (key, fallback) => { const v = prop(text, key), n = Number(v); return v !== '' && Number.isInteger(n) && n >= 0 ? n : fallback; };
   return {
     formats: prop(text, 'hips_tile_format').toLowerCase().split(/[\s,]+/).filter(Boolean),
@@ -127,12 +143,16 @@ export function parseProperties(text) {
  * @returns {'jpeg'|'png'|'webp'|null} null when no image format is offered
  */
 export function tileFormat(formats, { keepTransparency = false } = {}) {
+  /** @param {string} f */
   const has = (f) => (formats || []).includes(f);
   if (!keepTransparency && has('jpeg') && !has('webp')) return 'jpeg';
-  return ['png', 'webp', 'jpeg'].find(has) || null;
+  return /** @type {const} */ (['png', 'webp', 'jpeg']).find(has) || null;
 }
 
-/** The file extension HiPS uses for a format. */
+/**
+ * The file extension HiPS uses for a format.
+ * @param {string} format @returns {string}
+ */
 export const formatExt = (format) => (format === 'jpeg' ? 'jpg' : format);
 
 /**
@@ -150,11 +170,17 @@ export function coverageCell(cover, at) {
 
 // ---- the probe ----
 const IMAGE_MAGIC = [[0xff, 0xd8], [0x89, 0x50, 0x4e, 0x47], [0x52, 0x49, 0x46, 0x46]];   // JPEG, PNG, RIFF (webp)
+/** @param {Uint8Array} bytes */
 const isImage = (bytes) => IMAGE_MAGIC.some((sig) => sig.every((b, i) => bytes[i] === b));
 
 // 'image': a 2xx whose bytes are an image. 'missing': the host answered that
 // the tile does not exist (404, or the 403 an object store gives for a
 // missing key). 'failed': anything else, an error page served as 200 included.
+/**
+ * @param {string} url
+ * @param {{ signal?: AbortSignal, fetchFn: typeof fetch }} opts
+ * @returns {Promise<'image' | 'missing' | 'failed'>}
+ */
 async function fetchImage(url, { signal, fetchFn }) {
   try {
     const r = await fetchFn(url, { mode: 'cors', signal });
@@ -205,6 +231,7 @@ export async function probeHost(url, { at = null, keepTransparency = false, sign
   const format = tileFormat(info.formats, { keepTransparency });
   if (!format) return { ok: false };
   const ext = formatExt(format);
+  /** @param {string} path */
   const ask = (path) => fetchImage(`${url}/${path}.${ext}`, { signal, fetchFn });
 
   const cell = at ? coverageCell(info, at) : null;
@@ -221,12 +248,26 @@ export async function probeHost(url, { at = null, keepTransparency = false, sign
 
 // ---- the ledger ----
 
-/** A resource-timing entry as evidence, or null if it is not a tile. */
+/**
+ * What one resource-timing entry says about a tile request.
+ * @typedef {Object} TileRecord
+ * @property {string} url
+ * @property {'allsky' | 'tile'} kind
+ * @property {number} at       performance.now() time it finished
+ * @property {number} status   HTTP status; 0 when the browser does not expose it
+ */
+
+/**
+ * A resource-timing entry as evidence, or null if it is not a tile.
+ * @param {{ name?: string, responseEnd?: number, startTime?: number, responseStatus?: number } | null | undefined} e
+ * @param {{ hideStatus?: boolean }} [opts]
+ * @returns {TileRecord | null}
+ */
 export function readEntry(e, { hideStatus = false } = {}) {
   const kind = tileKind(e?.name);
-  if (!kind) return null;
+  if (!kind || !e) return null;
   return {
-    url: e.name,
+    url: /** @type {string} */ (e.name),   // tileKind() matched it
     kind,
     at: e.responseEnd || e.startTime || 1,
     status: hideStatus ? 0 : (Number(e.responseStatus) || 0)
@@ -237,9 +278,16 @@ export function readEntry(e, { hideStatus = false } = {}) {
  * Per-host record of tile evidence. `hosts` are the base URLs of every
  * mirror (js/surveys.js); an entry is filed under each host it lies under.
  * Times are in the performance.now() clock of resource timing.
+ * @param {string[]} hosts
  */
 export function createTileLedger(hosts) {
+  /**
+   * @typedef {{ answer: number, okKnown: number, unknownTile: number, unknownAllsky: number,
+   *   statusVisible: boolean, verified: { allsky: boolean } | null }} HostEvidence
+   */
+  /** @type {Map<string, HostEvidence>} */
   const byHost = new Map();
+  /** @param {string} u @returns {HostEvidence} */
   const host = (u) => {
     let h = byHost.get(u);
     if (!h) {
@@ -248,6 +296,7 @@ export function createTileLedger(hosts) {
     }
     return h;
   };
+  /** @param {string} u */
   const lastSuccess = (u) => {
     const h = byHost.get(u);
     if (!h) return 0;
@@ -255,7 +304,7 @@ export function createTileLedger(hosts) {
     return Math.max(h.okKnown, h.unknownTile, h.verified.allsky ? h.unknownAllsky : 0);
   };
   return {
-    /** File one readEntry() record. */
+    /** File one readEntry() record. @param {TileRecord | null} rec */
     note(rec) {
       if (!rec) return;
       for (const u of hosts) {
@@ -270,18 +319,21 @@ export function createTileLedger(hosts) {
         }
       }
     },
-    /** A probe proved this host serves tiles (`allsky`: its Allsky too). */
+    /**
+     * A probe proved this host serves tiles (`allsky`: its Allsky too).
+     * @param {string} u @param {{ allsky?: boolean }} [opts]
+     */
     verify(u, { allsky = true } = {}) { host(u).verified = { allsky: allsky !== false }; },
-    /** Time of the latest tile answer of any status (0: none). */
+    /** Time of the latest tile answer of any status (0: none). @param {string} u */
     lastAnswer: (u) => byHost.get(u)?.answer || 0,
-    /** A tile request was answered, with any status, at or after `t`. */
+    /** A tile request was answered, with any status, at or after `t`. @param {string} u @param {number} t */
     answeredSince: (u, t) => { const a = byHost.get(u)?.answer || 0; return a > 0 && a >= t; },
-    /** A tile arrived at or after `t`. */
+    /** A tile arrived at or after `t`. @param {string} u @param {number} t */
     succeededSince: (u, t) => { const s = lastSuccess(u); return s > 0 && s >= t; },
     /** A tile arrived from any host at all. */
     anySuccess: () => [...byHost.keys()].some((u) => lastSuccess(u) > 0),
     /** Entries of unknown status have arrived and nothing has verified the
-     *  host yet: only a probe can tell whether they were tiles. */
+     *  host yet: only a probe can tell whether they were tiles. @param {string} u */
     needsVerification: (u) => { const h = byHost.get(u); return !!h && !h.statusVisible && !h.verified && (h.unknownTile > 0 || h.unknownAllsky > 0); }
   };
 }
@@ -289,7 +341,8 @@ export function createTileLedger(hosts) {
 // ---- the engine's failure report ----
 
 /** The hosts an engine error message names. A survey that fails raises an
- *  error naming its URL ("HiPS … not found at url <url>"). */
+ *  error naming its URL ("HiPS … not found at url <url>").
+ *  @param {unknown} message @param {string[]} hosts @returns {string[]} */
 export function failedHosts(message, hosts) {
   const t = String(message || '');
   if (!/HiPS/i.test(t)) return [];
@@ -297,8 +350,10 @@ export function failedHosts(message, hosts) {
 }
 
 /** Calls onFail(url) for every host an engine error names, for as long as
- *  the page lives. */
+ *  the page lives.
+ *  @param {Window} win @param {string[]} hosts @param {(url: string) => void} onFail */
 export function watchEngineErrors(win, hosts, onFail) {
+  /** @param {unknown} m */
   const note = (m) => { for (const u of failedHosts(m, hosts)) onFail(u); };
   win.addEventListener('error', (e) => note(e?.message || e?.error?.message));
   win.addEventListener('unhandledrejection', (e) => note(e?.reason?.message || e?.reason));
@@ -315,6 +370,9 @@ export function watchEngineErrors(win, hosts, onFail) {
  * status unknown, which is how Safari reports cross-origin tiles; the browser
  * suite sets it to prove that path on Chromium. Set by anything else it can
  * only select that same, stricter path.
+ * @param {Window & typeof globalThis & { __dsaTestHideTileStatus?: boolean }} win
+ * @param {(rec: TileRecord) => void} onRecord
+ * @returns {boolean}
  */
 export function watchTiles(win, onRecord) {
   const hideStatus = win.__dsaTestHideTileStatus === true;

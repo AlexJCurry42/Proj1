@@ -68,7 +68,10 @@ export function detectTier(win = window) {
   });
 }
 
-/** The tier one step below, or null from the lowest: what a lost graphics context falls back to. */
+/**
+ * The tier one step below, or null from the lowest: what a lost graphics context falls back to.
+ * @param {string} tier @returns {string | null}
+ */
 export function lowerTier(tier) {
   const i = TIERS.indexOf(tier);
   if (i < 0) throw new Error(`unknown tier "${tier}"`);
@@ -101,6 +104,7 @@ export const GOVERNOR = Object.freeze({
  * The governor that does not adapt: the tier's own figures, always. It is
  * what the mode runs on until the adaptive governor lands, and what tests
  * use for a deterministic budget.
+ * @param {string} tier
  * @returns {Governor}
  */
 export function fixedGovernor(tier) {

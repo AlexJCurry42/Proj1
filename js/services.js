@@ -21,6 +21,14 @@
 // tests/health-check.mjs imports this table, so the daily check probes
 // exactly the hosts the app uses. Kept DOM-free so Node can import it.
 
+/**
+ * @typedef {{ url: string, name: string }} Mirror
+ *   One host of a service: its base URL and the name a credit line shows.
+ * @typedef {{ label: string, mirrors: Mirror[] }} Service
+ * @typedef {'simbadTap' | 'vizierTap' | 'sesame' | 'gaiaHips'} ServiceKey
+ */
+
+/** @type {Record<ServiceKey, Service>} */
 export const SERVICES = {
   simbadTap: {
     label: 'SIMBAD',
@@ -57,15 +65,31 @@ export const SERVICES = {
  *  fetch, so no CORS needed). The CDS page 404s; the CfA one serves. */
 export const SIMBAD_PAGE_URL = 'https://simbad.harvard.edu/simbad/sim-basic';
 
-/** A synchronous TAP query URL in the TAP-JSON format the app parses. */
+/**
+ * A synchronous TAP query URL in the TAP-JSON format the app parses.
+ * @param {string} base @param {string} adql @returns {string}
+ */
 export const tapQueryUrl = (base, adql) =>
   `${base}?request=doQuery&lang=adql&format=json&query=${encodeURIComponent(adql)}`;
 
-/** "SIMBAD (CfA mirror)" — the credit for whichever mirror served. */
+/**
+ * "SIMBAD (CfA mirror)" — the credit for whichever mirror served.
+ * @param {ServiceKey} key
+ * @param {Mirror | null} [mirror]
+ * @returns {string}
+ */
 export const serviceCredit = (key, mirror) =>
   `${SERVICES[key]?.label || key}${mirror?.name ? ` (${mirror.name})` : ''}`;
 
-/** Parse TAP-JSON, or throw: a 200 maintenance page is not an answer. */
+/**
+ * @typedef {{ metadata: { name: string }[], data: unknown[][] }} TapJson
+ *   The TAP-JSON shape: column descriptions and rows of values.
+ */
+
+/**
+ * Parse TAP-JSON, or throw: a 200 maintenance page is not an answer.
+ * @param {string} text @returns {TapJson}
+ */
 export function parseTapJson(text) {
   const json = JSON.parse(text);
   if (!json || !Array.isArray(json.metadata) || !Array.isArray(json.data)) {
@@ -74,7 +98,10 @@ export function parseTapJson(text) {
   return json;
 }
 
-/** Accept a HiPS CATALOGUE descriptor only (an image HiPS is not it). */
+/**
+ * Accept a HiPS CATALOGUE descriptor only (an image HiPS is not it).
+ * @param {string} text @returns {string}
+ */
 export function parseHipsCatalogProperties(text) {
   if (!/^\s*dataproduct_type\s*=\s*catalog\b/mi.test(text)) {
     throw new Error('not a HiPS catalogue descriptor');

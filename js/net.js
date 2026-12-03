@@ -5,6 +5,13 @@
 
 import { SERVICES } from './services.js';
 
+/** @typedef {import('./services.js').Mirror} Mirror */
+/** @typedef {import('./services.js').ServiceKey} ServiceKey */
+/**
+ * @typedef {'offline' | 'unreachable' | 'missing' | 'rejected' | 'unknown-service'} NetErrorKind
+ * @typedef {Error & { kind: NetErrorKind, status?: number }} NetError
+ */
+
 const DEFAULT_TIMEOUT_MS = 10000;
 
 // ------------------------------------------------------------ failures ---
@@ -18,12 +25,24 @@ const DEFAULT_TIMEOUT_MS = 10000;
 //   rejected        the service refused the request itself (any other 4xx,
 //                   e.g. 400 for a query it cannot parse)
 //   unknown-service a programming error: no such key in js/services.js
+/**
+ * @param {NetErrorKind} kind
+ * @param {string} message
+ * @param {{ status?: number, cause?: unknown }} [extra]
+ * @returns {NetError}
+ */
 export function netError(kind, message, extra = {}) {
   return Object.assign(new Error(message), { kind }, extra);
 }
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+/** @param {number} status @returns {NetErrorKind} */
 const httpKind = (status) => (status === 404 || status === 410 ? 'missing' : status < 500 && status !== 429 ? 'rejected' : 'unreachable');
 
+/**
+ * @param {string} url
+ * @param {{ timeoutMs?: number, retries?: number, attempt?: number }} [options]
+ * @returns {Promise<string>}
+ */
 export async function fetchText(url, { timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1, attempt = 1 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -31,7 +50,8 @@ export async function fetchText(url, { timeoutMs = DEFAULT_TIMEOUT_MS, retries =
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw netError(httpKind(res.status), `HTTP ${res.status}`, { status: res.status });
     return await res.text();
-  } catch (err) {
+  } catch (caught) {
+    const err = /** @type {Partial<NetError>} */ (caught);
     // retries: 0 disables the retry for requests where a repeat would just
     // double the pain (e.g. a 90-second full-catalog download) — and a
     // 4xx is permanent, so retrying it is a guaranteed wasted request.
@@ -48,21 +68,31 @@ export async function fetchText(url, { timeoutMs = DEFAULT_TIMEOUT_MS, retries =
 // ------------------------------------------------------ mirror failover ---
 
 const MIRROR_TIMEOUT_MS = 8000;
+
+/**
+ * @template [T=string]
+ * @typedef {{ data: T, mirror: Mirror, host: string, empty: boolean }} MirrorAnswer
+ */
 // Which mirror of each service answered last this session. The next call
 // starts there, so a dead primary costs one timeout per session, not one
 // per query.
+/** @type {Map<ServiceKey, string>} */
 const stickyMirror = new Map(); // service key -> mirror url
 
 /** Forget the sticky choices (unit tests). */
 export function resetMirrorState() { stickyMirror.clear(); }
 
+/** @param {ServiceKey} key */
 function serviceOf(key) {
   const svc = SERVICES[key];
   if (!svc) throw netError('unknown-service', `unknown service "${key}"`);
   return svc;
 }
 
-/** The mirrors of a service in the order the next call will try them. */
+/**
+ * The mirrors of a service in the order the next call will try them.
+ * @param {ServiceKey} key @returns {Mirror[]}
+ */
 export function mirrorOrder(key) {
   const svc = serviceOf(key);
   const sticky = stickyMirror.get(key);
@@ -74,6 +104,7 @@ export function mirrorOrder(key) {
 // would reject it the same way, so moving on only wastes time. Everything
 // else that goes wrong (network error, timeout, 404, 429, 5xx, a 200 that
 // is not the expected format) is the HOST's problem: try the next one.
+/** @param {NetError} err */
 const movesOn = (err) => err.status !== 400;
 
 /**
@@ -91,15 +122,29 @@ const movesOn = (err) => err.status !== 400;
  * Returns { data, mirror, host, empty }. When no mirror answers, throws
  * kind 'unreachable' (or 'offline'); a 400 throws kind 'rejected' at once
  * (unless an earlier mirror already gave an empty answer, which stands).
+ * @template [T=string]
+ * @param {ServiceKey} key
+ * @param {(base: string) => string} buildUrl
+ * @param {{
+ *   parse?: (text: string) => T,
+ *   isEmpty?: ((data: T) => boolean) | null,
+ *   timeoutMs?: number,
+ *   pin?: string | null,
+ *   fetchImpl?: typeof fetch | null
+ * }} [options]
+ * @returns {Promise<MirrorAnswer<T>>}
  */
 export async function fetchFromMirrors(key, buildUrl, {
-  parse = (t) => t, isEmpty = null, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null
+  parse = /** @type {(text: string) => T} */ ((t) => t), isEmpty = null, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null
 } = {}) {
-  const doFetch = fetchImpl || ((...a) => fetch(...a));
+  /** @type {typeof fetch} */
+  const doFetch = fetchImpl || ((input, init) => fetch(input, init));
   const svc = serviceOf(key);
   const order = pin ? svc.mirrors.filter((m) => m.url === pin) : mirrorOrder(key);
   if (!order.length) throw netError('unknown-service', `no such mirror for ${key}: ${pin}`);
+  /** @type {NetError | null} */
   let lastErr = null;
+  /** @type {MirrorAnswer<T> | null} */
   let emptyAnswer = null;
   for (const mirror of order) {
     const controller = new AbortController();
@@ -110,7 +155,7 @@ export async function fetchFromMirrors(key, buildUrl, {
       const text = await res.text();
       let data;
       try { data = parse(text); } catch (e) {
-        throw netError('unreachable', `unexpected response (${e.message})`);
+        throw netError('unreachable', `unexpected response (${/** @type {Error} */ (e).message})`);
       }
       const answer = { data, mirror, host: new URL(mirror.url).host, empty: !!isEmpty?.(data) };
       if (answer.empty) {
@@ -119,9 +164,10 @@ export async function fetchFromMirrors(key, buildUrl, {
       }
       if (!pin) stickyMirror.set(key, mirror.url);
       return answer;
-    } catch (e) {
+    } catch (caught) {
+      const e = /** @type {Partial<NetError>} */ (caught);
       // (A DOMException's message is read-only: wrap rather than rewrite.)
-      const err = e.kind ? e
+      const err = e.kind ? /** @type {NetError} */ (e)
         : netError('unreachable', controller.signal.aborted ? `timed out after ${timeoutMs / 1000} s` : String(e?.message || e), { cause: e });
       // A mirror that did answer (with nothing) outranks a later refusal.
       if (!movesOn(err) && !emptyAnswer) throw err;
@@ -148,8 +194,14 @@ export async function fetchFromMirrors(key, buildUrl, {
 // serves them all. External URLs (TAP queries, live services) are never
 // cached — those must stay live. Consumers treat the shared object as
 // read-only (verified: the one shuffler copies first).
+/** @type {Map<string, Promise<any>>} */
 const dataCache = new Map();
 
+/**
+ * @param {string} url
+ * @param {{ timeoutMs?: number, retries?: number }} [opts]
+ * @returns {Promise<any>} the parsed JSON, shared read-only for data/ files
+ */
 export function fetchJSON(url, opts = {}) {
   if (!url.startsWith('data/')) return fetchText(url, opts).then((t) => JSON.parse(t));
   let p = dataCache.get(url);

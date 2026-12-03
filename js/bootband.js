@@ -58,9 +58,15 @@ export const LEGACY_RAILS = {
   rail8: [FERMI, SDSS, PS1, DSS2, GAIA, TWOMASS, WISE, NVSS]       // rail8
 };
 
+/** @param {unknown} id @returns {import('./surveys.js').Survey | null} */
 const onRail = (id) => SURVEYS.find((s) => s.id === id) || null;
 
-/** The band a legacy saved position meant, in that install's era. */
+/**
+ * The band a legacy saved position meant, in that install's era.
+ * @param {unknown} position
+ * @param {{ rail7?: unknown, rail8?: unknown }} [era]
+ * @returns {string | null}
+ */
 export function legacyPositionToId(position, { rail7 = false, rail8 = false } = {}) {
   if (typeof position !== 'number' || !Number.isFinite(position)) return null;
   const rail = rail8 === true ? LEGACY_RAILS.rail8 : rail7 === true ? LEGACY_RAILS.rail7 : LEGACY_RAILS.original;
@@ -68,17 +74,27 @@ export function legacyPositionToId(position, { rail7 = false, rail8 = false } = 
 }
 
 /**
- * @param {object} prefs  stored values (undefined/null when absent):
- *   band (survey id), spectrum (legacy position), survey (legacy id),
- *   unstick104, rail7, rail8, default2mass (booleans)
+ * @typedef {Object} BootPrefs  stored values (undefined/null when absent)
+ * @property {unknown} [band]          survey id
+ * @property {unknown} [spectrum]      legacy position
+ * @property {unknown} [survey]        legacy id
+ * @property {unknown} [unstick104]
+ * @property {unknown} [rail7]
+ * @property {unknown} [rail8]
+ * @property {unknown} [default2mass]  (booleans)
+ */
+
+/**
+ * @param {BootPrefs} prefs
  * @param {string|null} linkedSurveyId  the `survey` of the link being opened
  * @returns {{ railId: string, spectrum: number, baseId: string,
- *             writes: object, dropHash: boolean }}
+ *             writes: Record<string, unknown>, dropHash: boolean }}
  *   railId — the band the rail opens on; spectrum — its rail value;
  *   baseId — the survey for the engine's base layer (always all-sky);
  *   writes — prefs to store; dropHash — discard the link before using it.
  */
 export function bootBand(prefs = {}, linkedSurveyId = null) {
+  /** @type {Record<string, unknown>} */
   const writes = {};
   let linked = linkedSurveyId || null;
   let dropHash = false;
@@ -113,12 +129,14 @@ export function bootBand(prefs = {}, linkedSurveyId = null) {
   } else if (!migrated2mass) {
     railId = DEFAULT_SURVEY_ID;
   } else {
-    railId = [saved, prefs.survey].find((id) => onRail(id)) || DEFAULT_SURVEY_ID;
+    railId = [saved, prefs.survey].map(onRail).find(Boolean)?.id || DEFAULT_SURVEY_ID;
     // Never open on a partial band without a link that put the view on it.
     if (!isAllSky(onRail(railId))) railId = DEFAULT_SURVEY_ID;
   }
 
-  const rail = onRail(railId);
+  // railId is on the rail by construction: every branch above either checked
+  // it with onRail() or chose DEFAULT_SURVEY_ID, which tests/unit.mjs keeps on it.
+  const rail = /** @type {import('./surveys.js').Survey} */ (onRail(railId));
   const baseId = isAllSky(rail) ? rail.id : DEFAULT_SURVEY_ID;
   return { railId, spectrum: SURVEYS.indexOf(rail) * STOP, baseId, writes, dropHash };
 }

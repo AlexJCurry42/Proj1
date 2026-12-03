@@ -27,6 +27,7 @@ if ('serviceWorker' in navigator && SW_ALLOWED) {
   const KEY = 'dsa-swreloaded';
   const hadController = !!navigator.serviceWorker.controller;
   // Which version a worker is running; null when it does not say in time.
+  /** @param {ServiceWorker | null | undefined} worker @returns {Promise<string | null>} */
   const versionOf = (worker) => new Promise((resolve) => {
     if (!worker || typeof MessageChannel !== 'function') { resolve(null); return; }
     const ch = new MessageChannel();

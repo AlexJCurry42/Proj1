@@ -33,6 +33,21 @@
 //
 // Kept DOM-free so the unit suite and the Node health check can import it.
 
+/**
+ * One imagery band of the rail.
+ * @typedef {Object} Survey
+ * @property {string} id          stable key (permalinks, preferences, tours)
+ * @property {string} name
+ * @property {string} band        the rail's description line
+ * @property {number} minFov      degrees: the engine's zoom limit for it
+ * @property {'partial'} [coverage]  absent: the whole sky
+ * @property {string[]} urls      HiPS bases, best mirror first
+ * @property {string} [registry]  the family's ID in the public HiPS registry
+ * @property {boolean} [cdsOnly]  CDS is its only host
+ * @property {boolean} [gaps]     may serve transparent tiles: keep the base under it
+ */
+
+/** @type {Survey[]} */
 export const SURVEYS = [
   { id: 'P/SDSS9/color', name: 'SDSS9', band: 'Optical — Sloan digital survey', minFov: 0.05, coverage: 'partial',
     urls: ['https://irsa.ipac.caltech.edu/data/hips/CDS/SDSS/DR9/color',
@@ -112,12 +127,15 @@ export const DEFAULT_SURVEY_ID = 'P/2MASS/color';
  *  the whole sky and must not depend on CDS alone (tests/unit.mjs). */
 export const RESCUE_IDS = ['P/DSS2/color', 'P/2MASS/color', 'P/allWISE/color'];
 
+/** @param {string} id */
 export const surveyIndex = (id) => SURVEYS.findIndex((s) => s.id === id);
 
 /** True for a band that covers the whole sky, so it can safely be the base. */
+/** @param {Survey | null | undefined} s */
 export const isAllSky = (s) => !!s && s.coverage !== 'partial';
 
 /** The URL the engine should load for a survey: its best mirror. */
+/** @param {string} id @param {number} [mirror] @returns {string | null} */
 export const surveyUrl = (id, mirror = 0) => {
   const s = SURVEYS[surveyIndex(id)];
   return s ? s.urls[Math.min(mirror, s.urls.length - 1)] : null;
