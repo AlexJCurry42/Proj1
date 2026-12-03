@@ -21,6 +21,7 @@ import { getOverlay, haloText } from './overlay.js';
 import { cardAppear } from './sound.js';
 import { makeDismissable } from './ui.js';
 import { findDescriptionFor, descriptionCredit } from './descriptions.js';
+import { facts } from './testhooks.js';
 
 // The crosshair's identification reach, in screen pixels — matches the
 // drawn crosshair's footprint so "overlaps the crosshair" is literal.
@@ -119,9 +120,9 @@ export function initCenterId(aladin, { onPosition, onZoom }) {
   // ---- the in-sky bubble: a quiet label pinned beside the object ----
   let bubbleCtl = null;
   function drawBubble(ctx, view, state) {
-    // window.__dsaBubble is a test-only hook, written and never read here:
-    // the name the bubble currently shows.
-    window.__dsaBubble = null;
+    // For the browser suite (js/testhooks.js), never read here: the name the
+    // bubble currently shows.
+    facts.bubble = null;
     if (!matched || view.fov > BUBBLE_MAX_FOV) return;
     const p = view.proj(matched.ra, matched.dec);
     if (!p) return;
@@ -169,7 +170,7 @@ export function initCenterId(aladin, { onPosition, onZoom }) {
       ctx.font = subFont;
       haloText(ctx, matched.sub, x + 18, y + 26, `rgba(190, 200, 220, ${0.75 * a})`, `rgba(0, 0, 0, ${0.35 * a})`, 2);
     }
-    window.__dsaBubble = matched.name;
+    facts.bubble = matched.name;
   }
 
   function setCardDesc(e) {
@@ -195,7 +196,7 @@ export function initCenterId(aladin, { onPosition, onZoom }) {
     matched = e;
     if (!bubbleCtl && e) bubbleCtl = getOverlay(aladin).addLayer({ z: 26, draw: drawBubble });
     if (e) { bubbleCtl.show(); bubbleCtl.dirty(); }
-    else if (bubbleCtl) { bubbleCtl.hide(); window.__dsaBubble = null; }
+    else if (bubbleCtl) { bubbleCtl.hide(); facts.bubble = null; }
   }
 
   function check() {

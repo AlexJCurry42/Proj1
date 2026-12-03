@@ -26,6 +26,7 @@
     "js/services.js",
     "js/net.js",
     "js/tilesignal.js",
+    "js/testhooks.js",
     "js/universe/units.js",
     "js/universe/tiers.js",
     "js/universe/geometry.js",

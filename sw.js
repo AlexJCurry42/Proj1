@@ -130,6 +130,7 @@ const SHELL = [
   'js/spectrum.js',
   'js/surveys.js',
   'js/tilesignal.js',
+  'js/testhooks.js',
   'js/starbloom.js',
   'js/suggest.js',
   'js/timesky.js',

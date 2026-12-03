@@ -1853,6 +1853,12 @@ await test('release gate: every push runs the required checks, and only a commit
   assert.match(wf('universe-build.yml'), /actions\/workflows\/checks\.yml\/dispatches/);
 });
 
+await test('browser suite: no waitForFunction predicate is async (a promise is truthy: it would pass at once)', () => {
+  const src = repoFile('tests/browser/run.mjs');
+  const bad = src.split('\n').map((l, i) => [l, i + 1]).filter(([l]) => /waitForFunction\(\s*async\b/.test(l)).map(([l, n]) => `run.mjs:${n}: ${l.trim()}`);
+  assert.deepEqual(bad, [], `async waitForFunction predicates never wait:\n  ${bad.join('\n  ')}`);
+});
+
 await test('data refresh: whole-token dataset selection, no partial downloads parsed, shrink guards', async () => {
   const wf = repoFile('.github/workflows/data-refresh.yml');
   // contains() on a STRING matches substrings: 'desi' would match a future
@@ -1937,16 +1943,25 @@ await test('3-D mode: the sky-only controls are listed once, in the markup', () 
   }
 });
 
-await test('test-only hooks: the unused one is gone, the others are marked test-only', () => {
-  for (const f of appSources()) {
-    assert.ok(!/__dsaDebugLog/.test(repoFile(f)), `${f}: __dsaDebugLog is set and never used: remove it`);
+await test('test hooks: one module, and the app keeps no window.__ globals (the Easter egg excepted)', () => {
+  // Every test and debugging hook goes through js/testhooks.js. The only
+  // window.__ left in the app is the Easter egg's own, which the owner asked
+  // to keep exactly as it is.
+  const found = [];
+  for (const f of [...appSources(), 'sw.js', 'index.html']) {
+    repoFile(f).split('\n').forEach((l, i) => {
+      if (/\b(?:window|globalThis|self)\.__\w/.test(l) && !(f === 'js/timeui.js' && /window\.__eggWanted = want;/.test(l)) && f !== 'js/testhooks.js') found.push(`${f}:${i + 1}: ${l.trim()}`);
+    });
   }
-  // Globals the app writes for the browser suite and never acts on.
-  for (const [f, hook] of [['js/sound.js', '__sfx'], ['js/timeui.js', '__speedMult']]) {
-    const writes = repoFile(f).split('\n').filter((l) => new RegExp(`window\\.${hook}\\s*=`).test(l));
-    assert.ok(writes.length > 0, `premise: ${f} writes window.${hook}`);
-    for (const l of writes) assert.ok(/test-only/.test(l), `${f}: mark window.${hook} "test-only" where it is written: ${l.trim()}`);
+  assert.deepEqual(found, [], `window.__ globals in the app: use js/testhooks.js instead:\n  ${found.join('\n  ')}`);
+  // The facts are written for the suite and never read back by the app.
+  for (const f of appSources().filter((x) => x !== 'js/testhooks.js')) {
+    const reads = repoFile(f).split('\n').filter((l) => /\bfacts\.\w+/.test(l) && !/\bfacts\.\w+(\s*=[^=]|\+\+)/.test(l));
+    assert.deepEqual(reads, [], `${f} reads a test fact: facts are written for the suite, never acted on`);
   }
+  // The boot cover cannot import the module; it must read the same key.
+  const key = /TESTHOOKS_KEY = '([^']+)'/.exec(repoFile('js/testhooks.js'))?.[1];
+  assert.ok(key && repoFile('js/bootbar.js').includes(`sessionStorage.getItem('${key}')`), 'js/bootbar.js must read the overrides under the same key');
 });
 
 await test('catalogue messages say what the app knows, not a guessed cause', () => {

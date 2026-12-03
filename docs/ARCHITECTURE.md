@@ -356,6 +356,19 @@ contract (the clock, view ownership, mirror failover). Still unproven,
 because the modules are not checked yet: `UniverseModeSwitch`, `Rail` and
 `NameResolver`.
 
+Test and measurement hooks live in one module, `js/testhooks.js`: the app
+writes `facts` there for the browser suite and never reads them back, and
+reads the `overrides` a test installs (as JSON under the sessionStorage key
+`dsa-testhooks`, before the app starts) only from there. The app keeps no
+`window.__` globals; the one exception is the Easter egg's own
+`window.__eggWanted`, which stays exactly as the owner asked (a unit test
+holds both). The boot cover (`js/bootbar.js`, a classic script that runs
+before any module) reads its one override from the same key, marks its
+first tile with `performance.mark('dsa:first-tile')`, and hears from the app
+through `dsa:boot` events on `document` rather than a global. The suite's
+own instrumentation (`window.__aladin`, `__toasts` and the like) is set by
+the suite's init scripts in the page, never by the app.
+
 Manual tools, each with an on-demand workflow because development sandboxes
 cannot reach most astronomy hosts: `tools/probe-hips.mjs` (which hosts
 serve a survey with CORS), `tools/preview-hips.mjs` (what a candidate

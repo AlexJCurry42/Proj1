@@ -51,6 +51,7 @@
 <link rel="modulepreload" href="js/spectrum.js" />
 <link rel="modulepreload" href="js/surveys.js" />
 <link rel="modulepreload" href="js/tilesignal.js" />
+<link rel="modulepreload" href="js/testhooks.js" />
 <link rel="modulepreload" href="js/bootband.js" />
 <link rel="modulepreload" href="js/prefs.js" />
 <link rel="modulepreload" href="js/markerfade.js" />
@@ -96,7 +97,7 @@
 
 <!-- Boot screen: painted before any script has even downloaded, so the
      first thing a visitor sees is a live loading bar rather than a black
-     void. Driven by js/bootbar.js (window.__boot), a classic script, because
+     void. Driven by js/bootbar.js ('dsa:boot' events), a classic script, because
      app.js may itself still be in flight; app.js reports real milestones,
      and the cover lifts once the chrome is wired AND a real sky tile has
      arrived (or a ceiling passes). -->

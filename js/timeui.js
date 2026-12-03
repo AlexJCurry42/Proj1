@@ -12,6 +12,7 @@
 import { appNow, setAppTime, isTimeShifted, onTimeChange, setPlaySpeed, playSpeed } from './clock.js';
 import { playStart, playStop } from './sound.js';
 import { acquireView, releaseView } from './cameraowner.js';
+import { facts } from './testhooks.js';
 
 export function initTimeControl() {
   const btn = document.getElementById('time-btn');
@@ -51,7 +52,7 @@ export function initTimeControl() {
     const mult = v <= 0.5
       ? MIN_MULT * Math.pow(MID_MULT / MIN_MULT, v / 0.5)
       : MID_MULT * Math.pow(MAX_MULT / MID_MULT, (v - 0.5) / 0.5);
-    window.__speedMult = mult; // test-only hook, written and never read here: the slider→speed mapping
+    facts.speedMult = mult; // test-only (js/testhooks.js), written and never read here: the slider→speed mapping
     return mult;
   };
   const atInfinity = () => speedSlider && Number(speedSlider.value) >= 1000;

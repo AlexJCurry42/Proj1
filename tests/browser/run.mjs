@@ -371,7 +371,8 @@ async function routeSky(ctx, policy = ALL_LIVE) {
 // shown, the fewest image layers the engine held once it first had one, and
 // the watchdog's patience (shortened for tests; see js/app.js).
 const SKY_PROBE = (patienceMs) => {
-  if (patienceMs) window.__dsaSkyPatienceMs = patienceMs;
+  // Overrides go where js/testhooks.js reads them, before the app starts.
+  if (patienceMs) { try { const k = 'dsa-testhooks'; const o = JSON.parse(sessionStorage.getItem(k) || '{}'); o.skyPatienceMs = patienceMs; sessionStorage.setItem(k, JSON.stringify(o)); } catch (e) { /* no storage */ } }
   window.__toasts = [];
   window.__layersMin = null;
   window.__layerEvents = [];   // the recent history, reported if the stack ever empties
@@ -425,8 +426,8 @@ async function newPage(browser, baseURL, {
   await routeSky(ctx, sky);
   // hideStatus: run the app as Safari sees cross-origin tiles — no
   // responseStatus on any resource-timing entry (js/tilesignal.js's
-  // test-only switch), so WebKit's path is proven on Chromium too.
-  if (hideStatus) await ctx.addInitScript(() => { window.__dsaTestHideTileStatus = true; });
+  // test-only switch, js/testhooks.js), so WebKit's path is proven on Chromium too.
+  if (hideStatus) await ctx.addInitScript(() => { try { const k = 'dsa-testhooks'; const o = JSON.parse(sessionStorage.getItem(k) || '{}'); o.hideTileStatus = true; sessionStorage.setItem(k, JSON.stringify(o)); } catch (e) { /* no storage */ } });
   if (beforeGoto) await beforeGoto(ctx);
   const page = await ctx.newPage();
   lastPage = page;
@@ -456,6 +457,17 @@ async function newPage(browser, baseURL, {
       webgl2: (() => { try { return !!document.createElement('canvas').getContext('webgl2'); } catch (e) { return String(e); } })()
     })).catch(() => ({ evalFailed: true }));
     throw new Error(`engine never booted: ${JSON.stringify(diag)}; errors: ${page.__errors.join(' | ')}; console tail: ${page.__console.slice(-8).join(' | ')}`);
+  }
+  // The app's test hooks (js/testhooks.js), the same module instance it
+  // loaded, kept on a variable of the suite's own so that waitForFunction
+  // predicates can read it synchronously (they do not await promises).
+  await page.evaluate(async () => { window.__testhooks = await import('/js/testhooks.js'); });
+  // The overrides this scenario asked for reached the app (a test that
+  // silently ran the default path would prove nothing).
+  if (patienceMs || hideStatus) {
+    const o = await page.evaluate(() => window.__testhooks.overrides);
+    if (patienceMs) assert(o.skyPatienceMs === patienceMs, `the app did not take the test patience: ${JSON.stringify(o)}`);
+    if (hideStatus) assert(o.hideTileStatus === true, `the app did not take hideTileStatus: ${JSON.stringify(o)}`);
   }
   if (settle) await page.waitForTimeout(settle);
   return { ctx, page };
@@ -1065,7 +1077,7 @@ await scenario('spectrum: a band change never tears down the base (no black flas
 // Everything below runs on the fake sky (routeSky): each band paints its own
 // colour, so these assert what is ACTUALLY on screen, and each scenario
 // decides which mirrors are alive. The watchdog's 14 s patience is cut to a
-// few seconds through window.__dsaSkyPatienceMs.
+// few seconds through js/testhooks.js (skyPatienceMs).
 const SV = (id) => SURVEYS.find((s) => s.id === id);
 const TWOMASS = 'P/2MASS/color', DSS2 = 'P/DSS2/color', PANSTARRS = 'P/PanSTARRS/DR1/color-z-zg-g';
 const OUTAGE_RE = /sky imagery is not loading/i;
@@ -1543,10 +1555,10 @@ await scenario('time: playback moves the Moon; Back to now stops and resets', as
   assert(m0, 'Moon marker missing');
   // The camera anchors in the observer's local frame — wait for the
   // geolocation cache (the horizon layer's boot flow fills it).
-  await page.waitForFunction(async () => {
-    const { cachedObserver } = await import('/js/observer.js');
-    return !!cachedObserver();
-  }, null, { timeout: 15000 });
+  // (A waitForFunction predicate must be synchronous: a returned promise is
+  // truthy, so an async one passes at once without waiting.)
+  await page.evaluate(async () => { window.__observerModule = await import('/js/observer.js'); });
+  await page.waitForFunction(() => !!window.__observerModule.cachedObserver(), null, { timeout: 15000 });
   const centerRa = () => page.evaluate(() => window.__aladin.getRaDec()[0]);
   const ra0 = await centerRa();
   await tap('#time-btn');
@@ -1602,7 +1614,7 @@ await scenario('time: playback moves the Moon; Back to now stops and resets', as
     const s = document.getElementById('time-speed');
     s.value = String(v);
     s.dispatchEvent(new Event('input', { bubbles: true }));
-    return window.__speedMult;
+    return import('/js/testhooks.js').then((h) => h.facts.speedMult);
   }, val);
   assert(Math.abs(await multAt(0) - 1) < 1e-9, 'far left must map to exactly real time (1×)');
   assert(Math.abs(await multAt(500) - 3600) < 0.01, 'center must map to one hour per second');
@@ -1666,7 +1678,7 @@ await scenario('coordinate grid: draws, rescales with zoom, keeps edge labels', 
   // The star bloom and the center-ID bubble also ink this view — settle
   // the bubble first, then compare grid-on vs grid-off LIKE FOR LIKE.
   await page.evaluate(() => { window.__aladin.gotoRaDec(83.6, 22.0); window.__aladin.setFoV(1.5); });
-  await page.waitForFunction(() => /crab/i.test(window.__dsaBubble || ''), null, { timeout: 20000 });
+  await page.waitForFunction(() => /crab/i.test(window.__testhooks.facts.bubble || ''), null, { timeout: 20000 });
   await page.waitForTimeout(500);
   const deepOn = await overlayInk();
   await flipRow(page, 'Coordinate grid');
@@ -1696,11 +1708,11 @@ await scenario('center ID: a known object under the crosshair pops its card', as
   assert(/crab/i.test(card.name), `card should name the Crab Nebula, got "${card.name}"`);
   assert(card.desc.length > 50, 'the known description must be shown');
   // Zoomed in this close, the object also gets its in-sky label bubble.
-  await page.waitForFunction(() => /crab/i.test(window.__dsaBubble || ''), null, { timeout: 5000 });
+  await page.waitForFunction(() => /crab/i.test(window.__testhooks.facts.bubble || ''), null, { timeout: 5000 });
   // Off to an empty patch: card and bubble must retire.
   await page.evaluate(() => { window.__aladin.gotoRaDec(140, -35); });
   await page.waitForFunction(
-    () => document.getElementById('center-card').hidden && !window.__dsaBubble,
+    () => document.getElementById('center-card').hidden && !window.__testhooks.facts.bubble,
     null, { timeout: 5000 }
   );
   // A tour toast announcing the destination suppresses the duplicate card
@@ -1709,7 +1721,7 @@ await scenario('center ID: a known object under the crosshair pops its card', as
     window.dispatchEvent(new CustomEvent('dsa:destination-announced', { detail: { ra: 83.63308, dec: 22.0145 } }));
     window.__aladin.gotoRaDec(83.63308, 22.0145);
   });
-  await page.waitForFunction(() => /crab/i.test(window.__dsaBubble || ''), null, { timeout: 5000 });
+  await page.waitForFunction(() => /crab/i.test(window.__testhooks.facts.bubble || ''), null, { timeout: 5000 });
   const dupCard = await page.evaluate(() => !document.getElementById('center-card').hidden);
   assert(!dupCard, 'card must stand down when the tour toast already announced the object');
   // The crosshair itself is part of the feature — it must exist and sit centered.
@@ -3344,7 +3356,7 @@ await scenario('touch targets: toast ✕, legend ✕ and tour Skip answer across
 
 await scenario('sound effects: gestures tick, boot is silent, checkbox mutes', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
-  const sfx = () => page.evaluate(() => window.__sfx || 0);
+  const sfx = () => page.evaluate(async () => (await import('/js/testhooks.js')).facts.sfx);
   // Boot fires programmatic toggles — none of them may make a sound.
   assert((await sfx()) === 0, 'boot must be silent');
   // A REAL pointer gesture unlocks audio (synthetic .click() does not).
@@ -3466,7 +3478,7 @@ await scenario('boot cover: stays up while tiles are delayed, lifts once the fir
     geolocation: false, settle: 0,
     sky: ({ url }) => (/\/Norder\d+\//.test(url) ? { after: 4500, then: 'live' } : 'live'),
     beforeGoto: (c) => c.addInitScript(() => {
-      window.__dsaBootCeilingMs = 30000;
+      try { const k = 'dsa-testhooks'; const o = JSON.parse(sessionStorage.getItem(k) || '{}'); o.bootCeilingMs = 30000; sessionStorage.setItem(k, JSON.stringify(o)); } catch (e) { /* no storage */ }
       // Gone means seen, then removed: <body> now opens with a script
       // (js/nightboot.js) before the cover's markup is parsed.
       let seen = false;
@@ -3483,7 +3495,7 @@ await scenario('boot cover: stays up while tiles are delayed, lifts once the fir
     const es = performance.getEntriesByType('resource');
     const props = es.filter((e) => /\/properties$/.test(e.name)).map((e) => e.responseEnd);
     const tiles = es.filter((e) => /\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\./.test(e.name)).map((e) => e.responseEnd);
-    return { gone: window.__coverGoneAt, firstTile: Math.min(...tiles), firstProps: Math.min(...props), signal: window.__bootFirstTile };
+    return { gone: window.__coverGoneAt, firstTile: Math.min(...tiles), firstProps: Math.min(...props), signal: performance.getEntriesByName('dsa:first-tile')[0]?.startTime };
   });
   console.log(`      descriptor ${t.firstProps.toFixed(0)} ms, first tile ${t.firstTile.toFixed(0)} ms, cover gone ${t.gone.toFixed(0)} ms`);
   assert(t.gone > t.firstTile, `the cover lifted ${(t.firstTile - t.gone).toFixed(0)} ms BEFORE the first tile`);
@@ -3500,14 +3512,9 @@ await scenario('boot cover: night-vision red mode is on before the boot bar star
   await routeSky(ctx);
   await ctx.addInitScript(() => {
     try { localStorage.setItem('dsa-redlight', '1'); localStorage.setItem('dsa-uiguide', 'true'); } catch (e) { /* private */ }
-    // The moment the boot bar starts (it defines window.__boot, then its
-    // first frame paints the bar): is the class already on?
-    let boot;
-    Object.defineProperty(window, '__boot', {
-      configurable: true,
-      get() { return boot; },
-      set(v) { boot = v; window.__redAtBoot = document.body.classList.contains('redlight'); }
-    });
+    // The moment the boot bar starts (it announces 'dsa:bootbar', dispatched
+    // synchronously, before its first frame paints the bar): is the class already on?
+    document.addEventListener('dsa:bootbar', () => { window.__redAtBoot = document.body.classList.contains('redlight'); }, { once: true });
     // …and earlier still, the moment the cover's markup exists: the class
     // must be on before the cover can paint (js/nightboot.js runs ahead of
     // the markup; the cover precedes js/bootbar.js, so while that script
@@ -3536,13 +3543,14 @@ await scenario('boot cover: night-vision red mode is on before the boot bar star
   await routeSky(ctx2);
   await ctx2.addInitScript(() => {
     Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('denied', 'SecurityError'); } });
+    document.addEventListener('dsa:bootbar', () => { window.__bootStarted = true; }, { once: true });
   });
   const p2 = await ctx2.newPage();
   const errs = [];
   p2.on('pageerror', (e) => errs.push(e.message));
   await p2.goto(`${baseURL}/engine-test.html`, { waitUntil: 'domcontentloaded' });
   await p2.waitForTimeout(500);
-  assert(await p2.evaluate(() => typeof window.__boot?.done === 'function'), 'the boot bar must still start without storage');
+  assert(await p2.evaluate(() => window.__bootStarted === true), 'the boot bar must still start without storage');
   assert(!errs.some((m) => /bootbar|localStorage|denied/i.test(m)), `storage errors escaped: ${errs.join('; ')}`);
   await ctx.close();
   await ctx2.close();
@@ -3790,7 +3798,7 @@ await scenario('sound: no audio context while muted; the context sleeps when idl
   await page.waitForTimeout(120);
   await flipRow(page, 'Coordinate grid');
   await page.waitForTimeout(300);
-  let s = await page.evaluate(() => ({ n: window.__acs.length, state: window.__acs[0]?.state, sfx: window.__sfx || 0 }));
+  let s = await page.evaluate(async () => ({ n: window.__acs.length, state: window.__acs[0]?.state, sfx: (await import('/js/testhooks.js')).facts.sfx }));
   assert(s.n === 1 && s.state === 'running' && s.sfx >= 1, `a gesture with sound on makes one running context: ${JSON.stringify(s)}`);
   await page.waitForTimeout(3000);
   s = await page.evaluate(() => ({ n: window.__acs.length, state: window.__acs[0]?.state }));

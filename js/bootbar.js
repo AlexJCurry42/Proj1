@@ -2,8 +2,10 @@
 // blocking script right after the boot-screen markup, so it runs before
 // anything else has even started downloading (it was inline until the
 // Content-Security-Policy arrived: external same-origin scripts keep the
-// policy free of 'unsafe-inline'). app.js reports milestones via
-// window.__boot.to(percent) and retires the screen with .done().
+// policy free of 'unsafe-inline'). app.js reports milestones and retires the
+// screen with 'dsa:boot' events on document (detail {to, expectMs} or
+// {done, force}); this script announces itself with 'dsa:bootbar' once it is
+// listening. Events, not a window global: the app keeps none.
 
 // Frame-buster: a meta-delivered CSP cannot set frame-ancestors, so this is
 // the only way to stop a hostile page from framing the app and redressing
@@ -17,7 +19,7 @@ if (window.top !== window.self) {
 // (Night-vision red mode is applied before this, ahead of the cover's
 // markup, by js/nightboot.js.)
 
-window.__boot = (() => {
+(() => {
   const fill = document.getElementById('boot-fill');
   let target = 12, shown = 0, timer = null;
   // Ease toward the current stage's cap so the bar keeps breathing while a
@@ -64,7 +66,7 @@ window.__boot = (() => {
   const tileArrived = () => {
     if (sawTile) return;
     sawTile = true;
-    window.__bootFirstTile = performance.now();   // diagnostics and the browser suite
+    try { performance.mark('dsa:first-tile'); } catch (e) { /* diagnostics and the browser suite only */ }
     setTimeout(() => { skyPainting = true; retire(); }, PAINT_BEAT_MS);
   };
   let tileObserver = null;
@@ -85,8 +87,12 @@ window.__boot = (() => {
   }
   // Ceiling: a blocked or offline CDN never paints a sky — the cover must
   // still lift so it can never trap taps behind a full-screen div. (The
-  // browser suite may lengthen it, to watch the tile signal alone.)
-  const SKY_CEILING_MS = Number(window.__dsaBootCeilingMs) > 0 ? Number(window.__dsaBootCeilingMs) : 4500;
+  // browser suite may lengthen it, to watch the tile signal alone: it puts
+  // its overrides under the key js/testhooks.js documents, which this
+  // classic script cannot import, so it reads that one value itself.)
+  let ceilingOverride = 0;
+  try { ceilingOverride = Number(JSON.parse(sessionStorage.getItem('dsa-testhooks') || 'null')?.bootCeilingMs) || 0; } catch (e) { /* no storage */ }
+  const SKY_CEILING_MS = ceilingOverride > 0 ? ceilingOverride : 4500;
   setTimeout(() => { skyPainting = true; retire(); }, SKY_CEILING_MS);
 
   // STALL ceiling. The one above only forces `skyPainting`; `chromeReady` is
@@ -199,23 +205,27 @@ window.__boot = (() => {
     document.body.appendChild(box);
   }
 
-  return {
-    // p: percent reached. expectMs: how long the stage starting now may
-    // legitimately take, so the stall ceiling leaves it alone until then.
-    to(p, expectMs) {
-      if (p > target) lastProgress = Date.now();
-      if (expectMs > 0) busyUntil = Math.max(busyUntil, Date.now() + expectMs);
-      target = Math.max(target, p);
-    },
-    // force lifts immediately (the fatal-error path: there is no sky coming,
-    // and the error banner sits BELOW the cover, so it must come off now).
-    // A startup-help box shown while the boot looked stalled is wrong once
-    // the boot has completed, so it goes.
-    done(force) {
-      chromeReady = true;
-      if (force) skyPainting = true;
-      retire();
-      document.getElementById('boot-help')?.remove();
-    }
-  };
+  // p: percent reached. expectMs: how long the stage starting now may
+  // legitimately take, so the stall ceiling leaves it alone until then.
+  function to(p, expectMs) {
+    if (p > target) lastProgress = Date.now();
+    if (expectMs > 0) busyUntil = Math.max(busyUntil, Date.now() + expectMs);
+    target = Math.max(target, p);
+  }
+  // force lifts immediately (the fatal-error path: there is no sky coming,
+  // and the error banner sits BELOW the cover, so it must come off now).
+  // A startup-help box shown while the boot looked stalled is wrong once
+  // the boot has completed, so it goes.
+  function done(force) {
+    chromeReady = true;
+    if (force) skyPainting = true;
+    retire();
+    document.getElementById('boot-help')?.remove();
+  }
+  document.addEventListener('dsa:boot', (e) => {
+    const d = e.detail || {};
+    if (d.done) done(d.force);
+    else to(d.to, d.expectMs);
+  });
+  document.dispatchEvent(new Event('dsa:bootbar'));
 })();

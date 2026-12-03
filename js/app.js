@@ -30,6 +30,7 @@ import { getOverlay } from './overlay.js';
 import { initTimeSky } from './timesky.js';
 import { parseViewHash, nudgeUntilPressed, initViewState } from './viewstate.js';
 import { initLayersDock } from './layersdock.js';
+import { overrides } from './testhooks.js';
 
 const SGR_A_STAR = { ra: 266.41683, dec: -29.007811 };
 
@@ -86,10 +87,15 @@ function debounce(fn, ms) {
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
+// The boot cover (js/bootbar.js, a classic script that runs before any
+// module) listens for these on document: a milestone reached, or done.
+/** @param {{to?: number, expectMs?: number, done?: boolean, force?: boolean}} detail */
+const boot = (detail) => document.dispatchEvent(new CustomEvent('dsa:boot', { detail }));
+
 async function main() {
   // Reaching here means the whole module graph (and the engine script ahead
   // of it) has downloaded and parsed — the boot bar's first real milestone.
-  window.__boot?.to(45);
+  boot({ to: 45 });
   // Aladin-independent chrome first, so a sky-engine failure still leaves a
   // working shell (dock, about modal, red-light mode). Each piece is
   // fault-isolated: right after a deploy the HTTP cache can briefly pair a
@@ -154,7 +160,7 @@ async function main() {
   // boot cover this stage may take up to the 20 s allowed below, so a slow
   // device is not mistaken for a stalled start.
   const ENGINE_INIT_MS = 20000;
-  window.__boot?.to(85, ENGINE_INIT_MS + 1000);
+  boot({ to: 85, expectMs: ENGINE_INIT_MS + 1000 });
   await Promise.race([
     A.init,
     new Promise((_, reject) => setTimeout(() =>
@@ -192,7 +198,7 @@ async function main() {
     backgroundColor: '#000000'
   });
   try { aladin.setBackgroundColor?.('#000000'); } catch (err) { /* option above covers newer builds */ }
-  window.__boot?.to(94); // engine live — what remains is wiring the chrome
+  boot({ to: 94 }); // engine live — what remains is wiring the chrome
 
   // A lost WebGL context leaves a permanently black sky (the wasm renderer
   // has no recovery path) — surface it with a one-tap reload instead of a
@@ -249,9 +255,9 @@ async function main() {
 
   // How long a silent survey host is given before the next mirror is tried.
   // Production keeps the defaults (14 s for the base, 10 s for a rail band);
-  // the browser suite sets window.__dsaSkyPatienceMs before the app loads so
-  // its failover scenarios take seconds, not minutes.
-  const TEST_PATIENCE = Number(window.__dsaSkyPatienceMs) > 0 ? Number(window.__dsaSkyPatienceMs) : 0;
+  // the browser suite shortens it (js/testhooks.js) so its failover
+  // scenarios take seconds, not minutes.
+  const TEST_PATIENCE = Number(overrides.skyPatienceMs) > 0 ? Number(overrides.skyPatienceMs) : 0;
 
   // One slider, the whole spectrum: settles persist position + permalink.
   spectrum = initSpectrumBar(aladin, {
@@ -488,7 +494,7 @@ async function main() {
   // Everything interactive is wired. This marks the chrome ready; the boot
   // screen actually lifts once the sky has also begun to paint (bootbar.js),
   // so the cover masks the initial tile-in instead of vanishing over black.
-  window.__boot?.done();
+  boot({ done: true });
 }
 
 // On-page debug console for devices without dev tools (phones): append
@@ -538,7 +544,7 @@ function showFatalError(message, title = 'The sky engine failed to start') {
 
 initDebugConsole();
 main().catch(err => {
-  window.__boot?.done(true); // force: no sky is coming, and the banner (z:150) sits below the boot screen (z:400)
+  boot({ done: true, force: true }); // force: no sky is coming, and the banner (z:150) sits below the boot screen (z:400)
   // The banner says it in plain words; the exception itself (whose text can
   // be anything, and means nothing to a visitor) goes to the console.
   console.error('Project Planetarium: startup failed:', err);

@@ -366,16 +366,15 @@ export function watchEngineErrors(win, hosts, onFail) {
  * Returns false where resource timing is not available (then nothing can be
  * seen, and callers fall back to the engine's acceptance alone).
  *
- * TEST-ONLY: window.__dsaTestHideTileStatus = true makes every entry's
- * status unknown, which is how Safari reports cross-origin tiles; the browser
- * suite sets it to prove that path on Chromium. Set by anything else it can
- * only select that same, stricter path.
- * @param {Window & typeof globalThis & { __dsaTestHideTileStatus?: boolean }} win
+ * `hideStatus` makes every entry's status unknown, which is how Safari
+ * reports cross-origin tiles; the browser suite asks for it (js/testhooks.js)
+ * to prove that path on Chromium. It can only select that same, stricter path.
+ * @param {Window & typeof globalThis} win
  * @param {(rec: TileRecord) => void} onRecord
+ * @param {{ hideStatus?: boolean }} [opts]
  * @returns {boolean}
  */
-export function watchTiles(win, onRecord) {
-  const hideStatus = win.__dsaTestHideTileStatus === true;
+export function watchTiles(win, onRecord, { hideStatus = false } = {}) {
   try {
     new win.PerformanceObserver((list) => {
       for (const e of list.getEntries()) {

@@ -25,6 +25,7 @@ import { motionOK } from './motion.js';
 import { spectrumShift } from './sound.js';
 import { SURVEYS } from './surveys.js';
 import { createTileLedger, watchTiles, watchEngineErrors, probeHost } from './tilesignal.js';
+import { overrides } from './testhooks.js';
 
 export { SURVEYS };
 
@@ -215,7 +216,7 @@ export function initSpectrumBar(aladin, {
     probeHost(bootUrl, { keepTransparency: true })
       .then((res) => { if (res.ok) ledger.verify(bootUrl, { allsky: res.allsky }); });
   }
-  const canSeeTiles = watchTiles(window, (rec) => { ledger.note(rec); verifyBootBase(); });
+  const canSeeTiles = watchTiles(window, (rec) => { ledger.note(rec); verifyBootBase(); }, { hideStatus: overrides.hideTileStatus === true });
 
   // A failed survey raises an error naming its URL ("HiPS … not found at url
   // <url>").
