@@ -31,7 +31,7 @@ def test_designations():
     assert assemble.match_key("SPT-CL J0658-5556") == assemble.match_key("SPT-CLJ0658-5556")
 
 
-def test_merge_matches_by_position_and_redshift():
+def test_merge_matches_by_position_and_redshift(tmp_path):
     mcxc = catalogue("MCXC", [("MCXC J1259.7+2756", 194.95, 27.98, 0.0231, "unrecorded", 6.0),
                               ("MCXC far", 10.0, 10.0, 0.30, "unrecorded", 3.0)],
                      alt=[["A1656"], []])
@@ -59,8 +59,12 @@ def test_merge_matches_by_position_and_redshift():
     assert 95 < item["dc_Mpc"] < 110
     assert math.isclose(np.linalg.norm(item["xyz_Mpc"]), item["dc_Mpc"], rel_tol=1e-3)
     far = [it for it in items if it["z_source"] == "MCXC"][0]
-    assert far["z_kind"] is None                           # literature z: kind unknown
+    assert far["z_kind"] == "photometric" and far["z_method_recorded"] is False
     assert assemble.validate(items, named, (1, 10)) == ["Perseus Cluster not found"]
+    # The foundation's schema accepts the items (it raises otherwise).
+    from tools.universe.builders import landmarks_adapter as adapter
+    adapter.write_layer(tmp_path / "clusters.json", "clusters", items, source="test",
+                        license="test", credit_ids=["mcxc"], build="u-00000000-0000000")
 
 
 def test_theta500_is_arcminutes():

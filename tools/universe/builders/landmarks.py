@@ -1,4 +1,4 @@
-"""Build landmarks.json: record holders, famous objects and the edge shells
+"""Build landmarks.json: record holders and famous objects
 (DATA-DESIGN.md 7.1, CONTRACT-UPDATES.md U6), from tools/universe/curated/landmarks.json.
 
 Run from the repository root (needs the network, so on the dev runner):
@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 import sys
@@ -40,6 +39,13 @@ NED_FOUND = 3                          # ObjectLookup ResultCode for a known obj
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
 BLURB_MAX = 200                        # DATA-DESIGN.md A7
 LICENSE = "CC0 (curated facts with references); positions from NED (NASA/IPAC)"
+BUILD_ID = os.environ.get("UNIVERSE_BUILD", "u-00000000-0000000")
+NED_ACK = ("This research has made use of the NASA/IPAC Extragalactic Database (NED), which is "
+           "funded by the National Aeronautics and Space Administration and operated by the "
+           "California Institute of Technology.")
+ACCURACY = ("Famous and record-holding objects. Positions and redshifts were checked against "
+            "NED and the discovery papers; distances follow from the redshift. Records are as "
+            "of 3 December 2026 and change as new discoveries are confirmed.")
 
 
 def ned_lookup(name: str, cache: Path) -> dict | None:
@@ -129,8 +135,6 @@ def fulltext_states(identifier: str, patterns: list, cache: Path) -> bool:
 
 def resolve(entry: dict, cache: Path) -> dict | None:
     """The shipped item for one curated entry, or None when a check fails."""
-    if "edge" in entry:
-        return edge_item(entry)
     ned = ned_lookup(entry["ned"], cache) if "ned" in entry else None
     if ned:
         print(f"    NED: {ned['name']} ({ned['type']}) ra={ned['ra']:.5f} dec={ned['dec']:.5f}"
@@ -151,54 +155,23 @@ def resolve(entry: dict, cache: Path) -> dict | None:
     if entry.get("z_from") == "ned":
         if not ned or ned["z"] is None:
             return None
-        # NED gives the value, not how it was measured: the kind ships unknown.
-        z, z_kind, z_source = ned["z"], None, "NED"
+        z, z_source = ned["z"], "NED"
     else:
         if not abstract_states(entry["arxiv"], entry["expect"], cache):
             return None
-        z, z_kind, z_source = entry["z"], entry["z_kind"], f"arXiv:{entry['arxiv']}"
-    item = {"id": entry["id"], "name": entry["name"], "category": entry["category"],
+        z, z_source = entry["z"], f"arXiv:{entry['arxiv']}"
+    z = round(float(z), 6)
+    # The redshift as published, and the distance that follows from it in the
+    # one cosmology (the layer's schema requires dc_Mpc = D_C(z)).
+    dc = float(adapter.comoving_distance_mpc(z))
+    return {"id": entry["id"], "name": entry["name"], "category": entry["category"],
             "kind": entry["kind"], "status": entry["status"], "record": entry.get("record"),
-            "z": z, "z_kind": z_kind, "z_source": z_source,
+            "z": z, "z_kind": entry["z_kind"], "z_source": z_source,
             "ra": round(ra, 5), "dec": round(dec, 5), "pos_quality": pos_quality,
-            "pos_source": pos_source}
-    distance = entry.get("distance")
-    if distance:
-        if not abstract_states(distance["arxiv"], distance["expect"], cache):
-            return None
-        dc = float(distance["dc_Mpc"])
-        item["dist_method"], item["dist_ref"] = distance["method"], distance["ref"]
-    else:
-        dc = float(adapter.comoving_distance_mpc(adapter.z_cmb_from_heliocentric(ra, dec, z)))
-        item["dist_method"] = "redshift (microwave-background frame)"
-    item["dc_Mpc"] = adapter.round_sig(dc, 5)
-    item["lookback_Gyr"] = adapter.round_sig(float(adapter.lookback_gyr(z)), 4)
-    item["age_then_Myr"] = adapter.round_sig(float(adapter.age_gyr(z)) * 1000, 4)
-    item["xyz_Mpc"] = [round(float(v), 3) for v in adapter.xyz_from_radec(ra, dec, dc)]
-    return item
-
-
-def edge_item(entry: dict) -> dict:
-    """The afterglow (last scattering) and the particle horizon: spheres round
-    the origin, at distances from the one cosmology (DATA-DESIGN.md 2.13)."""
-    if entry["edge"] == "last_scattering":
-        z = adapter.Z_LAST_SCATTERING
-        radius = float(adapter.comoving_distance_mpc(z))
-        lookback = float(adapter.lookback_gyr(z))
-        age_then = float(adapter.age_gyr(z)) * 1000
-    else:
-        z, radius = None, adapter.particle_horizon_mpc()
-        lookback, age_then = float(adapter.age_gyr(0.0)), 0.0
-    return {"id": entry["id"], "name": entry["name"], "category": "edge", "kind": "shell",
-            "status": entry["status"], "record": None, "z": z,
-            "z_kind": None, "z_source": adapter.COSMOLOGY_REF if z else None,
-            "ra": None, "dec": None, "pos_quality": None, "pos_source": None,
-            "dist_method": f"comoving distance in {adapter.COSMOLOGY_NAME}",
-            "dc_Mpc": adapter.round_sig(radius, 5), "radius_Mpc": adapter.round_sig(radius, 5),
-            "radius_Gly": adapter.round_sig(radius * adapter.MLY_PER_MPC / 1000, 4),
-            "lookback_Gyr": adapter.round_sig(lookback, 4),
-            "age_then_Myr": adapter.round_sig(age_then, 3),
-            "xyz_Mpc": [0.0, 0.0, 0.0]}
+            "pos_source": pos_source, "dc_Mpc": adapter.round_sig(dc, 6),
+            "lookback_Gyr": adapter.round_sig(float(adapter.lookback_gyr(z)), 4),
+            "age_then_Myr": adapter.round_sig(float(adapter.age_gyr(z)) * 1000, 4),
+            "xyz_Mpc": [round(float(v), 3) for v in adapter.xyz_from_radec(ra, dec, dc)]}
 
 
 def main(argv=None) -> int:
@@ -227,24 +200,17 @@ def main(argv=None) -> int:
         print(f"    z={item['z']} ({item['z_kind']}) D={item['dc_Mpc']} Mpc "
               f"lookback={item['lookback_Gyr']} Gyr age then={item['age_then_Myr']} Myr")
         items.append(item)
-    ids = [it["id"] for it in items]
-    if len(set(ids)) != len(ids) or any(
-            not all(math.isfinite(v) for v in it["xyz_Mpc"]) for it in items):
-        raise SystemExit("duplicate ids or non-finite positions")
-    envelope = adapter.json_envelope(
-        "landmarks", items, unit="Mpc",
-        source="curated list tools/universe/curated/landmarks.json; NED; arXiv",
-        license=LICENSE, credit_ids=["ned"], build="dev",
-        extras={"as_of": curated["as_of"], "left_out": left_out,
-                "credits": {"ned": {"short": "NED", "text": "This research has made use of "
-                                    "the NASA/IPAC Extragalactic Database (NED), which is "
-                                    "funded by the National Aeronautics and Space "
-                                    "Administration and operated by the California Institute "
-                                    "of Technology."}}})
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / "landmarks.json"
-    path.write_text(json.dumps(envelope, indent=1))
+    adapter.write_layer(path, "landmarks", items,
+                        source="curated list tools/universe/curated/landmarks.json; NED; arXiv",
+                        license=LICENSE, credit_ids=["ned"], build=BUILD_ID,
+                        extra={"as_of": curated["as_of"], "left_out": left_out})
+    manifest = {"credits": {"ned": {"short": "NED", "text": NED_ACK,
+                                    "url": "https://ned.ipac.caltech.edu/"}},
+                "accuracy": {"landmarks": ACCURACY}}
+    (out / "manifest-landmarks.json").write_text(json.dumps(manifest, indent=1))
     print(f"--- wrote {path} {path.stat().st_size:,} B: {len(items)} items, "
           f"left out {left_out}, {time.time() - started:.1f} s")
     return 0
