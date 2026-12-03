@@ -88,6 +88,7 @@ const SHELL = [
   'js/universe/shaders/shell.js',
   'js/universe/tiers.js',
   'js/universe/units.js',
+  'js/universe/upc.js',
   'js/observer.js',
   'js/overlay.js',
   'js/planets.js',

@@ -1906,6 +1906,31 @@ await test('universe/data: a load session delivers the real web and the fill tog
   assert.throws(() => cancelled.on('ready', () => {}), /unknown event/);
 });
 
+await test('universe/data: the fixture build reads, plans and decodes the way the demo uses it', async () => {
+  const { readMeta, planFiles, verifyDecoded } = U.data;
+  const { parseUPC } = await import('../js/universe/upc.js');
+  const dir = new URL('../tests/fixtures/universe/', import.meta.url);
+  const meta = readMeta(JSON.parse(readFileSync(new URL('meta.json', dir), 'utf8')));
+  const metaUrl = new URL('meta.json', dir).href;
+  const plan = planFiles(meta, { metaUrl, tier: 'phone' });
+  const ids = plan.jobs.map((j) => j.id);
+  assert.equal(plan.fraction, 0.10);
+  for (const id of ['web_real_t0', 'web_real_t1', 'web_fill_t0', 'web_fill_t1', 'clusters', 'landmarks', 'structures']) assert.ok(ids.includes(id), id);
+  assert.ok(!ids.includes('web_real_t2') && !ids.includes('stars_near_t1'), 'the phone tier stops at f = 0.10 and star tier 0');
+  // Every planned point file decodes with the foundation's parser and passes the simulated guard.
+  for (const job of plan.jobs.filter((j) => j.format === 'upc1')) {
+    const decoded = parseUPC(readFileSync(new URL(job.url)).buffer.slice(0));
+    verifyDecoded(job, decoded);
+    U.layer.latticeOf(decoded.header);
+  }
+  // JSON layers share one envelope; the markers read `items` with `id` and `xyz_<unit>`.
+  const { markersFromEnvelope } = await import('../js/universe/markers.js');
+  for (const job of plan.jobs.filter((j) => ['clusters', 'landmarks', 'structures'].includes(j.layer))) {
+    const marks = markersFromEnvelope(job.layer, JSON.parse(readFileSync(new URL(job.url), 'utf8')));
+    assert.ok(marks.length > 0 && marks.every((m) => m.name && m.posM.every(Number.isFinite) && m.origin === 'SSB'), job.layer);
+  }
+});
+
 await test('universe/shaders: every program is built from the shared chunk; attributes extend a point, never its position', () => {
   const { pointsVertex, WEB_APPEARANCE, POINT_COLOURS, MAX_POINT_ATTRIBUTES } = U.points;
   const web = pointsVertex();
