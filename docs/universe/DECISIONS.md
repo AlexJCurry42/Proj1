@@ -61,6 +61,61 @@ document's recommendation differs from a decision here, this file wins.
     "Earth needs to have a well-built 3D model, same thing with the moon,
     same thing with major nearby galaxies. All of them need to be relatively
     accurate to their shape, color and so on").
+23. **Stars in the Milky Way and Andromeda models: one million real stars,
+    the rest simulated.** The owner first asked for "all the stars that we
+    can map and show accurately", then set the scale: "You don't need to do
+    millions, you just need to do 1 million. The rest can be simulated. If
+    further real data is needed, ensure that it is viable to proceed with
+    the rest of the stars if needed in the future." So: about one million
+    real stars, chosen as the best-measured and brightest, each at its
+    measured position with its real brightness and colour; everything beyond
+    them is a simulated or modelled population, flagged and labelled as such
+    like the galaxy fill. The star pipeline, file format and loading must be
+    built so that more real stars can be added later without redesign (the
+    same builder with a wider selection, more tier files, loading by region
+    and level of detail). For Andromeda, whose stars have no individual
+    distances, real stars sit at their measured sky positions with depth
+    marked as modelled.
+24. **Deferred for now: the Milky Way and Andromeda models and their
+    stars** (decisions 21, for those two galaxies, and 23). The owner:
+    "For now, defer Milky Way and Andromeda models along with their stars.
+    Focus on the other fundamental things that need to happen." They are
+    not to be started until the owner brings them back; nothing else may
+    depend on them.
+25. **From the sky to the same object in the map** (to-do, owner's words:
+    "When you press show me something cool and or when you are zoomed in on
+    a famous interstellar object, galaxy cluster or galaxy, you should be
+    able to swap over to the universe map and auto be located and zoomed in
+    on it so you can see its relative position to Earth"). So: when the sky
+    view is on a known object (reached by "Show me something cool", a tour,
+    search, or by zooming in on it), switching to Universe opens the map
+    located on that object, zoomed so that both it and Earth are in view,
+    with the object marked and its distance stated. It needs a measured
+    distance for the object; one without a trustworthy distance opens the
+    map normally and says why. This is the sky-to-map half of decision 17.
+26. **One interconnected universe, not separate modes** (owner's words:
+    "Make it possible to continuously travel between different astronomical
+    scales: Earth's surface, Solar system, Nearby star systems, Milky Way,
+    Local Group, Cosmic web, Observable universe. Instead of making these
+    feel like separate application modes, make them feel like one
+    interconnected universe, with scientifically appropriate transitions
+    between scales"). Every one of the seven scales must be reachable from
+    its neighbours by continuous travel, with a hand-over between them that
+    is physically motivated (what you can see changes because of distance,
+    brightness and resolution, not because a mode was swapped).
+27. **Engineering standards for the whole project** (owner's words):
+    - "Enable static type checking through JSDoc."
+    - "Formalize interfaces between rendering engines, controllers and
+      astronomical data providers."
+    - "Continue breaking apart larger orchestration and UI modules."
+    - "Reduce reliance on global window properties, especially test and
+      debugging hooks."
+    - "You don't need React or another frontend framework simply to make
+      this project more professional. Vanilla JavaScript is a perfectly
+      reasonable architectural choice here." The project stays plain ES
+      modules with no build step and no framework.
+    - "Enforce successful required checks before merging and deploying,
+      rather than relying on a documented release process alone."
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map

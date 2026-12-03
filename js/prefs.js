@@ -12,3 +12,16 @@ export function readPref(key, fallback) {
 export function writePref(key, value) {
   try { localStorage.setItem('dsa-' + key, JSON.stringify(value)); } catch (err) { /* private mode */ }
 }
+
+/**
+ * What the address asks of the "Map of the universe" development switch
+ * (js/layersdock.js): `universe=1` or `universe=0`, in the query or typed at
+ * the end of the #fragment that holds the view, after `#`, `?` or `&`.
+ * @param {string} search location.search
+ * @param {string} hash location.hash
+ * @returns {'1'|'0'|null}
+ */
+export function universeAskedIn(search, hash) {
+  const m = /[?&]universe=([01])(?=&|$)/.exec(search) || /[#?&]universe=([01])(?=&|$)/.exec(hash);
+  return m ? /** @type {'1'|'0'} */ (m[1]) : null;
+}
