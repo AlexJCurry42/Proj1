@@ -82,6 +82,17 @@ document's recommendation differs from a decision here, this file wins.
     Focus on the other fundamental things that need to happen." They are
     not to be started until the owner brings them back; nothing else may
     depend on them.
+25. **From the sky to the same object in the map** (to-do, owner's words:
+    "When you press show me something cool and or when you are zoomed in on
+    a famous interstellar object, galaxy cluster or galaxy, you should be
+    able to swap over to the universe map and auto be located and zoomed in
+    on it so you can see its relative position to Earth"). So: when the sky
+    view is on a known object (reached by "Show me something cool", a tour,
+    search, or by zooming in on it), switching to Universe opens the map
+    located on that object, zoomed so that both it and Earth are in view,
+    with the object marked and its distance stated. It needs a measured
+    distance for the object; one without a trustworthy distance opens the
+    map normally and says why. This is the sky-to-map half of decision 17.
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
