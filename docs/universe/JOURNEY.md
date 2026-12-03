@@ -1,0 +1,328 @@
+# One interconnected universe: the journey between scales
+
+Design for decision 26 (owner's words in DECISIONS.md). Read with DECISIONS.md
+(it wins), ENGINE-DESIGN.md 2.4 (hand-over rules H1 to H7), 3 (camera), 7
+(time), and FORMATS.md. Status: proposed, for the project manager's go-ahead.
+
+## 0. The idea in five lines
+
+1. There is one world (geocentric ICRS, float64 metres), one camera and one
+   clock. The seven scales are distances on that camera's zoom, not modes.
+2. What you see changes only through the shared rules in
+   js/universe/handover.js: true size (H1), markers for things too small to
+   see (H2), children collapsing into parents (H3), regions fading by where
+   the eye is (H4), background falloff (H5), half-decade minimum fades (H6),
+   masked overlaps (H7), plus two new shared rules below (H8, H9).
+3. The sky view is the "Earth's surface" end. Pulling back past the whole
+   sky lifts off into the map; landing returns you to the sky.
+4. Every layer says what it is: measured, computed from measurements,
+   modelled, schematic or simulated. Its legend line is shown while the layer
+   is visible on screen, and not otherwise.
+5. Where data is deferred (decision 24) the scale gets a stand-in that is
+   labelled as one and can be swapped out without changing anything else.
+
+## 1. Two new shared rules (handover.js, with GLSL twins in shaders/chunks.js)
+
+- **H8 Apparent brightness.** A point source of absolute magnitude M at
+  distance r from the EYE (not the focus) has m = M + 5 log10(r / 10 pc). Its
+  light is 10^(-0.4 (m - m_ref(d))), capped at the existing per-point cap.
+  The exposure m_ref(d) = M_REF0 + 5 log10(d / D_REF), so the camera exposes
+  for the distance it looks at, like an automatic camera. Used by stars, the
+  Sun seen as a star, and Local Group galaxies (M_V). Physical reason: things
+  fade with the inverse square of distance. The constants are set once from
+  the fixture sweep, then locked by a unit test.
+- **H9 From luminosity to census.** The galaxy surveys give positions with no
+  luminosity, so the web draws each galaxy with equal light (a count of
+  galaxies). A layer that has luminosities (Local Group) blends from H8
+  light to equal light over log d 23.5 to 24.0. Below that range you see
+  galaxies as bright or faint as they are; above it the Local Volume is part
+  of the same web texture as the surveys.
+
+No layer may add a distance test of its own (layer.js rule 2). Every fade
+below names its rule and range.
+
+## 2. The seven scales and their camera distances
+
+The ladder (decision 19) has one rung per owner scale. "Camera distance" is
+log10 of d in metres, with focus Earth unless stated.
+
+| Rung | Camera distance | What fills the view |
+|---|---|---|
+| Earth's surface | (the sky view) | the sky, from where you stand |
+| Solar System | 12.85 (about 50 AU) | Sun, planets on their orbits, belts |
+| Nearby star systems | 17.3 (about 6 light-years) | the nearest stars as a 3-D cloud |
+| Milky Way | 20.9 | schematic Galaxy, its centre, the star bubble as a dot |
+| Local Group | 22.75 | Milky Way, Andromeda, their satellites |
+| Cosmic web | 25.75 | walls and filaments of the surveys |
+| Observable universe | 27.0 | the web inside the edge spheres |
+
+Between rungs the zoom is continuous; the rail's gold marker moves with it.
+
+## 3. Transitions
+
+Each table: before, during, after; what changes and why; data; honesty.
+Fade ranges are camera distances (log10 m) unless "eye from X" (H4).
+
+### T1 Earth's surface <-> Solar System
+
+| | On screen |
+|---|---|
+| Before | The sky view (Aladin) at its widest, horizon drawn, at the app clock. |
+| During | Lift-off (section 4): the eye rises from the ground; the globe's limb is the horizon, then curves into a ball. At 7.35 the textured, lit, rotating globe; at 9.05 Earth and Moon as two lit globes, Moon in its real phase; by 11 both are dots with markers; planets' markers and orbits appear. |
+| After | Solar System: the Sun (true size, here under a pixel, so a bright point with its marker), eight orbits, planets as markers, asteroid belt and Kuiper belt as faint points, spacecraft markers. |
+
+- Fades: globes are true size always (H1); each globe's marker appears below
+  6 px and is gone by 12 px (H2): on a 390 px wide phone, Earth's marker
+  fades in over 8.76 to 9.06, the Moon's over 8.19 to 8.49. The Moon's marker
+  collapses into Earth's as their separation falls from 30 to 14 px (H3),
+  over 9.84 to 10.17. Orbit
+  lines live in a size window (sizeWindowAlpha, 45 to 1,100 px radius).
+  Small bodies are a region layer: fade in by eye from Sun 11.4 to 11.9 (H4),
+  so they are not drawn over the Earth and Moon views.
+- Why: apparent size. Earth is 12,742 km across, so at 30,000 km it fills the
+  screen and from 1 AU it is a fraction of a pixel.
+- Time: Sun, Moon, planets, Earth's rotation (sidereal time) and small bodies
+  are computed at the app clock: the same instant as the sky view. Recomputed
+  when the clock changes (at most twice a second during playback), never per
+  frame. No time controls in the map; the legend says the date when it is
+  not now (ENGINE-DESIGN 7).
+- Data:
+
+| Feeds | File / source | State |
+|---|---|---|
+| Sky | existing HiPS surveys | exists |
+| Earth texture | `earth_color` image (contract layer exists) from NASA Blue Marble Next Generation, public domain | **new data**: builder not started (solsys note). Fallback now: assets/earth_land.png (Natural Earth land mask, public domain) as a two-tone globe |
+| Moon texture | NASA LRO LROC WAC colour mosaic (NASA SVS CGI Moon Kit), public domain | **new data** and a contract addition: a `moon_color` image layer in tools/universe/contract.py and FORMATS.md 4 |
+| Sun, Moon, planets | js/planets.js at the app clock | exists; measured errors: Moon up to 1,794 km (1.03 Moon radii), Jupiter 0.93 million km, Saturn 3.05 million km (run 47071972608) |
+| Body radii, Moon orientation | solsys_facts.json | **new data**: the file was cut to defined constants; radii (IAU WGCCRE 2015, Archinal et al. 2018) must be re-verified on a runner. Until then only Earth (units.js) and the Moon need a radius; the planets are markers only |
+| Orbits | sampled from js/planets.js over one period, int32 lattice 1e-5 AU about the Sun | engine-computed |
+| Small bodies | smallbodies.bin (SBF1), Kepler-solved in a worker | **build run**: full build ran (85,942 bodies) on the pre-foundation adapter; rerun and commit |
+| Spacecraft | spacecraft.json | **build run**: built; rerun and commit |
+
+- Honesty: Earth "Satellite pictures stitched into one cloud-free view; the
+  day side faces the real Sun at the time shown". Moon "Real surface
+  (Lunar Reconnaissance Orbiter); the slight rocking (libration) is not
+  shown; position within about 1,800 km" (the last clause until the Moon fix
+  of decision 22 lands, then the measured figure). Planets' cards "Position
+  computed from its orbit, good to about N km" with N from the ephemeris
+  check. Small bodies "Computed from each body's measured orbit".
+
+### T2 Solar System <-> Nearby star systems
+
+| | On screen |
+|---|---|
+| Before | Solar System as above, with the stars all around as in the sky. |
+| During | Orbits shrink below their size window and fade; planets' markers collapse into the Sun (H3, from about 13.5); the belts fade out by eye from Sun 14.5 to 15.5 (H4); the Sun's disc goes sub-pixel and its marker takes over (H2), then the Sun is drawn as a star like the others (H8). Nearest stars separate from the background into a 3-D cloud as you move: parallax you can see. |
+| After | The Sun among its neighbours: Alpha Centauri, Barnard's Star, Sirius and the rest, with named markers, colour from measured colour. |
+
+- Why: apparent size, then brightness. From 1 light-year the whole planetary
+  system is under a pixel and the Sun is a bright star.
+- Data: `stars_near` t0 (Gaia DR3 + Hipparcos: every star within 100 pc
+  with M_G < 8, and every star within 20 pc; about 48,300 stars, abs_g and
+  bp_rp per star): **build run** needed (fix in 1527dc3 not yet run in
+  full). `stars_named` (IAU names, from the IAU-CSN list): **new builder**,
+  deferred by the data team. The layer reads it as soon as it exists (the
+  fixture's five names prove the path); until then the real map names no
+  stars.
+- Light-travel: stars are at Gaia positions for epoch 2016.0; the readout
+  gives the light time ("Light takes 4.2 years").
+- Honesty: see section 6 (the nearby-star stand-in).
+
+### T3 Nearby star systems <-> Milky Way
+
+| | On screen |
+|---|---|
+| Before | The star cloud around the Sun, 326 light-years in radius. |
+| During | The bubble's stars dim with distance (H8) and the bubble fades as a region by eye from Sun 19.3 to 20.1 (H4, ENGINE-DESIGN 2.4); the Milky Way schematic fades in by eye from Sun 19.0 to 19.8, with a hole of 100 pc around the Sun (H7) so nothing is drawn twice. The Sun's marker becomes the "you are here" ring. |
+| After | The schematic Galaxy seen at an angle, the centre marked 26,700 light-years away, a ring where we are. |
+
+- Why: completeness, said plainly. The real data ends at 326 light-years;
+  beyond that the stars are not measured here, so the bubble hands over to
+  the schematic. The H4 fade, not the edge of the data, is what you see.
+- Data: the schematic is engine-drawn (no file): a unit disc mesh local to
+  the Galactic centre, in the Galactic plane (meta.frames.icrs_to_galactic,
+  an IAU definition), centre at RA 266.4050, Dec -28.9362, 8.2 kpc (GRAVITY;
+  already in markers.js). Its radial falloff and bulge size are **new data**:
+  two values with citations to be added to meta.json `constants` by the data
+  engineer and checked (candidate source: Bland-Hawthorn & Gerhard 2016,
+  ARA&A 54, 529). The fixture's milkyway_model.upc is NOT used (decision 24:
+  nothing may depend on the deferred model).
+- Honesty: section 6.
+
+### T4 Milky Way <-> Local Group
+
+| | On screen |
+|---|---|
+| Before | The schematic Galaxy; the Magellanic Clouds already visible beside it as glows (H8, H1 size). |
+| During | The Galaxy shrinks to a marker (H2, "Milky Way"); Andromeda, Triangulum and dwarfs brighten into view as the exposure follows the scale (H8); satellites' labels collapse into their host (H3; LVDB gives each galaxy's host). The far web fades in by eye from the Galactic centre 21.15 to 21.75 (existing). |
+| After | The Local Group: Milky Way and Andromeda 2.5 million light-years apart, with their satellites. |
+
+- Why: brightness and apparent size. Each galaxy is drawn with its measured
+  luminosity (M_V) and measured half-light radius (H1: a glow that grows as
+  you approach, the same light spread wider).
+- Data: `localvolume.json` (LVDB v1.1.3, 1,139 galaxies to 12.8 Mpc with
+  measured distances, CC0): **built** (run 47075425312), needs committing
+  into a production build under universe/<build>/. The engine turns
+  `xyz_Mpc` into an int32 lattice (step 1 pc about the SSB) for the point
+  path; no float world coordinates.
+- Light-travel: "Its light left 2.5 million years ago" (distance = light
+  time here; no redshift, ENGINE-DESIGN 4.2).
+- Honesty: cards give the distance method and reference from LVDB
+  (`dist_method`, `dist_ref`); a type marked `kind_inferred` says
+  "type inferred". Andromeda: section 6.
+
+### T5 Local Group <-> Cosmic web
+
+| | On screen |
+|---|---|
+| Before | The Local Group's galaxies as individual glows. |
+| During | Individual glows fall below the sprite kernel (H1) and their light changes from luminosity to census (H9, 23.5 to 24.0); the survey points beyond 13 Mpc carry on the same texture; labels for the Virgo Cluster, Laniakea and clusters appear (existing markers). |
+| After | The web: walls, filaments and voids, Earth's ring at the centre. |
+
+- Overlap: inside 13 Mpc the Local Volume's redshift-independent distances
+  replace the surveys' redshift distances (peculiar motions dominate there),
+  so web points within 13 Mpc of the SSB are masked in the shader (H7).
+  Risk: LVDB is deeper than the surveys, so the 13 Mpc sphere could read as
+  an overdense ball in census light. Test: the sweep's pop check plus a
+  count-density comparison inside and outside 13 Mpc on the fixture and the
+  real build; if it shows, H9 counts only Local Volume galaxies brighter
+  than the surveys' limit at that distance (a cut measured, then fixed).
+- Data: web_real (exists, committed), web_fill (fill engineer), clusters,
+  structures, landmarks (exist).
+- Honesty: existing legend lines; the fill is grey-violet and labelled.
+
+### T6 Cosmic web <-> Observable universe
+
+Exists (v119): the edge spheres fade in from inside over d/R 10^-2.2 to
+10^-1; web exposure falls as d^-1.5 (scene.js); pulling back beyond the edge
+shows the caption "a view no one can have". Nothing new except the ladder
+rung and the legend's per-scale lines.
+
+## 4. The sky end: lift-off, landing, the switch
+
+**Lift-off (sky to map).** In the sky at its widest field (180 degrees, or
+300 inside), a further pull of 1.5x within 0.6 s (pinch, wheel or "-")
+starts it. The map opens with:
+- the eye 100 m above the observer's location L at the app clock (the
+  location the sky already uses, coarsened as observer.js does). Without a
+  location: L is the point of Earth where the sky's view centre is
+  overhead, and the readout says "Above the place where this sky is
+  overhead". No coordinates are shown;
+- looking along the sky's view centre v, up = north celestial pole (both
+  views share it), field of view equal to the sky's, capped at 100 degrees;
+- the same stars in the same places (the star layer seen from Earth) and the
+  globe's real limb as the horizon. Sky and map cross-fade over 400 ms
+  (ARRIVAL_FADE_MS). The two projections differ at the edges; the centre
+  matches.
+Then one flight of about 2.5 s: altitude rises logarithmically from 10^2 to
+10^7.5 m along L's vertical; the camera turns from v to look down at Earth
+(between 20% and 70% of the flight); the field eases back to 40 degrees.
+It ends at the Earth view with L facing you. Any touch stops it where it is.
+
+**Landing (map to sky).** The exact reverse, to (L, v): L is the lift-off
+point of this session, else the observer's location if known, else the
+point of Earth facing the camera; v is the lift-off direction, else L's
+zenith. A round trip sky -> map -> sky therefore returns to the same view.
+Started by the "Earth's surface" rung, by "Land" (below), or by pinching in
+on the globe past its closest view (1.15 radii) by a further 1.5x.
+
+**The Sky | Universe switch** stays as the shortcut: Universe opens the map
+where decision 5 and 25 say (whole universe, or located on the sky's
+object); Sky returns at once. Neither travels through the scales.
+
+**"Dive to Earth"** (the always-visible Earth button, decision 5): one
+van Wijk-Nuij flight (ENGINE-DESIGN 3.3, up to 7 s) to the Earth view with
+L facing you. At the Earth view the button reads "Land" and lands.
+
+**Ladder.** Seven rungs (section 2), one tap each = one flight, focus
+Earth. The gold marker shows the live zoom; the nearest rung's name stays
+beside it. "Earth's surface" lands. Keys: PageUp/PageDown step a rung.
+
+**Contracts this needs (mine to change, in js/universe and js/types):**
+View gains an optional `fovDeg` (default 40; only lift-off and landing vary
+it); the camera allows an eye down to 10 m above the Earth's surface when the
+focus is not Earth (today the clamp is 1.15 radii from a focused body); a
+Navigator (flights) per the existing typedef. **In files I do not own:** a
+small sky hand-off module (e.g. js/skylink.js) that the app registers the
+sky engine with, giving `skyView()` = {ra, dec, fov, observer} and
+`showSky({ra, dec, fov})`; the over-pull detection in js/viewstate.js; and
+the registration call in js/app.js (after the standards split).
+
+## 5. What is measured, modelled or simulated, and how the viewer is told
+
+| Scale | Measured | Computed / modelled | Simulated | Told by |
+|---|---|---|---|---|
+| Sky | survey imagery | | | sky's existing credits |
+| Earth, Moon | imagery, coastlines | rotation, lighting, positions (app clock) | | legend line, card |
+| Solar System | orbits of small bodies, spacecraft tracks | planet positions (approximate theory), sizes | | card with accuracy |
+| Nearby stars | positions, distances, brightness, colour (Gaia, Hipparcos) | colour-to-RGB | | legend line, readout, card |
+| Milky Way | centre position and distance, disc plane | **schematic** shape | | on-map label "(schematic)", legend |
+| Local Group | positions, distances, M_V, sizes (LVDB) | glow shape (round) | | legend, card with distance method |
+| Cosmic web | positions from redshifts | distances from cosmology | fill | existing legend, grey-violet fill |
+| Universe | | edge spheres (Planck 2018) | | existing caption |
+
+The legend becomes "What you see now": one line per layer whose opacity is
+above zero this frame, worded from meta.json `accuracy`. A stand-in's line
+is never hidden while the stand-in is on screen.
+
+## 6. Minimum honest stand-ins
+
+**Nearby stars** (the real Gaia/Hipparcos subset, not the deferred million):
+the about 48,300 stars of stars_near t0, each at its measured position with
+its measured brightness and colour. Legend and the readout's second line
+while the bubble is in view: "Measured stars: every star within 65
+light-years, and the brighter stars out to 326 light-years (Gaia,
+Hipparcos). Most stars are fainter and are not drawn yet." Card per star:
+distance, "Light takes N years", source.
+
+**Milky Way:** the engine-drawn schematic of section T3, in one desaturated
+warm-white, no spiral arms, no stars. Label on the map at the centre:
+"Milky Way (schematic)". Legend: "Schematic of our Galaxy: the position of
+its centre (26,700 light-years away) and the tilt of its disc are measured;
+its shape here is approximate. Its stars are not drawn yet." It is replaced
+by the milkyway_model layer when decision 24 is lifted (same H4/H7 rules).
+
+**Andromeda and the other Local Group galaxies** (decision 21 models
+deferred with 24): round glows of measured size and brightness. Card:
+"Real position, distance and brightness; drawn as a glow until its model is
+built."
+
+## 7. Build order (step 2), each one push with a browser scenario on the fixture and a screenshot
+
+1. Local Group layer (localvolume, H8, H9, H7 mask, host collapse).
+2. Nearby stars (stars_near, H8, H4 bubble fade, named markers).
+3. Milky Way schematic.
+4. Solar System (Sun, orbits, planet markers, small bodies worker,
+   spacecraft) at the app clock.
+5. Earth and Moon globes (fixture texture first; real imagery when the data
+   lands).
+6. Lift-off and landing (needs the standards engineer's splits and the
+   sky hand-off module).
+7. Ladder as the zoom control, Navigator flights, "Dive to Earth"/"Land".
+
+Each new module joins jsconfig.json's type check, the service worker's
+SHELL list and the modulepreload rules; the sweep test (no frame above 3x
+its neighbours) is extended down to 10^2 m.
+
+## 8. Open questions for the owner (each with my recommendation)
+
+1. **Ladder rungs.** Exactly your seven, or ten with Earth, Moon's orbit and
+   Virgo? *Recommend your seven; the globe is reached by "Dive to Earth".*
+2. **Bright stars beyond 326 light-years** (Rigel, Betelgeuse, Deneb) are
+   missing from the map's stars, so at lift-off the sky has stars the map
+   lacks. *Recommend a small extra layer of every naked-eye star from
+   Hipparcos (about 5,000) with distance quality flagged. It is not part of
+   the deferred million.*
+3. **Lift-off gesture.** Keep pulling past the widest sky, or a button?
+   *Recommend the gesture, with the switch as the shortcut.*
+4. **Landing place without a shared location.** *Recommend the point of
+   Earth facing the camera; never ask for location just for this.*
+5. **Planets.** True-size plain lit spheres (no imagery), or pictures as for
+   Earth and the Moon? *Recommend plain spheres now, labelled "surface not
+   drawn"; decision 21 names only Earth, the Moon and galaxies.*
+6. **The Moon's position fix** (approved, decision 22) before the Moon
+   globe? *Recommend yes: the full Meeus chapter 47 series, checked against
+   Horizons with the existing ephemeris check script.*
+7. **Milky Way schematic size values.** *Recommend the data engineer adds
+   the disc falloff and bulge size with citations; until then the schematic
+   shows only the plane and the centre.*
