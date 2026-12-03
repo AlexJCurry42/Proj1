@@ -1,0 +1,19 @@
+# Project Planetarium: pinned dependencies of tools/universe (the foundation
+# package). numpy only: the cosmology and frames are computed here, not by
+# astropy, and the tests use the standard library's unittest.
+#
+#     python -m pip install --require-hashes -r tools/universe/requirements.txt
+#
+# Hashes are the PyPI sha256 of the CPython 3.11, 3.12 and 3.13 wheels for
+# Linux (x86_64, aarch64) and macOS (arm64). A builder that needs scipy,
+# astropy, healpy or camb pins them in its own requirements file.
+numpy==2.4.6 \
+    --hash=sha256:89cd468399cfd2504718f0ba50e410dca55a170b61a02ad92bb18c8a65186e93 \
+    --hash=sha256:0ab0a9c4ffb1a6d95ef519fe4247dba8eb6b18ad93999f76b7f657039acabd47 \
+    --hash=sha256:4cfe66903cc32a9921a6733d96b19bb6abf310397581bbad89c228f5abaf0ee8 \
+    --hash=sha256:90f9849678c75fe7afa2d348ac842c168b0a4d3d61919687216dfc547976d853 \
+    --hash=sha256:5f9fb9157b4ce2971008323afe46053787b526ef624fea915b261468a8421a0f \
+    --hash=sha256:3213d622a0283a39a93d188f3cf72b26862df52fbb4ca3697f51705016523d41 \
+    --hash=sha256:a7830bab239b79cda9c08c2da014761cafb48da6150e1da17ac06283f43b6089 \
+    --hash=sha256:72fbe16c6fac95aedf5937fa873445cec2110be35d8a4e9433d7501fd98dae6b \
+    --hash=sha256:043191bfa8eab18c776647b62723ac9dddece59743b13f49b2016094129c2b3f

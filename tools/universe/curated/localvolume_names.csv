@@ -1,0 +1,110 @@
+# Curated names, morphology and review decisions for Local Volume Database (LVDB) entries.
+# Read by tools/universe/builders/nearby/lvdb.py; reviewed by hand. One row per LVDB `key`.
+#   name      the name people recognise, shown on labels and cards (blank: LVDB's own name)
+#   kind      morphology where LVDB has none (it has no morphology column); blank: the
+#             builder's rule (star cluster / ultra_faint / dwarf_irregular / dwarf_spheroidal / dwarf)
+#             Allowed: spiral, irregular, elliptical, lenticular, dwarf_irregular, dwarf_spheroidal
+#   required  1 = the build fails if this galaxy is missing from the layer (the major galaxies the
+#             galaxy-web hand-over relies on: Local Group, Sculptor, M81, Centaurus A/M83,
+#             IC 342/Maffei, Canes Venatici groups, and the bright galaxies to about 12 Mpc)
+#   action    blank = keep; drop = leave the entry out of the layer (reason in note)
+#   note      why (sources for every drop)
+# Morphologies are the standard classifications (de Vaucouleurs et al. 1991, RC3), simplified.
+key,name,kind,required,action,note
+m_031,Andromeda Galaxy (M31),spiral,1,,
+m_033,Triangulum Galaxy (M33),spiral,1,,
+lmc,Large Magellanic Cloud,irregular,1,,
+smc,Small Magellanic Cloud,dwarf_irregular,1,,
+m_032,M32,elliptical,1,,compact elliptical satellite of M31
+ngc_0205,M110 (NGC 205),elliptical,1,,dwarf elliptical satellite of M31
+ngc_0147,NGC 147,dwarf_spheroidal,,,
+ngc_0185,NGC 185,dwarf_spheroidal,,,
+ngc_6822,Barnard's Galaxy (NGC 6822),dwarf_irregular,1,,
+ic_1613,IC 1613,dwarf_irregular,1,,
+ic_0010,IC 10,dwarf_irregular,1,,
+wlm,Wolf-Lundmark-Melotte (WLM),dwarf_irregular,1,,
+sagittarius_1,Sagittarius Dwarf Galaxy,dwarf_spheroidal,1,,
+fornax_1,Fornax Dwarf Galaxy,dwarf_spheroidal,1,,
+sculptor_1,Sculptor Dwarf Galaxy,dwarf_spheroidal,1,,
+draco_1,Draco Dwarf Galaxy,dwarf_spheroidal,,,
+ursa_minor_1,Ursa Minor Dwarf Galaxy,dwarf_spheroidal,,,
+carina_1,Carina Dwarf Galaxy,dwarf_spheroidal,,,
+sextans_1,Sextans Dwarf Galaxy,dwarf_spheroidal,,,
+leo_1,Leo I,dwarf_spheroidal,1,,
+leo_2,Leo II,dwarf_spheroidal,,,
+ngc_3109,NGC 3109,dwarf_irregular,1,,
+ngc_0055,NGC 55,spiral,1,,Magellanic barred spiral; Sculptor group
+ngc_0300,NGC 300,spiral,1,,Sculptor group
+ngc_0247,NGC 247,spiral,1,,Sculptor group
+ngc_7793,NGC 7793,spiral,1,,Sculptor group
+ngc_0253,Sculptor Galaxy (NGC 253),spiral,1,,
+m_081,Bode's Galaxy (M81),spiral,1,,
+m_082,Cigar Galaxy (M82),irregular,1,,starburst
+ngc_3077,NGC 3077,irregular,1,,M81 group
+ngc_2976,NGC 2976,spiral,,,M81 group
+ngc_2403,NGC 2403,spiral,1,,
+ic_2574,Coddington's Nebula (IC 2574),dwarf_irregular,,,
+ngc_5128,Centaurus A (NGC 5128),elliptical,1,,
+m_083,Southern Pinwheel Galaxy (M83),spiral,1,,
+ngc_4945,NGC 4945,spiral,1,,
+circinus,Circinus Galaxy,spiral,1,,
+ngc_5102,NGC 5102,lenticular,,,
+ngc_5253,NGC 5253,irregular,,,
+ic_0342,IC 342,spiral,1,,
+maffei_1,Maffei 1,elliptical,1,,
+maffei_2,Maffei 2,spiral,1,,
+ngc_1569,NGC 1569,irregular,,,
+m_094,M94,spiral,1,,
+ngc_4826,Black Eye Galaxy (M64),spiral,1,,
+ngc_4214,NGC 4214,irregular,1,,Canes Venatici I group
+ngc_4449,NGC 4449,irregular,1,,Canes Venatici I group
+ngc_4244,NGC 4244,spiral,1,,Canes Venatici I group
+ngc_4395,NGC 4395,spiral,1,,Canes Venatici I group
+ngc_4258,M106 (NGC 4258),spiral,1,,
+ngc_5194,Whirlpool Galaxy (M51),spiral,1,,
+ngc_5195,NGC 5195 (M51b),irregular,,,companion of M51
+ngc_5055,Sunflower Galaxy (M63),spiral,1,,
+m_101,Pinwheel Galaxy (M101),spiral,1,,
+ngc_6946,Fireworks Galaxy (NGC 6946),spiral,1,,
+ngc_1313,NGC 1313,spiral,1,,
+ngc_4594,Sombrero Galaxy (M104),spiral,1,,
+ngc_3627,M66 (NGC 3627),spiral,1,,Leo Triplet
+ngc_3623,M65 (NGC 3623),spiral,1,,Leo Triplet
+ngc_3628,Hamburger Galaxy (NGC 3628),spiral,1,,Leo Triplet
+ngc_3351,M95 (NGC 3351),spiral,1,,Leo I group
+m_096,M96 (NGC 3368),spiral,1,,Leo I group
+ngc_3379,M105 (NGC 3379),elliptical,1,,Leo I group
+ngc_3384,NGC 3384,lenticular,,,
+ngc_3377,NGC 3377,elliptical,,,
+ngc_3412,NGC 3412,lenticular,,,
+ngc_3489,NGC 3489,lenticular,,,
+ngc_0628,Phantom Galaxy (M74),spiral,1,,
+ngc_4631,Whale Galaxy (NGC 4631),spiral,1,,
+ngc_4656,Hockey Stick Galaxy (NGC 4656),spiral,,,
+ngc_4565,Needle Galaxy (NGC 4565),spiral,1,,
+ngc_3115,Spindle Galaxy (NGC 3115),lenticular,1,,
+ngc_1023,NGC 1023,lenticular,,,
+ngc_2787,NGC 2787,lenticular,,,
+ngc_1291,NGC 1291,lenticular,,,
+ngc_3556,M108 (NGC 3556),spiral,,,
+ngc_0891,NGC 891,spiral,1,,
+ngc_2683,NGC 2683,spiral,,,
+ngc_2903,NGC 2903,spiral,1,,
+ngc_0925,NGC 925,spiral,,,
+ngc_4517,NGC 4517,spiral,,,
+ngc_3621,NGC 3621,spiral,,,
+ngc_6744,NGC 6744,spiral,1,,
+ngc_3521,NGC 3521,spiral,,,
+ngc_3344,NGC 3344,spiral,,,
+ngc_7090,NGC 7090,spiral,,,
+ngc_7424,NGC 7424,spiral,,,
+ngc_1808,NGC 1808,spiral,,,
+ngc_1637,NGC 1637,spiral,,,
+ngc_7713,NGC 7713,spiral,,,
+ic_5332,IC 5332,spiral,,,
+ngc_3432,NGC 3432,spiral,,,
+ngc_4605,NGC 4605,spiral,,,
+ngc_5068,NGC 5068,spiral,,,
+ngc_6503,NGC 6503,spiral,,,
+ngc_4236,NGC 4236,spiral,,,
+ngc_4151,,,,drop,"LVDB v1.1.3 gives a Tully-Fisher distance of 3.9 Mpc (Tully et al. 2008); the Cepheid distance is 15.8 Mpc (Yuan et al. 2020, ApJ 902, 26), beyond this layer. Left to the galaxy web."

@@ -1,0 +1,164 @@
+# "Map of the universe" (v119): the build pipeline.
+#
+# Dispatch: runs the given builder scripts on the ref it was dispatched on,
+# assembles universe/meta.json with tools/universe (python -m
+# tools.universe.assemble), checks every count and hash in Python and with the
+# app's own JavaScript decoders, and uploads the build as an artifact. With
+# publish = true, a second job commits universe/<build>/ and universe/meta.json
+# to that same branch in ONE commit, removing any previous build directory;
+# it never runs if any check failed. Development builds never touch history.
+#
+# Push (tools/universe, the decoders or the fixture changed): the foundation's
+# Python tests, the JS round trip on the fixture, and a byte-for-byte check
+# that tests/fixtures/universe regenerates from its seed.
+
+name: Universe build
+
+on:
+  workflow_dispatch:
+    inputs:
+      scripts:
+        description: 'Builders to run, separated by ";", each "path [args]" (e.g. tools/universe/builders/web_real.py --sample; tools/universe/builders/clusters.py)'
+        required: true
+      publish:
+        description: 'Commit the finished build to this branch'
+        type: boolean
+        default: false
+  push:
+    paths:
+      - 'tools/universe/**'
+      - 'js/universe/upc.js'
+      - 'js/universe/sbf.js'
+      - 'tests/fixtures/universe/**'
+      - '.github/workflows/universe-build.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: universe-build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: python -m pip install --quiet --require-hashes -r tools/universe/requirements.txt
+      - run: python -m unittest discover -s tools/universe/tests -t . -v
+      - run: node tools/universe/check_build.mjs tests/fixtures/universe
+      - name: The fixture regenerates byte for byte
+        run: |
+          set -euo pipefail
+          python -m tools.universe.make_fixture --out "$RUNNER_TEMP/fixture"
+          diff -r tests/fixtures/universe "$RUNNER_TEMP/fixture"
+
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      build: ${{ steps.id.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Validate the script list
+        env:
+          SCRIPTS: ${{ inputs.scripts }}
+        run: |
+          set -euo pipefail
+          IFS=';' read -r -a entries <<< "$SCRIPTS"
+          : > "$RUNNER_TEMP/scripts.txt"
+          for entry in "${entries[@]}"; do
+            read -r script args <<< "$entry" || true
+            [[ -n "${script:-}" ]] || continue
+            [[ "$script" =~ ^tools/universe/[A-Za-z0-9_/.-]+\.py$ && "$script" != *..* ]] || { echo "::error::bad script '$script'"; exit 2; }
+            [[ -f "$script" ]] || { echo "::error::$script does not exist at this ref"; exit 2; }
+            [[ "${args:-}" =~ ^[A-Za-z0-9\ =.,_/:-]*$ ]] || { echo "::error::arguments of $script contain characters outside the allowed set"; exit 2; }
+            printf '%s\t%s\n' "$script" "${args:-}" >> "$RUNNER_TEMP/scripts.txt"
+          done
+          [[ -s "$RUNNER_TEMP/scripts.txt" ]] || { echo "::error::no scripts given"; exit 2; }
+      - name: Build id (date and commit)
+        id: id
+        run: echo "build=u-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Install pinned requirements
+        run: |
+          set -euo pipefail
+          shopt -s nullglob globstar
+          for req in tools/universe/requirements.txt tools/universe/builders/**/requirements*.txt; do
+            python -m pip install --quiet -r "$req"
+          done
+      - name: Run the builders
+        env:
+          BUILD: ${{ steps.id.outputs.build }}
+          PYTHONPATH: ${{ github.workspace }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          export UNIVERSE_BUILD="$BUILD" UNIVERSE_OUT="$RUNNER_TEMP/out/$BUILD" UNIVERSE_CACHE="$RUNNER_TEMP/cache"
+          mkdir -p "$UNIVERSE_OUT" "$UNIVERSE_CACHE"
+          while IFS=$'\t' read -r script args; do
+            echo "::group::$script $args"
+            read -r -a argv <<< "$args"
+            python "$script" "${argv[@]}"
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/scripts.txt"
+      - name: Assemble meta.json and validate (Python)
+        env:
+          BUILD: ${{ steps.id.outputs.build }}
+        run: python -m tools.universe.assemble "$RUNNER_TEMP/out" "$BUILD" --forbid-fixture
+      - name: Check with the app's decoders (JavaScript)
+        run: node tools/universe/check_build.mjs "$RUNNER_TEMP/out" --forbid-fixture
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: universe-build
+          path: ${{ runner.temp }}/out/
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write   # the only job that writes: one commit of the finished build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: universe-build
+          path: ${{ runner.temp }}/out
+      - name: Commit universe/<build>/ and universe/meta.json in one commit
+        env:
+          BUILD: ${{ needs.build.outputs.build }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD" =~ ^u-[0-9]{8}-[0-9a-f]{7}$ ]] || { echo "::error::bad build id"; exit 2; }
+          git rm -r -q --ignore-unmatch universe
+          mkdir -p universe
+          cp -R "$RUNNER_TEMP/out/$BUILD" "universe/$BUILD"
+          cp "$RUNNER_TEMP/out/meta.json" universe/meta.json
+          git add universe
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -m "Universe build $BUILD"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

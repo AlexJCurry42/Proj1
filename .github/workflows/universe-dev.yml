@@ -1,0 +1,96 @@
+# Development runner for the "Map of the universe" data builders (v119).
+#
+# The builders fetch large public catalogues (DESI, SDSS, Gaia, JPL, HEASARC…)
+# that development sandboxes cannot reach, so a builder is exercised here:
+# run one script from tools/universe/ at any ref, read its log, and optionally
+# keep what it wrote under out/ as a short-lived artifact. Read-only towards
+# the repository: nothing is ever committed. The real pipeline is
+# universe-build.yml.
+
+name: Universe builder (dev run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: 'Script to run, under tools/universe/ (e.g. tools/universe/builders/web_real.py)'
+        required: true
+      args:
+        description: 'Arguments (letters, digits, space and = . , _ / : - only)'
+        required: false
+        default: ''
+      keep_output:
+        description: 'Upload out/ as an artifact (kept 3 days)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: universe-dev-${{ github.ref }}-${{ inputs.script }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    name: Run one builder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Validate inputs
+        env:
+          SCRIPT: ${{ inputs.script }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          set -euo pipefail
+          [[ "$SCRIPT" =~ ^tools/universe/[A-Za-z0-9_/.-]+\.py$ ]] || { echo "::error::script must be a .py file under tools/universe/"; exit 2; }
+          [[ "$SCRIPT" != *..* ]] || { echo "::error::no parent paths"; exit 2; }
+          [[ -f "$SCRIPT" ]] || { echo "::error::$SCRIPT does not exist at this ref"; exit 2; }
+          [[ "$ARGS" =~ ^[A-Za-z0-9\ =.,_/:-]*$ ]] || { echo "::error::args contain characters outside the allowed set"; exit 2; }
+      - name: Cache large downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .universe-cache
+          key: universe-dl-${{ inputs.script }}-${{ github.run_id }}
+          restore-keys: |
+            universe-dl-${{ inputs.script }}-
+            universe-dl-
+      - name: Install pinned requirements
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet --upgrade pip
+          shopt -s nullglob globstar
+          for req in tools/universe/**/requirements*.txt tools/universe/requirements*.txt; do
+            echo "installing $req"
+            python -m pip install --quiet -r "$req"
+          done
+      - name: Run
+        env:
+          SCRIPT: ${{ inputs.script }}
+          ARGS: ${{ inputs.args }}
+          UNIVERSE_CACHE: ${{ github.workspace }}/.universe-cache
+          UNIVERSE_OUT: ${{ github.workspace }}/out
+          PYTHONPATH: ${{ github.workspace }}
+          PYTHONUNBUFFERED: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$UNIVERSE_CACHE" "$UNIVERSE_OUT"
+          read -r -a argv <<< "$ARGS"
+          python "$SCRIPT" "${argv[@]}"
+          echo "--- out/ ---"
+          find "$UNIVERSE_OUT" -type f -printf '%s\t%P\n' | sort -k2 | head -200
+      - name: Keep output
+        if: ${{ inputs.keep_output }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: universe-dev-out
+          path: out/
+          retention-days: 3
+          if-no-files-found: ignore
