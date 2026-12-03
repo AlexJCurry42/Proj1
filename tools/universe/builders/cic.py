@@ -74,28 +74,41 @@ def counts_in_cells(xyz, r_lo, r_hi, cell, centre_ok=None, weights=None):
     if weights is not None and len(weights) != len(xyz):
         raise ValueError("weights needs one value per point")
 
+    slot, n_cells = assign_cells(xyz, r_lo, r_hi, cell, centre_ok)
+    return statistic(slot, n_cells, weights)
+
+
+def assign_cells(xyz, r_lo, r_hi, cell, centre_ok=None):
+    """(slot, n_cells): for each point, the index of its used cell, or -1 when
+    it is in no used cell. Computing this once lets ``statistic`` be evaluated
+    for many weightings of the same points."""
     keys = used_cell_keys(r_lo, r_hi, cell, centre_ok)
     if len(keys) == 0:
         raise ValueError(f"no usable cell of {cell} Mpc in the shell {r_lo}..{r_hi} Mpc")
-
     # float64 before the division: a float32 quotient can round across a cell face.
-    point_keys = _keys(np.floor(xyz.astype(np.float64) / cell).astype(np.int64))
+    point_keys = _keys(np.floor(np.asarray(xyz).astype(np.float64) / cell).astype(np.int64))
     slot = np.searchsorted(keys, point_keys)
     slot[slot == len(keys)] = 0
-    hit = keys[slot] == point_keys
-    slot = slot[hit]
+    slot = np.where(keys[slot] == point_keys, slot, -1)
+    return slot, len(keys)
+
+
+def statistic(slot, n_cells, weights=None):
+    """CicResult from cell assignments (``assign_cells``) and optional weights."""
+    hit = slot >= 0
+    s = slot[hit]
     if weights is None:
-        totals = np.bincount(slot, minlength=len(keys)).astype(np.float64)
+        totals = np.bincount(s, minlength=n_cells).astype(np.float64)
         shot = totals
     else:
         w = np.asarray(weights, dtype=np.float64)[hit]
-        totals = np.bincount(slot, weights=w, minlength=len(keys))
-        shot = np.bincount(slot, weights=w * w, minlength=len(keys))
+        totals = np.bincount(s, weights=w, minlength=n_cells)
+        shot = np.bincount(s, weights=w * w, minlength=n_cells)
 
     mean = float(totals.mean())
     variance = float(totals.var())
     sigma2 = (variance - float(shot.mean())) / mean**2 if mean > 0 else float("nan")
-    return CicResult(sigma2=sigma2, mean_count=mean, n_cells=len(keys), variance=variance)
+    return CicResult(sigma2=sigma2, mean_count=mean, n_cells=n_cells, variance=variance)
 
 
 # Cell indices are packed into one int64 key, 21 bits per axis (offset so that

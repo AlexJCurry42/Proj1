@@ -1,0 +1,235 @@
+"""From particles to fill galaxies: bias, calibration, sampling, the mask.
+
+For one level (DATA-DESIGN.md 3.3 and 3.4 steps 3-4):
+
+1. The evolved density 1 + d of the lightcone particles (fill_sim.bias_field).
+2. Selection probability of a particle at radius r (sampling fraction 1):
+       p = blend(r) n_t(r) d^alpha(r) / <d^alpha>_r / nbar
+   nbar is the level's particle density and <d^alpha>_r the mean over the
+   level's particles at that radius, so the fill has density n_t(r) on
+   average over the whole sky. alpha(r) is the density-dependent bias.
+3. alpha is FITTED per counts-in-cells shell of the real catalogue: the
+   shot-noise-corrected variance of counts in cells (cic.py, the statistic the
+   real catalogue was measured with) of the particles weighted by their
+   selection probability is exactly the expected variance of the sampled
+   catalogue, so alpha is found by bisection without random draws. Between
+   shell centres alpha is interpolated linearly, beyond them held constant.
+4. Which particles become fill galaxies is decided by one deterministic
+   uniform u per particle (tools.universe.tiers.uniform of its index), never
+   by a random stream:
+       in the all-sky catalogue at fraction 1 (used for environments):  u < p
+       shipped (mask m = max(0, 1 - C / 0.7), up to fraction f_max):   u < f_max p m
+   and the shipped point's tier coordinate is t = u / (p m), uniform in
+   [0, f_max), so loading tiers up to f gives the fill at fraction f exactly.
+   p is capped at 1 / f_max (reported as a loss if it ever binds).
+"""
+
+from __future__ import annotations
+
+import math
+import time
+
+import numpy as np
+
+from tools.universe import tiers
+
+from . import cic as cic_mod
+from . import fill_sim
+
+LN_D_EDGES = np.linspace(-7.0, 7.0, 701)          # histogram of ln(1 + d) for the normalisation
+ALPHA_RANGE = (0.0, 4.0)
+ALPHA_TOLERANCE = 0.01
+CAL_PARTICLES = 6_000_000                          # most particles one level keeps for calibration
+
+
+def namespace(seed: int, level: fill_sim.Level, what: str = 'select') -> str:
+    return f'web_fill:{int(seed)}:{level.name}:{what}'
+
+
+class AlphaProfile:
+    """alpha(r): linear between fitted shell centres, constant beyond."""
+
+    def __init__(self, centres, values):
+        order = np.argsort(centres)
+        self.centres = np.asarray(centres, dtype=np.float64)[order]
+        self.values = np.asarray(values, dtype=np.float64)[order]
+
+    def __call__(self, r):
+        return np.interp(r, self.centres, self.values)
+
+
+def _radial_bins(level: fill_sim.Level):
+    width = 2.0 * level.cell
+    lo = max(0.0, level.r_lo - 2 * width)
+    hi = level.r_hi + 2 * width
+    return lo, width, int(math.ceil((hi - lo) / width))
+
+
+def calibration_shells(cic: dict | None, level: fill_sim.Level):
+    """Real cic shells this level is calibrated on: those overlapping the
+    level's range and lying inside its box."""
+    if not cic:
+        return []
+    out = []
+    for i, (lo, hi, cell) in enumerate(zip(cic['cic_r_lo_mpc'], cic['cic_r_hi_mpc'], cic['cic_cell_mpc'])):
+        if hi > level.r_lo and lo < level.r_hi and hi <= 0.5 * level.box_mpc - 2 * level.cell:
+            out.append((i, float(lo), float(hi), float(cell)))
+    return out
+
+
+def fit_alpha(cal_xyz, cal_ln_d, cal_n, shell, sigma2_real, log=None):
+    """alpha whose weighted counts-in-cells variance equals the real one."""
+    _, lo, hi, cell = shell
+    slot, n_cells = cic_mod.assign_cells(cal_xyz, lo, hi, cell)
+    used = slot >= 0
+    slot, ln_d, n = slot[used], cal_ln_d[used], cal_n[used]
+
+    def sigma2(alpha):
+        return cic_mod.statistic(slot, n_cells, n * np.exp(alpha * ln_d)).sigma2
+
+    a, b = ALPHA_RANGE
+    sa, sb = sigma2(a), sigma2(b)
+    flag = None
+    if sigma2_real <= sa:
+        alpha, flag = a, 'fill clumpier than the real catalogue even without bias'
+    elif sigma2_real >= sb:
+        alpha, flag = b, f'real catalogue clumpier than the fill at alpha {b}'
+    else:
+        while b - a > ALPHA_TOLERANCE:
+            mid = 0.5 * (a + b)
+            if sigma2(mid) < sigma2_real:
+                a = mid
+            else:
+                b = mid
+        alpha = 0.5 * (a + b)
+    fitted = sigma2(alpha)
+    return {'r_lo': lo, 'r_hi': hi, 'cell': cell, 'sigma2_real': round(float(sigma2_real), 4),
+            'alpha': round(float(alpha), 3), 'sigma2_fill_at_alpha': round(float(fitted), 4),
+            'sigma2_fill_alpha0': round(float(sa), 4), 'flag': flag}
+
+
+def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max: float,
+              r_env: float, fallback_alpha: float, workers=-1, log=print) -> tuple:
+    """Simulate, calibrate and sample one level.
+
+    Returns (arrays, stats). arrays: 'xyz' float64 (M, 3), 'index' uint64,
+    'emit' bool (shipped), 't' float64 (tier coordinate, NaN if not shipped),
+    'env_sample' bool (in the all-sky fraction-1 catalogue inside r_env),
+    'blend' float32 (this level's blend weight). stats: timings, the fitted
+    alpha per shell, the power check, counts, losses.
+    """
+    t0 = time.time()
+    table = fill_sim.linear_power()
+    growth = fill_sim.growth_table()
+    field = fill_sim.make_displacement(level, seed, table, growth, workers=workers, log=log)
+    stats = {'level': level.name, 'box_mpc': level.box_mpc, 'grid': level.grid, 'cell_mpc': round(level.cell, 4),
+             'r_range_mpc': [level.r_lo, level.r_hi], 'timings_s': dict(field.timings)}
+    stats['power_check'] = fill_sim.power_check(field, workers=workers)
+    bias = fill_sim.bias_field(field, workers=workers)
+    stats['timings_s']['bias_field'] = time.time() - t0
+    nbar = level.mean_density
+
+    # Pass A: per-radius histogram of ln(1 + d); calibration particles.
+    r0, width, nbins = _radial_bins(level)
+    hist = np.zeros((nbins, len(LN_D_EDGES) - 1), dtype=np.float64)
+    shells = calibration_shells(cic, level)
+    if shells:
+        vol = sum(4.0 / 3.0 * np.pi * (hi ** 3 - lo ** 3) for _, lo, hi, _ in shells)
+        thin = min(1.0, CAL_PARTICLES / (vol * nbar))
+    cal = {'xyz': [], 'ln_d': [], 'n': []}
+    for s0, s1 in fill_sim.chunks(level):
+        index, xyz = fill_sim.positions(field, s0, s1)
+        r = np.sqrt(np.einsum('ij,ij->i', xyz, xyz))
+        ln_d = np.log(bias.at(xyz)).astype(np.float64)
+        b = np.floor((r - r0) / width).astype(np.int64)
+        ok = (b >= 0) & (b < nbins)
+        j = np.clip(np.searchsorted(LN_D_EDGES, ln_d[ok]) - 1, 0, len(LN_D_EDGES) - 2)
+        hist += np.bincount(b[ok] * hist.shape[1] + j, minlength=hist.size).reshape(hist.shape)
+        if shells:
+            near = np.zeros(len(r), dtype=bool)
+            for _, lo, hi, _ in shells:
+                near |= (r >= lo) & (r < hi)
+            near &= tiers.uniform(index, namespace(seed, level, 'calibration')) < thin
+            cal['xyz'].append(xyz[near])
+            cal['ln_d'].append(ln_d[near])
+            cal['n'].append(target.density(r[near]))
+        del index, xyz, r, ln_d
+    stats['timings_s']['pass_a'] = time.time() - t0
+
+    # Calibration.
+    fits = []
+    if shells:
+        cal = {k: np.concatenate(v) for k, v in cal.items()}
+        stats['calibration_particles'] = int(len(cal['n']))
+        for shell in shells:
+            fit = fit_alpha(cal['xyz'], cal['ln_d'], cal['n'], shell, cic['cic_sigma2'][shell[0]])
+            fits.append(fit)
+            if log:
+                log(f'  {level.name} alpha {fit["alpha"]:.3f} for {fit["r_lo"]:.0f}-{fit["r_hi"]:.0f} Mpc '
+                    f'(cell {fit["cell"]:.0f}): sigma2 real {fit["sigma2_real"]:.3f}, fill '
+                    f'{fit["sigma2_fill_at_alpha"]:.3f} (alpha 0: {fit["sigma2_fill_alpha0"]:.3f})'
+                    + (f'  [{fit["flag"]}]' if fit['flag'] else ''))
+        alpha = AlphaProfile([0.5 * (f['r_lo'] + f['r_hi']) for f in fits], [f['alpha'] for f in fits])
+    else:
+        alpha = AlphaProfile([0.0], [fallback_alpha])
+    del cal
+    stats['alpha_fits'] = fits
+    stats['alpha_fallback'] = None if fits else fallback_alpha
+    stats['timings_s']['calibration'] = time.time() - t0
+
+    # <d^alpha> per radial bin, from the histogram.
+    centres_ln = 0.5 * (LN_D_EDGES[1:] + LN_D_EDGES[:-1])
+    a_bin = alpha(r0 + (np.arange(nbins) + 0.5) * width)
+    counts = hist.sum(axis=1)
+    norm = np.where(counts > 0, (hist * np.exp(a_bin[:, None] * centres_ln[None, :])).sum(axis=1)
+                    / np.maximum(counts, 1), 1.0)
+
+    # Pass B: sampling.
+    p_cap = 1.0 / f_max
+    out = {'xyz': [], 'index': [], 'emit': [], 't': [], 'env_sample': [], 'blend': []}
+    expected = lost_cap = lost_env = 0.0
+    for s0, s1 in fill_sim.chunks(level):
+        index, xyz = fill_sim.positions(field, s0, s1)
+        r = np.sqrt(np.einsum('ij,ij->i', xyz, xyz))
+        blend = level.weight(r)
+        use = blend > 0
+        index, xyz, r, blend = index[use], xyz[use], r[use], blend[use]
+        d = bias.at(xyz).astype(np.float64)
+        b = np.clip(np.floor((r - r0) / width).astype(np.int64), 0, nbins - 1)
+        p = blend * target.density(r) * np.exp(alpha(r) * np.log(d)) / norm[b] / nbar
+        expected += p.sum()
+        lost_cap += np.maximum(p - p_cap, 0.0).sum()
+        in_env = r < r_env
+        lost_env += np.maximum(p[in_env] - 1.0, 0.0).sum()
+        p = np.minimum(p, p_cap)
+        u = tiers.uniform(index, namespace(seed, level))
+        env_sample = in_env & (u < np.minimum(p, 1.0))
+        maybe = u < f_max * p
+        m = np.zeros(len(r))
+        if maybe.any():
+            m[maybe] = target.mask(xyz[maybe])
+        emit = u < f_max * p * m
+        keep = env_sample | emit
+        with np.errstate(divide='ignore', invalid='ignore'):
+            t = np.where(emit, u / (p * m), np.nan)
+        out['xyz'].append(xyz[keep])
+        out['index'].append(index[keep])
+        out['emit'].append(emit[keep])
+        out['t'].append(t[keep])
+        out['env_sample'].append(env_sample[keep])
+        out['blend'].append(blend[keep].astype(np.float32))
+        del index, xyz, r, d, p, u, m
+    arrays = {k: np.concatenate(v) for k, v in out.items()}
+    stats['timings_s']['sampling'] = time.time() - t0
+    stats['expected_points_fraction_1_all_sky'] = round(float(expected), 1)
+    stats['cap_loss_fraction'] = float(lost_cap / max(expected, 1e-300))
+    stats['env_sample_cap_loss'] = float(lost_env)
+    stats['shipped_points'] = int(arrays['emit'].sum())
+    stats['env_sample_points'] = int(arrays['env_sample'].sum())
+    stats['bias_smoothing_mpc'] = round(bias.smoothing_mpc, 3)
+    stats['timings_s'] = {k: round(v, 1) for k, v in stats['timings_s'].items()}
+    if log:
+        log(f'{level.name}: {stats["shipped_points"]} shipped (fraction <= {f_max}), '
+            f'{stats["env_sample_points"]} in the all-sky catalogue for environments; '
+            f'cap loss {stats["cap_loss_fraction"]:.2e}; {stats["timings_s"]["sampling"]:.0f} s')
+    return arrays, stats
