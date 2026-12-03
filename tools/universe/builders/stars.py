@@ -150,6 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     report.stage("nearest", f"{dist.min():.3f} pc; median {np.median(dist):.1f} pc; "
                  f"M from {abs_g.min():.2f} to {abs_g.max():.2f}; "
                  f"no BP-RP {int((~np.isfinite(colour)).sum())}")
+    for i in np.argsort(dist)[:8]:
+        report.stage("  near", f"{'Gaia' if source[i] == adapter.SOURCE_GAIA_DR3 else 'Hipparcos'} "
+                     f"RA {ra[i]:.4f} Dec {dec[i]:.4f} {dist[i]:.3f} pc m {mag[i]:.2f} M {abs_g[i]:.2f}")
     validate(report, ra, dec, dist, abs_g, args.sample)
     report.gate()
 
