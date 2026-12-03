@@ -1,7 +1,40 @@
 // Project Planetarium — the observer's location, shared by every feature that
 // needs it (horizon overlay, satellites, Sky Now, gyro tracking). One
-// permission flow, one per-session cache; coordinates are consumed entirely
-// on-device and never transmitted anywhere.
+// permission flow, one per-session cache.
+//
+// PRIVACY: this module is the single place a device location enters the
+// app, and it rounds latitude and longitude to 0.1° (about 11 km) before
+// anything else can see them. That matters because the location does not
+// stay purely local: Sky Now flies the view to the zenith (Dec = latitude,
+// RA = local sidereal time, i.e. longitude), and the view centre is then
+// sent to catalogue services and written into the shareable link. With the
+// rounding here, no full-precision location exists anywhere in app state.
+// 0.1° is far finer than anything the sky views need: the horizon, rise/set
+// times and the zenith move by at most ~0.05°, and the ISS's topocentric
+// position by under a degree near the zenith.
+
+/** Decimal places kept from a device location (1 → 0.1°, about 11 km). */
+export const LOCATION_DECIMALS = 1;
+
+/** Round a coordinate to LOCATION_DECIMALS places, never returning -0. */
+export function coarsen(deg) {
+  const f = 10 ** LOCATION_DECIMALS;
+  const v = Math.round(Number(deg) * f) / f;
+  return v === 0 ? 0 : v;
+}
+
+/** The only constructor for the cached observer: validates and rounds. */
+function makeObserver(lat, lon) {
+  const la = Number(lat), lo = Number(lon);
+  if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90) {
+    throw new Error('invalid coordinates');
+  }
+  // Wrap longitude into [-180, 180) before rounding so 180.04 → -180.0.
+  const wrapped = ((lo + 180) % 360 + 360) % 360 - 180;
+  let rlon = coarsen(wrapped);
+  if (rlon >= 180) rlon = -180;
+  return Object.freeze({ lat: coarsen(la), lon: rlon });
+}
 
 let cache = null;
 const subs = new Set();
@@ -24,7 +57,9 @@ export function requestObserver() {
     if (!navigator.geolocation) { reject(new Error('no geolocation on this browser')); return; }
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        cache = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        try {
+          cache = makeObserver(pos.coords.latitude, pos.coords.longitude);
+        } catch (err) { reject(err); return; }
         notify();
         resolve(cache);
       },
@@ -37,10 +72,12 @@ export function requestObserver() {
   return pending;
 }
 
-/** Adopt coordinates obtained elsewhere (e.g. the gyro tracker's fix). */
+/** Adopt coordinates obtained elsewhere (e.g. the gyro tracker's fix).
+ *  Rounded exactly like the geolocation path, so a seed can never smuggle a
+ *  full-precision location into app state. */
 export function seedObserver(lat, lon) {
   const had = !!cache;
-  cache = { lat, lon };
+  cache = makeObserver(lat, lon);
   if (!had) notify();
   return cache;
 }

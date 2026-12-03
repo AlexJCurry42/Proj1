@@ -478,6 +478,66 @@ await test('version consistency: sw.js VERSION and js/version.js SHELL_VERSION m
   assert.equal(swV, shellV, `sw.js is ${swV} but js/version.js is ${shellV}`);
 });
 
+// ------------------------------------------------- location privacy ---
+// js/observer.js is the single entry point of the device location. Sky Now
+// turns it into the view centre (Dec = latitude, RA = sidereal time), which
+// reaches catalogue services and the share link, so it must never hold more
+// than 0.1° (~11 km) of precision, whichever path filled it.
+
+const decimals = (x) => (String(x).split('.')[1] || '').length;
+
+await test('observer: the geolocation path never yields more than one decimal place', async () => {
+  const fixes = [[37.774929, -122.419416], [-33.868820, 151.209290], [51.47783, -0.00139],
+    [0.04999, 179.97], [89.99, -179.96], [-0.04, 0.04]];
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    for (const [i, [lat, lon]] of fixes.entries()) {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { geolocation: { getCurrentPosition: (ok) => ok({ coords: { latitude: lat, longitude: lon, accuracy: 5 } }) } }
+      });
+      // A fresh module instance per fix: the observer caches for the session.
+      const obsMod = await import(`../js/observer.js?geo=${i}`);
+      const seen = [];
+      obsMod.onObserver((o) => seen.push(o));
+      const o = await obsMod.requestObserver();
+      for (const v of [o, obsMod.cachedObserver(), seen[0]]) {
+        assert.ok(v, 'observer delivered to every reader');
+        assert.ok(decimals(v.lat) <= 1 && decimals(v.lon) <= 1, `(${lat}, ${lon}) leaked as (${v.lat}, ${v.lon})`);
+      }
+      near(o.lat, lat, 0.05 + 1e-9, 'rounded latitude');
+      nearAngle(o.lon, lon, 0.05 + 1e-9, 'rounded longitude');
+      assert.ok(o.lon >= -180 && o.lon < 180, `longitude ${o.lon} in [-180, 180)`);
+      assert.ok(!Object.is(o.lat, -0) && !Object.is(o.lon, -0), 'no negative zero');
+    }
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'navigator', saved);
+    else delete globalThis.navigator;
+  }
+});
+
+await test('observer: seedObserver rounds too, and rejects impossible coordinates', async () => {
+  const obsMod = await import('../js/observer.js?seed=1');
+  const o = obsMod.seedObserver(-12.345678, 98.765432);
+  assert.deepEqual({ ...o }, { lat: -12.3, lon: 98.8 });
+  assert.deepEqual({ ...obsMod.cachedObserver() }, { lat: -12.3, lon: 98.8 });
+  assert.ok(Object.isFrozen(o), 'observer is immutable: no consumer can write precision back');
+  for (let k = 0; k < 500; k++) {
+    const lat = Math.random() * 180 - 90, lon = Math.random() * 360 - 180;
+    const r = obsMod.seedObserver(lat, lon);
+    assert.ok(decimals(r.lat) <= 1 && decimals(r.lon) <= 1, `(${lat}, ${lon}) leaked as (${r.lat}, ${r.lon})`);
+  }
+  assert.throws(() => obsMod.seedObserver(NaN, 0));
+  assert.throws(() => obsMod.seedObserver(91, 0));
+  // Rounded input keeps every consumer meaningful: the zenith of the rounded
+  // location is within 0.08° of the true zenith.
+  const date = new Date('2026-07-11T04:00:00Z');
+  const exact = zenithRaDec(37.774929, -122.419416, date);
+  const coarse = obsMod.seedObserver(37.774929, -122.419416);
+  const z = zenithRaDec(coarse.lat, coarse.lon, date);
+  assert.ok(angularSepDeg(raDecToVec(exact.ra, exact.dec), raDecToVec(z.ra, z.dec)) < 0.08, 'zenith shift under 0.08°');
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
