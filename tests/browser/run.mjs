@@ -140,9 +140,25 @@ const CRASH_RE = /Target (page|crashed)|context or browser has been closed|engin
 // retry, so a real regression still fails deterministically.
 const MAX_CRASH_RETRIES = 2;
 // SCENARIOS=<regex> runs only the scenarios whose name matches (local
-// iteration; CI runs everything).
-const ONLY = process.env.SCENARIOS ? new RegExp(process.env.SCENARIOS, 'i') : null;
+// iteration, and the workflow's optional dispatch input; a push runs
+// everything).
+function onlyFilter(src) {
+  if (!src) return null;
+  try {
+    if (src.length > 300) throw new Error('longer than 300 characters');
+    return new RegExp(src, 'i');
+  } catch (err) {
+    console.error(`SCENARIOS is not a usable regular expression: ${err.message}`);
+    process.exit(2);
+  }
+}
+const ONLY = onlyFilter(process.env.SCENARIOS);
 let filteredOut = 0;
+// Checks an engine cannot make the way the suite makes them on Chromium,
+// proven there another way: printed where they happen and counted in the
+// summary, so a green run never hides them.
+const otherWay = [];
+const noteOtherWay = (what) => { otherWay.push(what); console.log(`      proven another way on ${process.env.BROWSER_ENGINE || 'chromium'}: ${what}`); };
 // A scenario whose prerequisite is missing (say, data/desi_web.bin) calls
 // skip(why): it is reported as SKIP with the reason and counted as skipped,
 // never as passed, and the run exits non-zero unless ALLOW_SKIPS=1.
@@ -296,7 +312,9 @@ const ALL_LIVE = () => 'live';
 const SKY_FORMATS = {};
 const CORS = { 'access-control-allow-origin': '*' };
 async function routeSky(ctx, policy = ALL_LIVE) {
+  ctx.__skyRouted = 0;   // how many sky requests the routes saw (the service-worker scenarios read it)
   await ctx.route(SURVEY_HOST_RE, async (route) => {
+    ctx.__skyRouted++;
     const url = route.request().url();
     const m = locate(url);
     let mode = m ? policy({ url, ...m, cds: isCdsUrl(m.base) }) : 'dead';
@@ -506,8 +524,16 @@ async function walkRail(page, what = 'rail walk') {
     const st = await railState(page);
     assert(st.name === sv.name, `${what}, stop ${i}: rail reads "${st.name}", expected "${sv.name}"`);
     assert(st.hashSurvey === sv.id, `${what}, stop ${i}: hash names ${st.hashSurvey}, expected ${sv.id}`);
-    const layers = await engineLayers(page);
-    const top = layers[layers.length - 1];
+    // Back to the base's band, the overlay above it fades out (620 ms) and
+    // is then removed: the colour can match before the fade has finished,
+    // so the top layer is given a moment to settle.
+    let top = null;
+    for (const t0 = Date.now(); ;) {
+      const layers = await engineLayers(page);
+      top = layers[layers.length - 1];
+      if ((top && sv.urls.includes(top[1])) || Date.now() - t0 > 3000) break;
+      await page.waitForTimeout(100);
+    }
     assert(top && sv.urls.includes(top[1]), `${what}, stop ${i}: top layer ${JSON.stringify(top)} is not one of ${sv.name}'s URLs`);
   }
 }
@@ -2554,12 +2580,13 @@ await scenario('cosmic web: red-light mode covers the 3-D view', async () => {
   // The sky's own chain (--red-filter), so the two views match. Compared
   // with the computed filter of an element that uses exactly
   // var(--red-filter) (the brand logo), so serialisation cannot differ.
+  // (The key dots are set to that chain's red directly, unfiltered: their
+  // pixels are judged above.)
   const filters = await page.evaluate(() => ({
     sky: getComputedStyle(document.querySelector('.brand-logo')).filter,
-    canvas: getComputedStyle(document.getElementById('cosmos-canvas')).filter,
-    dot: getComputedStyle(document.querySelector('#cosmos-legend .cosmos-dot')).filter
+    canvas: getComputedStyle(document.getElementById('cosmos-canvas')).filter
   }));
-  assert(/sepia/.test(filters.sky) && filters.canvas.startsWith(filters.sky) && filters.dot.startsWith(filters.sky),
+  assert(/sepia/.test(filters.sky) && filters.canvas.startsWith(filters.sky),
     `the 3-D view must use the sky's red filter: ${JSON.stringify(filters)}`);
   await page.click('#redlight-toggle');
   await page.keyboard.press('Escape');
@@ -3163,9 +3190,15 @@ await scenario('engine logo: hidden and never a tab stop; Aladin Lite credited i
 await scenario('location denied: plain words, never the raw browser error', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
   await page.click('#skynow-btn');
-  await page.waitForTimeout(600);
-  if (await page.evaluate(() => !document.getElementById('loc-card').hidden)) await page.click('#loc-accept');
-  await page.waitForFunction(() => !!document.querySelector('.toast-error .toast-msg'), null, { timeout: 15000 });
+  // The consent card comes up once the permission state is known (a busy
+  // runner can take a while); where the state is not 'prompt' the error
+  // comes straight away.
+  const card = () => page.evaluate(() => !document.getElementById('loc-card').hidden);
+  await page.waitForFunction(() => !document.getElementById('loc-card').hidden || !!document.querySelector('.toast-error .toast-msg'),
+    null, { timeout: 15000 }).catch(() => { throw new Error('Sky Now showed neither the location card nor an error'); });
+  if (await card()) await page.click('#loc-accept');
+  await page.waitForFunction(() => !!document.querySelector('.toast-error .toast-msg'), null, { timeout: 15000 })
+    .catch(() => { throw new Error('a denied location never said so in a toast'); });
   const msg = await page.evaluate(() => document.querySelector('.toast-error .toast-msg').textContent);
   assert(/Sky Now needs your location/.test(msg) && /tap Sky Now again/.test(msg),
     `a denial must say in plain words how to allow location: ${msg}`);
@@ -3749,8 +3782,9 @@ const swCaches = (page) => page.evaluate(async () => {
   for (const k of await caches.keys()) out[k] = (await (await caches.open(k)).keys()).map((r) => new URL(r.url).pathname + new URL(r.url).search);
   return out;
 });
-async function swSession() {
+async function swSession({ swBody = null } = {}) {
   resetServer();
+  if (swBody) SRV.body['/sw.js'] = swBody;
   const { ctx, page } = await newPage(browser, baseURL, {
     sw: true, geolocation: false, settle: 0,
     beforeGoto: (c) => c.addInitScript(() => {
@@ -3769,15 +3803,46 @@ async function swSession() {
 }
 const loads = (page) => page.evaluate(() => Number(sessionStorage.getItem('loads') || 0));
 
+// The installed app, started offline, paints its boot band. The sky hosts
+// are faked by Playwright's routes, and on WebKit those never see the
+// requests of a page a service worker controls: sw.js does not answer
+// cross-origin requests, the browser fetches them itself, past the routes
+// (Playwright supports routing a controlled page on Chromium only). So when
+// the routes saw none of this load's sky requests while the page made some,
+// the band is proven from the engine instead: 2MASS is its base layer and
+// its host was asked for tiles. Anything else still fails, with diagnostics.
+async function offlineBand(page, ctx, what, routedBefore) {
+  try { return await waitForBand(page, TWOMASS, 20000, what); } catch (err) {
+    const d = await page.evaluate((re) => {
+      const sky = performance.getEntriesByType('resource').filter((e) => new RegExp(re).test(e.name));
+      return {
+        skyRequests: sky.length, viaWorker: sky.filter((e) => e.workerStart > 0).length,
+        sample: sky.slice(-3).map((e) => ({ url: e.name.slice(0, 100), status: e.responseStatus ?? null, size: e.transferSize, ms: Math.round(e.duration) }))
+      };
+    }, SURVEY_HOST_RE.source);
+    const routed = ctx.__skyRouted - routedBefore;
+    const layers = await engineLayers(page);
+    console.log(`      ${what}sky diagnostics: ${JSON.stringify({ engine: ENGINE, routed, ...d, layers })}`);
+    if (ENGINE !== 'webkit' || routed > 0 || d.skyRequests === 0) throw err;
+    assert(layers.length && SV(TWOMASS).urls.includes(layers[0][1]),
+      `${what}the boot band 2MASS must be the engine's base: ${JSON.stringify(layers)}`);
+    noteOtherWay(`${what}the sky's pixels (proven from the engine's layers: the routes cannot fake the sky for a controlled page here)`);
+    return null;
+  }
+}
+
 await scenario('service worker: offline start, and a slow network falls back to the cached page in seconds', async () => {
   const { ctx, page } = await swSession();
   try {
     // Offline: the installed app still starts, and the sky (routed) paints.
     SRV.down = true;
+    const routed = ctx.__skyRouted;
     await page.reload();
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
       .catch(() => { throw new Error('offline start failed: the engine never came up from the cache'); });
-    await waitForBand(page, TWOMASS, 20000, 'offline start: ');
+    assert(await page.evaluate(() => !!navigator.serviceWorker.controller && !!document.getElementById('spectrum-rail')),
+      'offline start: the page must be the installed app, under the worker');
+    await offlineBand(page, ctx, 'offline start: ', routed);
     SRV.down = false;
     // A weak signal: the page answers after 9 s. The installed page shows
     // after the 2.5 s race. A page that arrives is shown, never stored: the
@@ -3889,15 +3954,43 @@ await scenario('service worker: data outlives a deploy, the 10 MB map is checked
 
 // Storage is tight on iOS: a cache write that throws must never fail a
 // download that succeeded (the 3-D mode needs the 10 MB map either way).
+// Chromium: the running worker's Cache.prototype.put is made to reject,
+// from Playwright's handle on the worker. Playwright has no such handle on
+// WebKit (ctx.serviceWorkers() is Chromium-only), so there the worker is
+// served as sw.js with a test hook in front (BREAK_PUT): on a message it
+// makes every put reject and counts the rejections, which proves the
+// failing writes really happened.
+const BREAK_PUT = `// test hook (tests/browser/run.mjs)
+let __putFailures = 0;
+self.addEventListener('message', (e) => {
+  if (e.data?.type === 'test-break-cache-put') {
+    Cache.prototype.put = () => { __putFailures++; return Promise.reject(new DOMException('The quota has been exceeded.', 'QuotaExceededError')); };
+    e.ports[0]?.postMessage('broken');
+  }
+  if (e.data?.type === 'test-put-failures') e.ports[0]?.postMessage(__putFailures);
+});
+`;
+const askWorker = (page, type) => page.evaluate((t) => new Promise((resolve) => {
+  const ch = new MessageChannel();
+  const timer = setTimeout(() => resolve('no answer'), 5000);
+  ch.port1.onmessage = (e) => { clearTimeout(timer); resolve(e.data); };
+  navigator.serviceWorker.controller.postMessage({ type: t }, [ch.port2]);
+}), type);
 await scenario('service worker: a cache write that fails never fails the response', async () => {
-  const { ctx, page } = await swSession();
+  const hook = ENGINE !== 'chromium';
+  const { ctx, page } = await swSession({ swBody: hook ? BREAK_PUT + SW_SRC : null });
   try {
-    const [sw] = ctx.serviceWorkers();
-    assert(sw, 'premise: a service worker is running');
-    await sw.evaluate(async () => {
-      await (await caches.open('dsa-data')).delete('/data/desi_web.bin');
-      Cache.prototype.put = () => Promise.reject(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
-    });
+    if (hook) {
+      await page.evaluate(async () => (await caches.open('dsa-data')).delete('/data/desi_web.bin'));
+      assert(await askWorker(page, 'test-break-cache-put') === 'broken', 'premise: the worker\'s cache writes are broken');
+    } else {
+      const [sw] = ctx.serviceWorkers();
+      assert(sw, 'premise: a service worker is running');
+      await sw.evaluate(async () => {
+        await (await caches.open('dsa-data')).delete('/data/desi_web.bin');
+        Cache.prototype.put = () => Promise.reject(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
+      });
+    }
     const r = await page.evaluate(async () => {
       try {
         const res = await fetch('data/desi_web.bin');
@@ -3907,6 +4000,12 @@ await scenario('service worker: a cache write that fails never fails the respons
     assert(r.status === 200 && r.size > 1e6, `the download must reach the page even when it cannot be cached: ${JSON.stringify(r)}`);
     const small = await page.evaluate(() => fetch('data/constellation_zones.json').then((x) => x.status, (e) => String(e)));
     assert(small === 200, `a small runtime file too: ${small}`);
+    if (hook) {
+      await page.waitForTimeout(500);
+      const n = await askWorker(page, 'test-put-failures');
+      assert(typeof n === 'number' && n >= 2, `the worker must have tried (and failed) to keep both files: ${n} failed writes`);
+      console.log(`      ${ENGINE}: worker reached through a test hook in front of sw.js; ${n} cache writes failed, both responses arrived`);
+    }
   } finally { resetServer(); await ctx.close(); }
 });
 
@@ -3972,10 +4071,11 @@ await scenario('service worker: an update fetches every shell file by version, s
       .catch(() => { throw new Error('the updated version never booted'); });
     // And the version still starts offline from what it stored.
     SRV.down = true;
+    const routed = ctx.__skyRouted;
     await page.reload();
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
       .catch(() => { throw new Error('offline start failed after a versioned install'); });
-    await waitForBand(page, TWOMASS, 20000, 'offline start: ');
+    await offlineBand(page, ctx, 'offline start after the update: ', routed);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { resetServer(); await ctx.close(); }
 });
@@ -3987,6 +4087,7 @@ await rm(path.join(CACHE, 'engine-test.html'), { force: true });
 
 console.log(`\n${passed} passed, ${failures.length} failed, ${skips.length} skipped${filteredOut ? ` (${filteredOut} not selected by SCENARIOS)` : ''}` +
   `${failures.length ? ` — failed: ${failures.join('; ')}` : ''}${skips.length ? ` — skipped: ${skips.join('; ')}` : ''}`);
+if (otherWay.length) console.log(`${otherWay.length} check${otherWay.length > 1 ? 's' : ''} proven another way on ${ENGINE}: ${otherWay.join('; ')}`);
 if (skips.length && process.env.ALLOW_SKIPS !== '1') {
   console.log(`${skips.length} scenario${skips.length > 1 ? 's' : ''} skipped: the run fails. Set ALLOW_SKIPS=1 to accept skips knowingly.`);
 }
