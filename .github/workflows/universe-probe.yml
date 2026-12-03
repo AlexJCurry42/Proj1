@@ -1,0 +1,39 @@
+# Manual source probe for the v119 universe map: which candidate data
+# sources (DESI, SDSS, 2MRS, 6dFGS, Cosmicflows, Local Group catalogues,
+# Gaia, cluster catalogues, quasars, small bodies, Earth imagery,
+# simulations) are reachable from a GitHub-hosted runner without
+# credentials, with row counts, columns, sample rows and file sizes.
+# Read-only: COUNT/TOP queries, HEAD requests, the head of directory
+# listings. Findings go to the job log.
+
+name: Universe source probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Optional comma list: datalab,heasarc,gaia,irsa,vizier,desi,surveys,local,clusters,quasars,solar,earth,sims,zenodo (blank = all)'
+        required: false
+        default: ''
+      timeout_ms:
+        description: 'Per-request timeout in ms (5000-300000)'
+        required: false
+        default: '90000'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe universe-map sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe
+        env:
+          ONLY: ${{ inputs.only }}
+          TIMEOUT_MS: ${{ inputs.timeout_ms }}
+        run: node tools/probe-universe.mjs
