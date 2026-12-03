@@ -1542,6 +1542,18 @@ await test('3-D mode: the sky-only controls are listed once, in the markup', () 
   }
 });
 
+await test('test-only hooks: the unused one is gone, the others are marked test-only', () => {
+  for (const f of appSources()) {
+    assert.ok(!/__dsaDebugLog/.test(repoFile(f)), `${f}: __dsaDebugLog is set and never used: remove it`);
+  }
+  // Globals the app writes for the browser suite and never acts on.
+  for (const [f, hook] of [['js/sound.js', '__sfx'], ['js/timeui.js', '__speedMult']]) {
+    const writes = repoFile(f).split('\n').filter((l) => new RegExp(`window\\.${hook}\\s*=`).test(l));
+    assert.ok(writes.length > 0, `premise: ${f} writes window.${hook}`);
+    for (const l of writes) assert.ok(/test-only/.test(l), `${f}: mark window.${hook} "test-only" where it is written: ${l.trim()}`);
+  }
+});
+
 await test('catalogue messages say what the app knows, not a guessed cause', () => {
   const src = userText('js/catalogs.js');
   assert.ok(!/CDS outage/.test(src), 'js/catalogs.js must not blame a "CDS outage" it cannot know about');

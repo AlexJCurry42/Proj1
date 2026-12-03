@@ -113,7 +113,7 @@ function gate() {
   // moment resume() lands (milliseconds later on iOS) — refusing here is
   // what used to eat the first sound of every session.
   if (c.state === 'suspended') quiet(c.resume());
-  window.__sfx = (window.__sfx || 0) + 1; // test hook: counts attempted plays
+  window.__sfx = (window.__sfx || 0) + 1; // test-only hook, never acted on by the app: counts attempted plays
   // Re-armed after the caller has scheduled its nodes (noteEnd), so the
   // idle countdown starts from the end of THIS sound.
   queueMicrotask(scheduleSuspend);

@@ -119,6 +119,8 @@ export function initCenterId(aladin, { onPosition, onZoom }) {
   // ---- the in-sky bubble: a quiet label pinned beside the object ----
   let bubbleCtl = null;
   function drawBubble(ctx, view, state) {
+    // window.__dsaBubble is a test-only hook, written and never read here:
+    // the name the bubble currently shows.
     window.__dsaBubble = null;
     if (!matched || view.fov > BUBBLE_MAX_FOV) return;
     const p = view.proj(matched.ra, matched.dec);

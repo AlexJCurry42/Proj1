@@ -511,7 +511,6 @@ function initDebugConsole() {
   window.addEventListener('error', e => log('error', e.message + (e.filename ? ` @ ${e.filename}:${e.lineno}` : '')));
   window.addEventListener('unhandledrejection', e => log('rejection', String(e.reason?.message || e.reason)));
   log('info', `debug console active — aladin.js ${typeof window.A === 'undefined' ? 'NOT LOADED' : 'loaded'}, UA: ${navigator.userAgent}`);
-  window.__dsaDebugLog = log;
 }
 
 // Persistent (non-toast) failure banner: if the sky engine can't start there
