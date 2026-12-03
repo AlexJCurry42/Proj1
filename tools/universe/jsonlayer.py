@@ -28,7 +28,9 @@ from ._container import (FormatError, canonical_json, is_int, is_number, merge_e
 from .contract import BUILD_RE, FRAME_ICRS, LAYERS
 from .upc import check_credit_ids
 
-ITEM_ID_RE = re.compile(r'[a-z][a-z0-9_]*:[a-z0-9][a-z0-9_.+-]*')
+# Item ids: lower-case, stable across builds, unique within their file. A
+# "catalogue:key" form (lvdb:m31, cluster:coma) is recommended, not required.
+ITEM_ID_RE = re.compile(r'[a-z0-9][a-z0-9_.:+-]{0,63}')
 DATE_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 DIGITS_RE = re.compile(r'[0-9]{1,20}')
 

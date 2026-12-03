@@ -161,9 +161,11 @@ def quantise(*, a, e, inc_deg, node_deg, peri_deg, M_deg, H, cls) -> np.ndarray:
     for k in ('e', 'inc', 'node', 'peri', 'M'):
         if not np.isfinite(cols[k]).all():
             raise ValueError(f'{k} contains NaN or infinity')
-    e_q = np.rint(cols['e'] / E_SCALE)
-    if (cols['e'] < 0).any() or (e_q > 65535).any():
+    if (cols['e'] < 0).any() or (cols['e'] >= 1).any():
         raise ValueError('eccentricity must be in [0, 1): SBF1 holds closed orbits only')
+    # A closed orbit within half a count of e = 1 keeps the largest code
+    # rather than rounding up to 65536, which would not fit.
+    e_q = np.minimum(np.rint(cols['e'] / E_SCALE), 65535)
     if (cols['inc'] < 0).any() or (cols['inc'] > 180).any():
         raise ValueError('inclination must be in [0, 180] degrees')
     if cls.dtype.kind not in 'ui' or (cls < 0).any() or (cls >= len(CLASSES)).any():

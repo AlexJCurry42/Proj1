@@ -19,7 +19,9 @@
 // WebGL SHORT attribute. Its position, in header.unit and measured from
 // header.origin, is header.lattice.center + v × header.lattice.step.
 //
-// parseUPC(buffer) → { header, count, center, step, points, attrs }
+// parseUPC(buffer) → { header, count, points, attrs }
+//   · header — the parsed JSON header (lattice.center, lattice.step, unit,
+//     origin, simulated, attr_scales, ... and any extra fields, untouched)
 //   · points — Int16Array(4N): x, y, z, cls per point, INTERLEAVED. This is
 //     the GPU layout the 3-D mode has used since v118: one buffer, 8-byte
 //     stride, a single 4 × SHORT attribute, every fetch 4-byte aligned. The
@@ -107,6 +109,19 @@ const ID = /^[a-z0-9][a-z0-9_]*$/;
 const BUILD = /^u-[0-9]{8}-[0-9a-f]{7}$/;
 
 /**
+ * Throw unless `obj` is an object with exactly `keys` (plus any of
+ * `optional`). Objects nested inside a header are closed; only the header's
+ * top level may carry extra fields.
+ */
+export function exactKeys(obj, keys, what, optional = []) {
+  if (!isObj(obj)) throw new Error(`header: ${what} must be an object`);
+  for (const k of keys) if (!(k in obj)) throw new Error(`header: ${what} is missing ${k}`);
+  for (const k of Object.keys(obj)) {
+    if (!keys.includes(k) && !optional.includes(k)) throw new Error(`header: ${what} has unknown field ${k}`);
+  }
+}
+
+/**
  * The framing UPC1 and SBF1 share: magic, uint32 header length, JSON header
  * padded with spaces. Returns { header, body } where body is the offset of
  * the first byte after the header (always a multiple of 4).
@@ -159,7 +174,8 @@ function checkHeader(h) {
   if (h.frame !== 'ICRS') throw new Error(`header: frame must be "ICRS", got "${h.frame}"`);
   if (!UPC_ORIGINS.includes(h.origin)) throw new Error(`header: unknown origin "${h.origin}"`);
   const lat = h.lattice;
-  if (!isObj(lat) || !Array.isArray(lat.center) || lat.center.length !== 3 || !lat.center.every(isNum)) throw new Error('header: bad lattice centre');
+  exactKeys(lat, ['center', 'step'], 'lattice');
+  if (!Array.isArray(lat.center) || lat.center.length !== 3 || !lat.center.every(isNum)) throw new Error('header: bad lattice centre');
   if (!isNum(lat.step) || lat.step <= 0) throw new Error('header: bad lattice step');
   if (h.order !== 'morton') throw new Error(`header: order must be "morton", got "${h.order}"`);
   // Three varints per point, each 1–3 bytes.
@@ -167,7 +183,8 @@ function checkHeader(h) {
   if (!Array.isArray(h.attrs) || h.attrs.length === 0) throw new Error('header: attrs missing');
   const names = new Set();
   h.attrs.forEach((a, i) => {
-    if (!isObj(a) || typeof a.name !== 'string' || !ID.test(a.name) || !isInt(a.bytes) || a.bytes < 1) throw new Error(`header: bad attrs[${i}]`);
+    exactKeys(a, ['name', 'enc', 'bytes'], `attrs[${i}]`);
+    if (typeof a.name !== 'string' || !ID.test(a.name) || !isInt(a.bytes) || a.bytes < 1) throw new Error(`header: bad attrs[${i}]`);
     if (names.has(a.name)) throw new Error(`header: attribute "${a.name}" repeats`);
     names.add(a.name);
     if (i === 0) {
@@ -184,7 +201,8 @@ function checkHeader(h) {
     if (!isObj(h.attr_scales)) throw new Error('header: attr_scales must be an object');
     for (const [name, s] of Object.entries(h.attr_scales)) {
       if (name === 'cls' || !names.has(name)) throw new Error(`header: attr_scales names "${name}", which is not a u8 attribute of this file`);
-      if (!isObj(s) || !isNum(s.min) || !isNum(s.max) || !(s.min < s.max) || !isInt(s.max_bin) || s.max_bin < 1 || s.max_bin > 255 ||
+      exactKeys(s, ['min', 'max', 'max_bin'], `attr_scales.${name}`, ['missing']);
+      if (!isNum(s.min) || !isNum(s.max) || !(s.min < s.max) || !isInt(s.max_bin) || s.max_bin < 1 || s.max_bin > 255 ||
           (s.missing !== undefined && !(isInt(s.missing) && s.missing > s.max_bin && s.missing <= 255))) {
         throw new Error(`header: bad attr_scales entry for "${name}"`);
       }
@@ -196,8 +214,8 @@ function checkHeader(h) {
 
 /**
  * Parse a UPC1 ArrayBuffer.
- * @returns {{header:object, count:number, center:Float64Array, step:number,
- *            points:Int16Array, attrs:Object<string, Uint8Array>}}
+ * @returns {{header:object, count:number, points:Int16Array,
+ *            attrs:Object<string, Uint8Array>}}
  * Throws on anything malformed, including a file whose `simulated` flag and
  * per-point sources disagree.
  */
@@ -232,21 +250,29 @@ export function parseUPC(buffer) {
   let q = 0, x = 0, y = 0, z = 0;
   let px = 0, py = 0, pz = 0;         // previous point, offset to unsigned, for the order check
   for (let i = 0; i < count; i++) {
-    // Inlined, as in js/desidata.js: at three varints per point a helper
-    // call per value is the whole decode budget.
+    // Inlined and unrolled (a delta between int16 values is at most 17 bits
+    // zigzagged, so at most 3 bytes): at three varints per point a helper
+    // call or a general loop per value is the whole decode budget. Reading
+    // past the block yields undefined (→ 0), caught by the q check below.
     for (let a = 0; a < 3; a++) {
-      let shift = 0, u = 0, b = 0;
-      do {
-        if (q >= posBytes) throw new Error('varint block overran');
-        b = bytes[q++];
-        u |= (b & 0x7f) << shift;
-        shift += 7;
-        if (shift > 21) throw new Error('varint too long');
-      } while (b & 0x80);
+      let u = bytes[q++];
+      if (u & 0x80) {
+        const b1 = bytes[q++];
+        u = (u & 0x7f) | ((b1 & 0x7f) << 7);
+        if (b1 & 0x80) {
+          const b2 = bytes[q++];
+          if (b2 & 0x80) throw new Error('varint longer than 3 bytes');
+          if (b2 === 0) throw new Error('varint not in its shortest form');
+          u |= b2 << 14;
+        } else if (b1 === 0) {
+          throw new Error('varint not in its shortest form');
+        }
+      }
+      if (q > posBytes) throw new Error('varint block overran');
       const d = (u >>> 1) ^ -(u & 1);   // un-zigzag
       if (a === 0) x += d; else if (a === 1) y += d; else z += d;
     }
-    if (x < -32768 || x > 32767 || y < -32768 || y > 32767 || z < -32768 || z > 32767) {
+    if (((x + 32768) | (y + 32768) | (z + 32768)) & ~0xffff) {
       throw new Error(`point ${i} leaves the int16 lattice range`);
     }
     // Morton order: the axis whose two values differ in the highest bit
@@ -277,14 +303,17 @@ export function parseUPC(buffer) {
       shift += 7;
       if (shift > 35) throw new Error('cls varint too long');
     } while (b & 0x80);
+    if (b === 0 && shift > 7) throw new Error('cls varint not in its shortest form');
     return u;
   };
   q = 0;
-  let i = 0, simulated = 0;
+  let i = 0, simulated = 0, last = -1;
   while (q < clsEnd) {
     const run = varint();
     const value = checkCls(varint());
     if (run < 1 || run > count - i) throw new Error('cls runs do not cover exactly count points');
+    if (value === last) throw new Error('two consecutive cls runs hold the same value');
+    last = value;
     if (clsIsSimulated(value)) simulated += run;
     for (const end = i + run; i < end; i++) points[i * 4 + 3] = value;
   }
@@ -314,7 +343,7 @@ export function parseUPC(buffer) {
     attrs[name] = values;
   }
 
-  return { header, count, center: Float64Array.from(header.lattice.center), step: header.lattice.step, points, attrs };
+  return { header, count, points, attrs };
 }
 
 /**
