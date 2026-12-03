@@ -26,13 +26,15 @@ window.__boot = (() => {
   }, 120);
 
   // The screen lifts only when BOTH conditions hold: the chrome is wired
-  // (app.js calls done()) AND the sky has actually begun to paint. The old
-  // behaviour retired on wiring alone — with a warm wasm cache the engine
+  // (app.js calls done()) AND the sky has had a moment to start painting. The
+  // old behaviour retired on wiring alone — with a warm wasm cache the engine
   // came up in a blink, the cover vanished, and the user watched the sky
   // tile in from black for a second. The engine fires AL:Resource.fetched on
-  // document as it pulls the survey's properties and first tiles; the first
-  // of those means real sky is arriving, so hold the cover a beat past it to
-  // mask the tile-in, then lift.
+  // document when a survey's descriptor request SETTLES — success or failure,
+  // so it is not proof that real sky is arriving (the boot watchdog in
+  // app.js deals with a sky that never paints). It does mark the moment
+  // tiles can start to flow, so hold the cover a beat past it to mask the
+  // tile-in, then lift.
   let chromeReady = false, skyPainting = false, retired = false;
   function retire() {
     if (retired || !chromeReady || !skyPainting) return;
@@ -53,23 +55,53 @@ window.__boot = (() => {
   // still lift so it can never trap taps behind a full-screen div.
   setTimeout(() => { skyPainting = true; retire(); }, 4500);
 
-  // HARD ceiling. The one above only forces `skyPainting`; `chromeReady` was
+  // STALL ceiling. The one above only forces `skyPainting`; `chromeReady` is
   // set by exactly one thing, app.js reaching done(). So anything that kept
   // app.js from getting there — a fetch that hangs instead of failing, a
   // module that never resolves, a throw outside its own try — left this
-  // OPAQUE, full-screen, z-400 cover up forever. The app booted fine
-  // underneath; the user saw an unbroken black screen and no way out, with
-  // the fatal-error banner (z-150) sitting uselessly beneath the cover.
-  // Nothing may hold the cover indefinitely, so this lifts it regardless and
-  // says so, because a silent black screen is the worst possible failure.
-  setTimeout(() => {
-    if (retired) return;
-    const stalled = !chromeReady;
-    chromeReady = true;
+  // OPAQUE, full-screen, z-400 cover up forever, with the fatal-error banner
+  // (z-150) sitting uselessly beneath it. Nothing may hold the cover
+  // indefinitely, so a boot that has STALLED lifts it and says so.
+  //
+  // Stalled, not merely slow: on a slow link the 2.4 MB engine alone can
+  // take well over 9 s to arrive (app.js allows its compile another 20 s),
+  // and declaring that "did not finish starting" is false. So the boot
+  // counts as progressing while the engine script is still downloading,
+  // while a stage app.js announced with an expected duration is inside it
+  // (the engine compile: `to(85, 21000)`), or while anything else arrived or
+  // a milestone was reported in the last STALL_MS. Only after STALL_AFTER_MS with no progress, or the absolute
+  // HARD_MS ceiling, does the help appear — and done() removes it again if
+  // the boot completes after all.
+  const STALL_AFTER_MS = 9000, STALL_MS = 8000, HARD_MS = 40000;
+  const t0 = Date.now();
+  let lastProgress = t0, busyUntil = 0;
+  const engineLoading = () => {
+    if (typeof window.A !== 'undefined') return false;
+    try {
+      return !performance.getEntriesByType('resource').some((e) => /\/vendor\/aladin\/aladin\.js(\?|$)/.test(e.name));
+    } catch (e) { return false; }
+  };
+  try {
+    new PerformanceObserver(() => { lastProgress = Date.now(); }).observe({ type: 'resource' });
+  } catch (e) { /* no resource timing: milestones alone count as progress */ }
+  const stallCheck = setInterval(() => {
+    if (retired && chromeReady) { clearInterval(stallCheck); return; }
+    const now = Date.now();
+    if (chromeReady || now - t0 < STALL_AFTER_MS) return;
+    const stalled = now - t0 >= HARD_MS
+      || (!engineLoading() && now > busyUntil && now - lastProgress > STALL_MS);
+    if (!stalled) return;
+    clearInterval(stallCheck);
     skyPainting = true;
+    forceLift();
+    showStartupHelp();
+  }, 500);
+  function forceLift() {
+    const ready = chromeReady;
+    chromeReady = true;
     retire();
-    if (stalled) showStartupHelp();
-  }, 9000);
+    chromeReady = ready;   // done() still runs its part when the boot completes
+  }
 
   // Deliberately self-contained: plain DOM, no imports, no app CSS. This has
   // to work in exactly the case where the module graph did NOT come up.
@@ -88,8 +120,8 @@ window.__boot = (() => {
     h.textContent = 'The sky did not finish starting';
     const p1 = document.createElement('p');
     p1.style.cssText = 'margin:0 0 10px';
-    p1.textContent = 'The app loaded but never reported ready, so the loading cover was lifted to get it out of your way. '
-      + 'A stale cached copy is the usual cause; resetting clears it and keeps nothing but your saved location.';
+    p1.textContent = 'The app stopped making progress while starting, so the loading cover was lifted to get it out of your way. '
+      + 'A stale cached copy is the usual cause. Reset clears the cached copy and every setting this app has saved on this device, then reloads.';
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
     const mk = (label, primary) => {
@@ -134,9 +166,22 @@ window.__boot = (() => {
   }
 
   return {
-    to(p) { target = Math.max(target, p); },
+    // p: percent reached. expectMs: how long the stage starting now may
+    // legitimately take, so the stall ceiling leaves it alone until then.
+    to(p, expectMs) {
+      if (p > target) lastProgress = Date.now();
+      if (expectMs > 0) busyUntil = Math.max(busyUntil, Date.now() + expectMs);
+      target = Math.max(target, p);
+    },
     // force lifts immediately (the fatal-error path: there is no sky coming,
     // and the error banner sits BELOW the cover, so it must come off now).
-    done(force) { chromeReady = true; if (force) skyPainting = true; retire(); }
+    // A startup-help box shown while the boot looked stalled is wrong once
+    // the boot has completed, so it goes.
+    done(force) {
+      chromeReady = true;
+      if (force) skyPainting = true;
+      retire();
+      document.getElementById('boot-help')?.remove();
+    }
   };
 })();

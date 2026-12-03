@@ -8,10 +8,10 @@
 //  - the survey is COMMITTED once the rail settles on a stop, and it arrives
 //    as a CROSS-FADE: the incoming survey is brought up as an overlay above
 //    whatever is already on screen, and the outgoing layer is dropped only
-//    once the new one is fully opaque. The base is set once by the
-//    constructor and never touched again, which is what keeps a switch from
-//    ever flashing black (see the long note on commitSurvey below).
-//    Imagery is not touched mid-drag — only on settle.
+//    once the new one has loaded and is fully opaque. The rail never re-sets
+//    the base layer, which is what keeps a switch from ever flashing black
+//    (see the long note on survey selection below). Imagery is not touched
+//    mid-drag — only on settle.
 // Custom pointer-driven slider (native vertical range inputs are unreliable
 // across engines) with full keyboard support: arrows step between surveys,
 // Home/End jump to the spectrum's ends.
@@ -33,7 +33,9 @@ export const DEFAULT_VALUE = SURVEYS.findIndex(s => s.name === '2MASS') * STOP;
 const PAD = 15; // px of thumb-travel inset at each end of the track
 const smoothstep = (t) => t * t * (3 - 2 * t);
 
-export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollapse, baseSurveyId } = {}) {
+export function initSpectrumBar(aladin, {
+  onSettle, collapsed = false, onCollapse, baseSurveyId, onUnavailable, patienceMs
+} = {}) {
   const rail = document.getElementById('spectrum-rail');
   const track = document.getElementById('spectrum-track');
   const thumb = document.getElementById('spectrum-thumb');
@@ -61,34 +63,183 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
   //
   // Why not setBaseImageLayer: swapping the BASE tears the current imagery
   // down and rebuilds it, so every switch showed the empty sky — black —
-  // until the new survey's tiles arrived. It is also the call the engine
-  // refuses while that survey is loaded as an overlay, and which it silently
-  // DEFERS while any layer is still being queried (see the engine's own
-  // _waitsForLayer / delayedBaseLayerCalledParams): the desync those two
-  // behaviours produced is what froze the rail on the boot survey.
+  // until the new survey's tiles arrived. Worse, the engine implements it as
+  // "replace whichever layer is FIRST in the stack", and a survey that fails
+  // to load is never added: after a failed boot survey the first layer can
+  // be the user's own overlay, which setBaseImageLayer would then silently
+  // replace. This module never calls it.
   //
-  // So the base is set ONCE, by the constructor, and never touched again.
-  // Every selection rides above it as a named overlay. The two properties
-  // that kill the black flash both fall out of that:
-  //   · a base layer missing tiles paints BLACK; an overlay missing tiles is
-  //     TRANSPARENT, so whatever is already on screen shows through it,
-  //   · the outgoing layer is removed only AFTER the incoming one has
-  //     reached full opacity, so there is never a frame with nothing up.
-  // Worst case (the engine refuses the new layer) the picture simply stays
-  // on the survey already showing. It never goes black.
+  // Every selection rides above the base as a named overlay, and arrives in
+  // three steps, each of which can fail over to the band's next mirror:
+  //   1. PREFLIGHT — the mirror's `properties` is fetched by this module
+  //      first. The engine loads layers strictly in order (each new layer
+  //      waits for every earlier one to settle), so one host that hangs
+  //      inside the engine's queue would freeze ALL imagery; a mirror that
+  //      does not answer here never gets that far.
+  //   2. LOAD — the layer is handed to the engine at opacity 0. A layer whose
+  //      tiles have not arrived paints BLACK, not transparent, so it must not
+  //      be visible yet.
+  //   3. REVEAL — once the engine holds it AND a tile for it has arrived, it
+  //      fades in over the picture on screen, and only then is the outgoing
+  //      layer removed. There is never a frame with nothing (or nothing but
+  //      black) up, and a band that never loads leaves the previous picture
+  //      exactly where it was.
+  // An error naming the mirror's URL, or silence past `patienceMs`, moves on
+  // to the next mirror; the mirror that worked is remembered for the session.
+  // When every mirror has failed the user is told once and the rail glides
+  // back to the band actually on screen, so the label never lies.
+  //
+  // The base changes only through forceBase (the boot watchdog's rescue),
+  // which goes through the same three steps and slots the new base in UNDER
+  // any band the user has picked.
   const FADE_MS = 620;
+  const PATIENCE_MS = patienceMs > 0 ? patienceMs : 10000;
   const bootIdx = SURVEYS.findIndex(s => s.id === baseSurveyId);
   // -1 would mean 'no stop matches the base', making the base unreachable
   // and stranding an overlay forever; fall back to the documented default.
   let baseIdx = bootIdx >= 0 ? bootIdx : Math.round(DEFAULT_VALUE / STOP);
   let appliedIdx = baseIdx;      // what the rail has committed
-  let liveLayer = null;          // the overlay on screen, or null = base showing
+  let liveLayer = null;          // the overlay on screen; null = the base is showing
+  let incoming = null;           // an overlay still proving itself, or null
   let layerSeq = 0;
   let fadeRaf = null, fadeDone = null;
+  const goodMirror = new Map();  // band index -> the mirror that worked this session
+  const abandoned = new Set();   // layer names that must never come back
 
-  function dropLayer(l) {
-    if (!l) return;
-    try { aladin.removeImageLayer(l.name); } catch (err) { /* already gone */ }
+  // ---- what the engine really holds ----
+  const engineView = () => aladin.view || null;
+  const stack = () => { try { return [...(aladin.getStackLayers?.() || [])]; } catch (err) { return []; } };
+  const queuedCount = () => { try { return engineView().imageLayersBeingQueried.size; } catch (err) { return 0; } };
+  const inStack = (name) => !!name && stack().includes(name);
+  const partial = (idx) => SURVEYS[idx].coverage === 'partial';
+  // The constructor's base is still being queried when this runs; its name
+  // is the engine's first (and only) layer.
+  let base = { name: null, layer: null, idx: baseIdx, url: SURVEYS[baseIdx].urls[0] };
+  try {
+    base.name = engineView()?.getFirstLayer?.() || null;
+    base.layer = (base.name && aladin.getOverlayImageLayer?.(base.name)) || null;
+    if (base.layer?.url) base.url = String(base.layer.url).replace(/\/+$/, '');
+  } catch (err) { /* older builds: the name stays unknown */ }
+  let baseAttempt = null;        // a rescue base still proving itself
+  let snapped = false;           // the last rescue moved the rail with it
+  // With nothing loaded yet, the engine installs its hard-coded default
+  // survey (CDS's DSS) whenever its load queue drains — as a layer this
+  // module knows nothing about, stacked over whatever the user picked. The
+  // boot watchdog walks real mirrors instead, so that fallback is switched off.
+  try { if (engineView()) engineView().empty = false; } catch (err) { /* non-fatal */ }
+
+  // ---- has a survey's HOST answered with tiles? ----
+  // The engine asks for tiles only once a survey's descriptor parsed, and a
+  // resource-timing entry exists only once a response arrived, so an entry
+  // under a survey URL means its host is serving this page. Any status
+  // counts: a partial survey answers 404 where it has no data, and that is
+  // coverage, not a dead server.
+  const lastAnswer = new Map();  // survey URL -> performance.now() of its latest tile response
+  const ALL_URLS = SURVEYS.flatMap((s) => s.urls);
+  let canSeeTiles = false;
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (/\/properties(\?|$)/.test(e.name)) continue;
+        for (const u of ALL_URLS) {
+          if (e.name.startsWith(u + '/')) lastAnswer.set(u, Math.max(lastAnswer.get(u) || 0, e.responseEnd || e.startTime || 1));
+        }
+      }
+    }).observe({ type: 'resource', buffered: true });
+    canSeeTiles = true;
+  } catch (err) { /* no resource timing: the engine's acceptance is all there is to see */ }
+
+  // A failed survey raises an error naming its URL ("HiPS … not found at url
+  // <url>") — the same signal the boot watchdog uses.
+  const erroredUrls = new Set();
+  const noteError = (m) => {
+    const t = String(m || '');
+    if (!/HiPS/i.test(t)) return;
+    for (const u of ALL_URLS) if (t.includes(u)) erroredUrls.add(u);
+  };
+  window.addEventListener('error', (e) => noteError(e?.message || e?.error?.message));
+  window.addEventListener('unhandledrejection', (e) => noteError(e?.reason?.message || e?.reason));
+
+  // Take a not-yet-accepted layer out of the engine's load queue, so a hung
+  // request cannot hold every LATER layer. Layers queued before this moment
+  // already wait on it; `lastHungRelease` lets the watch loop requeue those.
+  let lastHungRelease = 0;
+  function unqueue(entry, hung = false) {
+    const v = engineView();
+    if (!v || !entry?.layer) return;
+    try {
+      const q = entry.layer.query;
+      if (q && Array.isArray(v.promises) && v.promises.includes(q)) {
+        v.promises = v.promises.filter((p) => p !== q);
+        if (hung) lastHungRelease = Date.now();
+      }
+      if (v.imageLayersBeingQueried?.get(entry.name) === entry.layer) v.imageLayersBeingQueried.delete(entry.name);
+    } catch (err) { /* non-fatal */ }
+  }
+  function dropLayer(entry) {
+    if (!entry) return;
+    entry.state = 'dropped';
+    try { entry.ctl?.abort(); } catch (err) { /* already settled */ }
+    if (!entry.name) return;
+    abandoned.add(entry.name);
+    if (inStack(entry.name)) {
+      try { aladin.removeImageLayer(entry.name); } catch (err) { /* already gone */ }
+    } else {
+      unqueue(entry);
+    }
+  }
+  // A layer abandoned while still queued can complete later; it must not
+  // reappear over the picture. A rescue base is slotted into place the
+  // moment the engine accepts it — synchronously, before a frame can draw it.
+  const aladinDiv = aladin.aladinDiv || document.getElementById('aladin-lite-div');
+  aladinDiv?.addEventListener('AL:Layer.added', (e) => {
+    const name = e?.detail?.layer?.layer;
+    if (!name) return;
+    if (abandoned.has(name)) {
+      try { aladin.removeImageLayer(name); } catch (err) { /* already gone */ }
+      return;
+    }
+    if (baseAttempt && name === baseAttempt.name) placeBase(baseAttempt);
+  });
+
+  // Step 1: is the mirror there at all? (No timeout here: the watch loop
+  // gives up on silence and aborts.)
+  function preflight(entry, then) {
+    entry.state = 'preflight';
+    entry.t0 = Date.now();
+    entry.ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    fetch(entry.url + '/properties', { mode: 'cors', signal: entry.ctl?.signal })
+      .then((r) => r.ok, () => false)
+      .then((ok) => { if (entry.state === 'preflight') then(ok); });
+  }
+  // Step 2: hand it to the engine, invisible.
+  function load(entry) {
+    const name = (entry.kind === 'base' ? 'dsa-base-' : 'dsa-blend-') + (++layerSeq);
+    let layer = null;
+    try {
+      layer = aladin.setOverlayImageLayer(entry.url, name) || aladin.getOverlayImageLayer?.(name);
+    } catch (err) { layer = null; }
+    if (!layer) return false;
+    try { layer.setOpacity?.(0); } catch (err) { /* non-fatal */ }
+    Object.assign(entry, { name, layer, state: 'loading', t0: Date.now(), t0Perf: performance.now(), query: 'pending' });
+    erroredUrls.delete(entry.url);   // a fresh attempt gets a clean slate
+    const q = layer.query;
+    if (q && typeof q.then === 'function') {
+      q.then(() => { entry.query = 'ok'; }, () => { entry.query = 'failed'; });
+    }
+    if (entry.kind === 'base' && inStack(name)) placeBase(entry);   // the engine had it cached
+    watch();
+    return true;
+  }
+  const hasFailed = (entry) => entry.query === 'failed' || erroredUrls.has(entry.url);
+  // Step 3's gate: the engine holds the layer AND a tile for it has arrived
+  // since it was created. If nothing new arrives (all from the memory cache,
+  // or a partial band with nothing to show here) acceptance plus a moment
+  // will do.
+  function ready(entry) {
+    if (!inStack(entry.name)) return false;
+    if (!canSeeTiles || (lastAnswer.get(entry.url) || 0) >= entry.t0Perf) return true;
+    return Date.now() - entry.t0 > 1500 && (lastAnswer.has(entry.url) || partial(entry.idx));
   }
 
   // Fast-forward any fade in flight: land it on its final opacity and run its
@@ -99,15 +250,15 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
     if (done) done();
   }
 
-  function ramp(layer, from, to, after) {
+  function ramp(layer, from, to, after, ms = FADE_MS) {
     const apply = (o) => { try { layer.setOpacity?.(o); } catch (err) { /* non-fatal */ } };
     const finish = () => { apply(to); after?.(); };
-    if (!motionOK()) { finish(); return; }
+    if (!motionOK() || !(ms > 0)) { finish(); return; }
     apply(from);
     const t0 = performance.now();
     fadeDone = finish;
     const step = (now) => {
-      const t = Math.min(1, (now - t0) / FADE_MS);
+      const t = Math.min(1, (now - t0) / ms);
       apply(from + (to - from) * smoothstep(t));
       if (t < 1) { fadeRaf = requestAnimationFrame(step); return; }
       fadeRaf = null; fadeDone = null;
@@ -116,38 +267,181 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
     fadeRaf = requestAnimationFrame(step);
   }
 
-  function commitSurvey(idx) {
+  function startIncoming(idx, mirror, { fadeMs, prev = liveLayer, tried = 1 } = {}) {
+    const entry = { kind: 'overlay', idx, mirror, url: SURVEYS[idx].urls[mirror], prev, tried, fadeMs, requeued: 0 };
+    incoming = entry;
+    preflight(entry, (ok) => {
+      if (incoming !== entry) return;
+      if (!ok || !load(entry)) overlayFailed(entry);
+    });
+    watch();
+  }
+
+  // The incoming band is ready: fade it in over what is on screen, then
+  // retire what it replaced.
+  function reveal(entry) {
+    goodMirror.set(entry.idx, entry.mirror);
+    incoming = null;
+    liveLayer = entry;
+    settleFade();
+    ramp(entry.layer, 0, 1, () => {
+      const prev = entry.prev;
+      entry.prev = null;
+      if (prev) dropLayer(prev);
+    }, entry.fadeMs);
+  }
+
+  // This mirror is out: the next one, or — every mirror tried — give up.
+  function overlayFailed(entry) {
+    dropLayer(entry);
+    if (incoming === entry) incoming = null;
+    const n = SURVEYS[entry.idx].urls.length;
+    if (entry.tried < n) {
+      startIncoming(entry.idx, (entry.mirror + 1) % n, { fadeMs: entry.fadeMs, prev: entry.prev, tried: entry.tried + 1 });
+    } else {
+      goodMirror.delete(entry.idx);
+      bandFailed(entry.idx);
+    }
+  }
+
+  function commitSurvey(idx, fadeMs) {
     idx = Math.max(0, Math.min(SURVEYS.length - 1, idx));
     if (idx === appliedIdx) return;
     appliedIdx = idx;
     settleFade();
+    if (incoming) { dropLayer(incoming); incoming = null; }
 
-    // Back to the survey the base already holds: fade the overlay off and
-    // drop it. The base underneath is warm, so this is instant and clean.
-    if (idx === baseIdx) {
+    // Back to the band already on screen: nothing to load.
+    if (liveLayer && idx === liveLayer.idx) return;
+
+    // Back to the survey the base holds: fade the overlay off and drop it —
+    // but only when the engine really holds that base. Dropping the last
+    // overlay above a base that is gone would leave no image layer at all;
+    // then the band is loaded like any other.
+    if (idx === baseIdx && (!liveLayer || inStack(base.name))) {
       const out = liveLayer;
       liveLayer = null;
-      if (out) ramp(out.layer, 1, 0, () => dropLayer(out));
+      if (out) ramp(out.layer, 1, 0, () => dropLayer(out), fadeMs);
       return;
     }
 
-    const name = 'dsa-blend-' + (++layerSeq);
-    let layer = null;
-    try {
-      layer = aladin.setOverlayImageLayer(SURVEYS[idx].urls[0], name)
-        || aladin.getOverlayImageLayer?.(name);
-    } catch (err) { layer = null; }
-    if (!layer) {
-      // Engine busy or the survey was rejected: keep the current picture up
-      // (never black) and let the next settle re-commit.
-      appliedIdx = liveLayer ? liveLayer.idx : baseIdx;
-      return;
+    startIncoming(idx, goodMirror.get(idx) ?? 0, { fadeMs });
+  }
+
+  // A band that will not load: say so, and glide the rail back to the band
+  // that is actually on screen.
+  function bandFailed(idx) {
+    const showing = liveLayer ? liveLayer.idx : baseIdx;
+    appliedIdx = showing;
+    onUnavailable?.(SURVEYS[idx].name, SURVEYS[showing].name);
+    if (dragging) return;      // the finger owns the thumb; its release re-commits
+    target = showing * STOP;
+    showChip();
+    scheduleChipHide();
+    onSettle?.(target);
+    if (motionOK()) {
+      animate();
+    } else {
+      value = target;
+      applyEngine(value);
+      paint(value);
     }
-    const prev = liveLayer;
-    liveLayer = { name, layer, idx };
-    // The outgoing layer stays fully opaque beneath until the incoming one
-    // has arrived, then it is removed — never a gap.
-    ramp(layer, 0, 1, () => dropLayer(prev));
+  }
+
+  // One poll drives every load still proving itself.
+  let watchTimer = null;
+  function watch() {
+    if (!watchTimer) watchTimer = setInterval(watchTick, 200);
+  }
+  function watchTick() {
+    const e = incoming;
+    if (e) {
+      const waited = Date.now() - e.t0;
+      if (e.state === 'preflight') {
+        if (waited > PATIENCE_MS) overlayFailed(e);
+      } else if (e.state === 'loading') {
+        if (ready(e)) {
+          reveal(e);
+        } else if (e.query === 'ok' && !inStack(e.name)) {
+          // Its own host answered, but the engine has not added it: it is
+          // queued behind an earlier layer still loading — at worst a boot
+          // survey whose host hangs, until the watchdog gives up on it. Not
+          // this mirror's fault, so silence does not count against it. Once
+          // a hung request it was waiting on has been released, it is
+          // queued again (it would otherwise wait on that request forever).
+          if (e.t0 < lastHungRelease && e.requeued < 3) {
+            dropLayer(e);
+            const again = { ...e, name: null, layer: null, ctl: null, requeued: e.requeued + 1 };
+            incoming = again;
+            if (!load(again)) overlayFailed(again);
+          }
+        } else if (hasFailed(e) || waited > PATIENCE_MS) {
+          overlayFailed(e);
+        }
+      }
+    }
+    const b = baseAttempt;
+    if (b && b.state === 'loading') {
+      if (hasFailed(b)) { dropLayer(b); b.state = 'dead'; }
+      else if (ready(b)) promoteBase(b);
+    }
+    if (!incoming && !(baseAttempt && baseAttempt.state !== 'dead')) {
+      clearInterval(watchTimer);
+      watchTimer = null;
+    }
+  }
+
+  // A rescue base the engine has accepted goes just ABOVE the base it is
+  // replacing (or to the very bottom if that one is gone) and so under any
+  // band the user picked. It stays invisible until its tiles arrive.
+  function placeBase(entry) {
+    const v = engineView();
+    if (!v?.swapLayers || entry.placed) return;
+    entry.placed = true;
+    try {
+      for (let guard = 0; guard < 32; guard++) {
+        const list = v.overlayLayers || [];
+        const k = list.indexOf(entry.name);
+        const old = list.indexOf(base.name);
+        const want = old >= 0 ? old + 1 : 0;
+        if (k <= want) break;
+        v.swapLayers(list[k - 1], entry.name);
+      }
+    } catch (err) { /* stays higher up: still a picture */ }
+  }
+  // Its tiles are arriving: it becomes the base. The old base goes, and —
+  // only if the user has not picked a band of their own — the rail moves to
+  // it and the rest of the app is told (hash, zoom floor), without saving it
+  // as their preference.
+  function promoteBase(entry) {
+    baseAttempt = null;
+    placeBase(entry);
+    try { entry.layer.setOpacity?.(1); } catch (err) { /* non-fatal */ }
+    const old = base;
+    const userPicked = !!liveLayer || !!incoming || appliedIdx !== old.idx;
+    base = { name: entry.name, layer: entry.layer, idx: entry.idx, url: entry.url };
+    baseIdx = entry.idx;
+    // The old one (black, or at best stalled) goes a beat later, once the
+    // new base has had a moment to paint over it.
+    if (old.name && old.name !== entry.name) {
+      if (inStack(old.name)) setTimeout(() => dropLayer(old), 800);
+      else dropLayer(old);
+    }
+    snapped = !userPicked;
+    if (!userPicked) {
+      appliedIdx = baseIdx;
+      value = target = baseIdx * STOP;
+      applyEngine(value);
+      paint(value);
+      onSettle?.(value, { persist: false });
+    } else if (liveLayer && liveLayer.idx === baseIdx && !incoming) {
+      // The user's band IS the rescued band: the base now shows it, so the
+      // duplicate overlay above can fade away.
+      const out = liveLayer;
+      liveLayer = null;
+      settleFade();
+      ramp(out.layer, 1, 0, () => dropLayer(out));
+    }
   }
 
   // The label chip is feedback, not furniture: visible while the user is
@@ -166,7 +460,7 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
   // Visual-only: name, band, dots, thumb position and ARIA. The imagery
   // itself is NOT touched per-frame — it is committed once when the rail
   // settles (commitSurvey), so a drag previews the label live but never
-  // fires a burst of colliding async base swaps. While between two stops the
+  // fires a burst of colliding survey loads. While between two stops the
   // name reads "A + B" so the user sees which pair they are sliding across.
   // Every write here is deduped against what is already on screen. The label
   // only changes a handful of times across a whole glide, but this runs once
@@ -319,9 +613,8 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
     if (gesture === 'pending') {
       // A clean tap picks a survey: ONE direct cross-fade to the nearest
       // stop. (Gliding the value there walked through every survey in
-      // between — each crossing a base swap and a burst of tile loads,
-      // which read as jitter. Live pair-blending stays for real drags,
-      // where the finger sets the pace.)
+      // between — each crossing a survey swap and a burst of tile loads,
+      // which read as jitter.)
       showChip();
       const stopIdx = Math.round(valueFromPointer(e.clientY) / STOP);
       api.fadeToSurvey(SURVEYS[stopIdx].id, 650);
@@ -374,51 +667,50 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
 
   // Programmatic survey selection, used by the "Show me something cool"
   // flights and the tap / keyboard handlers. The thumb GLIDES to the target
-  // (visual feedback), and the survey is committed once on settle by the
-  // tick loop — one setBaseImageLayer, never a per-stop burst. The engine
-  // runs its own fade between base layers, so the reveal stays smooth
-  // without this module orchestrating a blend overlay.
+  // (visual feedback) while the survey is committed at once, as one
+  // cross-faded overlay above the base — never a per-stop burst.
   const api = {
-    // RECOVERY ONLY. In normal use the rail never re-sets the base — that is
-    // the whole reason a band change cannot flash black any more. But that
-    // also means a boot survey which never loads leaves the sphere black with
-    // nothing able to rescue it: every later selection is an overlay stacked
-    // on an empty base. When NOTHING has painted there is no picture to
-    // protect and no overlay to collide with, so re-pointing the base is both
-    // safe and the only way back.
+    // RECOVERY ONLY: the boot watchdog's way to replace a base that never
+    // painted. The candidate is preflighted, loaded invisibly, slotted in
+    // just above the base it replaces (so UNDER any band the user picked
+    // meanwhile, whose choice stays on screen and on the rail), and made the
+    // base once its tiles arrive; only then is the old base retired, so the
+    // sky is never left with no image layer. If the user has not picked a
+    // band, the rail moves to the rescued band (it is what is on screen) and
+    // the app is told, as for any settle, without saving it as their choice.
     forceBase(id, url) {
       const i = SURVEYS.findIndex((sv) => sv.id === id);
       if (i < 0) return false;
       url = url || SURVEYS[i].urls[0];
-      // If the person has already picked another band while the boot survey
-      // was failing, that choice wins: mend the base underneath it and leave
-      // their overlay and the rail exactly where they put them. (Recovery
-      // used to snap the rail to the rescue band, undoing a tap made a
-      // second earlier.)
-      if (liveLayer || Math.round(target / STOP) !== baseIdx) {
-        try {
-          aladin.setBaseImageLayer(url);
-        } catch (err) {
-          return false;
-        }
-        baseIdx = i;
-        return true;
-      }
-      settleFade();
-      const prev = liveLayer;
-      liveLayer = null;
-      dropLayer(prev);
-      try {
-        aladin.setBaseImageLayer(url);
-      } catch (err) {
-        return false;
-      }
-      baseIdx = i;
-      appliedIdx = i;
-      value = target = i * STOP;   // keep the rail honest about what is showing
-      applyEngine(value);
-      paint(value);
+      // An earlier rescue still in progress is superseded, and the base being
+      // replaced is taken out of the engine's load queue if it is stuck there
+      // (a hung request would otherwise hold every later layer).
+      if (baseAttempt) { dropLayer(baseAttempt); baseAttempt = null; }
+      if (base.name && !inStack(base.name)) unqueue(base, true);
+      const entry = { kind: 'base', idx: i, url };
+      baseAttempt = entry;
+      preflight(entry, (ok) => {
+        if (baseAttempt !== entry) return;
+        if (!ok || !load(entry)) entry.state = 'dead';
+      });
+      watch();
       return true;
+    },
+    // What the boot watchdog needs to know about the base: which URL it is
+    // trying, whether that attempt has already failed, whether the base is
+    // in the engine with its host answering, whether the last rescue moved
+    // the rail, and how many image layers the engine holds at all (0 = a
+    // black sky, whatever else is going on).
+    baseState() {
+      const layers = stack();
+      return {
+        url: baseAttempt ? baseAttempt.url : base.url,
+        attemptFailed: !!baseAttempt && baseAttempt.state === 'dead',
+        live: !baseAttempt && !!base.name && layers.includes(base.name) && (!canSeeTiles || lastAnswer.has(base.url)),
+        snapped,
+        canSeeTiles,
+        layerCount: layers.length + queuedCount()
+      };
     },
     setValue(v, { settle = false } = {}) {
       // A direct set supersedes any in-flight glide: the single tick loop
@@ -435,14 +727,14 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
       const i = SURVEYS.findIndex(s => s.id === id);
       return i >= 0 ? i * STOP : null;
     },
-    // Kept for the flight callers' API. Prefetching the destination as a
-    // hidden overlay is deliberately NOT done: this engine removes layers
-    // asynchronously, so an overlay of the destination survey could still be
-    // present when the landing commits it as the base — and the engine
-    // refuses base == overlay, which is the exact freeze this module now
-    // avoids. Landing cold (~1 s, masked by the flight) is the safe trade.
-    primeSurvey() { /* no-op: see above */ },
-    fadeToSurvey(id) {
+    // Kept so the flight code's call stays valid, but it does NOT prefetch:
+    // the destination is loaded cold when the flight's fade commits it (about
+    // a second, masked by the flight). A hidden early overlay would need its
+    // own failover and cleanup if the flight is cancelled, for little gain.
+    primeSurvey() { /* deliberately nothing: see above */ },
+    // `ms` is the cross-fade's length (taps and keys pass ~600, flights pass
+    // the time left in the arc); omitted, the default fade is used.
+    fadeToSurvey(id, ms) {
       const i = SURVEYS.findIndex(s => s.id === id);
       if (i < 0) return;
       const toV = i * STOP;
@@ -457,7 +749,7 @@ export function initSpectrumBar(aladin, { onSettle, collapsed = false, onCollaps
       // commit to it left the sky (and the hash) a beat behind the tap. The
       // thumb still eases over for feedback; when motion is reduced it snaps.
       target = toV;
-      commitSurvey(i);
+      commitSurvey(i, Number.isFinite(ms) && ms > 0 ? Math.min(ms, 4000) : undefined);
       scheduleChipHide();
       onSettle?.(toV);
       if (motionOK()) {

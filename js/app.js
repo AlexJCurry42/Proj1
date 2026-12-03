@@ -100,11 +100,15 @@ async function main() {
   // A.init resolves once Aladin's WASM core is downloaded and compiled. It can
   // stall silently (e.g. Safari Lockdown Mode disables WebAssembly), so race
   // it against a timeout rather than awaiting it unconditionally.
-  window.__boot?.to(85); // the compile is the long pole: let the bar creep toward here
+  // The compile is the long pole: let the bar creep toward here, and tell the
+  // boot cover this stage may take up to the 20 s allowed below, so a slow
+  // device is not mistaken for a stalled start.
+  const ENGINE_INIT_MS = 20000;
+  window.__boot?.to(85, ENGINE_INIT_MS + 1000);
   await Promise.race([
     A.init,
     new Promise((_, reject) => setTimeout(() =>
-      reject(new Error('the Aladin Lite engine stalled during startup (20 s timeout). Anything that blocks WebAssembly or WebGL — such as Safari Lockdown Mode — causes this.')), 20000))
+      reject(new Error('the Aladin Lite engine stalled during startup (20 s timeout). Anything that blocks WebAssembly or WebGL — such as Safari Lockdown Mode — causes this.')), ENGINE_INIT_MS))
   ]);
 
   const aladin = A.aladin('#aladin-lite-div', {
@@ -192,12 +196,32 @@ async function main() {
     spectrum: () => spectrum
   });
 
+  // How long a silent survey host is given before the next mirror is tried.
+  // Production keeps the defaults (14 s for the base, 10 s for a rail band);
+  // the browser suite sets window.__dsaSkyPatienceMs before the app loads so
+  // its failover scenarios take seconds, not minutes.
+  const TEST_PATIENCE = Number(window.__dsaSkyPatienceMs) > 0 ? Number(window.__dsaSkyPatienceMs) : 0;
+
   // One slider, the whole spectrum: settles persist position + permalink.
   spectrum = initSpectrumBar(aladin, {
     // The survey the constructor put in the BASE layer. The rail never
-    // re-sets the base; it cross-fades overlays above this one.
+    // re-sets the base; it cross-fades overlays above this one, and only the
+    // watchdog below replaces it (spectrum.forceBase).
     baseSurveyId: startSurvey,
-    onSettle: (v) => { writePref('spectrum', v); view.updateHash(); view.applyFovLimits(); },
+    // A rescue settle (the watchdog moved the base to another band, or a
+    // band that would not load glided the rail back) updates the permalink
+    // and the zoom floor like any settle, but is not the user's choice, so
+    // it is not saved as their preferred band.
+    onSettle: (v, { persist = true } = {}) => {
+      if (persist) writePref('spectrum', v);
+      view.updateHash();
+      view.applyFovLimits();
+    },
+    // A band whose every mirror failed: say so in plain words. The rail has
+    // already glided back to the band that is actually on screen.
+    onUnavailable: (failed, showing) => showToast(`${failed} isn't loading right now. Still showing ${showing}.`, 'info', 8000),
+    // Test-only: the browser suite shortens how long a silent mirror is given.
+    patienceMs: TEST_PATIENCE || undefined,
     // Collapsed by default: menus must not open themselves over the sky on
     // a first visit — the guided tour points them out instead.
     collapsed: readPref('spectrumcollapsed', true) === true,
@@ -209,55 +233,39 @@ async function main() {
   // ----------------------------------------------------- Sky watchdog ---
   // The sky IS the app. If the boot survey's server never answers, the
   // celestial sphere is simply black — every control works, coordinates
-  // update, the horizon draws, and there is nothing on it. That used to be
-  // self-correcting because changing bands re-set the base layer; since the
-  // rail stopped doing that (so a band change can never flash black), nothing
-  // re-points the base and the black sphere is permanent.
+  // update, the horizon draws, and there is nothing on it. The rail never
+  // re-sets the base (so a band change can never flash black), so nothing
+  // else would ever re-point it: this does, by walking a fallback list —
+  // the boot band's own other mirrors first (the realistic failure is ONE
+  // host going down, and a mirror keeps the user on the band they chose),
+  // then other all-sky bands on their mirrors. spectrum.forceBase installs
+  // each candidate UNDER whatever band the user may already have picked, so
+  // their choice stays on screen and on the rail.
   //
-  // The signal matters more than the reaction. The obvious candidate,
-  // AL:Resource.fetched, is NOT a sign the sky painted: with the tile host
-  // unreachable it still fired 257 times in 42 seconds, the first inside half
-  // a second, because it reports fetches ATTEMPTED. Keying off it meant the
-  // watchdog believed the sky was fine and never ran. What the engine does
-  // report truthfully is failure: a survey it cannot load throws a HiPS error
-  // every time it retries. So count those, and act once they are clearly not
-  // stopping — then walk a fallback list of all-sky surveys on DIFFERENT
-  // hosts, because one host moving or failing CORS does not usually take the
-  // rest with it. If none paint either, say so plainly rather than leaving a
-  // black disc and no explanation.
+  // The signal matters more than the reaction. AL:Resource.fetched is NOT a
+  // sign the sky painted: it reports fetches ATTEMPTED (257 of them in 42 s
+  // with the tile host unreachable). SUCCESS is a tile response under the
+  // base's URL with the base layer actually in the engine's stack
+  // (spectrum.baseState). FAILURE is an error naming the active URL ("HiPS …
+  // not found at url …"), or silence: a host that hangs instead of failing.
+  // Silence only counts where success is observable at all; without
+  // resource timing, the watchdog acts on explicit errors alone rather than
+  // risk swapping a working sky. If nothing paints, it says so plainly.
+  //
+  // It never retires for good: should the engine ever end up holding no
+  // image layer at all, it re-arms and walks the list again.
   (() => {
-    // SUCCESS has a reliable signal, and it is the one that matters most: the
-    // engine only requests TILES from a source after that source's descriptor
-    // parsed, so a resource-timing entry for a tile under the active URL
-    // means the sky is live there. Once seen, the watchdog stops for good —
-    // it must never swap away a sky that is painting.
-    //
-    // FAILURE is either an error naming the active URL ("HiPS not found at
-    // url …" — a URL-loaded layer fails once, cleanly), or silence: one
-    // mirror (MAST) simply hangs rather than failing, which left an earlier
-    // version waiting on it forever. Silence only counts as failure where
-    // success is observable at all; without resource timing, the watchdog
-    // acts on explicit errors alone rather than risk swapping a working sky.
     let activeUrl = surveyUrl(startSurvey);
-    let failed = false, live = false, recovering = false, since = Date.now();
-    let canSeeSuccess = false;
-    const isTileOf = (name, base) => !!base && name.startsWith(base + '/') && !/\/properties(\?|$)/.test(name);
-    try {
-      new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) if (isTileOf(e.name, activeUrl)) live = true;
-      }).observe({ type: 'resource', buffered: true });
-      canSeeSuccess = true;
-    } catch (err) { /* no resource timing: errors only */ }
+    let activeId = startSurvey;
+    let failed = false, walking = true, everLive = false, outageShown = false, swapShown = false;
+    let since = Date.now();
     const note = (m) => {
       const t = String(m || '');
-      if (activeUrl && /HiPS/i.test(t) && t.includes(activeUrl)) failed = true;
+      if (walking && activeUrl && /HiPS/i.test(t) && t.includes(activeUrl)) failed = true;
     };
     window.addEventListener('error', (e) => note(e?.message || e?.error?.message));
     window.addEventListener('unhandledrejection', (e) => note(e?.reason?.message || e?.reason));
 
-    // The same survey on another host first — the realistic failure is ONE
-    // host going down, and a mirror keeps the user on the band they chose.
-    // Then other all-sky surveys, each on its own mirrors.
     const order = [];
     const boot = SURVEYS.find((sv) => sv.id === startSurvey);
     (boot ? boot.urls.slice(1) : []).forEach((url) => order.push({ id: startSurvey, url }));
@@ -267,26 +275,48 @@ async function main() {
       (sv ? sv.urls : []).forEach((url) => order.push({ id, url }));
     }
     let i = 0;
-    const PATIENCE = 14000;   // descriptor + first tile, on a slow phone link
-    const attempt = () => {
-      if (live) return;                                      // painting: done for good
-      const silentTooLong = canSeeSuccess && Date.now() - since > PATIENCE;
-      if (!failed && !silentTooLong) { setTimeout(attempt, 1000); return; }
+    const PATIENCE = TEST_PATIENCE || 14000;   // descriptor + first tile, on a slow phone link
+    const nameOf = (id) => SURVEYS.find((sv) => sv.id === id)?.name || id;
+    const tick = () => {
+      const st = spectrum.baseState();
+      if (!walking) {
+        // Re-arm: a sky with no image layer at all is black, whatever
+        // happened before. Start the walk again from the top.
+        if (everLive && st.layerCount === 0) {
+          walking = true; failed = true; i = 0;
+        }
+        return;
+      }
+      if (st.url === activeUrl && st.attemptFailed) failed = true;
+      if (st.url === activeUrl && st.live) {
+        walking = false;
+        everLive = true;
+        // The base moved to another band and the rail moved with it (the
+        // user had not picked a band of their own): say so, once.
+        if (activeId !== startSurvey && st.snapped && !swapShown) {
+          swapShown = true;
+          showToast(`${nameOf(startSurvey)} isn't loading right now. Showing ${nameOf(activeId)} instead.`, 'info', 8000);
+        }
+        return;
+      }
+      const silentTooLong = st.canSeeTiles && Date.now() - since > PATIENCE;
+      if (!failed && !silentTooLong) return;
       if (i >= order.length) {
-        if (!recovering) {
-          recovering = true;
+        if (!outageShown) {
+          outageShown = true;
           showToast('The sky imagery is not loading. None of the survey servers are answering from this network — a content blocker, a captive Wi-Fi portal, or an outage upstream. Everything else still works.', 'error', 15000);
         }
+        walking = false;
         return;
       }
       const next = order[i++];
       activeUrl = next.url;
+      activeId = next.id;
       failed = false;              // the next host gets a clean slate to prove itself
       since = Date.now();
-      try { spectrum.forceBase(next.id, next.url); } catch (err) { failed = true; }
-      setTimeout(attempt, 1000);
+      try { if (!spectrum.forceBase(next.id, next.url)) failed = true; } catch (err) { failed = true; }
     };
-    setTimeout(attempt, 1000);
+    setInterval(tick, 1000);
   })();
 
   // Bright stars in DSS2 show orange/blue/black blotched cores at ANY zoom
@@ -424,7 +454,7 @@ function showFatalError(message, title = 'The sky engine failed to start') {
   const p = document.createElement('p');
   p.textContent = `Reason: ${message}`;
   const tips = document.createElement('p');
-  tips.textContent = 'Things to check: this device can reach aladin.cds.unistra.fr (content blockers and some school/work networks block it), Safari Lockdown Mode is off for this site, and you are online. Then reload.';
+  tips.textContent = 'Things to check: you are online; no content blocker or school/work network is blocking the sky-survey servers; and Lockdown Mode is off for this site. Then reload.';
   const btn = document.createElement('button');
   btn.textContent = 'Reload';
   btn.className = 'btn-primary';
