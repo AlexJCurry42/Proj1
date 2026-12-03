@@ -74,19 +74,33 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 //   delay  — pathname -> ms before answering (a weak signal)
 //   body   — pathname -> replacement body (a deploy, or a changed data file)
 //   hits   — pathname -> requests seen (a 304 counts too)
+//   queries — pathname -> the query string of every request seen
+//   status — pathname -> answer with this error status instead
+//   redirect — pathname -> answer 302 to this path (a captive portal)
+//   stale  — pathname -> body served to requests WITHOUT a query string:
+//            a CDN edge still holding the previous deploy's copy
 // Every response carries an ETag, and a matching If-None-Match gets a 304,
 // the way GitHub Pages answers.
-const SRV = { down: false, delay: {}, body: {}, hits: {} };
-const resetServer = () => { SRV.down = false; SRV.delay = {}; SRV.body = {}; SRV.hits = {}; };
+const SRV = { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {} };
+const resetServer = () => Object.assign(SRV, { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {} });
 function startServer() {
   return new Promise((resolve) => {
     const srv = createServer(async (req, res) => {
       try {
-        let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+        const u = new URL(req.url, 'http://x');
+        let p = decodeURIComponent(u.pathname);
         const asked = p;
         SRV.hits[asked] = (SRV.hits[asked] || 0) + 1;
+        (SRV.queries[asked] ||= []).push(u.search);
         if (SRV.down) { req.socket.destroy(); return; }
         if (SRV.delay[asked]) await new Promise((r) => setTimeout(r, SRV.delay[asked]));
+        if (SRV.status[asked]) { res.writeHead(SRV.status[asked], { 'content-type': 'text/html' }); res.end(`<h1>${SRV.status[asked]}</h1>`); return; }
+        if (SRV.redirect[asked]) { res.writeHead(302, { location: SRV.redirect[asked] }); res.end(); return; }
+        if (SRV.stale[asked] != null && !u.search) {
+          res.writeHead(200, { 'content-type': MIME[path.extname(asked)] || 'application/octet-stream' });
+          res.end(SRV.stale[asked]);
+          return;
+        }
         if (p === '/' || p === '/engine-test.html') p = '/tests/browser/.cache/engine-test.html';
         const file = path.join(ROOT, p);
         // Boundary-safe containment: a bare startsWith(ROOT) also matches a
@@ -259,6 +273,9 @@ async function makeSkyImages(browser) {
 //   'dead'  — connection refused
 //   'hang'  — never answered at all
 //   { after: ms, then: <one of the above> } — that, after a delay
+//   { status: n } — properties served, every tile (and Allsky) answered
+//             with HTTP status n: a host whose tiles moved (404), a CDN
+//             error (5xx), a refusal (403) or rate limiting (429)
 // info: { url, sv, idx, mirror, base, cds } (sv is null for a host path
 // that is not one of the table's mirrors; those are always refused).
 const ALL_LIVE = () => 'live';
@@ -272,13 +289,19 @@ async function routeSky(ctx, policy = ALL_LIVE) {
     const m = locate(url);
     let mode = m ? policy({ url, ...m, cds: isCdsUrl(m.base) }) : 'dead';
     try {
-      if (mode && typeof mode === 'object') {
+      if (mode && typeof mode === 'object' && mode.after != null) {
         await new Promise((r) => setTimeout(r, mode.after));
         mode = mode.then;
       }
+      let tileStatus = 0;
+      if (mode && typeof mode === 'object' && mode.status) { tileStatus = mode.status; mode = 'live'; }
       if (mode === 'hang') return;   // never answered
       if (mode === 'dead') { await route.abort('connectionrefused'); return; }
       const rest = url.slice(m.base.length).split('?')[0];
+      if (tileStatus && /^\/Norder\d+\//.test(rest)) {
+        await route.fulfill({ status: tileStatus, headers: { ...CORS, 'content-type': 'text/html' }, body: `<h1>${tileStatus}</h1>` });
+        return;
+      }
       if (rest === '/properties') {
         const partial = m.sv.coverage === 'partial';
         await route.fulfill({
@@ -344,7 +367,7 @@ const SKY_PROBE = (patienceMs) => {
 
 async function newPage(browser, baseURL, {
   geolocation = true, guide = false, viewport = { width: 600, height: 700 },
-  sky = ALL_LIVE, hash = '', settle = 3000, patienceMs = 0, beforeGoto = null, sw = false
+  sky = ALL_LIVE, hash = '', settle = 3000, patienceMs = 0, beforeGoto = null, sw = false, hideStatus = false
 } = {}) {
   // The service worker registers on 127.0.0.1 (js/swboot.js). It is blocked
   // unless a scenario opts in, so its caching never changes what the other
@@ -362,6 +385,10 @@ async function newPage(browser, baseURL, {
     });
   }
   await routeSky(ctx, sky);
+  // hideStatus: run the app as Safari sees cross-origin tiles — no
+  // responseStatus on any resource-timing entry (js/tilesignal.js's
+  // test-only switch), so WebKit's path is proven on Chromium too.
+  if (hideStatus) await ctx.addInitScript(() => { window.__dsaTestHideTileStatus = true; });
   if (beforeGoto) await beforeGoto(ctx);
   const page = await ctx.newPage();
   lastPage = page;
@@ -1238,6 +1265,236 @@ await scenario('rail: a band that loads but is empty here is not a failure', asy
   assert(desi.urls.includes(layers[layers.length - 1][1]), `DESI LS must be the top layer: ${JSON.stringify(layers)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
+});
+
+// ---- a host that answers but does not serve tiles ----
+// A host can serve `properties` and fail every tile: tiles moved, a CDN
+// error, a refusal, rate limiting. Those answers are not imagery: a layer
+// whose tiles all fail paints BLACK. Such a mirror must be passed over like
+// a dead one, the base must never be lost, the band must never be saved as
+// the user's choice, and nothing of it may reach the screen. Each case also
+// runs with tile statuses hidden, as Safari reports cross-origin tiles.
+const GAIA = 'P/Gaia/color', WISE = 'P/allWISE/color', SDSS = 'P/SDSS9/color', DESI = 'P/DESI-Legacy-Surveys/DR10/color';
+const seedPrefs = (prefs) => (c) => c.addInitScript((p) => {
+  try { for (const [k, v] of Object.entries(p)) localStorage.setItem('dsa-' + k, JSON.stringify(v)); } catch (e) { /* private */ }
+}, prefs);
+const savedBand = (page) => page.evaluate(() => { try { return JSON.parse(localStorage.getItem('dsa-band')); } catch (e) { return null; } });
+
+for (const [status, hideStatus] of [[404, false], [503, false], [429, false], [403, true], [404, true]]) {
+  await scenario(`rail: an all-sky band whose tiles all answer ${status}${hideStatus ? ' (statuses hidden, as on Safari)' : ''} fails over to its next mirror, never black`, async () => {
+    const gaia = SV(GAIA);
+    const { ctx, page } = await newPage(browser, baseURL, {
+      geolocation: false, patienceMs: 4000, hideStatus,
+      sky: ({ base }) => (base === gaia.urls[0] ? { status } : 'live')
+    });
+    await openRail(page);
+    await pressRail(page, 'ArrowUp');   // 2MASS → Gaia
+    const darkest = await darkestWhile(page, 7000);
+    await waitForBand(page, GAIA, 10000, 'Gaia from its second mirror: ');
+    const layers = await engineLayers(page);
+    assert(!layers.some(([, u]) => u === gaia.urls[0]), `the failing mirror must not be in the stack: ${JSON.stringify(layers)}`);
+    assert(layers[layers.length - 1][1] === gaia.urls[1], `Gaia must come from its second mirror: ${JSON.stringify(layers)}`);
+    assert(darkest > 30, `the disc went dark (luma ${darkest.toFixed(0)})`);
+    const st = await railState(page);
+    assert(st.name === 'Gaia' && st.hashSurvey === GAIA, `rail and hash name Gaia: ${st.name} / ${st.hashSurvey}`);
+    assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t)), `a mirror that worked is not a failure: ${st.toasts.join(' | ')}`);
+    assert(st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers: ${st.layersZero}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    await ctx.close();
+  });
+}
+
+await scenario('rail: an all-sky band with no working mirror — told, glides back, base kept, never saved; a reload opens lit', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, patienceMs: 3000,
+    sky: ({ sv }) => (sv.id === WISE ? { status: 404 } : 'live')
+  });
+  await openRail(page);
+  await pressRail(page, 'End');   // 2MASS → AllWISE: three mirrors, every tile 404
+  const msg = "AllWISE isn't loading right now. Still showing 2MASS.";
+  let darkest = Infinity;
+  const t0 = Date.now();
+  while (Date.now() - t0 < 25000 && !(await page.evaluate((m) => window.__toasts.some((t) => t.includes(m)), msg))) {
+    darkest = Math.min(darkest, (await skyBand(page)).luma);
+  }
+  const st = await railState(page);
+  assert(st.toasts.some((t) => t.includes(msg)), `a band with no working mirror must be announced: ${st.toasts.join(' | ')}`);
+  await page.waitForFunction(() => document.getElementById('spectrum-name').textContent === '2MASS', null, { timeout: 5000 }).catch(() => {});
+  const back = await railState(page);
+  assert(back.name === '2MASS' && back.hashSurvey === TWOMASS, `the rail and hash glide back to 2MASS: ${back.name} / ${back.hashSurvey}`);
+  assert(darkest > 30, `the disc went dark while AllWISE was tried (luma ${darkest.toFixed(0)})`);
+  await waitForBand(page, TWOMASS, 3000, 'the base stays on screen: ');
+  const layers = await engineLayers(page);
+  assert(layers.length === 1 && SV(TWOMASS).urls.includes(layers[0][1]), `only the 2MASS base remains: ${JSON.stringify(layers)}`);
+  assert(back.layersMin >= 1, `the engine dropped to ${back.layersMin} image layers: ${back.layersZero}`);
+  assert((await savedBand(page)) !== WISE, 'a band that never showed must not be saved as the user\'s choice');
+  // The next launch opens lit, on the band that was showing.
+  await page.reload();
+  await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+  await waitForBand(page, TWOMASS, 15000, 'after a reload: ');
+  assert((await railState(page)).name === '2MASS', 'the reload opens on 2MASS');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('watchdog: a saved all-sky band whose tiles all fail is rescued at boot, not left black', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, patienceMs: 3000,
+    sky: ({ sv }) => (sv.id === GAIA ? { status: 404 } : 'live'),
+    beforeGoto: seedPrefs({ band: GAIA, unstick104: true, default2mass: true })
+  });
+  // Gaia's mirrors both fail every tile, so the watchdog's first rescue band
+  // (DSS2) must take over, and say so.
+  await waitForBand(page, DSS2, 40000, 'rescued: ');
+  await page.waitForFunction(() => window.__toasts.some((t) => /Showing DSS2 instead/.test(t)), null, { timeout: 5000 }).catch(() => {});
+  const st = await railState(page);
+  assert(st.toasts.some((t) => /Gaia isn't loading right now\. Showing DSS2 instead\./.test(t)), `the rescue must be announced: ${st.toasts.join(' | ')}`);
+  assert(st.name === 'DSS2', `the rail names what is on screen: ${st.name}`);
+  assert(!st.toasts.some((t) => OUTAGE_RE.test(t)), 'not an outage');
+  const layers = await engineLayers(page);
+  assert(layers.length === 1 && SV(DSS2).urls.includes(layers[0][1]), `only the DSS2 base remains: ${JSON.stringify(layers)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+for (const hideStatus of [false, true]) {
+  await scenario(`rail: a band without an Allsky image whose tiles are slow never flashes black${hideStatus ? ' (statuses hidden)' : ''}`, async () => {
+    const { ctx, page } = await newPage(browser, baseURL, {
+      geolocation: false, patienceMs: 15000, hideStatus,
+      hash: `#ra=83.82200&dec=-5.39100&fov=2.000&survey=${encodeURIComponent(TWOMASS)}`,
+      sky: ({ sv, url }) => {
+        if (sv.id !== GAIA) return 'live';
+        if (/\/Allsky\./.test(url)) return { status: 404 };
+        return /\/Npix\d+\./.test(url) ? { after: 4000, then: 'live' } : 'live';
+      }
+    });
+    await waitForBand(page, TWOMASS, 15000, 'premise: ');
+    await openRail(page);
+    await pressRail(page, 'ArrowUp');   // 2MASS → Gaia
+    const darkest = await darkestWhile(page, 11000);
+    await waitForBand(page, GAIA, 10000, 'Gaia arrives: ');
+    assert(darkest > 30, `the disc went dark while Gaia's tiles were in flight (luma ${darkest.toFixed(0)})`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    await ctx.close();
+  });
+}
+
+// A partial band is revealed on any tile answer — a 404 outside its
+// footprint is coverage, not a dead host — but never on none at all.
+await scenario('rail: a partial band whose tile host hangs is never revealed, and fails over', async () => {
+  const sdss = SV(SDSS);
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, patienceMs: 4000,
+    sky: ({ base, url }) => (base === sdss.urls[0] && /\/Norder\d+\//.test(url) ? 'hang' : 'live')
+  });
+  await openRail(page);
+  await pressRail(page, 'Home');   // 2MASS → SDSS9
+  const darkest = await darkestWhile(page, 8000);
+  await waitForBand(page, SDSS, 10000, 'SDSS9 from its second mirror: ');
+  const layers = await engineLayers(page);
+  assert(layers[layers.length - 1][1] === sdss.urls[1], `SDSS9 must come from its second mirror: ${JSON.stringify(layers)}`);
+  assert(darkest > 30, `the hung mirror was revealed (luma ${darkest.toFixed(0)})`);
+  const st = await railState(page);
+  assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t)), `no failure toast: ${st.toasts.join(' | ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// A hung boot host that finally answers: the engine appends the late base
+// at the TOP of the stack. It must go to the bottom, under the user's band;
+// the base being live must end the watchdog's walk (no rescue left pending,
+// no false "not loading" message over a lit sky).
+await scenario('watchdog: a hung boot host that answers late lands under the user\'s band, and the watchdog stands down', async () => {
+  const twomass = SV(TWOMASS);
+  const LATE_MS = 20000;
+  let t0 = 0;
+  const props = [];
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, patienceMs: 5000,
+    sky: ({ base, sv, url }) => {
+      if (!t0) t0 = Date.now();
+      if (url.endsWith('/properties')) props.push([Date.now(), base]);
+      if (base === twomass.urls[0]) {
+        const wait = LATE_MS - (Date.now() - t0);
+        return wait > 0 ? { after: wait, then: 'live' } : 'live';
+      }
+      return sv.id === GAIA ? 'live' : 'hang';
+    }
+  });
+  await page.waitForFunction(() => document.getElementById('spectrum-track'));
+  await page.evaluate(() => document.getElementById('spectrum-track')
+    .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));   // 2MASS → Gaia
+  await waitForBand(page, GAIA, 25000, 'the user\'s band: ');
+  await page.waitForFunction((u) => {
+    const a = window.__aladin;
+    return a.getStackLayers().some((n) => String(a.view.imageLayers.get(n)?.url || '').replace(/\/+$/, '') === u);
+  }, twomass.urls[0], { timeout: 40000 }).catch(() => { throw new Error('the late boot base never arrived'); });
+  const arrived = Date.now();
+  // For the next 15 s: Gaia on screen, at the top; the late base underneath.
+  while (Date.now() - arrived < 15000) {
+    const b = await skyBand(page);
+    assert(b.id === GAIA, `the late base covered the user's band: ${b.name} on screen`);
+    await page.waitForTimeout(400);
+  }
+  const layers = await engineLayers(page);
+  assert(SV(GAIA).urls.includes(layers[layers.length - 1][1]), `Gaia must be on top: ${JSON.stringify(layers)}`);
+  assert(layers[0][1] === twomass.urls[0], `the late base must be at the bottom: ${JSON.stringify(layers)}`);
+  const st = await railState(page);
+  assert(st.name === 'Gaia' && st.hashSurvey === GAIA, `rail and hash still name Gaia: ${st.name} / ${st.hashSurvey}`);
+  assert(!st.toasts.some((t) => OUTAGE_RE.test(t) || /Showing .* instead/.test(t)), `no rescue or outage message over a lit sky: ${st.toasts.join(' | ')}`);
+  const walkedAfter = props.filter(([t, b]) => t > arrived + 2000 && b !== twomass.urls[0] && !SV(GAIA).urls.includes(b));
+  assert(walkedAfter.length === 0, `the watchdog kept walking after the base came back: ${walkedAfter.map(([, b]) => b).join(', ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('rail: during a total outage a band that fails does not claim anything is still showing', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, patienceMs: 2000, sky: () => 'dead'
+  });
+  await page.waitForFunction((re) => window.__toasts.some((t) => new RegExp(re, 'i').test(t)), OUTAGE_RE.source, { timeout: 60000 })
+    .catch(() => { throw new Error('premise: the outage is announced'); });
+  await openRail(page);
+  await pressRail(page, 'ArrowUp');   // 2MASS → Gaia
+  await page.waitForFunction(() => window.__toasts.some((t) => /^Gaia isn't loading/.test(t)), null, { timeout: 20000 })
+    .catch(() => { throw new Error('the failed band must be announced'); });
+  const t = (await railState(page)).toasts.find((x) => /^Gaia isn't loading/.test(x));
+  assert(!/Still showing/.test(t), `nothing is showing, so the toast must not say so: "${t}"`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// What a partial band paints where it has no data, above a base of another
+// colour: the engine draws a missing tile transparent in a PNG layer and
+// BLACK in a JPEG layer. A PNG band lets the base show through; a JPEG-only
+// band (Pan-STARRS on MAST is one) shows black there, and the user is told
+// why rather than left looking at a black disc.
+await scenario('rail: a partial band with no data in view — PNG shows the band below, JPEG is black and says why', async () => {
+  SKY_FORMATS[SDSS] = 'png jpeg';
+  try {
+    const { ctx, page } = await newPage(browser, baseURL, {
+      geolocation: false, patienceMs: 3000,
+      sky: ({ sv }) => (sv.id === DESI || sv.id === SDSS ? 'empty' : 'live')
+    });
+    await openRail(page);
+    await pressRail(page, 'ArrowUp', 3);   // 2MASS → Gaia → DSS2 → DESI LS (JPEG)
+    await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, DESI, { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(6000);
+    const desi = await skyBand(page);
+    assert(desi.luma < 12, `a JPEG layer with no tiles here paints black (the engine's behaviour this note depends on): saw ${desi.name}`);
+    const note = (await railState(page)).toasts.find((t) => /DESI LS has no imagery here/.test(t));
+    assert(note, `the black disc must be explained: ${(await railState(page)).toasts.join(' | ')}`);
+    assert(!NOT_LOADING_RE.test(note), 'empty coverage is not a failure');
+    await pressRail(page, 'Home');          // → SDSS9 (PNG)
+    await page.waitForTimeout(6000);
+    const sdss = await skyBand(page);
+    assert(sdss.luma > 30, `a PNG layer with no tiles here lets the band below show: saw ${sdss.name}`);
+    const st = await railState(page);
+    assert(st.name === 'SDSS9', `the rail stays on SDSS9: ${st.name}`);
+    assert(!st.toasts.some((t) => /SDSS9 has no imagery/.test(t)), 'nothing to explain where the band below shows');
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    await ctx.close();
+  } finally { delete SKY_FORMATS[SDSS]; }
 });
 
 // A shared link is usually opened by someone who has never visited: a
@@ -2968,9 +3225,18 @@ await scenario('service worker: data outlives a deploy, the 10 MB map is checked
     delete SRV.body['/data/desi_web.bin'];
 
     // A deploy: a new VERSION. Exactly one reload, the old shell cache gone,
-    // the runtime data untouched.
+    // the runtime data untouched — and the data the shell bundles (SHELL
+    // lists data/tours.json) is the NEW version's from the first load on:
+    // the data cache holds only runtime files outside SHELL.
+    const RUNTIME = '/data/constellation_zones.json';
+    await page.evaluate((f) => fetch(f.slice(1)).then((r) => r.text()), RUNTIME);
+    await page.evaluate(() => fetch('data/tours.json').then((r) => r.text()));
+    await page.waitForTimeout(800);
     const before = await swCaches(page);
-    assert((before['dsa-data'] || []).includes('/data/tours.json'), `small data should be in the data cache: ${JSON.stringify(Object.keys(before))}`);
+    assert((before['dsa-data'] || []).includes(RUNTIME), `a runtime data file should be in the data cache: ${JSON.stringify(before['dsa-data'])}`);
+    assert(!(before['dsa-data'] || []).includes('/data/tours.json'), `a SHELL file must never be in the data cache: ${JSON.stringify(before['dsa-data'])}`);
+    const tours = JSON.parse(await readFile(path.join(ROOT, 'data/tours.json'), 'utf8'));
+    SRV.body['/data/tours.json'] = JSON.stringify({ ...tours, __deploy: 'vTEST1' });
     const deploy = async (v) => {
       const n = await loads(page);
       SRV.body['/sw.js'] = SW_SRC.replace(`'${SW_VERSION}'`, `'${v}'`);
@@ -2985,9 +3251,12 @@ await scenario('service worker: data outlives a deploy, the 10 MB map is checked
     assert(r1 === 1, `the update must reload exactly once, reloaded ${r1} times`);
     const after = await swCaches(page);
     assert(after['dsa-shell-vTEST1'] && !after[SW_VERSION], `the old shell cache must go: ${JSON.stringify(Object.keys(after))}`);
-    for (const f of ['/data/tours.json', '/data/desi_web.bin']) {
+    for (const f of [RUNTIME, '/data/desi_web.bin']) {
       assert((after['dsa-data'] || []).includes(f), `${f} must survive the version bump: ${JSON.stringify(after['dsa-data'])}`);
     }
+    assert(!(after['dsa-data'] || []).includes('/data/tours.json'), `a SHELL file must not be migrated into the data cache: ${JSON.stringify(after['dsa-data'])}`);
+    const firstTours = await page.evaluate(() => fetch('data/tours.json').then((r) => r.json()).then((j) => j.__deploy || 'old'));
+    assert(firstTours === 'vTEST1', `the first load after an update must pair the new code with the new version's tours.json, got the ${firstTours} copy`);
     const h2 = hits();
     await fetchBin();
     await page.waitForTimeout(500);
@@ -2995,6 +3264,91 @@ await scenario('service worker: data outlives a deploy, the 10 MB map is checked
     // A second deploy in the same tab session reloads once more.
     const r2 = await deploy('dsa-shell-vTEST2');
     assert(r2 === 1, `a second deploy in the same session must reload exactly once too, reloaded ${r2} times`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { resetServer(); await ctx.close(); }
+});
+
+// Storage is tight on iOS: a cache write that throws must never fail a
+// download that succeeded (the 3-D mode needs the 10 MB map either way).
+await scenario('service worker: a cache write that fails never fails the response', async () => {
+  const { ctx, page } = await swSession();
+  try {
+    const [sw] = ctx.serviceWorkers();
+    assert(sw, 'premise: a service worker is running');
+    await sw.evaluate(async () => {
+      await (await caches.open('dsa-data')).delete('/data/desi_web.bin');
+      Cache.prototype.put = () => Promise.reject(new DOMException('The quota has been exceeded.', 'QuotaExceededError'));
+    });
+    const r = await page.evaluate(async () => {
+      try {
+        const res = await fetch('data/desi_web.bin');
+        return { status: res.status, size: (await res.arrayBuffer()).byteLength };
+      } catch (err) { return { error: String(err) }; }
+    });
+    assert(r.status === 200 && r.size > 1e6, `the download must reach the page even when it cannot be cached: ${JSON.stringify(r)}`);
+    const small = await page.evaluate(() => fetch('data/constellation_zones.json').then((x) => x.status, (e) => String(e)));
+    assert(small === 200, `a small runtime file too: ${small}`);
+  } finally { resetServer(); await ctx.close(); }
+});
+
+// A navigation answered with a redirect to someone else's page (a captive
+// Wi-Fi portal) or an error must neither replace the cached app shell nor
+// be shown when a good shell is cached.
+await scenario('service worker: a redirected or failed navigation never replaces or hides the cached app', async () => {
+  const { ctx, page } = await swSession();
+  try {
+    const shell = () => page.evaluate(async (v) => (await (await (await caches.open(v)).match('./'))?.text()) || '', SW_VERSION);
+    SRV.body['/portal.html'] = '<!doctype html><title>Wi-Fi login</title><p>PORTAL</p>';
+    SRV.redirect['/engine-test.html'] = '/portal.html';
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(3000);
+    assert(!(await page.content()).includes('PORTAL'), 'a redirected navigation must not be shown in place of the cached app');
+    assert(!(await shell()).includes('PORTAL'), 'a redirected answer must never be stored as the app shell');
+    delete SRV.redirect['/engine-test.html'];
+    for (const status of [404, 503]) {
+      SRV.status['/engine-test.html'] = status;
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
+        .catch(() => { throw new Error(`a fast ${status} was shown instead of the cached app`); });
+      assert((await shell()).includes('spectrum-rail'), `the cached shell survives a ${status}`);
+    }
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { resetServer(); await ctx.close(); }
+});
+
+// Right after a deploy a CDN edge can still hold the previous copy of a file
+// under its plain URL. The install asks for each file under a version query
+// (which no edge has cached) and stores it under the plain URL.
+await scenario('service worker: an update fetches every shell file by version, so a stale CDN copy is never pinned', async () => {
+  const { ctx, page } = await swSession();
+  try {
+    const v = 'dsa-shell-vTEST3';
+    SRV.queries = {};
+    SRV.stale['/data/renders.json'] = '{"stale":true}';
+    SRV.stale['/js/version.js'] = '/* the previous deploy */';
+    SRV.body['/sw.js'] = SW_SRC.replace(`'${SW_VERSION}'`, `'${v}'`);
+    const n = await loads(page);
+    await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.update())).catch(() => {});
+    await page.waitForFunction((x) => Number(sessionStorage.getItem('loads') || 0) > x, n, { timeout: 60000 })
+      .catch(() => { throw new Error('the update never took over'); });
+    await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+    const got = await page.evaluate(async (name) => {
+      const c = await caches.open(name);
+      const text = async (u) => (await (await c.match(u))?.text()) || null;
+      return { renders: await text('data/renders.json'), version: await text('js/version.js'), keys: (await c.keys()).map((r) => r.url) };
+    }, v);
+    assert(got.renders && !got.renders.includes('stale'), `the new cache holds the stale renders.json: ${String(got.renders).slice(0, 60)}`);
+    assert(got.version && !got.version.includes('previous deploy'), 'the new cache holds the stale js/version.js');
+    assert(got.keys.every((u) => !new URL(u).search), `shell files are stored under their plain URLs: ${got.keys.filter((u) => new URL(u).search).join(', ')}`);
+    const shellList = /const SHELL = \[([\s\S]*?)\];/.exec(SW_SRC)[1].match(/'([^']+)'/g).map((s) => s.slice(1, -1));
+    const unversioned = shellList.filter((f) => !(SRV.queries[f === './' ? '/' : `/${f}`] || []).some((q) => q === `?v=${v}`));
+    assert(unversioned.length === 0, `install requests without ?v=${v}: ${unversioned.join(', ')}`);
+    // And the version still starts offline from what it stored.
+    SRV.down = true;
+    await page.reload();
+    await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
+      .catch(() => { throw new Error('offline start failed after a versioned install'); });
+    await waitForBand(page, TWOMASS, 20000, 'offline start: ');
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { resetServer(); await ctx.close(); }
 });

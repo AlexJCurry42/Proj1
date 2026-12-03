@@ -1286,6 +1286,93 @@ await test('observer: a refused or failed fix keeps the GeolocationPositionError
   }
 });
 
+// ------------------------------------------------- tile evidence (sky) ---
+
+await test('tile signal: a tile answer is not a tile — success needs a 2xx, or a verified host where statuses are hidden', async () => {
+  const { createTileLedger, readEntry, tileKind } = await import('../js/tilesignal.js');
+  const H = 'https://host.example/hips/Band', P = 'https://other.example/Partial';
+  const e = (path, status, at, initiatorType = 'img') => readEntry({ name: H + path, responseStatus: status, responseEnd: at, initiatorType });
+  assert.equal(tileKind(H + '/Norder3/Allsky.jpg'), 'allsky');
+  assert.equal(tileKind(H + '/Norder5/Dir0/Npix12.png'), 'tile');
+  assert.equal(tileKind(H + '/Moc.fits'), null, 'side files are never tiles');
+  assert.equal(tileKind(H + '/properties'), null);
+  // Chromium: statuses visible. 404, 5xx, 403, 429 are answers, not tiles.
+  let L = createTileLedger([H, P]);
+  for (const s of [404, 503, 403, 429]) L.note(e('/Norder3/Dir0/Npix1.jpg', s, 100));
+  assert.ok(L.answeredSince(H, 50) && !L.succeededSince(H, 50), 'failing tiles are answers only');
+  assert.equal(L.lastSuccess(H), 0);
+  L.note(e('/Norder3/Dir0/Npix1.jpg', 200, 200));
+  assert.ok(L.succeededSince(H, 150) && !L.succeededSince(H, 250));
+  // A network error (status 0) on a host that shows statuses is a failure.
+  L = createTileLedger([H]);
+  L.note(e('/Norder3/Allsky.jpg', 200, 10, 'fetch'));   // the probe's own fetch: teaches visibility only
+  assert.equal(L.lastAnswer(H), 0, 'the probe\'s fetch is never evidence about a layer');
+  L.note(e('/Norder3/Dir0/Npix1.jpg', 0, 20));
+  assert.ok(!L.succeededSince(H, 0) && L.statusVisible(H));
+  // Safari: no statuses. Nothing counts until a probe verified the host.
+  L = createTileLedger([H]);
+  L.note(e('/Norder3/Allsky.jpg', 0, 10));
+  L.note(e('/Norder3/Dir0/Npix1.jpg', 0, 20));
+  assert.ok(L.needsVerification(H) && !L.succeededSince(H, 0), 'unknown entries are not successes on their own');
+  L.verify(H, { allsky: false });
+  assert.equal(L.lastSuccess(H), 20, 'a host with no Allsky: only its tiles count');
+  L.verify(H, { allsky: true });
+  assert.equal(L.lastSuccess(H), 20);
+  L.note(e('/Norder3/Allsky.jpg', 0, 30));
+  assert.equal(L.lastSuccess(H), 30);
+  assert.ok(!L.needsVerification(H));
+});
+
+await test('tile signal: the probed format is the requested format; the probe needs a real image', async () => {
+  const { tileFormat, parseTileFormats, parseOrderMin, probeHost, failedHosts } = await import('../js/tilesignal.js');
+  assert.deepEqual(parseTileFormats('x = 1\nhips_tile_format = PNG jpeg\n'), ['png', 'jpeg']);
+  assert.equal(parseOrderMin('hips_order_min = 0'), 0);
+  assert.equal(parseOrderMin(''), 3);
+  // The engine keeps PNG when listed; an opaque band is asked for the lightest.
+  assert.equal(tileFormat(['png', 'jpeg'], { keepTransparency: true }), 'png');
+  assert.equal(tileFormat(['png', 'jpeg']), 'jpeg');
+  assert.equal(tileFormat(['webp', 'png', 'jpeg']), 'webp');
+  assert.equal(tileFormat(['jpeg'], { keepTransparency: true }), 'jpeg');
+  assert.equal(tileFormat(['fits']), null);
+  const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+  const fake = (routes) => {
+    const asked = [];
+    const fetchFn = async (url) => {
+      asked.push(url.replace('https://h.example', ''));
+      const r = routes[url.replace('https://h.example', '')];
+      if (!r) return { ok: false, status: 404 };
+      return { ok: r.status === 200, status: r.status, text: async () => r.body, arrayBuffer: async () => (r.bytes || new Uint8Array()).buffer };
+    };
+    return { fetchFn, asked };
+  };
+  const props = { status: 200, body: 'hips_tile_format = png jpeg\nhips_order_min = 0\n' };
+  // An all-sky band: the Allsky in the format it will be asked for.
+  let f = fake({ '/properties': props, '/Norder3/Allsky.jpg': { status: 200, bytes: JPEG } });
+  let r = await probeHost('https://h.example', { fetchFn: f.fetchFn });
+  assert.deepEqual([r.ok, r.format, r.allsky], [true, 'jpeg', true]);
+  assert.deepEqual(f.asked, ['/properties', '/Norder3/Allsky.jpg']);
+  // Keeping transparency, PNG is what the engine requests, so PNG is probed.
+  f = fake({ '/properties': props, '/Norder3/Allsky.png': { status: 200, bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) } });
+  r = await probeHost('https://h.example', { fetchFn: f.fetchFn, keepTransparency: true });
+  assert.deepEqual([r.ok, r.format], [true, 'png']);
+  // No Allsky: one real tile of the lowest order proves the host.
+  f = fake({ '/properties': props, '/Norder0/Dir0/Npix0.jpg': { status: 200, bytes: JPEG } });
+  r = await probeHost('https://h.example', { fetchFn: f.fetchFn });
+  assert.deepEqual([r.ok, r.allsky], [true, false]);
+  // Tiles failing, or a 200 that is not an image (an error page): rejected.
+  for (const bad of [{ status: 503 }, { status: 200, bytes: new TextEncoder().encode('<html>') }]) {
+    f = fake({ '/properties': props, '/Norder3/Allsky.jpg': bad, '/Norder0/Dir0/Npix0.jpg': bad });
+    assert.equal((await probeHost('https://h.example', { fetchFn: f.fetchFn })).ok, false, JSON.stringify(bad.status));
+  }
+  // A partial band is not tile-probed (the probed spot may be outside it).
+  f = fake({ '/properties': props });
+  r = await probeHost('https://h.example', { fetchFn: f.fetchFn, partial: true, keepTransparency: true });
+  assert.deepEqual([r.ok, r.format, r.allsky, f.asked.length], [true, 'png', null, 1]);
+  // The engine's failure report names hosts.
+  assert.deepEqual(failedHosts('HiPS not found at url https://h.example/x', ['https://h.example/x', 'https://y']), ['https://h.example/x']);
+  assert.deepEqual(failedHosts('TypeError https://h.example/x', ['https://h.example/x']), [], 'only HiPS errors');
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
