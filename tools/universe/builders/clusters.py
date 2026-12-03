@@ -20,13 +20,16 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import numpy as np
+
 if __package__ in (None, ""):          # run as a script: make the repo importable
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from tools.universe.builders import clusters_sources as sources  # noqa: E402
 
 PROBE_CATEGORICAL = ("BEST_Z_TYPE", "redshiftType", "SPECZ", "VALIDATION", "catalog",
-                     "sub_catalog", "redshift_flag", "bm_type")
+                     "sub_catalog", "redshift_flag", "bm_type", "notes", "catalog_name",
+                     "sub_catalog_name", "numobs", "dist", "rich", "redshiftSource")
 # Not merged into clusters.json; probed because DATA-DESIGN.md 2.10 names it
 # as the systematic catalogue behind the curated superclusters.
 PROBE_EXTRA_FITS = {
@@ -35,8 +38,53 @@ PROBE_EXTRA_FITS = {
 }
 
 
+ACCESS_CHECK_URLS = (
+    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/",
+    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/"
+    "erass1cl_primary_v3.2.html",
+    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/"
+    "erass1cl_primary_v3.2.fits",
+    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/"
+    "erass1cl_primary_v3.2.fits.tgz",
+)
+ACCESS_CHECK_AGENTS = (sources.USER_AGENT, "Mozilla/5.0 (compatible; " + sources.USER_AGENT + ")",
+                       "curl/8.5.0")
+HEASARC_TABLE_SEARCH = ("SELECT table_name, description FROM TAP_SCHEMA.tables WHERE "
+                        "table_name LIKE '%eras%' OR table_name LIKE '%erosita%' OR "
+                        "table_name LIKE '%sptsz%' OR table_name LIKE '%actsz%'")
+
+
+def access_check(cache_dir: Path) -> None:
+    """Status of the eROSITA files with a few User-Agents (the first probe got
+    403 on the files although the design's probe listed the directory)."""
+    import urllib.error
+    import urllib.request
+    for url in ACCESS_CHECK_URLS:
+        for agent in ACCESS_CHECK_AGENTS:
+            request = urllib.request.Request(url, headers={"User-Agent": agent,
+                                                           "Range": "bytes=0-1023"})
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    status = f"{response.status} {response.headers.get('Content-Range') or ''}"
+            except urllib.error.HTTPError as error:
+                status = f"{error.code} server={error.headers.get('Server')}"
+            except OSError as error:
+                status = f"error {error}"
+            print(f"    {status:<40} UA={agent[:40]!r:<44} {url.rsplit('/', 2)[-1] or url}")
+    print("    HEASARC tables matching eRASS / ACT / SPT:")
+    try:
+        path = sources.heasarc_query(HEASARC_TABLE_SEARCH, cache_dir, "table_search")
+        from astropy.io.votable import parse_single_table
+        for row in parse_single_table(str(path)).to_table():
+            print(f"      {row['table_name']}: {row['description']}")
+    except Exception as error:      # noqa: BLE001 - a probe reports and moves on
+        print(f"      FAILED: {error}")
+
+
 def probe(cache_dir: Path) -> int:
     """Print what each catalogue really contains. Read-only; writes no output."""
+    print("=== access check")
+    access_check(cache_dir)
     for key, source in sources.SOURCES.items():
         print(f"\n=== {key}: {source.url}")
         try:
@@ -47,6 +95,10 @@ def probe(cache_dir: Path) -> int:
         rows = len(next(iter(columns.values())))
         print(f"    rows {rows:,}  columns {len(columns)}")
         print(sources.describe_columns(columns))
+        for name in ("redshift", "REDSHIFT", "BEST_Z", "z"):
+            if name in columns:
+                values = np.asarray(columns[name], float)
+                print(f"    {name} > 0: {int(np.sum(values > 0)):,}; max {np.nanmax(values):.3f}")
         for name in PROBE_CATEGORICAL:
             if name in columns:
                 print(f"    {name} values: {Counter(columns[name].tolist()).most_common(12)}")

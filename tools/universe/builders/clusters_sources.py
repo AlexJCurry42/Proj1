@@ -34,6 +34,7 @@ PHOTOMETRIC = "photometric"
 # The catalogue gives a redshift from the literature without saying how it
 # was measured. Never shipped as "spectroscopic" (clusters_merge.py).
 UNRECORDED = "unrecorded"
+MSUN_PER_1E14 = 1e14
 
 
 @dataclass
@@ -239,19 +240,25 @@ def read_fits_table(path: Path, compressed: bool = False) -> dict:
     raise RuntimeError(f"{path.name}: no binary table extension")
 
 
-def heasarc_table(table: str, cache_dir: Path, log: Callable = print) -> dict:
-    """A whole HEASARC table over TAP. HEASARC answers only as VOTable with
-    BINARY serialisation (DATA-DESIGN.md section 8), which astropy decodes."""
-    from astropy.io.votable import parse_single_table
-    query = f"SELECT * FROM {table}"
+def heasarc_query(query: str, cache_dir: Path, cache_key: str, log: Callable = print) -> Path:
+    """Run one ADQL query at HEASARC and return the cached VOTable. HEASARC
+    answers only as VOTable with BINARY serialisation (DATA-DESIGN.md
+    section 8), which astropy decodes."""
     form = urllib.parse.urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "votable",
                                    "MAXREC": "2000000", "QUERY": query}).encode()
     path = download(HEASARC_TAP, cache_dir, data=form,
-                    cache_name=f"heasarc_{table}.vot", log=log)
+                    cache_name=f"heasarc_{cache_key}.vot", log=log)
     head = path.read_bytes()[:4000].decode("utf-8", "replace")
     if 'value="ERROR"' in head:
         path.unlink()
-        raise RuntimeError(f"HEASARC TAP error for {table}: {head[:600]}")
+        raise RuntimeError(f"HEASARC TAP error for {cache_key}: {head[:600]}")
+    return path
+
+
+def heasarc_table(table: str, cache_dir: Path, log: Callable = print) -> dict:
+    """A whole HEASARC table over TAP, as plain columns."""
+    from astropy.io.votable import parse_single_table
+    path = heasarc_query(f"SELECT * FROM {table}", cache_dir, table, log)
     return _columns_from_table(parse_single_table(str(path)).to_table())
 
 
@@ -372,8 +379,10 @@ def normalise_psz2(columns: Mapping) -> Catalogue:
 
 def normalise_mcxc(columns: Mapping) -> Catalogue:
     """MCXC at HEASARC (Piffaretti et al. 2011). Redshifts are those of the
-    ROSAT and Einstein survey catalogues it merges, whose follow-up was
-    spectroscopic. mass_500 is in 1e14 solar masses."""
+    ROSAT and Einstein survey catalogues it merges, compiled from the
+    literature without a per-cluster record of how each was measured, so their
+    kind is UNRECORDED. mass_500 is in solar masses at HEASARC (3.4e14 for the
+    first row in run 47069003336), not the 1e14 of the printed table."""
     name, alt_name, other, ra, dec, z, m500 = _need(
         columns, "MCXC", "name", "alt_name", "other_names", "ra", "dec", "redshift", "mass_500")
     z = np.asarray(z, float)
@@ -382,8 +391,9 @@ def normalise_mcxc(columns: Mapping) -> Catalogue:
         key="MCXC", names=[str(n) for n in name], ra=np.asarray(ra, float),
         dec=np.asarray(dec, float), z=_nan_where(z, ~has_z),
         z_err=np.full(len(name), np.nan),
-        z_kind=[SPECTROSCOPIC if ok else "" for ok in has_z],
-        m500=_nan_where(m500, ~(np.asarray(m500, float) > 0)),
+        z_kind=[UNRECORDED if ok else "" for ok in has_z],
+        m500=_nan_where(np.asarray(m500, float) / MSUN_PER_1E14,
+                        ~(np.asarray(m500, float) > 0)),
         alt_names=[_split_names(a) + _split_names(o) for a, o in zip(alt_name, other)])
 
 
