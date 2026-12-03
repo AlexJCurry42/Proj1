@@ -69,12 +69,14 @@ const VIZIER_HOSTS = [
 const VIZIER_TAPS = [
   'https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync',    // what the app uses
   'https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync',
+  'https://tapvizier.cfa.harvard.edu/TAPVizieR/tap/sync',
   ...VIZIER_HOSTS.slice(1).map((h) => `https://${h}/TAPVizieR/tap/sync`)
 ];
 const GAIA_HIPS = [
   'https://axel.u-strasbg.fr/HiPSCatService/I/355/gaiadr3', // what the app uses
   'https://axel.cds.unistra.fr/HiPSCatService/I/355/gaiadr3', // engine's built-in default
-  'https://hipscat.cds.unistra.fr/HiPSCatService/I/355/gaiadr3' // current registry entry
+  'https://hipscat.cds.unistra.fr/HiPSCatService/I/355/gaiadr3', // current registry entry
+  'https://alasky.cds.unistra.fr/HiPSCatService/I/355/gaiadr3' // alasky itself answers
 ];
 
 const probes = [];
@@ -106,7 +108,7 @@ const asuOk = (wantedCols) => (text) => {
   const missing = wantedCols.filter((w) => !have.includes(w));
   const rows = text.split('\n').filter((l) => /^\s*\d/.test(l)).length;
   return missing.length || !rows
-    ? { ok: false, note: `asu header [${have.join(',').slice(0, 100)}] rows~${rows} ${text.slice(0, 80).replace(/\s+/g, ' ')}` }
+    ? { ok: false, note: `asu header [${have.join(',').slice(0, 100)}] rows~${rows} BODY: ${text.slice(0, 900).replace(/\n/g, ' | ')}` }
     : { ok: false, adapter: true, note: `ASU TSV rows~${rows} cols ok (different format from TAP JSON)` };
 };
 const hipsProps = (text) => /dataproduct_type\s*=\s*catalog|hips_order/i.test(text)
@@ -141,6 +143,10 @@ for (const base of VIZIER_TAPS) {
 // VizieR ASU (non-TAP) on every mirror: same catalogue, TSV instead of JSON.
 for (const h of VIZIER_HOSTS) {
   add('vizierasu', 'milliquas', `https://${h}/viz-bin/asu-tsv?-source=VII/294/catalog&-c=180%2030&-c.rd=2&-out=RAJ2000,DEJ2000,Name,z,Rmag,Type&-out.max=5&-oc.form=d`, asuOk(['RAJ2000', 'DEJ2000', 'Name', 'z', 'Rmag', 'Type']));
+  add('vizierasu', 'milliquas-plain', `https://${h}/viz-bin/asu-tsv?-source=VII/294&-c=180+30&-c.rd=2&-out.max=5`, asuOk(['Name']));
+  add('vizierasu', 'bsc', `https://${h}/viz-bin/asu-tsv?-source=V/50/catalog&-out=_RAJ2000,_DEJ2000,Vmag,B-V&Vmag=%3C2&-out.max=5`, asuOk(['_RAJ2000', '_DEJ2000', 'Vmag', 'B-V']));
+  add('vizierasu', 'gaia-cone', `https://${h}/viz-bin/asu-tsv?-source=I/355/gaiadr3&-c=10.6847+41.2691&-c.rd=0.05&-out=RA_ICRS,DE_ICRS,Source,Gmag&-out.max=5`, asuOk(['RA_ICRS', 'DE_ICRS', 'Source', 'Gmag']));
+  add('vizierasu', 'votable-milliquas', `https://${h}/viz-bin/votable?-source=VII/294/catalog&-c=180+30&-c.rd=2&-out=RAJ2000,DEJ2000,Name,z,Rmag,Type&-out.max=5`, anyJsonCols);
 }
 // Milliquas elsewhere: HEASARC hosts it as table "milliquas".
 add('milliquasalt', 'heasarc', tap('https://heasarc.gsfc.nasa.gov/xamin/vo/tap/sync',
@@ -170,6 +176,7 @@ for (const host of ['alasky.cds.unistra.fr', 'alaskybis.cds.unistra.fr']) {
 const gaiaCone = (table) => `SELECT TOP 5 source_id, ra, dec, phot_g_mean_mag FROM ${table} ` +
   `WHERE 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',10.6847,41.2691,0.05))`;
 add('gaiatap', 'esa-gea', tap('https://gea.esac.esa.int/tap-server/tap/sync', gaiaCone('gaiadr3.gaia_source')), tapJson(['source_id', 'ra', 'dec', 'phot_g_mean_mag']));
+add('gaiatap', 'esa-gea-again', tap('https://gea.esac.esa.int/tap-server/tap/sync', gaiaCone('gaiadr3.gaia_source')), tapJson(['source_id', 'ra', 'dec', 'phot_g_mean_mag']));
 add('gaiatap', 'irsa', tap('https://irsa.ipac.caltech.edu/TAP/sync', gaiaCone('gaia_dr3_source')), tapJson(['source_id', 'ra', 'dec', 'phot_g_mean_mag']));
 add('gaiatap', 'irsa-votable', tap('https://irsa.ipac.caltech.edu/TAP/sync', gaiaCone('gaia_dr3_source'), 'votable'), anyJsonCols);
 
@@ -186,20 +193,33 @@ const active = probes.filter((p) => !wanted || wanted.has(p.service));
 async function run(p) {
   const t0 = Date.now();
   try {
-    const res = await fetch(p.url, {
-      ...(p.init || {}),
-      headers: { 'user-agent': UA, origin: ORIGIN, ...((p.init && p.init.headers) || {}) },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(TIMEOUT_MS)
-    });
+    // Redirects are followed by hand: a browser's CORS check applies to
+    // EVERY hop, so a redirect without Access-Control-Allow-Origin fails in
+    // the browser even when the final host sends it.
+    let url = p.url, res, hops = [];
+    for (let i = 0; i < 5; i++) {
+      res = await fetch(url, {
+        ...(p.init || {}),
+        headers: { 'user-agent': UA, origin: ORIGIN, ...((p.init && p.init.headers) || {}) },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(TIMEOUT_MS)
+      });
+      if (res.status < 300 || res.status > 399 || !res.headers.get('location')) break;
+      const next = new URL(res.headers.get('location'), url).href;
+      hops.push({ status: res.status, acao: res.headers.get('access-control-allow-origin'), to: next });
+      await res.arrayBuffer().catch(() => {});
+      url = next;
+    }
     const text = await res.text();
     const ms = Date.now() - t0;
     const acao = res.headers.get('access-control-allow-origin');
     const ctype = (res.headers.get('content-type') || '').split(';')[0];
-    const shape = res.ok ? p.check(text, ctype) : { ok: false, note: text.slice(0, 120).replace(/\s+/g, ' ') };
-    const cors = acao === '*' || acao === ORIGIN;
+    const shape = res.ok ? p.check(text, ctype) : { ok: false, note: text.slice(0, 160).replace(/\s+/g, ' ') };
+    const okAcao = (a) => a === '*' || a === ORIGIN;
+    const cors = okAcao(acao) && hops.every((h) => okAcao(h.acao));
     const verdict = res.ok && cors && shape.ok ? 'USABLE' : res.ok && cors && shape.adapter ? 'needs adapter' : 'not usable';
-    return { ...p, net: true, status: res.status, acao, ms, redirected: res.redirected ? res.url : '', note: shape.note, verdict };
+    const redirected = hops.map((h) => `${h.status} (ACAO=${h.acao || 'NONE'}) -> ${h.to.slice(0, 110)}`).join(' ; ');
+    return { ...p, net: true, status: res.status, acao, ms, redirected, note: shape.note, verdict };
   } catch (e) {
     return { ...p, net: false, status: 0, acao: null, ms: Date.now() - t0, note: short(e), verdict: 'unreachable' };
   }
