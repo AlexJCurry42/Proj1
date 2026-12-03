@@ -2571,8 +2571,13 @@ await scenario('boot cover: stays up while tiles are delayed, lifts once the fir
     sky: ({ url }) => (/\/Norder\d+\//.test(url) ? { after: 4500, then: 'live' } : 'live'),
     beforeGoto: (c) => c.addInitScript(() => {
       window.__dsaBootCeilingMs = 30000;
+      // Gone means seen, then removed: <body> now opens with a script
+      // (js/nightboot.js) before the cover's markup is parsed.
+      let seen = false;
       new MutationObserver(() => {
-        if (!window.__coverGoneAt && !document.getElementById('boot-screen') && document.body) window.__coverGoneAt = performance.now();
+        const cover = document.getElementById('boot-screen');
+        if (cover) seen = true;
+        else if (seen && !window.__coverGoneAt) window.__coverGoneAt = performance.now();
       }).observe(document, { childList: true, subtree: true });
     })
   });
