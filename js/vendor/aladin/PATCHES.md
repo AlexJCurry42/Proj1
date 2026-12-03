@@ -1,12 +1,31 @@
 # Local patches to the vendored Aladin Lite engine
 
-`aladin.js` is Aladin Lite **v3.9.0-beta** (LGPL-3.0-or-later, source:
-<https://github.com/cds-astro/aladin-lite>), vendored so no upstream release
-can change the app unreviewed. It is NOT byte-identical to upstream. If you
-re-vendor the engine, re-apply each patch below and re-run
-`node tests/unit.mjs`, which checks they are present.
+> **NOTICE OF MODIFICATION.** The bundled `js/vendor/aladin/aladin.js` is a
+> **modified version** of Aladin Lite **v3.9.0-beta** by CDS, Observatoire
+> astronomique de Strasbourg (source: <https://github.com/cds-astro/aladin-lite>).
+> It was modified by the Project Planetarium maintainers on these dates:
+>
+> | Date       | Change                                                        |
+> |------------|---------------------------------------------------------------|
+> | 2026-07-25 | Patch 1: usage beacon disabled (JavaScript)                   |
+> | 2026-11-18 | Patch 2: clear colour of the void set to black (WebAssembly)  |
+>
+> The file is distributed under the GNU Lesser General Public License v3.0 or
+> later. The LGPL text is in `LICENSE` and the GNU General Public License v3.0
+> text it incorporates is in `GPL-3.0.txt`, both in this directory. The
+> unmodified engine is available from the upstream repository above; each
+> change is described below precisely enough to reproduce or revert it.
+> (The notice lives here rather than inside `aladin.js` because the unit
+> tests and the service worker depend on that file's exact bytes;
+> `js/vendor/PROVENANCE.json` records its sha256 and points to this file.)
 
-## 1. Usage beacon disabled (JavaScript)
+`aladin.js` was vendored on 2026-07-19 so no upstream release can change the
+app unreviewed. It is NOT byte-identical to upstream. If you re-vendor the
+engine, re-apply each patch below, update the sha256 in
+`js/vendor/PROVENANCE.json`, and re-run `node tests/unit.mjs`, which checks
+the patches are present and the recorded hashes match.
+
+## 1. Usage beacon disabled (JavaScript) — 2026-07-25
 
 The engine's startup logger posted `pageUrl` and `referrer` to
 `alasky.unistra.fr/AladinLiteLogger`. The app promises "no tracking, ever",
@@ -15,7 +34,7 @@ so its URL is replaced with
 passes `log: false`; this patch is the second lock, because that host serves
 real tiles and cannot be blocked by CSP.
 
-## 2. The void outside the sphere is pure black (WebAssembly)
+## 2. The void outside the sphere is pure black (WebAssembly) — 2026-11-18
 
 Everything outside the projected sphere was painted rgb(26, 26, 26) — a
 visible dark gray on OLED screens, where true black means pixels switched

@@ -478,6 +478,295 @@ await test('version consistency: sw.js VERSION and js/version.js SHELL_VERSION m
   assert.equal(swV, shellV, `sw.js is ${swV} but js/version.js is ${shellV}`);
 });
 
+// ------------------------------------------------- location privacy ---
+// js/observer.js is the single entry point of the device location. Sky Now
+// turns it into the view centre (Dec = latitude, RA = sidereal time), which
+// reaches catalogue services and the share link, so it must never hold more
+// than 0.1° (~11 km) of precision, whichever path filled it.
+
+const decimals = (x) => (String(x).split('.')[1] || '').length;
+
+await test('observer: the geolocation path never yields more than one decimal place', async () => {
+  const fixes = [[37.774929, -122.419416], [-33.868820, 151.209290], [51.47783, -0.00139],
+    [0.04999, 179.97], [89.99, -179.96], [-0.04, 0.04]];
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    for (const [i, [lat, lon]] of fixes.entries()) {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { geolocation: { getCurrentPosition: (ok) => ok({ coords: { latitude: lat, longitude: lon, accuracy: 5 } }) } }
+      });
+      // A fresh module instance per fix: the observer caches for the session.
+      const obsMod = await import(`../js/observer.js?geo=${i}`);
+      const seen = [];
+      obsMod.onObserver((o) => seen.push(o));
+      const o = await obsMod.requestObserver();
+      for (const v of [o, obsMod.cachedObserver(), seen[0]]) {
+        assert.ok(v, 'observer delivered to every reader');
+        assert.ok(decimals(v.lat) <= 1 && decimals(v.lon) <= 1, `(${lat}, ${lon}) leaked as (${v.lat}, ${v.lon})`);
+      }
+      near(o.lat, lat, 0.05 + 1e-9, 'rounded latitude');
+      nearAngle(o.lon, lon, 0.05 + 1e-9, 'rounded longitude');
+      assert.ok(o.lon >= -180 && o.lon < 180, `longitude ${o.lon} in [-180, 180)`);
+      assert.ok(!Object.is(o.lat, -0) && !Object.is(o.lon, -0), 'no negative zero');
+    }
+  } finally {
+    if (saved) Object.defineProperty(globalThis, 'navigator', saved);
+    else delete globalThis.navigator;
+  }
+});
+
+await test('observer: seedObserver rounds too, and rejects impossible coordinates', async () => {
+  const obsMod = await import('../js/observer.js?seed=1');
+  const o = obsMod.seedObserver(-12.345678, 98.765432);
+  assert.deepEqual({ ...o }, { lat: -12.3, lon: 98.8 });
+  assert.deepEqual({ ...obsMod.cachedObserver() }, { lat: -12.3, lon: 98.8 });
+  assert.ok(Object.isFrozen(o), 'observer is immutable: no consumer can write precision back');
+  for (let k = 0; k < 500; k++) {
+    const lat = Math.random() * 180 - 90, lon = Math.random() * 360 - 180;
+    const r = obsMod.seedObserver(lat, lon);
+    assert.ok(decimals(r.lat) <= 1 && decimals(r.lon) <= 1, `(${lat}, ${lon}) leaked as (${r.lat}, ${r.lon})`);
+  }
+  assert.throws(() => obsMod.seedObserver(NaN, 0));
+  assert.throws(() => obsMod.seedObserver(91, 0));
+  // Rounded input keeps every consumer meaningful: the zenith of the rounded
+  // location is within 0.08° of the true zenith.
+  const date = new Date('2026-07-11T04:00:00Z');
+  const exact = zenithRaDec(37.774929, -122.419416, date);
+  const coarse = obsMod.seedObserver(37.774929, -122.419416);
+  const z = zenithRaDec(coarse.lat, coarse.lon, date);
+  assert.ok(angularSepDeg(raDecToVec(exact.ra, exact.dec), raDecToVec(z.ra, z.dec)) < 0.08, 'zenith shift under 0.08°');
+});
+
+// ------------------------------------------------- bundled data sanity ---
+// The scheduled refresh (.github/workflows/data-refresh.yml) rewrites data/
+// from upstream sources, two of them mutable branches of personal repos,
+// and runs THIS suite before committing. These tests are the gate a
+// vandalised or broken upstream file must pass to reach the live site.
+// Floors sit well under today's counts; ceilings catch a runaway file.
+
+const { readFileSync: readData, existsSync: dataExists } = await import('node:fs');
+const dataJson = (f) => JSON.parse(readData(new URL(`../data/${f}`, import.meta.url), 'utf8'));
+const inRange = (n, lo, hi, what) => assert.ok(n >= lo && n <= hi, `${what}: ${n} records, expected ${lo}–${hi}`);
+const shortText = (s, max, what) => {
+  assert.equal(typeof s, 'string', `${what} must be a string`);
+  assert.ok(s.length >= 1 && s.length <= max, `${what} is ${s.length} chars (max ${max}): ${JSON.stringify(s.slice(0, 80))}`);
+  assert.ok(!/[\u0000-\u001f\u007f‪-‮⁦-⁩]/.test(s), `${what} contains control or bidi-override characters`);
+};
+const optText = (s, max, what) => { if (s !== null && s !== undefined) shortText(s, max, what); };
+
+await test('data: exactly 88 constellations, with conservative names', () => {
+  const NAME = /^(?=.*\p{L})[\p{L}' .-]{1,40}$/u;
+  const names = dataJson('constellations_names.json');
+  const lines = dataJson('constellations_lines.json');
+  const borders = dataJson('constellations_borders.json');
+  for (const [f, d] of [['names', names], ['lines', lines], ['borders', borders]]) {
+    assert.equal(d.type, 'FeatureCollection', `constellations_${f}.json is a FeatureCollection`);
+    assert.ok(Array.isArray(d.features), `constellations_${f}.json has features`);
+  }
+  const ids = new Set(names.features.map((f) => f.id));
+  assert.equal(ids.size, 88, `${ids.size} distinct constellations in the names file`);
+  assert.equal(new Set(lines.features.map((f) => f.id)).size, 88, 'the figures file covers exactly 88 constellations');
+  inRange(names.features.length, 88, 89, 'name features (Serpens is split in two)');
+  for (const f of names.features) {
+    assert.ok(/^[A-Z][A-Za-z]{2}$/.test(f.id), `constellation id ${JSON.stringify(f.id)}`);
+    const n = f.properties?.name;
+    assert.ok(typeof n === 'string' && NAME.test(n), `constellation name ${JSON.stringify(n)} fails the name pattern`);
+    const [ra, dec] = f.geometry.coordinates;
+    assert.ok(Math.abs(ra) <= 360 && Math.abs(dec) <= 90, `label position of ${n}`);
+  }
+  for (const f of lines.features) {
+    assert.ok(ids.has(f.id), `figure ${f.id} has a name`);
+    assert.equal(f.geometry.type, 'MultiLineString');
+    for (const seg of f.geometry.coordinates) for (const [ra, dec] of seg) {
+      assert.ok(Number.isFinite(ra) && Number.isFinite(dec) && Math.abs(ra) <= 360 && Math.abs(dec) <= 90, `figure ${f.id} vertex`);
+    }
+  }
+  inRange(borders.features.length, 200, 400, 'border features');
+});
+
+await test('data: every bundled catalogue parses with a plausible record count', async () => {
+  inRange(dataJson('ngc_full.json').objects.length, 11000, 20000, 'ngc_full.json');
+  inRange(dataJson('brightstars.json').stars.length, 8000, 10000, 'brightstars.json');
+  inRange(dataJson('brightstars_faint.json').stars.length, 45000, 120000, 'brightstars_faint.json');
+  inRange(dataJson('brightstars_seed.json').stars.length, 40, 200, 'brightstars_seed.json');
+  inRange(dataJson('constellation_zones.json').zones.length, 300, 420, 'constellation_zones.json');
+  inRange(dataJson('constellations.json').figures.length, 20, 88, 'constellations.json (fallback figures)');
+  const desc = dataJson('descriptions.json');
+  inRange(desc.articles.length, 500, 3000, 'descriptions.json articles');
+  inRange(Object.keys(desc.index).length, 700, 6000, 'descriptions.json index');
+  const mn = dataJson('messier_ngc.json');
+  assert.equal(mn.messier.length, 110, 'all 110 Messier objects');
+  inRange(dataJson('blackholes_stellar.json').objects.length, 20, 200, 'blackholes_stellar.json');
+  inRange(dataJson('blackholes_supermassive.json').objects.length, 20, 200, 'blackholes_supermassive.json');
+  inRange(dataJson('tours.json').destinations.length, 50, 300, 'tours.json');
+  inRange(dataJson('renders.json').entries.length, 60, 400, 'renders.json');
+  assert.ok(Object.keys(dataJson('object_types.json')).length > 100, 'object_types.json');
+  dataJson('PROVENANCE.json');
+  // Star rows: [ra, dec, V, B-V|null], all finite.
+  for (const f of ['brightstars.json', 'brightstars_faint.json']) {
+    for (const s of dataJson(f).stars) {
+      assert.ok(s[0] >= 0 && s[0] < 360 && Math.abs(s[1]) <= 90 && Number.isFinite(s[2]), `${f}: bad star ${JSON.stringify(s)}`);
+    }
+  }
+  // Exoplanet CSV: the exact header the app parses, and a sane row count.
+  const csv = readData(new URL('../data/exoplanets_snapshot.csv', import.meta.url), 'utf8').trim().split('\n');
+  assert.equal(csv[0].trim(), 'pl_name,hostname,ra,dec,discoverymethod,disc_year,sy_dist', 'exoplanet CSV header');
+  inRange(csv.length - 1, 5500, 20000, 'exoplanets_snapshot.csv');
+  // ISS TLE: a name line and two checksummed element lines.
+  const tle = readData(new URL('../data/satellites_tle.txt', import.meta.url), 'utf8').trim().split('\n');
+  assert.equal(tle.length, 3, 'satellites_tle.txt holds exactly one TLE');
+  assert.ok(/^1 25544U/.test(tle[1]) && /^2 25544 /.test(tle[2]), 'the TLE is the ISS (25544)');
+  for (const l of tle.slice(1)) {
+    const sum = [...l.slice(0, 68)].reduce((a, c) => a + (c === '-' ? 1 : /\d/.test(c) ? +c : 0), 0) % 10;
+    assert.equal(sum, +l[68], `TLE checksum of line ${l[0]}`);
+  }
+  // DESI binary: decodes, with a plausible point count.
+  const { parseDesiWeb } = await import('../js/desidata.js');
+  const bin = readData(new URL('../data/desi_web.bin', import.meta.url));
+  inRange(parseDesiWeb(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length)).count, 500000, 6000000, 'desi_web.bin');
+});
+
+await test('data: every text field that reaches a label is a sane length', () => {
+  for (const [name, type, , , , common] of dataJson('ngc_full.json').objects) {
+    shortText(name, 64, 'NGC name'); shortText(type, 8, `type of ${name}`); optText(common, 80, `common name of ${name}`);
+  }
+  const mn = dataJson('messier_ngc.json');
+  for (const o of [...mn.messier, ...mn.ngc_ic]) { shortText(o.name, 80, `name of ${o.id}`); optText(o.id, 16, 'Messier/NGC id'); }
+  for (const f of ['blackholes_stellar.json', 'blackholes_supermassive.json']) {
+    for (const o of dataJson(f).objects) shortText(o.name, 80, `${f} name`);
+  }
+  for (const z of dataJson('constellation_zones.json').zones) {
+    assert.ok(/^[A-Za-z]{3,4}$/.test(z[3]), `zone abbreviation ${JSON.stringify(z[3])}`);
+  }
+  for (const f of dataJson('constellations.json').figures) shortText(f.name, 40, 'fallback figure name');
+  const desc = dataJson('descriptions.json');
+  for (const [title, text] of desc.articles) { shortText(title, 200, 'description title'); shortText(text, 2000, `description of ${title}`); }
+  for (const [key, i] of Object.entries(desc.index)) {
+    shortText(key, 120, 'description key');
+    assert.ok(Number.isInteger(i) && i >= 0 && i < desc.articles.length, `description index ${key} → ${i}`);
+  }
+  const csv = readData(new URL('../data/exoplanets_snapshot.csv', import.meta.url), 'utf8').trim().split('\n').slice(1);
+  for (const row of csv) {
+    // Names with commas arrive quoted; a label still has to be short.
+    assert.ok(row.length <= 400, `exoplanet row is ${row.length} chars`);
+    const name = row.startsWith('"') ? row.slice(1, row.indexOf('"', 1)) : row.split(',')[0];
+    shortText(name, 64, 'exoplanet name');
+  }
+  shortText(readData(new URL('../data/satellites_tle.txt', import.meta.url), 'utf8').split('\n')[0].trim(), 24, 'TLE name');
+  for (const d of dataJson('tours.json').destinations) {
+    shortText(d.id, 40, 'tour id'); shortText(d.name, 80, `tour name ${d.id}`); shortText(d.caption, 600, `tour caption ${d.id}`);
+  }
+  for (const e of dataJson('renders.json').entries) {
+    optText(e.title, 80, 'render title'); optText(e.blurb, 400, `blurb of ${e.title}`);
+    for (const m of e.match) shortText(m, 80, `match key of ${e.title}`);
+  }
+});
+
+await test('data: tours name real surveys, never zoomed past a survey\'s resolution', async () => {
+  const { SURVEYS } = await import('../js/surveys.js');
+  const byId = new Map(SURVEYS.map((s) => [s.id, s]));
+  for (const d of dataJson('tours.json').destinations) {
+    assert.ok(Number.isFinite(d.ra) && d.ra >= 0 && d.ra < 360 && Math.abs(d.dec) <= 90, `tour ${d.id} position`);
+    assert.ok(Number.isFinite(d.fov_deg) && d.fov_deg > 0, `tour ${d.id} field of view`);
+    if (d.survey === undefined) continue;
+    const s = byId.get(d.survey);
+    assert.ok(s, `tour ${d.id}: survey ${JSON.stringify(d.survey)} is not an id in js/surveys.js`);
+    assert.ok(d.fov_deg >= s.minFov, `tour ${d.id}: fov ${d.fov_deg}° is below ${s.name}'s minFov ${s.minFov}°`);
+  }
+});
+
+await test('data: every object photograph is credited, licensed and linkable', () => {
+  const LICENCES = /^(Public domain|CC0 1\.0|CC BY(-SA)? \d\.\d( IGO)?)$/;
+  for (const e of dataJson('renders.json').entries) {
+    if (!e.photo) continue;
+    const p = e.photo;
+    shortText(p.file, 200, `Commons file of ${e.title}`);
+    assert.ok(!/[[\]{}|#<>]/.test(p.file), `${p.file}: not a valid Commons title`);
+    assert.ok(['photo', 'art'].includes(p.kind), `${p.file}: kind`);
+    shortText(p.credit, 160, `credit of ${p.file}`);
+    assert.ok(!/\bCC[ -]BY|public domain/i.test(p.credit), `${p.file}: the licence belongs in "license", not in the credit`);
+    if (p.license !== undefined) assert.ok(LICENCES.test(p.license), `${p.file}: licence ${JSON.stringify(p.license)}`);
+  }
+});
+
+// ------------------------------------------------ vendored-code integrity ---
+
+await test('vendored code: js/vendor/PROVENANCE.json hashes match the files', async () => {
+  const { readdirSync, statSync } = await import('node:fs');
+  const { createHash } = await import('node:crypto');
+  const base = new URL('../js/vendor/', import.meta.url);
+  const prov = JSON.parse(readData(new URL('PROVENANCE.json', base), 'utf8'));
+  for (const [rel, rec] of Object.entries(prov.files)) {
+    const buf = readData(new URL(rel, base));
+    assert.equal(buf.length, rec.bytes, `${rel}: ${buf.length} bytes, PROVENANCE.json records ${rec.bytes}`);
+    assert.equal(createHash('sha256').update(buf).digest('hex'), rec.sha256,
+      `${rel} no longer matches its recorded sha256. If this is a deliberate local patch, document it in js/vendor/aladin/PATCHES.md and update js/vendor/PROVENANCE.json`);
+  }
+  // Every vendored file must be recorded: an unrecorded file has no integrity trail.
+  const walk = (dir, pre = '') => readdirSync(new URL(dir, base)).flatMap((n) =>
+    statSync(new URL(dir + n, base)).isDirectory() ? walk(`${dir}${n}/`, `${pre}${n}/`) : [`${pre}${n}`]);
+  const onDisk = walk('').filter((f) => f !== 'PROVENANCE.json' && !f.endsWith('.md'));
+  for (const f of onDisk) assert.ok(prov.files[f], `js/vendor/${f} is not recorded in PROVENANCE.json`);
+  assert.ok(dataExists(new URL('aladin/GPL-3.0.txt', base)), 'LGPL-3.0 needs the GPL-3.0 text alongside it');
+});
+
+// ------------------------------------------- service-worker shell guards ---
+
+const shellLock = await import('../tools/shell-lock.mjs');
+
+await test('service worker: every SHELL entry exists and every module the page loads is in SHELL', () => {
+  const path = (p) => new URL(`../${p}`, import.meta.url);
+  const shell = shellLock.readShell();
+  assert.equal(new Set(shell).size, shell.length, 'SHELL has duplicate entries');
+  // A listed file that does not exist fails cache.addAll: the whole install.
+  const missing = shell.map(shellLock.shellFile).filter((f) => !dataExists(path(f)));
+  assert.deepEqual(missing, [], `SHELL lists files that do not exist (the service worker would never install): ${missing.join(', ')}`);
+  // Walk the module graph from what index.html loads.
+  const html = readData(path('index.html'), 'utf8');
+  const local = (u) => !/^(https?:|data:|\/\/|#)/.test(u);
+  const roots = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]).filter(local);
+  const linked = [...html.matchAll(/<link\b[^>]*\brel="(?:stylesheet|manifest)"[^>]*\bhref="([^"]+)"/g)].map((m) => m[1]).filter(local);
+  assert.ok(roots.includes('js/app.js'), 'index.html loads js/app.js');
+  const IMPORT = /(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)|import\s*['"]([^'"]+)['"]/g;
+  const seen = new Set();
+  const queue = [...roots];
+  while (queue.length) {
+    const f = queue.pop();
+    if (seen.has(f)) continue;
+    seen.add(f);
+    assert.ok(dataExists(path(f)), `${f} is imported but does not exist`);
+    const src = readData(path(f), 'utf8');
+    for (const m of src.matchAll(IMPORT)) {
+      const spec = m[1] || m[2] || m[3];
+      if (!spec.startsWith('.')) continue; // bare or absolute URL: not ours
+      const dir = f.includes('/') ? f.slice(0, f.lastIndexOf('/') + 1) : '';
+      queue.push(new URL(spec, `file:///${dir}`).pathname.slice(1));
+    }
+  }
+  assert.ok(seen.size > 40, `module walk reached only ${seen.size} files: the import scanner is broken`);
+  // Non-literal dynamic imports cannot be followed: forbid them so the walk stays complete.
+  for (const f of seen) {
+    if (f.startsWith('js/vendor/aladin/')) continue; // bundled engine: no app imports inside
+    assert.ok(!/\bimport\(\s*[^'")\s]/.test(readData(path(f), 'utf8')), `${f} has a non-literal import(): list its targets in SHELL by hand and extend this test`);
+  }
+  const notInShell = [...seen, ...linked].filter((f) => !shell.includes(f));
+  assert.deepEqual(notInShell, [], `loaded by the page but missing from sw.js SHELL (offline start would break): ${notInShell.join(', ')}`);
+});
+
+await test('service worker: shell code never changes under an unchanged VERSION', () => {
+  const version = shellLock.readVersion();
+  const { hash } = shellLock.shellHash();
+  const lock = shellLock.readLock();
+  assert.ok(lock, `tests/shell.lock.json is missing: run \`${shellLock.LOCK_COMMAND}\` and commit it`);
+  assert.equal(lock.version, version,
+    `sw.js VERSION is ${version} but tests/shell.lock.json records ${lock.version}. ` +
+    `Run \`${shellLock.LOCK_COMMAND}\` to record the new version, and commit tests/shell.lock.json.`);
+  assert.equal(hash, lock.hash,
+    `The service-worker shell changed but VERSION is still ${version}, so returning visitors would keep the old code (sw.js serves the shell cache-first). ` +
+    `Bump VERSION in sw.js and SHELL_VERSION in js/version.js to the same new value, then run \`${shellLock.LOCK_COMMAND}\` and commit tests/shell.lock.json.`);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
