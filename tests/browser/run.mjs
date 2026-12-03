@@ -2,7 +2,8 @@
 // the REAL bundled Aladin Lite engine in headless Chromium or WebKit,
 // covering the behavior the unit tests can't see: boot and the boot cover,
 // the sky actually painting, rail and watchdog failover, catalogue
-// failover, lazy layers, flights, the 3-D mode, red-light mode,
+// failover, lazy layers, flights, the 3-D mode, the map of the universe
+// (js/universe/: precision, layers, the mode), red-light mode,
 // accessibility, and the service worker. Survey and catalogue hosts are
 // answered by routed fakes (routeSky and friends), so the suite runs the
 // same offline, in CI and during a real upstream outage. Most scenarios
@@ -2190,6 +2191,516 @@ await scenario('cosmic web: red-light mode covers the 3-D view', async () => {
   const red = await earthColour();
   assert(red.R > 2 * red.B && red.R > 2 * red.G, `the 3-D view must turn red in night-vision mode: ${JSON.stringify(red)}`);
   await page.click('#redlight-toggle');
+  await page.keyboard.press('Escape');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// ---- the map of the universe (v119, js/universe/) ----
+// The engine's contracts in a real WebGL2 context. The first two scenarios
+// run on a bare page (a canvas and nothing else): they exercise the engine
+// modules directly, with no app around them. The last two run the mode in
+// the app, behind its development switch (?universe=1).
+async function universeLab(deviceScaleFactor = 1) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor, serviceWorkers: 'block' });
+  await ctx.route('**/universe-lab.html', (route) => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><body style="margin:0"><canvas id="c" style="display:block;width:100vw;height:100vh"></canvas>'
+  }));
+  const page = await ctx.newPage();
+  lastPage = page;
+  page.__errors = [];
+  page.__console = [];
+  page.on('pageerror', (e) => page.__errors.push(e.message));
+  page.on('console', (m) => { page.__console.push(`[${m.type()}] ${m.text()}`.slice(0, 300)); });
+  await page.goto(`${baseURL}/universe-lab.html`);
+  return { ctx, page };
+}
+const universeDebug = (page) => page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug());
+
+await scenario('universe map: the GPU places every lattice and mesh within 0.01 px of float64, from 10^7 m to 10^27 m', async () => {
+  const { ctx, page } = await universeLab();
+  const { rows, left } = await page.evaluate(async () => {
+    const { createRenderer } = await import('./js/universe/gl.js');
+    const { createProbe, sampleLattice } = await import('./js/universe/probe.js');
+    const { frameState, FOCUS_PRECISION_FLOOR, LOG_D_MAX } = await import('./js/universe/camera.js');
+    const { unitSphere } = await import('./js/universe/geometry.js');
+    const { AU_M, PC_M, KPC_M, MPC_M, EARTH_RADIUS_M, EDGE_RADIUS_M } = await import('./js/universe/units.js');
+    const renderer = createRenderer(document.getElementById('c'));
+    const probe = createProbe(renderer);
+    const viewport = { cssW: 390, cssH: 844 };   // the phone the design's thresholds are stated for
+    const dir = (raDeg, decDeg, r) => { const a = raDeg * Math.PI / 180, b = decDeg * Math.PI / 180; return [r * Math.cos(b) * Math.cos(a), r * Math.cos(b) * Math.sin(a), r * Math.sin(b)]; };
+    // The Sun from Earth on some day: where heliocentric and barycentric files are anchored.
+    const sun = dir(250, -22.5, 0.985 * AU_M);
+    const from = (o, v) => v.map((x, k) => x + o[k]);
+    const foci = {
+      'Earth': [0, 0, 0],
+      'the Moon': dir(100, 20, 384400e3),
+      'Neptune': from(sun, dir(5, 2, 30 * AU_M)),
+      'Proxima Centauri, 4.2 light-years': from(sun, dir(217.4, -62.7, 1.302 * PC_M)),
+      'the Galactic centre': from(sun, dir(266.4, -28.9, 8.2 * KPC_M)),
+      'Andromeda, 2.5 million light-years': from(sun, dir(10.7, 41.3, 761 * KPC_M)),
+      'a galaxy 9.8 billion light-years away': from(sun, dir(185, 32, 3000 * MPC_M)),
+      'a quasar 42 billion light-years away, near the edge': from(sun, dir(40, -50, 13000 * MPC_M))
+    };
+    // One lattice of each kind the map holds (DATA-DESIGN A5 steps), and one no file uses that stresses the path.
+    const lattices = [
+      { name: 'galaxy web, int16, 0.5 Mpc step', bits: 16, centreM: sun, stepM: 0.5 * MPC_M },
+      { name: 'Milky Way model, int16, 1.2 pc step', bits: 16, centreM: sun, stepM: 1.2 * PC_M },
+      { name: 'nearby stars, int16, 0.004 pc step', bits: 16, centreM: sun, stepM: 0.004 * PC_M },
+      { name: 'Solar System, int32, 150 m step about Earth', bits: 32, centreM: [0, 0, 0], stepM: 1e-6 * AU_M },
+      { name: 'one int32 lattice across the whole universe, 7 pc step', bits: 32, centreM: [0, 0, 0], stepM: 2.1e17 }
+    ];
+    const rows = [];
+    for (const lat of lattices) {
+      const max = lat.bits === 16 ? 32767 : 2147483647;
+      for (const [where, nominal] of Object.entries(foci)) {
+        const node = nominal.map((x, k) => Math.round((x - lat.centreM[k]) / lat.stepM));
+        if (node.some((q) => Math.abs(q) > max * 0.99)) continue;   // this lattice does not reach that far
+        const focus = node.map((q, k) => lat.centreM[k] + q * lat.stepM);   // data exists only on nodes
+        // Every decade the camera allows at this focus (camera.js: FOCUS_PRECISION_FLOOR).
+        const first = Math.max(7, Math.ceil(Math.log10(FOCUS_PRECISION_FLOOR * Math.hypot(...focus))));
+        for (let logD = first; logD <= 27; logD++) {
+          const view = { focus, logD, yaw: 0.6, pitch: 0.3 };
+          const points = sampleLattice(frameState(view, viewport), lat);
+          const r = probe.lattice({ view, viewport, points, centreM: lat.centreM, stepM: lat.stepM });
+          const row = { kind: lat.name, where, logD, inView: r.inView, maxErrorPx: r.maxErrorPx };
+          if (logD === first || logD % 5 === 0) row.wobblePx = probe.wobble({ view, viewport, ...lat });
+          rows.push(row);
+        }
+      }
+    }
+    // Body-local meshes: a unit sphere at its body's true radius, focused on a vertex of its surface.
+    const sphere = unitSphere();
+    const vertex = [0, 1, 2].map((k) => sphere.positions[3 * 2000 + k]);
+    for (const [name, originM, radiusM, decades] of [
+      ['Earth, unit sphere', [0, 0, 0], EARTH_RADIUS_M, [7, 8, 9, 12]],
+      ['the Moon, unit sphere', foci['the Moon'], 1737400, [7, 8, 9]],
+      ['a Sun-sized body at Proxima, unit sphere', foci['Proxima Centauri, 4.2 light-years'], 6.957e8, [9, 10, 14]],
+      ['the edge sphere, focused on its surface', [0, 0, 0], EDGE_RADIUS_M, [17, 20, 23, 26, 27]]
+    ]) {
+      const focus = vertex.map((x, k) => originM[k] + x * radiusM);
+      for (const logD of decades) {
+        const r = probe.local({ view: { focus, logD, yaw: 0.6, pitch: 0.3 }, viewport, positions: sphere.positions, originM, unitM: radiusM });
+        rows.push({ kind: name, where: 'its surface', logD, inView: r.inView, maxErrorPx: r.maxErrorPx });
+      }
+    }
+    // The first view itself: the whole edge sphere from three radii out.
+    const whole = probe.local({ view: { focus: [0, 0, 0], logD: LOG_D_MAX, yaw: 0.6, pitch: 0.3 }, viewport, positions: sphere.positions, originM: [0, 0, 0], unitM: EDGE_RADIUS_M });
+    rows.push({ kind: 'the edge sphere, whole', where: 'Earth', logD: LOG_D_MAX, inView: whole.inView, maxErrorPx: whole.maxErrorPx });
+    probe.dispose();
+    const left = renderer.live();
+    renderer.release();
+    return { rows, left };
+  });
+  const lattice = rows.filter((r) => /int(16|32)/.test(r.kind));
+  assert(lattice.length > 300, `only ${lattice.length} lattice probes ran`);
+  for (let e = 7; e <= 27; e++) assert(lattice.some((r) => r.logD === e), `no probe at 10^${e} m`);
+  assert(lattice.some((r) => /9\.8 billion/.test(r.where) && /int16/.test(r.kind)) && lattice.some((r) => /42 billion/.test(r.where)),
+    'a focus billions of light-years from Earth must be probed');
+  for (const r of rows) {
+    const at = `${r.kind}, focus ${r.where}, d = 10^${r.logD} m`;
+    assert(r.inView >= 1, `${at}: nothing in view to measure`);
+    assert(r.maxErrorPx < 0.01, `${at}: ${r.maxErrorPx} px from the float64 reference (${r.inView} points)`);
+    assert(r.wobblePx === undefined || r.wobblePx < 0.005, `${at}: wobbles ${r.wobblePx} px during a slow orbit`);
+  }
+  const worst = (list, key) => list.reduce((a, b) => ((b[key] ?? 0) > (a[key] ?? 0) ? b : a));
+  const w = worst(rows, 'maxErrorPx'), j = worst(rows, 'wobblePx');
+  const points = rows.reduce((n, r) => n + r.inView, 0);
+  console.log(`      precision: ${rows.length} probes, ${points} points in view; worst error ${w.maxErrorPx.toExponential(2)} px (${w.kind}, ${w.where}, 10^${w.logD} m); ` +
+    `worst wobble ${j.wobblePx.toExponential(2)} px (${j.kind}, ${j.where}, 10^${j.logD} m)`);
+  assert(left.buffers + left.vertexArrays + left.programs === 0, `the probe left GPU objects: ${JSON.stringify(left)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: decoded point files and the edge draw through the Layer contract; simulated never passes as measured', async () => {
+  const { ctx, page } = await universeLab(2);
+  const r = await page.evaluate(async () => {
+    const { createRenderer } = await import('./js/universe/gl.js');
+    const { createLayerRegistry, latticeOf } = await import('./js/universe/layer.js');
+    const { createPointLayer } = await import('./js/universe/layers/points.js');
+    const { createEdgeLayer } = await import('./js/universe/layers/edge.js');
+    const { createCamera, project, VIEWS } = await import('./js/universe/camera.js');
+    const { createLoadSession } = await import('./js/universe/data.js');
+    const { MPC_M } = await import('./js/universe/units.js');
+    const canvas = document.getElementById('c');
+    const renderer = createRenderer(canvas);
+    const viewport = renderer.resize();
+    const gl = renderer.gl;
+    const layers = createLayerRegistry(renderer);
+    const web = layers.add(createPointLayer({ id: 'web_real' }));
+    const fill = layers.add(createPointLayer({ id: 'web_fill' }));
+    // A layer with per-point byte attributes, as star files carry. This
+    // appearance is a TEST PATTERN that shows the decoded values as colour;
+    // the real star rule (apparent brightness, BP-RP colour) is the renderer stream's.
+    const stars = layers.add(createPointLayer({
+      id: 'stars',
+      appearance: {
+        attributes: ['abs_g', 'bp_rp'],
+        glsl: `vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
+          return vec3((value.x + 5.0) / 25.0, measured.y ? 1.0 : 0.0, (value.y + 0.5) / 5.0) * step(0.0, length(eyeSpace) * uD);
+        }`
+      }
+    }));
+    const edge = layers.add(createEdgeLayer());
+    let refused = '';
+    try { layers.add({ id: 'web_real', init() {}, prepare() {}, dispose() {}, stats() {} }); } catch (e) { refused += `dup:${e.message};`; }
+    try { layers.add({ id: 'broken', init() {} }); } catch (e) { refused += `shape:${e.message};`; }
+
+    // IN-TEST FAKES of parseUPC's result and of the file jobs, shaped exactly
+    // like the contract; replace with js/universe/upc.js and the fixture
+    // build under tests/fixtures/universe/ when the data foundation lands.
+    const SIM = 15 << 8, QUASAR = 3, RED = 1;
+    const base = [4000, -1500, 2200];   // a lattice node 2,400 Mpc from Earth: 7.7 billion light-years
+    const node = (dx, dy, dz, cls) => [base[0] + dx, base[1] + dy, base[2] + dz, cls];
+    const decoded = (job, pts, extra = {}) => ({
+      header: { layer: job.layer, tier: 0, count: pts.length, unit: job.unit, frame: 'ICRS', origin: 'SSB', lattice: { center: [0, 0, 0], step: 0.5 },
+        simulated: job.simulated, ...extra.header },
+      count: pts.length, points: Int16Array.from(pts.flat()), attrs: extra.attrs || {}
+    });
+    const job = (layer, simulated, count) => ({ id: `${layer}_t0`, url: `x/${layer}`, format: 'upc1', layer, tier: 0, fraction: null, bytes: 1000,
+      sha256: '', decodedSha256: null, count, simulated, unit: 'Mpc', origin: 'SSB', creditIds: [], stage: 'first', chain: layer, step: 0 });
+    const files = {
+      web_real: (j) => decoded(j, [node(0, 0, 0, 0), node(40, 0, 0, QUASAR), node(-40, 0, 0, RED)]),
+      web_fill: (j) => decoded(j, [node(0, 40, 0, SIM), node(0, -40, 0, SIM | QUASAR)]),
+      stars: (j) => decoded(j, [node(0, 0, 40, 0), node(0, 0, -40, 0)], {
+        // abs_g: bin 255 is M = 20, bin 51 is M = 0. bp_rp: bin 254 is 4.5; bin 255 means not measured.
+        attrs: { abs_g: Uint8Array.from([255, 51]), bp_rp: Uint8Array.from([254, 255]), unknown_block: Uint8Array.from([1, 2]) },
+        header: { attr_scales: { abs_g: { min: -5, max: 20, max_bin: 255 }, bp_rp: { min: -0.5, max: 4.5, max_bin: 254, missing: 255 } } }
+      })
+    };
+    const jobs = [job('web_real', false, 3), job('web_fill', true, 2), job('stars', false, 2)];
+    const session = createLoadSession({ jobs, loader: { load: async (j) => files[j.layer](j) } });
+    session.on('file', ({ job: j, data }) => layers.get(j.layer).addPoints({
+      points: data.points, attrs: data.attrs, attrScales: data.header.attr_scales, lattice: latticeOf(data.header), simulated: j.simulated
+    }));
+    await new Promise((done) => { session.on('done', done); session.start(); });
+    let noAttrs = '';
+    try { stars.addPoints({ points: new Int16Array(4), lattice: latticeOf(files.stars(jobs[2]).header), simulated: false, attrs: {} }); } catch (e) { noAttrs = e.message; }
+
+    const camera = createCamera();
+    const sunM = [1.2e11, -8e10, -3.5e10];
+    const at = (q) => q.slice(0, 3).map((v, k) => sunM[k] + v * 0.5 * MPC_M);
+    camera.set({ focus: at(base), logD: Math.log10(120 * MPC_M), yaw: 0.6, pitch: 0.3 });
+    const BACKGROUND = [3, 5, 16];   // gl.js CLEAR_COLOUR in 8 bits
+    const draw = (budget = { points: 1e6 }) => {
+      const fs = camera.frameState(viewport, { time: 0, sunM });
+      const plan = renderer.frame(fs, layers, budget);
+      // The light the GPU left around a lattice node: the 5 x 5 pixels that
+      // hold its sprite, summed, less the background those pixels started with.
+      const colourAt = (q) => {
+        const p = project(fs, at(q));
+        const px = new Uint8Array(100);
+        gl.readPixels(Math.floor(p.x * fs.dpr) - 2, canvas.height - Math.floor(p.y * fs.dpr) - 3, 5, 5, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        const sum = [0, 0, 0];
+        for (let i = 0; i < 100; i += 4) for (let k = 0; k < 3; k++) sum[k] += px[i + k] - BACKGROUND[k];
+        return sum;
+      };
+      return { fs, plan, colourAt };
+    };
+    // Newly arrived data fades in: the loop is asked to keep drawing until it has.
+    const fading = draw().plan.animating;
+    await new Promise((z) => setTimeout(z, 450));
+    const f1 = draw();
+    const seen = {
+      galaxy: f1.colourAt(node(0, 0, 0)), quasar: f1.colourAt(node(40, 0, 0)), red: f1.colourAt(node(-40, 0, 0)),
+      simulated: f1.colourAt(node(0, 40, 0)), simulatedQuasar: f1.colourAt(node(0, -40, 0)),
+      starA: f1.colourAt(node(0, 0, 40)), starB: f1.colourAt(node(0, 0, -40)), empty: f1.colourAt(node(25, 25, 25))
+    };
+    const settled = f1.plan.animating;
+    const statsAll = layers.stats();
+    // Real data only: simulated points are not drawn at all.
+    fill.setRealOnly(true);
+    const f2 = draw();
+    const realOnly = { simulated: f2.colourAt(node(0, 40, 0)), galaxy: f2.colourAt(node(0, 0, 0)), fillDrawn: layers.stats().web_fill.drawn, want: f2.plan.want };
+    fill.setRealOnly(false);
+    // Over budget: every layer is granted the same share, and draws fewer points.
+    const f3 = draw({ points: 3 });
+    const tight = { pointScale: f3.plan.pointScale, drawn: Object.values(layers.stats()).reduce((n, s) => n + (s.state === 'ready' ? s.drawn : 0), 0) };
+    // A layer draws nothing for a frame state it was not prepared for (rule 6 of the contract).
+    const drawnBefore = layers.stats().web_real.drawn;
+    web.light(camera.frameState(viewport), { kind: 'light', pxScale: 1, pointScale: 1 });
+    const staleDrawn = layers.stats().web_real.drawn - drawnBefore;
+    // The edge: from the first view the whole sphere glows; from the globe it is absent.
+    camera.set(VIEWS.whole);
+    const far = draw();
+    const rim = new Uint8Array(4 * canvas.width);
+    gl.readPixels(0, canvas.height >> 1, canvas.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, rim);
+    let lit = 0, warm = 0;
+    for (let i = 0; i < rim.length; i += 4) { if (rim[i] > 40) lit++; if (rim[i] > rim[i + 2] + 20) warm++; }
+    const edgeFar = { lit, warm, drawn: layers.stats().edge.drawn, labels: layers.labels(far.fs).map((l) => `${l.name}|${l.kind}|${l.status}`) };
+    camera.set(VIEWS.earth);
+    draw();
+    const edgeNear = layers.stats().edge.drawn;
+    // A layer that throws is switched off; the others keep drawing.
+    const bad = layers.add({ id: 'bad', init() {}, prepare() { throw new Error('boom'); }, light() {}, dispose() {}, stats: () => ({ state: 'ready', resident: 0, drawn: 0, bytes: 0 }) });
+    camera.set(VIEWS.whole);
+    draw();
+    const afterFault = { bad: layers.stats().bad.state, edge: layers.stats().edge.drawn, id: bad.id };
+    const before = renderer.live();
+    layers.dispose();
+    const after = renderer.live();
+    renderer.release();
+    return { refused, noAttrs, fading, settled, seen, statsAll, realOnly, tight, staleDrawn, edgeFar, edgeNear, afterFault, before, after,
+      lost: gl.isContextLost(), state: session.state().layers };
+  });
+  assert(/dup:.*already registered/.test(r.refused) && /shape:.*has no prepare\(\)/.test(r.refused), `the registry must refuse a duplicate id and a layer without the contract's methods: ${r.refused}`);
+  assert(/no "abs_g" attribute/.test(r.noAttrs), `a file without the attributes its layer declares must be refused: ${r.noAttrs}`);
+  assert(r.fading === true && r.settled === false, `arriving data must fade in, then let the loop sleep: ${r.fading}, ${r.settled}`);
+  const s = r.seen;
+  const sum = (c) => c[0] + c[1] + c[2];
+  const hue = (c) => c.map((v) => v / sum(c));
+  // Measured points: colour by type (#fadca8 warm, #ffb066 amber, #5fb4ff blue).
+  assert(sum(s.galaxy) > 150 && s.galaxy[0] > 1.3 * s.galaxy[2], `a galaxy must be warm: ${s.galaxy}`);
+  assert(s.quasar[2] > 1.8 * s.quasar[0], `a quasar must be blue: ${s.quasar}`);
+  assert(s.red[0] > 2 * s.red[2] && hue(s.red)[1] < hue(s.galaxy)[1], `a red galaxy must be amber: ${s.red}`);
+  // Simulated points: their own grey-violet (#9490b8) at 40% of the light, whatever kind they claim.
+  for (const c of [s.simulated, s.simulatedQuasar]) {
+    assert(sum(c) > 0.2 * sum(s.galaxy) && sum(c) < 0.6 * sum(s.galaxy), `a simulated point must be dimmer than a measured one: ${c} vs ${s.galaxy}`);
+    assert(c[2] > c[0] && c[2] > c[1] && c[2] < 1.45 * c[0], `a simulated point must be grey-violet, not quasar blue: ${c}`);
+  }
+  assert(hue(s.simulated).every((v, k) => Math.abs(v - hue(s.simulatedQuasar)[k]) < 0.02), `a simulated point's kind must not change its look: ${s.simulated} vs ${s.simulatedQuasar}`);
+  assert(Math.abs(sum(s.empty)) < 30, `empty space must be dark: ${s.empty}`);
+  // Byte attributes arrive decoded with the file's scales. The test pattern
+  // shows M = 20 with BP-RP 4.5 measured as white, and M = 0 with BP-RP
+  // missing as (0.2, 0, 1).
+  assert(sum(s.starA) > 150 && hue(s.starA).every((v) => Math.abs(v - 1 / 3) < 0.03), `attribute values decoded wrongly: ${s.starA}`);
+  assert(Math.abs(s.starB[0] / s.starB[2] - 0.2) < 0.04 && Math.abs(s.starB[1]) < 0.03 * s.starB[2], `attribute scale or the missing bin decoded wrongly: ${s.starB}`);
+  assert(r.statsAll.web_real.resident === 3 && r.statsAll.web_real.bytes === 24 && r.statsAll.web_real.drawn === 3,
+    `the web holds 8 bytes a point and nothing else: ${JSON.stringify(r.statsAll.web_real)}`);
+  assert(r.statsAll.stars.bytes === 2 * 8 + 2 * 2, `a star holds its lattice record and its declared bytes: ${JSON.stringify(r.statsAll.stars)}`);
+  assert(r.state.web_fill.state === 'ready' && r.state.web_fill.simulated === true, `layer state: ${JSON.stringify(r.state)}`);
+  assert(r.realOnly.fillDrawn === 0 && Math.abs(sum(r.realOnly.simulated)) < 30 && sum(r.realOnly.galaxy) > 150 && r.realOnly.want === 5,
+    `"Real data only" must draw no simulated point and leave measured ones: ${JSON.stringify(r.realOnly)}`);
+  assert(r.tight.pointScale < 1 && r.tight.drawn < 7 && r.tight.drawn > 0, `an over-budget frame must thin every layer: ${JSON.stringify(r.tight)}`);
+  assert(r.staleDrawn === 0, `a layer must not draw for a frame it was not prepared for: ${r.staleDrawn} points`);
+  assert(r.edgeFar.drawn === 2 && r.edgeFar.lit > 8 && r.edgeFar.warm > 8, `from outside, the edge must glow: ${JSON.stringify(r.edgeFar)}`);
+  assert(r.edgeFar.labels.join(';') === 'Edge of the observable universe|edge|established;Afterglow of the Big Bang (CMB)|edge|established', `edge labels: ${r.edgeFar.labels}`);
+  assert(r.edgeNear === 0, 'at the globe the edge must not be drawn at all');
+  assert(r.afterFault.bad === 'failed' && r.afterFault.edge === 2, `a failing layer must be isolated: ${JSON.stringify(r.afterFault)}`);
+  assert(r.before.buffers > 0 && r.after.buffers + r.after.vertexArrays + r.after.textures + r.after.programs === 0, `dispose must free every GPU object: ${JSON.stringify(r.after)}`);
+  assert(r.lost, 'release must give the context back');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: only behind the development switch; it opens on the whole universe, dives to Earth and leaves cleanly', async () => {
+  // Without the switch nothing changes: the old row, and not one byte of js/universe/ fetched.
+  {
+    const { ctx, page } = await newPage(browser, baseURL);
+    const universeReqs = [];
+    page.on('request', (q) => { if (/\/js\/universe\//.test(q.url())) universeReqs.push(q.url()); });
+    assert(await rowState(page, 'Cosmic web 3-D') && !(await rowState(page, 'Map of the universe')), 'without the switch the dock must be unchanged');
+    assert(await page.evaluate(() => localStorage.getItem('dsa-universe-dev')) === null, 'the switch must not be stored unasked');
+    await page.reload();
+    await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+    await page.waitForTimeout(1500);
+    assert(universeReqs.length === 0, `the map's modules must not load at boot: ${universeReqs.join(', ')}`);
+    await ctx.close();
+  }
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1' });
+  assert(await rowState(page, 'Map of the universe') && !(await rowState(page, 'Cosmic web 3-D')), 'with the switch the row opens the new map instead');
+  assert(await page.evaluate(() => localStorage.getItem('dsa-universe-dev')) === 'true', 'the switch is remembered for this browser');
+  await page.evaluate(() => {
+    window.__universeEvents = [];
+    document.addEventListener('universe:state', (e) => window.__universeEvents.push(`${e.detail.state}:${e.detail.reason}`));
+  });
+  const SKY = ['#cool-btn', '#skynow-btn', '#time-btn', '#search-input', '#spectrum-track', '#view-toggle', '#share-btn', '#zoom-in', '#coords-hud'];
+  const inertIds = () => page.evaluate(() => [...document.querySelectorAll('[inert]')].map((n) => n.id || n.className).sort().join(','));
+  const inertBefore = await inertIds();
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(700);
+  await flipRow(page, 'Map of the universe');
+  await cosmosOn(page);
+  await page.waitForTimeout(800);
+  let d = await universeDebug(page);
+  assert(d.state === 'on' && d.live && d.tier === 'desktop', `the map must be on: ${JSON.stringify(d)}`);
+  assert((await rowState(page, 'Map of the universe')).checked, 'the switch is on');
+  // Owner decision 5: the first view is the whole observable universe, pulled all the way back, Earth at the centre.
+  assert(Math.abs(d.view.logD - 27.117) < 0.01 && d.view.focus.every((x) => x === 0), `first view: ${JSON.stringify(d.view)}`);
+  const vp = page.viewportSize();
+  assert(Math.abs(d.earth.x - vp.width / 2) < 1 && Math.abs(d.earth.y - vp.height / 2) < 1, `Earth must be at the centre: ${JSON.stringify(d.earth)}`);
+  assert(d.layers.edge.drawn === 2, `the edge must be drawn: ${JSON.stringify(d.layers)}`);
+  // The edge of the observable universe is on screen: a warm limb around the centre, dark space in the middle.
+  const img = decodePng(await page.screenshot());
+  const px = (x, y) => { const i = (Math.round(y) * img.w + Math.round(x)) * img.ch; return [img.data[i], img.data[i + 1], img.data[i + 2]]; };
+  let limb = 0;
+  for (let x = 0; x < vp.width / 2; x++) { const c = px(x, vp.height / 2); if (c[0] > 120 && c[0] > c[2] + 40) limb++; }
+  assert(limb >= 2, 'the limb of the edge sphere must be visible in the first view');
+  const mid = px(vp.width / 2 - 60, vp.height / 2);
+  assert(mid[0] + mid[1] + mid[2] < 120, `inside the sphere the map is dark until data arrives: ${mid}`);
+  // The mode's chrome, as v118's: legend up and named, Back to the sky focused and centred, sky controls gone.
+  const legendText = await page.evaluate(() => document.getElementById('cosmos-legend').textContent);
+  assert(/^Map of the universe/.test(legendText) && /north celestial pole/.test(legendText) && /to scale/.test(legendText), `legend: ${legendText}`);
+  assert(!/DESI DR1|not to scale|parsec/i.test(legendText), 'the legend must not carry the old mode\'s text');
+  assert(await page.evaluate(() => document.activeElement?.id === 'cosmos-exit'), 'Back to the sky must take focus on entry');
+  const exit = await page.locator('#cosmos-exit').boundingBox();
+  assert(exit.width > 90 && Math.abs(exit.x + exit.width / 2 - vp.width / 2) < 3, 'the exit button fits its label and is centred');
+  const shown = []; for (const sel of SKY) if (await visible(page, sel)) shown.push(sel);
+  assert(shown.length === 0, `sky-only controls visible in the map: ${shown.join(', ')}`);
+  assert(await page.evaluate((sel) => sel.every((q) => document.querySelector(q)?.closest('[inert]')), SKY), 'hidden sky controls must be inert');
+  assert(await page.evaluate(() => getComputedStyle(document.getElementById('aladin-lite-div')).visibility === 'hidden'), 'the sky is hidden under the map');
+  assert(JSON.stringify(await page.evaluate(() => window.__universeEvents)) === '["on:request"]', 'entry must be announced once');
+  // At rest the loop sleeps.
+  const a = await universeDebug(page);
+  await page.waitForTimeout(1200);
+  const b = await universeDebug(page);
+  assert(b.frames === a.frames && !b.looping, `the map kept drawing at rest: ${b.frames - a.frames} frames`);
+  // Sky shortcuts must not act on the hidden sky; + and the arrows drive this camera.
+  await page.evaluate(() => { let n = 0; document.getElementById('zoom-in').addEventListener('click', () => n++); window.__zoomClicks = () => n; });
+  await page.keyboard.press('/');
+  assert(await page.evaluate(() => document.activeElement?.id !== 'search-input'), '"/" must not focus the hidden search');
+  await page.keyboard.press('+');
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(300);
+  d = await universeDebug(page);
+  assert(await page.evaluate(() => window.__zoomClicks()) === 0, '"+" must not zoom the hidden sky');
+  assert(Math.abs(d.view.logD - (27.117 - Math.log10(1.5))) < 0.01 && Math.abs(d.view.yaw - (0.6 + 3 * Math.PI / 180)) < 1e-9, `keys must move the camera: ${JSON.stringify(d.view)}`);
+  assert(d.frames > b.frames, 'a moved camera must be redrawn');
+  assert(!(await visible(page, '#cosmos-legend')), 'exploring puts an unasked legend away');
+  await page.click('#cosmos-info');
+  assert(await visible(page, '#cosmos-legend') && await page.evaluate(() => document.getElementById('cosmos-info').getAttribute('aria-expanded')) === 'true', 'the legend control brings it back');
+  await page.keyboard.press('ArrowUp');
+  assert(await visible(page, '#cosmos-legend'), 'a legend the person asked for stays');
+  await page.click('#cosmos-legend .legend-close');
+  assert(!(await visible(page, '#cosmos-legend')), 'the ✕ closes it');
+  // The dive to Earth: the contract's showView.
+  await page.evaluate(async () => (await import('./js/universe/mode.js')).showView('earth'));
+  await page.waitForTimeout(300);
+  d = await universeDebug(page);
+  assert(Math.abs(10 ** d.view.logD - 3e7) < 1 && d.earth.r > 80 && d.earth.r < 200, `the Earth view: ${JSON.stringify(d.view)}, globe radius ${d.earth.r} px`);
+  assert(d.layers.edge.drawn === 0, 'at the globe the edge is not drawn');
+  // Red-light mode covers the map, by the same rule as before.
+  await page.evaluate(async () => (await import('./js/universe/mode.js')).showView('whole'));
+  await page.click('#redlight-toggle');
+  await page.waitForTimeout(400);
+  assert(await page.evaluate(() => /sepia/.test(getComputedStyle(document.getElementById('cosmos-canvas')).filter)), 'red-light mode must filter the map');
+  const redImg = decodePng(await page.screenshot());
+  let blue = 0;
+  for (let i = 0; i < redImg.w * redImg.h; i += 7) { const k = i * redImg.ch; if (redImg.data[k + 2] > 60 && redImg.data[k + 2] > redImg.data[k]) blue++; }
+  assert(blue === 0, `${blue} sampled pixels are still blue in red-light mode`);
+  await page.click('#redlight-toggle');
+  // Escape leaves: the switch follows, the sky and its controls come back exactly.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(600);
+  d = await universeDebug(page);
+  assert(d.state === 'off' && d.canvas.width === 1 && d.canvas.height === 1 && d.releasePending, `leaving must shrink the canvas at once and schedule the release: ${JSON.stringify(d)}`);
+  assert((await rowState(page, 'Map of the universe')).checked === false, 'the dock switch must follow the exit');
+  assert(JSON.stringify(await page.evaluate(() => window.__universeEvents)) === '["on:request","off:user"]', 'leaving must be announced');
+  assert(!(await page.evaluate(() => document.body.classList.contains('cosmos-on'))), 'the mode class must be gone');
+  assert(await inertIds() === inertBefore, 'the map must leave inert exactly as it found it');
+  await page.keyboard.press('/');
+  assert(await page.evaluate(() => document.activeElement?.id === 'search-input'), '"/" must work again on the sky');
+  // A later entry resumes where the person was; the contract's functions work from anywhere.
+  await page.evaluate(async () => { const m = await import('./js/universe/mode.js'); await m.setUniverseMap(true); m.showView('earth'); });
+  await page.waitForTimeout(300);
+  await page.evaluate(async () => (await import('./js/universe/mode.js')).setUniverseMap(false));
+  await page.evaluate(async () => (await import('./js/universe/mode.js')).setUniverseMap(true));
+  await page.waitForTimeout(300);
+  d = await universeDebug(page);
+  assert(d.state === 'on' && Math.abs(10 ** d.view.logD - 3e7) < 1, `a return must resume the view: ${JSON.stringify(d.view)}`);
+  assert((await rowState(page, 'Map of the universe')).checked, 'an entry made elsewhere must light the switch');
+  // Time playback takes the view back: the map is evicted and says so.
+  await page.evaluate(async () => (await import('./js/cameraowner.js')).acquireView('test-owner', () => {}));
+  await page.waitForTimeout(300);
+  assert((await universeDebug(page)).state === 'off', 'another owner of the view must evict the map');
+  assert((await page.evaluate(() => window.__universeEvents)).at(-1) === 'off:evicted', 'eviction must be announced with its reason');
+  await page.evaluate(async () => (await import('./js/cameraowner.js')).releaseView('test-owner'));
+  // The switch can be turned off again.
+  await page.goto(`${baseURL}/engine-test.html?universe=0`);
+  await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+  await page.waitForTimeout(1500);
+  assert(await rowState(page, 'Cosmic web 3-D') && !(await rowState(page, 'Map of the universe')), '?universe=0 must restore the old row');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: three visits leak nothing; a lost context comes back one tier lower, and a second returns to the sky', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1' });
+  // Count this mode's GPU objects and contexts alone: the sky engine is WebGL2 as well, so filter by canvas.
+  await page.evaluate(async () => {
+    const c = { buffers: 0, vertexArrays: 0, textures: 0, programs: 0, shaders: 0, contexts: 0, released: 0 };
+    const P = WebGL2RenderingContext.prototype;
+    const mine = (gl) => gl.canvas?.id === 'cosmos-canvas';
+    const wrap = (name, key, d) => {
+      const o = P[name];
+      P[name] = function (...a) { const r = o.apply(this, a); if (mine(this) && (d ? a[0] : r)) c[key] += d || 1; return r; };
+    };
+    for (const [kind, key] of [['Buffer', 'buffers'], ['VertexArray', 'vertexArrays'], ['Texture', 'textures'], ['Program', 'programs'], ['Shader', 'shaders']]) {
+      wrap(`create${kind}`, key); wrap(`delete${kind}`, key, -1);
+    }
+    const gc = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (t, ...a) {
+      const had = this.__ctx;
+      const r = gc.call(this, t, ...a);
+      if (t === 'webgl2' && r && !had && this.id === 'cosmos-canvas') { c.contexts++; this.__ctx = true; }
+      return r;
+    };
+    const probe = document.createElement('canvas').getContext('webgl2').getExtension('WEBGL_lose_context');
+    const LP = Object.getPrototypeOf(probe), ol = LP.loseContext;
+    LP.loseContext = function () { c.released++; return ol.call(this); };
+    probe.loseContext();
+    c.released = 0;
+    window.__glCount = c;
+    (await import('./js/universe/mode.js')).setReleaseGrace(400);
+  });
+  const view = () => page.evaluate(() => [...window.__aladin.getRaDec(), window.__aladin.getFov()[0]].map((v) => v.toFixed(6)).join(','));
+  const view0 = await view();
+  const canvases0 = await page.evaluate(() => document.querySelectorAll('canvas').length);
+  for (let i = 0; i < 3; i++) {
+    await flipRow(page, 'Map of the universe');
+    await cosmosOn(page);
+    await page.waitForTimeout(500);
+    const d = await universeDebug(page);
+    assert(d.live && d.gpu.buffers === 2 && d.gpu.programs === 1, `visit ${i + 1}: the map must be live: ${JSON.stringify(d.gpu)}`);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    const shrunk = await universeDebug(page);
+    assert(shrunk.canvas.width <= 1 && shrunk.canvas.height <= 1, `visit ${i + 1}: the canvas must shrink at once on exit`);
+    await page.waitForTimeout(1000);   // past the (shortened) grace period
+    const gone = await universeDebug(page);
+    assert(!gone.live && !gone.canvas && !gone.releasePending, `visit ${i + 1}: the session must be released after the grace period`);
+  }
+  let c = await page.evaluate(() => ({ ...window.__glCount }));
+  assert(c.contexts === 3 && c.released === 3, `contexts made/released: ${c.contexts}/${c.released}`);
+  assert(c.buffers === 0 && c.vertexArrays === 0 && c.textures === 0 && c.programs === 0 && c.shaders === 0, `GPU objects leaked: ${JSON.stringify(c)}`);
+  assert(await page.evaluate(() => !document.getElementById('cosmos-canvas')), 'no map canvas may remain');
+  assert(await page.evaluate(() => document.querySelectorAll('canvas').length) === canvases0, 'canvas count must return to where it started');
+  assert(await page.evaluate(() => getComputedStyle(document.getElementById('aladin-lite-div')).visibility === 'visible'), 'the sky must be visible again');
+  assert(await view() === view0, 'the sky must come back at the same view');
+  assert(!(await page.evaluate(() => window.__toasts.some((t) => /graphics context|lower detail/.test(t)))), 'a deliberate release is not a context loss');
+  // Within the grace period a return is instant: the same session, nothing rebuilt.
+  await page.evaluate(async () => (await import('./js/universe/mode.js')).setReleaseGrace(15000));
+  await flipRow(page, 'Map of the universe');
+  await cosmosOn(page);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  await flipRow(page, 'Map of the universe');
+  await cosmosOn(page);
+  c = await page.evaluate(() => ({ ...window.__glCount }));
+  assert(c.contexts === 4, `a quick return must reuse the live session, contexts ${c.contexts}`);
+  // The browser takes the context away while the map is up: it comes back by itself, one tier lower.
+  const lose = () => page.evaluate(() => document.getElementById('cosmos-canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+  assert((await universeDebug(page)).tier === 'desktop', 'this viewport starts on the desktop tier');
+  await lose();
+  await page.waitForTimeout(800);
+  let d = await universeDebug(page);
+  assert(d.state === 'on' && d.live && d.tier === 'tablet' && d.contextsLost === 1, `a lost context must rebuild one tier lower: ${JSON.stringify(d)}`);
+  assert(await page.evaluate(() => window.__toasts.some((t) => /Reloaded the map at lower detail/.test(t))), 'the rebuild must be explained');
+  assert(d.layers.edge.drawn === 2 && d.canvas.width > 1, 'the rebuilt map must draw');
+  assert((await rowState(page, 'Map of the universe')).checked, 'the switch stays on through a rebuild');
+  // A second loss returns to the sky with an explanation, and leaves nothing behind.
+  await lose();
+  await page.waitForTimeout(800);
+  d = await universeDebug(page);
+  assert(d.state === 'off' && !d.live && !d.canvas && d.contextsLost === 2, `a second loss must leave the map: ${JSON.stringify(d)}`);
+  assert(await page.evaluate(() => window.__toasts.some((t) => /lost its graphics context/.test(t))), 'the exit must be explained');
+  assert((await rowState(page, 'Map of the universe')).checked === false, 'the switch must follow');
+  assert(await page.evaluate(() => getComputedStyle(document.getElementById('aladin-lite-div')).visibility === 'visible'), 'the sky must be back');
+  // And the map can be opened again afterwards.
+  await flipRow(page, 'Map of the universe');
+  await cosmosOn(page);
+  assert((await universeDebug(page)).live, 'the map must reopen after a lost context');
   await page.keyboard.press('Escape');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();

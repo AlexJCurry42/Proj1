@@ -1,0 +1,445 @@
+// Map of the universe: the mode. Entering and leaving, the chrome that
+// belongs to the mode itself, the render loop, and the life of the GPU
+// session. What is IN the map is scene.js; how it is drawn is gl.js.
+//
+// This is the successor of js/cosmos3d.js and keeps what that mode got
+// right, by the same means: the view arbiter (js/cameraowner.js) so that
+// time playback and gyro tracking stop underneath it; sky-only controls
+// hidden by CSS and made inert; the layer dock folded on a phone and given
+// back; a legend that opens on entry and stays until the person puts it
+// away; "Back to the sky" taking focus; Escape deferring to an open dialog;
+// a render loop that sleeps when nothing changes; and a release of every
+// GPU object a few seconds after leaving, because this context lives beside
+// the sky engine's own on phones where memory is tight.
+//
+// It shares cosmos3d.js's DOM ids and its body class on purpose, so the
+// stylesheet (canvas, buttons, legend, hidden sky controls, red-light
+// filter) applies unchanged. The two modules therefore never run in one
+// page: the development switch in js/layersdock.js loads this one INSTEAD
+// of cosmos3d.js, and at the release cut cosmos3d.js is removed.
+//
+// HOW THE APP SWITCHES BETWEEN THE SKY AND THE MAP (the contract for the
+// interface stream; docs/universe/ENGINE-CONTRACTS.md 7):
+//   setUniverseMap(true | false)   enter or leave; resolves true if the map is in the asked state
+//   universeState()                'off' | 'on'
+//   showView('whole' | 'earth')    the opening view, and the dive to Earth
+//   document event 'universe:state', detail { state, reason }
+// Any control anywhere in the app may call the functions (after a dynamic
+// import: this module is lazy and must stay out of the boot graph) and
+// keeps itself in step by listening for the event, which also fires when
+// the map is left from the inside (Escape, eviction, a lost context).
+
+import { showToast, makeDismissable } from '../ui.js';
+import { acquireView, releaseView } from '../cameraowner.js';
+import { setDockCollapsed } from '../dock.js';
+import { appNow, onTimeChange } from '../clock.js';
+import { computeSunPosition } from '../planets.js';
+import { raDecToVec } from '../astro.js';
+import { createRenderer } from './gl.js';
+import { createCamera, project, sizePx, VIEWS } from './camera.js';
+import { createScene } from './scene.js';
+import { detectTier, lowerTier, fixedGovernor } from './tiers.js';
+import { AU_M, EARTH_RADIUS_M } from './units.js';
+
+/** The event every entry control listens for. detail: { state: 'off'|'on', reason }. */
+export const UNIVERSE_STATE_EVENT = 'universe:state';
+
+// How long the GPU session outlives an exit: long enough that "back to the
+// sky, one more look" is instant, short enough that a finished visit does
+// not hold GPU memory beside the sky engine's context.
+let releaseGraceMs = 15000;
+// Phone-sized screens fold the layer dock on entry (it would cover half the
+// map) and get it back on exit.
+const SMALL_SCREEN = '(max-width: 640px), (max-height: 500px)';
+// Controls that only act on the hidden sky. The stylesheet hides them
+// (body.cosmos-on); making them inert takes them out of the tab order and
+// the accessibility tree too. Must match that rule's list, and
+// js/cosmos3d.js's copy while both modules exist (a unit test compares).
+const SKY_ONLY = ['view-toggle', 'share-btn', 'cool-btn', 'bottom-bar', 'spectrum-rail',
+  'spectrum-chip', 'zoom-stack', 'coords-hud', 'time-panel', 'time-chip', 'crosshair',
+  'center-card', 'detail-panel', 'loc-card'];
+// Keyboard steps, until the navigation stream's input module takes the keys
+// over: one press turns the view 3 degrees or zooms by half again.
+const KEY_ORBIT_RAD = 3 * Math.PI / 180;
+const KEY_ZOOM_FACTOR = 1.5;
+
+// ---- module state (one instance ever) ----
+let active = false;
+// Chrome: built once, tiny, kept.
+let legend = null, exitBtn = null, infoBtn = null;
+// The GPU session: built per visit, released after the grace period.
+let canvas = null, renderer = null, scene = null, governor = null;
+let tier = null;                 // chosen on first entry; a lost context lowers it once
+let rebuiltLower = false;
+let releaseTimer = null;
+const releasedCanvases = new WeakSet();   // a release we asked for is not a failure
+// The camera outlives the GPU session: a later entry resumes the view.
+const camera = createCamera(VIEWS.whole);
+let sunM = [0, 0, 0];            // the Sun from Earth at the app clock, metres
+let stopClock = null;
+let raf = null, dirty = false, lastFs = null, lastViewKey = '';
+let madeInert = [], dockWasOpen = false;
+const stats = { frames: 0, releases: 0, contextsLost: 0 };
+
+function announce(state, reason) {
+  document.dispatchEvent(new CustomEvent(UNIVERSE_STATE_EVENT, { detail: { state, reason } }));
+}
+
+// ---- legend ----
+// Opens on entry and stays until the person closes it or starts exploring:
+// reading it must never race a timer. Once put away it stays away on later
+// entries this session; the legend control brings it back, and a legend
+// asked for that way stays until it is closed again.
+let legendSeen = false, legendPinned = false;
+const legendOpen = () => !!legend && legend.style.display === 'block';
+function setLegend(open, pinned = false) {
+  legend.style.display = open ? 'block' : 'none';
+  legendPinned = open && pinned;
+  infoBtn.setAttribute('aria-expanded', String(open));
+}
+function hideLegend() {
+  setLegend(false);
+  legendSeen = true;
+}
+/** The person has started moving the map: an automatically opened legend steps aside. */
+function noteExploring() {
+  if (legendOpen() && !legendPinned) hideLegend();
+}
+
+const ICON_X = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="7" y1="7" x2="17" y2="17"/><line x1="17" y1="7" x2="7" y2="17"/></svg>';
+const ICON_LEGEND = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="8" r="1.6" fill="currentColor"/><line x1="10.5" y1="8" x2="19" y2="8"/><circle cx="6.5" cy="16" r="1.6" fill="currentColor"/><line x1="10.5" y1="16" x2="19" y2="16"/></svg>';
+
+function buildChrome() {
+  if (legend) return;
+  const el = (tag, props, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  };
+  const close = el('button', { className: 'legend-close', innerHTML: ICON_X });
+  close.setAttribute('aria-label', 'Close the map legend');
+  close.addEventListener('click', hideLegend);
+  // The legend's content is the interface stream's (legend.js). Until it
+  // lands, this says only what is true of the map as it stands.
+  legend = el('div', { id: 'cosmos-legend', className: 'glass-panel' },
+    el('strong', { textContent: 'Map of the universe' }),
+    el('p', { textContent: 'Earth is at the centre and every distance is to scale; up is the north celestial pole.' }),
+    el('p', { className: 'cosmos-key', textContent: 'The glowing sphere is the edge of the observable universe, 46 billion light-years away.' }),
+    el('p', { className: 'cosmos-credit', textContent: 'In development. Arrow keys turn the view; + and − zoom.' }),
+    close);
+  legend.setAttribute('role', 'region');
+  legend.setAttribute('aria-label', 'About this map');
+  makeDismissable(legend, hideLegend);
+  exitBtn = el('button', { id: 'cosmos-exit', className: 'glass-btn', textContent: 'Back to the sky' });
+  exitBtn.addEventListener('click', () => exit('user'));
+  infoBtn = el('button', { id: 'cosmos-info', className: 'glass-btn', title: 'About this map', innerHTML: ICON_LEGEND });
+  infoBtn.setAttribute('aria-label', 'Map legend: what am I looking at?');
+  infoBtn.setAttribute('aria-controls', 'cosmos-legend');
+  infoBtn.setAttribute('aria-expanded', 'false');
+  infoBtn.addEventListener('click', () => { if (legendOpen()) hideLegend(); else setLegend(true, true); });
+  document.body.append(legend, infoBtn, exitBtn);
+}
+
+// ---- the GPU session ----
+function startSession() {
+  const c = document.createElement('canvas');
+  c.id = 'cosmos-canvas';
+  c.setAttribute('aria-label', 'Map of the universe, from Earth to the edge of the observable universe');
+  // A browser can take the context away (a backgrounded tab, memory
+  // pressure). A release WE asked for is not a failure and is ignored.
+  c.addEventListener('webglcontextlost', (e) => {
+    if (releasedCanvases.has(c) || c !== canvas) return;
+    e.preventDefault();
+    onContextLost();
+  });
+  // Before the chrome, so the legend and buttons stack above it in the DOM
+  // as well as by z-index.
+  document.body.insertBefore(c, legend);
+  try {
+    renderer = createRenderer(c);
+    scene = createScene(renderer);
+  } catch (err) {
+    c.remove();
+    renderer = scene = null;
+    throw err;
+  }
+  canvas = c;
+  tier ??= detectTier();
+  governor = fixedGovernor(tier);
+}
+
+// Forget the session and take its canvas out of the page. Callers have
+// already freed what they could (a lost context cannot free anything).
+function dropSession() {
+  if (raf != null) cancelAnimationFrame(raf);
+  raf = null;
+  canvas?.remove();
+  canvas = renderer = scene = governor = lastFs = null;
+}
+
+// The grace period ran out: give every GPU object back, then the context.
+function releaseSession() {
+  releaseTimer = null;
+  if (active || !renderer) return;
+  releasedCanvases.add(canvas);
+  try {
+    scene.dispose();
+    renderer.release();
+  } catch (err) { /* a context lost meanwhile has nothing left to free */ }
+  dropSession();
+  stats.releases++;
+}
+
+// The context is gone while the map is on screen. Once, the map comes back
+// by itself one tier lower: losing detail is better than losing the map.
+// A second loss, or a loss at the lowest tier, returns to the sky.
+function onContextLost() {
+  stats.contextsLost++;
+  const wasActive = active;
+  clearTimeout(releaseTimer);
+  releaseTimer = null;
+  const lower = lowerTier(tier);
+  if (wasActive && lower && !rebuiltLower) {
+    rebuiltLower = true;
+    tier = lower;
+    dropSession();
+    try {
+      startSession();
+      canvas.style.display = 'block';
+      resize();
+      showToast('Reloaded the map at lower detail.', 'info', 6000);
+      return;
+    } catch (err) { /* no new context either: fall through and leave */ }
+  }
+  exit('context-lost');
+  clearTimeout(releaseTimer);
+  releaseTimer = null;
+  dropSession();
+  if (wasActive) showToast('The map lost its graphics context. Open it again to reload it.', 'info', 7000);
+}
+
+// ---- render loop ----
+// Runs only while something can change: the view moved, the canvas changed
+// size, the clock moved the Sun, or a layer is mid-fade. Otherwise it
+// sleeps, and whatever changes next wakes it.
+function invalidate() {
+  dirty = true;
+  if (active && renderer && raf == null) raf = requestAnimationFrame(frame);
+}
+
+function frame() {
+  raf = null;
+  if (!active || !renderer) return;
+  const v = camera.view();
+  const viewKey = `${v.focus},${v.logD},${v.yaw},${v.pitch}`;
+  if (dirty || viewKey !== lastViewKey) {
+    lastViewKey = viewKey;
+    lastFs = camera.frameState(renderer.viewport(), { time: appNow().getTime(), sunM });
+    const plan = renderer.frame(lastFs, scene.layers, governor.budget({ moving: false }));
+    stats.frames++;
+    dirty = plan.animating;
+  }
+  if (dirty) raf = requestAnimationFrame(frame);
+}
+
+function resize() {
+  renderer.resize();
+  invalidate();
+}
+const onResize = () => { if (active && renderer) resize(); };
+
+function updateSun() {
+  const s = computeSunPosition(appNow());
+  sunM = raDecToVec(s.ra, s.dec).map((x) => x * s.distanceAu * AU_M);
+  invalidate();
+}
+
+// ---- keys ----
+// Capture phase on document, so this runs BEFORE the app's shortcut handler
+// (js/ui.js). Escape defers to an open dialog, then leaves the map. The
+// sky's shortcuts must not act on the hidden sky: "/" is swallowed, and
+// + / - and the arrows drive this camera instead.
+const onKey = (e) => {
+  if (!active) return;
+  const higherOpen = () => document.getElementById('lightbox') ||
+    !document.getElementById('shortcuts-sheet')?.hidden ||
+    !document.getElementById('about-modal')?.hidden;
+  if (e.key === 'Escape') {
+    if (higherOpen()) return;
+    e.stopImmediatePropagation();
+    exit('user');
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+  if (higherOpen()) return;
+  // Arrows orbit, unless focus is somewhere that scrolls with them.
+  const scrolls = () => !!t?.closest?.('#layer-dock, [role="dialog"]');
+  let zoom = 0, turn = null;
+  switch (e.key) {
+    case '/': break;
+    case '+': case '=': zoom = 1 / KEY_ZOOM_FACTOR; break;
+    case '-': case '_': zoom = KEY_ZOOM_FACTOR; break;
+    case 'ArrowLeft': if (scrolls()) return; turn = [1, 0]; break;
+    case 'ArrowRight': if (scrolls()) return; turn = [-1, 0]; break;
+    case 'ArrowUp': if (scrolls()) return; turn = [0, 1]; break;
+    case 'ArrowDown': if (scrolls()) return; turn = [0, -1]; break;
+    default: return;
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (zoom) {
+    const viewport = renderer.viewport();
+    camera.zoomAt(viewport.cssW / 2, viewport.cssH / 2, zoom, viewport);
+  } else if (turn) {
+    camera.orbit(turn[0] * KEY_ORBIT_RAD, turn[1] * KEY_ORBIT_RAD);
+  } else {
+    return;
+  }
+  noteExploring();
+  invalidate();
+};
+
+function setSkyControlsInert(on) {
+  if (on) {
+    madeInert = [];
+    for (const id of SKY_ONLY) {
+      const el = document.getElementById(id);
+      if (el && !el.inert) { el.inert = true; madeInert.push(el); }
+    }
+  } else {
+    for (const el of madeInert) el.inert = false;
+    madeInert = [];
+  }
+}
+
+// ---- entering and leaving ----
+function enter() {
+  if (active) return true;
+  buildChrome();
+  if (!renderer) {
+    try {
+      startSession();
+    } catch (err) {
+      showToast('The map of the universe needs WebGL2, which this device did not provide.', 'error', 7000);
+      return false;
+    }
+  }
+  // Claim the view: time playback and gyro tracking would otherwise keep
+  // driving the hidden sky. If we are evicted in turn, leave.
+  acquireView('universe', () => exit('evicted'));
+  clearTimeout(releaseTimer);
+  releaseTimer = null;
+  active = true;
+  document.body.classList.add('cosmos-on');
+  setSkyControlsInert(true);
+  const dock = document.getElementById('layer-dock');
+  dockWasOpen = !!dock && !dock.classList.contains('collapsed') && window.matchMedia(SMALL_SCREEN).matches;
+  if (dockWasOpen) setDockCollapsed(true);
+  canvas.style.display = 'block';
+  setLegend(!legendSeen);
+  exitBtn.style.display = 'flex';
+  infoBtn.style.display = 'flex';
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('resize', onResize);
+  // The Solar System is live at the app clock: recomputed on entry and when
+  // the clock is scrubbed or ticks during playback, never per frame.
+  stopClock = onTimeChange(updateSun);
+  updateSun();
+  resize();
+  exitBtn.focus({ preventScroll: true });
+  announce('on', 'request');
+  return true;
+}
+
+function exit(reason) {
+  if (!active) return;
+  active = false;
+  releaseView('universe');
+  if (raf != null) cancelAnimationFrame(raf);
+  raf = null;
+  stopClock?.();
+  stopClock = null;
+  document.removeEventListener('keydown', onKey, true);
+  window.removeEventListener('resize', onResize);
+  // Focus must not be stranded on a control that is about to disappear.
+  const hadFocus = [exitBtn, infoBtn, legend].some((el) => el.contains(document.activeElement));
+  document.body.classList.remove('cosmos-on');
+  setSkyControlsInert(false);
+  if (dockWasOpen) setDockCollapsed(false);
+  dockWasOpen = false;
+  if (canvas) {
+    canvas.style.display = 'none';
+    // The full-resolution colour and depth buffers go NOW; the rest of the
+    // session survives the grace period for an instant return.
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+  setLegend(false);
+  exitBtn.style.display = 'none';
+  infoBtn.style.display = 'none';
+  if (hadFocus) document.getElementById('aladin-lite-div')?.focus({ preventScroll: true });
+  clearTimeout(releaseTimer);
+  releaseTimer = renderer ? setTimeout(releaseSession, releaseGraceMs) : null;
+  announce('off', reason);
+}
+
+/**
+ * Enter or leave the map.
+ * @param {boolean} on
+ * @returns {Promise<boolean>} true if the map is now in the state asked for;
+ *          false if it could not be entered (no WebGL2: a toast has said so).
+ */
+export async function setUniverseMap(on) {
+  if (on) return enter();
+  exit('request');
+  return true;
+}
+
+/** 'on' while the map has the viewport, otherwise 'off'. */
+export function universeState() {
+  return active ? 'on' : 'off';
+}
+
+/**
+ * Go to a named view: 'whole' (the whole observable universe, pulled all
+ * the way back: where the first entry starts) or 'earth' (the dive to the
+ * globe). It jumps until the navigation stream's flights land; the call
+ * and its meaning do not change then.
+ * @param {'whole'|'earth'} name
+ */
+export function showView(name) {
+  if (!VIEWS[name]) throw new Error(`unknown view "${name}"`);
+  camera.set(VIEWS[name]);
+  noteExploring();
+  invalidate();
+}
+
+// ---- test and measurement hooks (no effect on the app) ----
+
+/** A snapshot of the mode: state, resources, the loop, the view, and where Earth is on screen. */
+export function universeDebug() {
+  let earth = null;
+  if (active && lastFs) {
+    const p = project(lastFs, [0, 0, 0]);
+    const rect = canvas.getBoundingClientRect();
+    if (p) earth = { x: rect.left + p.x, y: rect.top + p.y, r: sizePx(lastFs, EARTH_RADIUS_M, p.w) };
+  }
+  return {
+    state: universeState(),
+    live: !!renderer,
+    tier,
+    canvas: canvas ? { width: canvas.width, height: canvas.height } : null,
+    looping: raf != null,
+    releasePending: releaseTimer != null,
+    view: camera.view(),
+    earth,
+    layers: scene ? scene.layers.stats() : {},
+    gpu: renderer ? renderer.live() : null,
+    ...stats
+  };
+}
+
+/** Shorten (or restore) the release grace period: the test suite's lever. */
+export function setReleaseGrace(ms) { releaseGraceMs = ms; }

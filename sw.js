@@ -66,6 +66,21 @@ const SHELL = [
   'js/earth3d.js',
   'js/cosmos3d.js',
   'js/desiworker.js', // module Worker: not reachable by the import walk
+  // The v119 map (js/universe/), behind the development switch in
+  // js/layersdock.js: what js/universe/mode.js loads.
+  'js/universe/camera.js',
+  'js/universe/geometry.js',
+  'js/universe/gl.js',
+  'js/universe/handover.js',
+  'js/universe/labels.js',
+  'js/universe/layer.js',
+  'js/universe/layers/edge.js',
+  'js/universe/mode.js',
+  'js/universe/scene.js',
+  'js/universe/shaders/chunks.js',
+  'js/universe/shaders/shell.js',
+  'js/universe/tiers.js',
+  'js/universe/units.js',
   'js/observer.js',
   'js/overlay.js',
   'js/planets.js',

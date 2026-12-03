@@ -1,0 +1,309 @@
+// Map of the universe: every distance and time string the interface shows.
+//
+// One module owns the wording so the scale bar, the readout, ring labels,
+// cards and the journey can never disagree about units or rounding
+// (ENGINE-DESIGN.md 4.2; the rules and the two decisions taken where that
+// section contradicts itself are in docs/universe/ENGINE-CONTRACTS.md 6).
+// Pure and DOM-free: unit-tested in tests/unit.mjs.
+//
+// The unit ladder, by length:
+//   under 1,000,000 km        km, grouped digits         "384,400 km"
+//   under 0.1 AU              million km                 "2 million km"
+//   under 3,000 AU            AU                         "30 AU"
+//   under 1 million ly        light-years                "4.2 light-years"
+//   under 1 billion ly        million light-years        "2.5 million light-years"
+//   beyond                    billion light-years        "17.3 billion light-years"
+// Parsecs never appear on screen (owner decision).
+
+import { M_PER_KM, AU_M, LY_M, MPC_M, C_M_PER_S, JULIAN_YEAR_S, EARTH_RADIUS_M, EDGE_RADIUS_M, unitMetres } from './units.js';
+
+const MILLION = 1e6, BILLION = 1e9;
+
+// ---- numbers ----
+
+const group = (n) => n.toLocaleString('en-US');
+const trim = (s) => (s.includes('.') ? s.replace(/\.?0+$/, '') : s);
+
+/**
+ * A quantity as people read it, never with false precision:
+ *   below 1            two significant figures               0.39, 0.047
+ *   below `wholeFrom`  one decimal, a trailing .0 dropped    4.2, 17.3, 30
+ *   from 1,000         three significant figures, grouped,   26,700
+ *                      but never coarser than the hundred    384,400
+ *   otherwise          a whole number                        173
+ * `wholeFrom` is 100 for lengths and years, and 10 for clock units: a
+ * planet's light-time changes by the hour, so "79.3 minutes" would claim
+ * more than the ephemeris knows.
+ */
+export function formatNumber(x, wholeFrom = 100) {
+  if (!Number.isFinite(x) || x < 0) throw new RangeError(`formatNumber: ${x}`);
+  if (x === 0) return '0';
+  if (x < 0.995) return trim(x.toPrecision(2));
+  if (x < wholeFrom - 0.05) return trim(x.toFixed(1));
+  if (x < 999.5) return String(Math.round(x));
+  const step = Math.min(100, 10 ** (Math.floor(Math.log10(x)) - 2));
+  return group(Math.round(x / step) * step);
+}
+
+/** The value `formatNumber` would print, as a number (for unit promotion and plurals). */
+const shown = (x, wholeFrom) => Number(formatNumber(x, wholeFrom).replace(/,/g, ''));
+
+// ---- lengths ----
+
+// Each rung: metres per unit, the unit's words for exactly one and for any
+// other count, and the length at which the next rung takes over.
+const LADDER = [
+  { m: M_PER_KM, one: 'km', many: 'km', upTo: MILLION * M_PER_KM },
+  { m: MILLION * M_PER_KM, one: 'million km', many: 'million km', upTo: 0.1 * AU_M },
+  { m: AU_M, one: 'AU', many: 'AU', upTo: 3000 * AU_M },
+  { m: LY_M, one: 'light-year', many: 'light-years', upTo: MILLION * LY_M },
+  { m: MILLION * LY_M, one: 'million light-years', many: 'million light-years', upTo: BILLION * LY_M },
+  { m: BILLION * LY_M, one: 'billion light-years', many: 'billion light-years', upTo: Infinity }
+];
+const [KM, MILLION_KM, AU, LIGHT_YEARS, MILLION_LY, BILLION_LY] = LADDER;
+
+function rungFor(metres) {
+  let i = LADDER.findIndex((r) => metres < r.upTo);
+  // A value that ROUNDS up to the next rung's first number reads in that
+  // rung: "1 million km", never "1,000,000 km".
+  // (Compared in the rung's own unit, with a hair of tolerance for the division.)
+  if (shown(metres / LADDER[i].m) >= LADDER[i].upTo / LADDER[i].m * (1 - 1e-12)) i++;
+  return LADDER[i];
+}
+
+const withUnit = (value, rung, wholeFrom) => {
+  const text = formatNumber(value, wholeFrom);
+  return `${text} ${text === '1' ? rung.one : rung.many}`;
+};
+
+/** A length in metres on the unit ladder: "384,400 km", "4.2 light-years". */
+export function distanceText(metres) {
+  const rung = rungFor(metres);
+  return withUnit(metres / rung.m, rung);
+}
+
+/**
+ * The scale bar: the longest bar of 1, 2 or 5 units (times a power of ten)
+ * that fits in `maxPx` CSS pixels. Returns its length in pixels and its
+ * label. `metresPerPx` is the scale at the focus (camera.metresPerPx).
+ */
+export function scaleBar(metresPerPx, maxPx = 110) {
+  const longest = metresPerPx * maxPx;
+  const rung = LADDER.find((r) => longest < r.upTo);
+  const value = longest / rung.m;
+  const decade = 10 ** Math.floor(Math.log10(value));
+  // 1e-9 absorbs the rounding of value/decade when the bar is exactly 2 or 5.
+  const nice = [5, 2, 1].find((k) => k * decade <= value * (1 + 1e-9)) * decade;
+  return { px: nice * rung.m / metresPerPx, text: withUnit(nice, rung) };
+}
+
+// ---- light-travel time ----
+
+const CLOCK = [
+  { s: 1, one: 'second', many: 'seconds', upTo: 100 },
+  { s: 60, one: 'minute', many: 'minutes', upTo: 100 * 60 },
+  { s: 3600, one: 'hour', many: 'hours', upTo: 48 * 3600 },
+  { s: 86400, one: 'day', many: 'days', upTo: JULIAN_YEAR_S }
+];
+
+/** A span of years: "4.2 years", "168,000 years", "2.5 million years", "10.5 billion years". */
+export function yearsText(years) {
+  // Chosen on the rounded value, as lengths are: never "1,000 million years".
+  const scale = [BILLION, MILLION].find((s) => shown(years / s) >= 1) || 1;
+  const text = formatNumber(years / scale);
+  const word = scale === BILLION ? 'billion years' : scale === MILLION ? 'million years' : text === '1' ? 'year' : 'years';
+  return `${text} ${word}`;
+}
+
+/** How long light takes to cross `metres`: "1.3 seconds", "79 minutes", "4.2 years". */
+export function lightTimeText(metres) {
+  const seconds = metres / C_M_PER_S;
+  const unit = CLOCK.find((u) => seconds < u.upTo);
+  if (!unit) return yearsText(seconds / JULIAN_YEAR_S);
+  const text = formatNumber(seconds / unit.s, 10);
+  return `${text} ${text === '1' ? unit.one : unit.many}`;
+}
+
+// ---- cosmology: the pipeline's table, interpolated ----
+
+function interpolate(xs, ys, x) {
+  const last = xs.length - 1;
+  if (x <= xs[0]) return ys[0];
+  if (x >= xs[last]) return ys[last];
+  let lo = 0, hi = last;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] <= x) lo = mid; else hi = mid;
+  }
+  return ys[lo] + (ys[hi] - ys[lo]) * (x - xs[lo]) / (xs[hi] - xs[lo]);
+}
+
+/**
+ * Wrap meta.json's `distance_table` (DATA-DESIGN 2.14). The browser never
+ * integrates the Friedmann equation: every conversion between where a
+ * galaxy is now (comoving distance), its redshift and when its light left
+ * is a linear interpolation of this table, clamped at its ends.
+ * @param {{z:number[], dc_Mpc:number[], lookback_Gyr:number[]}} table
+ */
+export function createCosmology(table) {
+  const { z, dc_Mpc: dc, lookback_Gyr: lookback } = table || {};
+  const n = z?.length;
+  if (!n || n < 2 || dc?.length !== n || lookback?.length !== n) throw new Error('distance_table: z, dc_Mpc and lookback_Gyr must be arrays of one length');
+  for (let i = 1; i < n; i++) {
+    if (!(z[i] > z[i - 1] && dc[i] > dc[i - 1] && lookback[i] > lookback[i - 1])) throw new Error(`distance_table: not strictly increasing at row ${i}`);
+  }
+  if (z[0] !== 0 || dc[0] !== 0 || lookback[0] !== 0) throw new Error('distance_table: must start at z = 0');
+  const redshiftAt = (metres) => interpolate(dc, z, metres / MPC_M);
+  return Object.freeze({
+    /** Redshift of a point `metres` away now. For lookback only: never show it (see redshiftText). */
+    redshiftAt,
+    /** Comoving distance now, in metres, of a measured redshift. */
+    distanceAt: (redshift) => interpolate(z, dc, redshift) * MPC_M,
+    /** Years since the light now arriving from `metres` away set out. */
+    lookbackYearsAt: (metres) => interpolate(z, lookback, redshiftAt(metres)) * BILLION
+  });
+}
+
+// ---- redshift ----
+
+const REDSHIFT_KINDS = Object.freeze({ spectroscopic: 'spectroscopic', spec: 'spectroscopic', photometric: 'photometric', phot: 'photometric', candidate: 'candidate' });
+
+/**
+ * A MEASURED redshift for a card: "Redshift 0.63 (spectroscopic)". Returns
+ * null unless both the value and how it was measured are known: the map
+ * never shows a redshift derived from position.
+ */
+export function redshiftText(z, kind) {
+  const how = REDSHIFT_KINDS[kind];
+  if (!Number.isFinite(z) || z < 0 || !how) return null;
+  return `Redshift ${trim(z < 1 ? z.toPrecision(3) : z.toFixed(2))} (${how})`;
+}
+
+// ---- the readout (top-left panel) ----
+
+/** Focus closer to Earth's centre than this reads "Centred on Earth". */
+const CENTRED_ON_EARTH_M = EARTH_RADIUS_M;
+/**
+ * Below this light-time the second line says how long light TAKES ("Light
+ * takes 4.2 years": planets and the measured star bubble); from here on it
+ * says when the light LEFT. ENGINE-DESIGN 4.2 gives both forms without the
+ * boundary; 1,000 years puts every Gaia star within 100 pc on the first.
+ */
+const LIGHT_LEFT_FROM_YEARS = 1000;
+/**
+ * Within this distance light-travel time equals distance and no redshift is
+ * involved (the Local Group: peculiar motions dominate, Andromeda is
+ * approaching). Beyond it distances are comoving ("now") and the lookback
+ * comes from the cosmology table.
+ */
+const COMOVING_FROM_M = 30 * MILLION * LY_M;
+
+export const OUTSIDE_VIEW_LINES = Object.freeze([
+  'The whole observable universe, seen from outside: a view no one can have.',
+  'It is the sphere around Earth that light has had time to cross.'
+]);
+
+/**
+ * The two readout lines for a view.
+ * @param {object} v
+ * @param {number} v.focusDistanceM   distance of the camera's focus from Earth's centre
+ * @param {number} v.viewAcrossM      width of the view at the focus (shown when centred on Earth)
+ * @param {number} [v.eyeDistanceM]   distance of the eye from Earth's centre
+ * @param {string} [v.name]           what is centred, when it has a name
+ * @param {ReturnType<typeof createCosmology>} [v.cosmology]  absent until meta.json has loaded
+ * @returns {[string, string]}
+ */
+export function readoutLines({ focusDistanceM, viewAcrossM, eyeDistanceM = 0, name = '', cosmology = null }) {
+  if (eyeDistanceM > EDGE_RADIUS_M) return [...OUTSIDE_VIEW_LINES];
+  if (focusDistanceM < CENTRED_ON_EARTH_M) return ['Centred on Earth', `View ${distanceText(viewAcrossM)} across`];
+  const comoving = focusDistanceM >= COMOVING_FROM_M;
+  const where = `${distanceText(focusDistanceM)} from Earth${comoving ? ' (now)' : ''}`;
+  const first = name ? `${name} · ${where}` : where;
+  const lightYears = focusDistanceM / LY_M;
+  if (lightYears < LIGHT_LEFT_FROM_YEARS) return [first, `Light takes ${lightTimeText(focusDistanceM)}`];
+  if (!comoving) return [first, `Its light left ${yearsText(lightYears)} ago`];
+  // Without the table there is no honest lookback: say nothing rather than
+  // print the distance as if it were a time.
+  return [first, cosmology ? `Its light left ${yearsText(cosmology.lookbackYearsAt(focusDistanceM))} ago` : ''];
+}
+
+// ---- the scale rail ----
+
+/**
+ * The ten named scales of the rail (ENGINE-DESIGN 4.1), each with the camera
+ * distance (log10 metres) a tap on its rung flies to, focus Earth.
+ */
+export const SCALE_RUNGS = Object.freeze([
+  { id: 'earth', name: 'Earth', logD: 7.35 },
+  { id: 'moon', name: 'Moon’s orbit', logD: 9.05 },
+  { id: 'solar-system', name: 'Solar System', logD: 12.85 },
+  { id: 'nearest-stars', name: 'Nearest stars', logD: 16.85 },
+  { id: 'milky-way', name: 'Milky Way', logD: 20.75 },
+  { id: 'local-group', name: 'Local Group', logD: 22.75 },
+  { id: 'virgo-laniakea', name: 'Virgo & Laniakea', logD: 24.2 },
+  { id: 'cosmic-web', name: 'Cosmic web', logD: 25.75 },
+  { id: 'most-distant', name: 'Most distant', logD: 26.45 },
+  { id: 'edge', name: 'The edge', logD: 27.0 }
+].map(Object.freeze));
+
+/** The rail's ends, log10 metres: a little beyond the first and last rung. */
+export const RAIL_LOG_MIN = 6.9, RAIL_LOG_MAX = 27.25;
+
+/** Where a camera distance sits on the rail: 0 at its near end, 1 at its far end. */
+export function railFraction(logD) {
+  return Math.max(0, Math.min(1, (logD - RAIL_LOG_MIN) / (RAIL_LOG_MAX - RAIL_LOG_MIN)));
+}
+
+/** The rung whose scale is nearest the camera's (the name shown beside the marker). */
+export function nearestRung(logD) {
+  return SCALE_RUNGS.reduce((best, r) => (Math.abs(r.logD - logD) < Math.abs(best.logD - logD) ? r : best));
+}
+
+// ---- reference rings ----
+
+const ring = (value, rung, name = '') => {
+  const text = withUnit(value, rung);
+  return Object.freeze({ radiusM: value * rung.m, text: name ? `${name} ${text}` : text });
+};
+const decades = (n, rung) => Array.from({ length: n }, (_, k) => ring(10 ** k, rung));
+
+/**
+ * Circles around Earth at round distances, in the unit the ladder uses at
+ * that size (ENGINE-DESIGN 4.1). Each is labelled with its round number.
+ */
+export const REFERENCE_RINGS = Object.freeze([
+  ring(10000, KM), ring(100000, KM), ring(384400, KM, 'Moon'), ring(1, MILLION_KM),
+  ...decades(5, AU),            // 1 AU to 10,000 AU
+  ...decades(6, LIGHT_YEARS),   // 1 to 100,000 light-years
+  ...decades(3, MILLION_LY),    // 1 to 100 million light-years
+  ...decades(2, BILLION_LY),    // 1 and 10 billion light-years
+  ring(30, BILLION_LY)
+]);
+
+// ---- anchors from the data build ----
+
+/**
+ * meta.json's `scale_anchors` (DATA-DESIGN 7.4) with distances in metres and
+ * their on-screen wording. An anchor with a unit the contract does not
+ * define throws: see unitMetres.
+ * @param {{id:string, r:number, unit:string, label:string}[]} anchors
+ */
+export function readScaleAnchors(anchors) {
+  return (anchors || []).map((a) => {
+    const distanceM = a.r * unitMetres(a.unit);
+    return Object.freeze({ id: a.id, label: a.label, distanceM, text: distanceText(distanceM) });
+  });
+}
+
+// ---- the clock ----
+
+/**
+ * The legend's line when the app clock is not "now": "Planets shown for
+ * 4 March 2027 14:00". `timeZone` is for tests; the app shows local time.
+ */
+export function shownForText(date, timeZone = undefined) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone
+  }).formatToParts(date).map((p) => [p.type, p.value]));
+  return `Planets shown for ${parts.day} ${parts.month} ${parts.year} ${parts.hour}:${parts.minute}`;
+}
