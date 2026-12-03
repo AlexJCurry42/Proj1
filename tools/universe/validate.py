@@ -55,7 +55,17 @@ def _need_direction(item_ra, item_dec, ra, dec, tolerance_deg, what):
 
 def check_m31(localvolume: dict) -> None:
     """Andromeda at 0.74-0.79 Mpc, in Andromeda."""
-    m31 = find_item(localvolume, 'Andromeda (M31)')
+    # The fixture and the Local Volume Database's curated names differ.
+    m31 = next((i for i in localvolume['items'] if i.get('id') == 'lvdb:m_031'), None)
+    if m31 is None:
+        for name in ('Andromeda (M31)', 'Andromeda Galaxy (M31)', 'M31'):
+            try:
+                m31 = find_item(localvolume, name)
+                break
+            except FormatError:
+                continue
+    if m31 is None:
+        raise FormatError('localvolume: no item for Andromeda (M31)')
     if not 740 <= m31['dist_kpc'] <= 790:
         raise FormatError(f'M31 is at {m31["dist_kpc"]} kpc, expected 740 to 790')
     _need_direction(m31['ra'], m31['dec'], 10.685, 41.269, 0.1, 'M31')
