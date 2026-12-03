@@ -114,7 +114,11 @@ export function toSexagesimalDec(decDeg) {
 
 // -------------------------------------------------------------- SIMBAD TAP --
 
-/** On-demand cone-search of SIMBAD's TAP service around a clicked sky position. */
+/** On-demand cone-search of SIMBAD's TAP service around a clicked sky position.
+ *  The default radius (72") suits a tap on the sky itself; a tap on a
+ *  catalogue source with a precise position passes a few arcseconds, so the
+ *  nearest SIMBAD object is not presented as the thing tapped when it is
+ *  merely nearby. No object within the radius throws with `noMatch` set. */
 export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
   // Never let bad inputs reach the ADQL string — "CIRCLE('ICRS', undefined,…)"
   // is a guaranteed HTTP 400 from the TAP parser.
@@ -144,7 +148,14 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
   // "SIMBAD is unreachable right now" — which the tap handler shows once.
   const { data: json, mirror } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, query), { parse: parseTapJson });
   const rows = json.data || [];
-  if (!rows.length) throw new Error('No SIMBAD object found at this position');
+  if (!rows.length) {
+    // Not a failure of the service: nothing catalogued within the radius.
+    // The tap handler shows the tapped source's own record instead when it
+    // has one (js/app.js).
+    const err = new Error('No SIMBAD object found at this position');
+    err.noMatch = true;
+    throw err;
+  }
 
   const cols = (json.metadata || []).map(m => m.name);
   const row = rows[0];
@@ -735,12 +746,16 @@ export function initAboutModal() {
     <ul>
       <li><strong>Aladin Lite v3.9.0-beta</strong> &mdash; CDS, Observatoire de Strasbourg &amp; CNRS. Bundled with this app as a <em>modified</em> copy (the changes are listed in <a href="https://github.com/AlexJCurry42/Proj1/blob/main/js/vendor/aladin/PATCHES.md" target="_blank" rel="noopener">js/vendor/aladin/PATCHES.md</a> in the repository); LGPL-3.0-or-later, <a href="https://github.com/cds-astro/aladin-lite" target="_blank" rel="noopener">upstream source</a></li>
       <li><strong>satellite.js</strong> (SGP4 propagation) &mdash; MIT license, bundled</li>
-      <li>DSS2, SDSS9, 2MASS, AllWISE, Pan-STARRS DR1, Fermi and NVSS radio HiPS surveys, created by CDS and served from mirrors at NASA/IPAC, ESA, CSIRO, STScI and China-VO</li>
+      <li>The spectrum rail holds nine bands, from visible light to infrared: SDSS9, Pan-STARRS, DESI LS, DSS2 and Gaia in visible light; 2MASS and SPHEREx in the near-infrared; unWISE and AllWISE further out in the infrared</li>
+      <li>SDSS9, Pan-STARRS DR1, DSS2, 2MASS and AllWISE HiPS surveys, created by CDS and served from mirrors at NASA/IPAC, ESA, CSIRO, STScI and China-VO (CDS itself is the last resort for DSS2 and 2MASS)</li>
       <li><strong>DESI Legacy Imaging Surveys</strong> (DR10; DR11 as fallback), colour HiPS created and served by CDS, Strasbourg &mdash; credit: Legacy Surveys / D. Lang (Perimeter Institute)</li>
       <li><strong>Gaia DR4 star map</strong> &mdash; ESA/Gaia/DPAC, served by ESA's ESASky (the DR3 map is the fallback). Built from the measured brightness of the individual stars Gaia observed, not from photographs</li>
+      <li><strong>SPHEREx</strong> &mdash; NASA/JPL-Caltech/IPAC; the quick-release colour mosaic, HiPS created and served by CDS, Strasbourg</li>
+      <li><strong>unWISE</strong> &mdash; NASA/IPAC, reprocessing by D. Lang, A. Meisner and D. Schlegel; HiPS by CDS, Strasbourg</li>
     </ul>
+    <p class="hint">DESI Legacy Surveys, SPHEREx and unWISE are served by CDS in Strasbourg alone, so while CDS is unreachable those three bands cannot load (the rail says so and stays on the band you were viewing); every other band has mirrors elsewhere.</p>
     <p class="hint">Why do bright stars look blotchy up close? The DSS2 optical imagery comes from photographic sky-survey plates: a bright star saturated the emulsion, and the red and blue exposures were taken years apart, so their images don't quite align — the orange/blue/black cores are plate artifacts, not real structure. Other bands (2MASS, Pan-STARRS) have their own, different bright-star artifacts. The <strong>Clean bright stars</strong> checkbox (layer dock → Display) covers those cores with a synthetic glow — positioned, sized and colored from the Yale Bright Star Catalogue — and can be switched off any time to see the raw observations.</p>
-    <p class="hint">Want the sharpest possible view of a region? Slide the spectrum rail to <strong>Pan-STARRS</strong> — a modern CCD survey, far deeper and cleaner than the classic photographic DSS2 (it covers the sky north of declination −30°). Every stop on the rail is real observational data, displayed exactly as the archives serve it — no post-processing — so image quality is set by each survey's telescope and era, not by your screen.</p>
+    <p class="hint">Want the sharpest possible view of a region? Slide the spectrum rail to <strong>Pan-STARRS</strong> — a modern CCD survey, far deeper and cleaner than the classic photographic DSS2 (it covers the sky north of declination −30°) — or, where it has data, to <strong>DESI LS</strong>, deeper still (it covers roughly half the sky, away from the Milky Way's plane). Every stop on the rail is real observational data, displayed exactly as the archives serve it — no post-processing — so image quality is set by each survey's telescope and era, not by your screen.</p>
     <p class="hint">The <strong>Gaia</strong> stop is a different kind of picture. ESA's Gaia spacecraft never photographed the sky: it measured the position, brightness and colour of each star individually, and this map adds up that measured light. It has no plate seams or saturated star cores, but it stops being sharp sooner than DSS2 when you zoom in, and nebulae and galaxies show only where Gaia resolved individual points in them.</p>
     <h3>Catalogs</h3>
     <ul>
@@ -769,7 +784,7 @@ export function initAboutModal() {
     <p>Objects without real imagery fall back to <strong>procedural illustrations</strong> generated in-browser from published parameters (planet class, stellar temperature, accretion physics) — never passed off as observations, and labeled as such.</p>
     <h3>Privacy</h3>
     <p><strong>No tracking by this app, ever.</strong> No analytics, no cookies, no accounts. Preferences (layers, night-vision mode) live only in your browser's local storage. The horizon overlay and Sky&nbsp;Now read your location and motion sensors on this device. Your location stays on the device and is rounded to about 11&nbsp;km (0.1&deg;) before the app uses it.</p>
-    <p class="hint">To show the sky at all, the app necessarily talks to public astronomy services: imagery tiles stream from survey mirrors at NASA/IPAC (IRSA), STScI (MAST, hosted on Amazon S3), ESA (ESASky), CSIRO (CASDA) and China-VO, plus CDS Strasbourg for the DESI Legacy Surveys and as a last resort for DSS2 and 2MASS; catalogue lookups and name searches go to SIMBAD, VizieR and Sesame (the CfA Harvard mirror or CDS); photographs load from Wikimedia Commons. Like any web request, those providers see standard connection metadata (your IP address, the tiles, sky regions or object names requested). The app adds no identifiers and no profiling. One thing to know: Sky&nbsp;Now points the view at the sky straight above you, and the view's centre is what catalogue layers query and what shared links contain &mdash; so while Sky&nbsp;Now is in use, those requests and links reveal your approximate latitude.</p>
+    <p class="hint">To show the sky at all, the app necessarily talks to public astronomy services: imagery tiles stream from survey mirrors at NASA/IPAC (IRSA), STScI (MAST, hosted on Amazon S3), ESA (ESASky), CSIRO (CASDA) and China-VO, plus CDS Strasbourg, the only host of the DESI Legacy Surveys, SPHEREx and unWISE bands and a last resort for DSS2 and 2MASS; catalogue lookups and name searches go to SIMBAD, VizieR and Sesame (the CfA Harvard mirror or CDS); photographs load from Wikimedia Commons. Like any web request, those providers see standard connection metadata (your IP address, the tiles, sky regions or object names requested). The app adds no identifiers and no profiling. One thing to know: Sky&nbsp;Now points the view at the sky straight above you, and the view's centre is what catalogue layers query and what shared links contain &mdash; so while Sky&nbsp;Now is in use, those requests and links reveal your approximate latitude.</p>
     <h3>Open source</h3>
     <p>MIT-licensed. Source, bug reports and suggestions: <a href="https://github.com/AlexJCurry42/Proj1" target="_blank" rel="noopener">github.com/AlexJCurry42/Proj1</a>. Curated data last reviewed July 2026.</p>
     <p class="hint">Every dataset should be cited per its provider's own guidelines in any derived publication. This tool is for exploration and education, not a substitute for primary catalogs. Planet/Moon positions are geocentric and approximate (±arcminutes; Moon up to ~1° due to parallax).</p>
