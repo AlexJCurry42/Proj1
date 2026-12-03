@@ -93,6 +93,29 @@ document's recommendation differs from a decision here, this file wins.
     with the object marked and its distance stated. It needs a measured
     distance for the object; one without a trustworthy distance opens the
     map normally and says why. This is the sky-to-map half of decision 17.
+26. **One interconnected universe, not separate modes** (owner's words:
+    "Make it possible to continuously travel between different astronomical
+    scales: Earth's surface, Solar system, Nearby star systems, Milky Way,
+    Local Group, Cosmic web, Observable universe. Instead of making these
+    feel like separate application modes, make them feel like one
+    interconnected universe, with scientifically appropriate transitions
+    between scales"). Every one of the seven scales must be reachable from
+    its neighbours by continuous travel, with a hand-over between them that
+    is physically motivated (what you can see changes because of distance,
+    brightness and resolution, not because a mode was swapped).
+27. **Engineering standards for the whole project** (owner's words):
+    - "Enable static type checking through JSDoc."
+    - "Formalize interfaces between rendering engines, controllers and
+      astronomical data providers."
+    - "Continue breaking apart larger orchestration and UI modules."
+    - "Reduce reliance on global window properties, especially test and
+      debugging hooks."
+    - "You don't need React or another frontend framework simply to make
+      this project more professional. Vanilla JavaScript is a perfectly
+      reasonable architectural choice here." The project stays plain ES
+      modules with no build step and no framework.
+    - "Enforce successful required checks before merging and deploying,
+      rather than relying on a documented release process alone."
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
