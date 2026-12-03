@@ -38,40 +38,32 @@ PROBE_EXTRA_FITS = {
 }
 
 
-ACCESS_CHECK_URLS = (
-    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/",
-    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/"
-    "erass1cl_primary_v3.2.html",
-    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/"
-    "erass1cl_primary_v3.2.fits",
-    "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/"
-    "erass1cl_primary_v3.2.fits.tgz",
-)
-ACCESS_CHECK_AGENTS = (sources.USER_AGENT, "Mozilla/5.0 (compatible; " + sources.USER_AGENT + ")",
-                       "curl/8.5.0")
+# The first probe (run 47069003336) got HTTP 403 on the eROSITA files with
+# this builder's User-Agent. That refusal is respected: the probe only asks
+# whether the directory page answers this builder at all, and whether NASA's
+# HEASARC holds copies of the tables, which would be an open route.
+EROSITA_DIRECTORY = "https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/BulbulE_DR1/"
 HEASARC_TABLE_SEARCH = ("SELECT table_name, description FROM TAP_SCHEMA.tables WHERE "
                         "table_name LIKE '%eras%' OR table_name LIKE '%erosita%' OR "
                         "table_name LIKE '%sptsz%' OR table_name LIKE '%actsz%'")
 
 
 def access_check(cache_dir: Path) -> None:
-    """Status of the eROSITA files with a few User-Agents (the first probe got
-    403 on the files although the design's probe listed the directory)."""
+    """Whether eROSITA's directory page answers this builder, and which
+    HEASARC tables hold eRASS1, ACT or SPT clusters."""
     import urllib.error
     import urllib.request
-    for url in ACCESS_CHECK_URLS:
-        for agent in ACCESS_CHECK_AGENTS:
-            request = urllib.request.Request(url, headers={"User-Agent": agent,
-                                                           "Range": "bytes=0-1023"})
-            try:
-                with urllib.request.urlopen(request, timeout=60) as response:
-                    status = f"{response.status} {response.headers.get('Content-Range') or ''}"
-            except urllib.error.HTTPError as error:
-                status = f"{error.code} server={error.headers.get('Server')}"
-            except OSError as error:
-                status = f"error {error}"
-            print(f"    {status:<40} UA={agent[:40]!r:<44} {url.rsplit('/', 2)[-1] or url}")
-    print("    HEASARC tables matching eRASS / ACT / SPT:")
+    request = urllib.request.Request(EROSITA_DIRECTORY,
+                                     headers={"User-Agent": sources.USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            status = f"HTTP {response.status}, {len(response.read()):,} B"
+    except urllib.error.HTTPError as error:
+        status = f"HTTP {error.code}"
+    except OSError as error:
+        status = f"error {error}"
+    print(f"    eROSITA directory page: {status}")
+    print("    HEASARC tables matching eRASS / eROSITA / ACT / SPT:")
     try:
         path = sources.heasarc_query(HEASARC_TABLE_SEARCH, cache_dir, "table_search")
         from astropy.io.votable import parse_single_table
