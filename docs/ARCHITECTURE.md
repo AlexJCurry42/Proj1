@@ -43,7 +43,7 @@ This document maps the moving parts and the boundaries between them.
 ## Coordinate systems
 
 - Everything user-facing is **ICRS J2000** decimal degrees; RA is displayed
-  sexagesimally (`js/ui.js` formatters).
+  sexagesimally (`js/coordformat.js`).
 - `js/astro.js`: J2000 ↔ alt-az for the observer (horizon layer, Sky Now,
   time-lapse camera), rise/set, angular separations.
 - `js/constellation.js`: IAU constellation determination — J2000 is

@@ -286,7 +286,7 @@ The render loop draws only when the pose, the canvas size or the Sun changed, or
 
 ### 9.3 Reuse of v118, and the development switch
 
-`mode.js` reuses cosmos3d.js's **DOM ids** (`#cosmos-canvas`, `#cosmos-exit`, `#cosmos-info`, `#cosmos-legend`, `.legend-close`), its **body class** (`cosmos-on`) and the app's shared services (`cameraowner.js`, `dock.js`, `ui.js`, `clock.js`, `planets.js`), so the stylesheet applies unchanged: no CSS was added. It imports nothing from `cosmos3d.js`, which is untouched. Because the ids are shared, the two modes never run in one page.
+`mode.js` reuses cosmos3d.js's **DOM ids** (`#cosmos-canvas`, `#cosmos-exit`, `#cosmos-info`, `#cosmos-legend`, `.legend-close`), its **body class** (`cosmos-on`) and the app's shared services (`cameraowner.js`, `dock.js`, `toast.js`, `gestures.js`, `clock.js`, `planets.js`), so the stylesheet applies unchanged: no CSS was added. It imports nothing from `cosmos3d.js`, which is untouched. Because the ids are shared, the two modes never run in one page.
 
 **The development switch.** Opening the app once with `?universe=1` stores the preference `dsa-universe-dev` for that browser; `?universe=0` clears it. While it is set, the dock's Universe row is labelled "Map of the universe" and loads `js/universe/mode.js` instead of `js/cosmos3d.js`. Without it nothing changes for anyone and no byte of `js/universe/` is fetched at boot.
 
