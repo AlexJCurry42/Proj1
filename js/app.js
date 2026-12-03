@@ -14,7 +14,7 @@ import {
 } from './ui.js';
 import { initUiGuide } from './guide.js';
 import { primeConstellations } from './constellation.js';
-import { SURVEYS, STOP, initSpectrumBar } from './spectrum.js';
+import { SURVEYS, initSpectrumBar } from './spectrum.js';
 import { surveyUrl, RESCUE_IDS } from './surveys.js';
 import { bootBand } from './bootband.js';
 import { readPref, writePref } from './prefs.js';
@@ -249,16 +249,17 @@ async function main() {
     // re-sets the base; it cross-fades overlays above this one, and only the
     // watchdog below replaces it (spectrum.forceBase).
     baseSurveyId: startSurvey,
-    // A rescue settle (the watchdog moved the base to another band, or a
-    // band that would not load glided the rail back) updates the permalink
-    // and the zoom floor like any settle, but is not the user's choice, so
-    // it is not saved as their preferred band.
-    onSettle: (v, { persist = true } = {}) => {
-      // The band is saved by its ID, never by rail position (js/bootband.js).
-      if (persist) writePref('band', SURVEYS[Math.round(v / STOP)].id);
+    // Every settle (the user's, a rescue by the watchdog below, the glide
+    // back from a band that would not load) updates the permalink and the
+    // zoom floor.
+    onSettle: () => {
       view.updateHash();
       view.applyFovLimits();
     },
+    // The band the user chose is saved as theirs once it is ON SCREEN, never
+    // before: a band whose tiles never arrive is never what the next launch
+    // opens on. Saved by its ID, never by rail position (js/bootband.js).
+    onShown: (id) => writePref('band', id),
     // A band whose every mirror failed: say so in plain words. The rail has
     // already glided back to the band that is actually on screen.
     onUnavailable: (failed, showing) => showToast(`${failed} isn't loading right now. Still showing ${showing}.`, 'info', 8000),

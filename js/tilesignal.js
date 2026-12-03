@@ -1,21 +1,19 @@
 // Project Planetarium — what the network says about the sky's tile hosts.
 //
 // The one place that decides "a real tile of this band arrived" and "the
-// engine reported this URL failed". The boot cover (js/bootbar.js, through
-// js/app.js), the rail's image layers (js/spectrum.js) and the boot watchdog
-// (js/app.js) all read these answers; none has a rule of its own.
+// engine reported this URL failed". The image layers (js/spectrum.js), the
+// boot watchdog (js/app.js) and the boot cover (js/bootbar.js) all act on
+// these answers; none has a rule of its own.
 //
 // Two kinds of evidence, kept apart because the sky depends on the
 // difference:
 //   ANSWER  — the host sent something back for a tile request: any status,
-//             404 and 5xx included. For a partial-coverage band that is
-//             enough to know the host is serving (404 is normal outside its
-//             footprint).
-//   SUCCESS — a tile actually arrived (2xx). An all-sky band is revealed,
-//             consolidated and judged live on this alone: a host that
-//             answers every tile with 404, 5xx, 403 or 429 paints BLACK, and
-//             treating its answers as arrival put a black layer over a
-//             working sky.
+//             404 and 5xx included. It says the host is reachable, nothing
+//             more.
+//   SUCCESS — a tile actually arrived (2xx). A layer is revealed, made the
+//             base and judged live on this alone: a host that answers every
+//             tile with 404, 5xx, 403 or 429 paints BLACK, and treating its
+//             answers as arrival put a black layer over a working sky.
 // The status comes from resource timing's `responseStatus` where the browser
 // exposes it. Safari does not, for cross-origin resources, so there a tile
 // entry's status is unknown; it counts as a success only for a host that a
@@ -24,12 +22,15 @@
 // browser exposes it, so for that host an entry without one (a network
 // error) is a failure, not an unknown.
 //
-// Only requests the ENGINE made count as evidence about a layer: the probe's
-// own fetches are told apart by their initiator type and never count as a
-// layer's tiles (they only teach whether statuses are visible).
+// The probe's own requests are resource entries like any other (the engine
+// loads its view tiles with fetch() too, so they cannot be told apart). They
+// finish before the layer they vouch for is created, and callers only ask
+// what happened SINCE a layer was created, so a probe is never mistaken for
+// that layer's tiles.
 //
 // Everything but watchTiles() and watchEngineErrors() is DOM-free, so the
-// unit suite drives it with fake entries.
+// unit suite drives it with fake entries, and tests/health-check.mjs shares
+// the tile addressing.
 
 /** A HiPS image tile (`Norder…/Dir…/Npix…`) or a low-order mosaic
  *  (`Norder…/Allsky`). Side files (properties, Moc.fits, Metadata.xml)
@@ -42,94 +43,178 @@ export const tileKind = (url) => {
   return m ? (/^Allsky$/i.test(m[1]) ? 'allsky' : 'tile') : null;
 };
 
-// ---- tile formats ----
+// ---- which tile holds a position ----
+// HiPS tiles are HEALPix cells in the NESTED scheme (Górski et al. 2005;
+// HEALPix's ang2pix_nest), in the survey's own frame.
+
+const D2R = Math.PI / 180;
+// Interleave the bits of v into the even bit positions.
+const spread = (v) => { let r = 0; for (let b = 0; b < 30; b++) if (v & (1 << b)) r += 2 ** (2 * b); return r; };
+
+/** NESTED HEALPix pixel index at `order` for colatitude theta, longitude phi (radians). */
+export function ang2pixNest(order, theta, phi) {
+  const nside = 2 ** order;
+  const z = Math.cos(theta), za = Math.abs(z);
+  const tt = (((phi % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 2);   // in [0, 4)
+  let face, ix, iy;
+  if (za <= 2 / 3) {                       // equatorial region
+    const t1 = nside * (0.5 + tt), t2 = nside * z * 0.75;
+    const jp = Math.floor(t1 - t2), jm = Math.floor(t1 + t2);
+    const ifp = Math.floor(jp / nside), ifm = Math.floor(jm / nside);
+    face = ifp === ifm ? (ifp % 4) + 4 : ifp < ifm ? ifp % 4 : (ifm % 4) + 8;
+    ix = ((jm % nside) + nside) % nside;
+    iy = nside - (((jp % nside) + nside) % nside) - 1;
+  } else {                                  // polar caps
+    const ntt = Math.min(3, Math.floor(tt)), tp = tt - ntt;
+    const tmp = nside * Math.sqrt(3 * (1 - za));
+    const jp = Math.min(nside - 1, Math.floor(tp * tmp)), jm = Math.min(nside - 1, Math.floor((1 - tp) * tmp));
+    if (z >= 0) { face = ntt; ix = nside - jm - 1; iy = nside - jp - 1; } else { face = ntt + 8; ix = jp; iy = jm; }
+  }
+  return face * nside * nside + spread(ix) + 2 * spread(iy);
+}
+
+/** ICRS (J2000) RA/Dec in degrees → galactic { l, b } in degrees. */
+export function equatorialToGalactic(ra, dec) {
+  const R = [[-0.0548755604, -0.8734370902, -0.4838350155],
+    [0.4941094279, -0.4448296300, 0.7469822445],
+    [-0.8676661490, -0.1980763734, 0.4559837762]];
+  const v = [Math.cos(dec * D2R) * Math.cos(ra * D2R), Math.cos(dec * D2R) * Math.sin(ra * D2R), Math.sin(dec * D2R)];
+  const g = R.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
+  return { l: ((Math.atan2(g[1], g[0]) / D2R) + 360) % 360, b: Math.asin(Math.max(-1, Math.min(1, g[2]))) / D2R };
+}
+
+/** `Norder…/Dir…/Npix…` for a cell (no extension). */
+export const tilePath = (order, ipix) => `Norder${order}/Dir${Math.floor(ipix / 10000) * 10000}/Npix${ipix}`;
+
+// ---- a survey's `properties` ----
 // The engine reads a band's `hips_tile_format` and keeps the format a layer
 // already claims if the descriptor lists it. A layer created from a URL
 // claims 'png' until then, so the engine's own pick is PNG whenever it is
-// listed, then webp, then JPEG. The rail asks an opaque all-sky band for the
-// lightest format instead (a colour PNG tile is several times the bytes of
-// the same tile as JPEG); a band whose transparency matters keeps the
-// engine's pick. Whoever probes a host must probe this same format.
+// listed, then webp, then JPEG. PNG matters only for its transparency, and a
+// colour PNG tile is several times the bytes of the same tile as JPEG
+// (Gaia's and SPHEREx's run to about 1 MB), so a band with no transparency
+// to keep is asked for JPEG when its host offers it. Whoever probes a host
+// must probe the format that will be requested: tileFormat() is the one
+// place that choice is made, and js/spectrum.js sets its answer on the layer.
 
-/** The formats a `properties` file lists, lower-case. */
-export function parseTileFormats(text) {
-  const line = /^\s*hips_tile_format\s*=\s*(.*)$/m.exec(String(text || ''))?.[1] || '';
-  return line.toLowerCase().split(/[\s,]+/).filter(Boolean);
-}
+const prop = (text, key) => new RegExp(`^\\s*${key}\\s*=\\s*(.*?)\\s*$`, 'm').exec(String(text || ''))?.[1] || '';
 
-/** The lowest order the host serves (`hips_order_min`), default 3. */
-export function parseOrderMin(text) {
-  const n = Number(/^\s*hips_order_min\s*=\s*(\d+)\s*$/m.exec(String(text || ''))?.[1]);
-  return Number.isInteger(n) && n >= 0 ? n : 3;
+/**
+ * What the app needs from a `properties` file.
+ * @returns {{formats: string[], coverOrder: number, frame: string}}
+ *   formats — `hips_tile_format`, lower-case; coverOrder — the order whose
+ *   tiles say where the survey has data (3, the order every HiPS has,
+ *   clamped to the survey's own `hips_order_min`…`hips_order`); frame —
+ *   `hips_frame`, lower-case.
+ */
+export function parseProperties(text) {
+  const int = (key, fallback) => { const v = prop(text, key), n = Number(v); return v !== '' && Number.isInteger(n) && n >= 0 ? n : fallback; };
+  return {
+    formats: prop(text, 'hips_tile_format').toLowerCase().split(/[\s,]+/).filter(Boolean),
+    coverOrder: Math.max(int('hips_order_min', 0), Math.min(3, int('hips_order', 3))),
+    frame: (prop(text, 'hips_frame') || 'equatorial').toLowerCase()
+  };
 }
 
 /**
- * The image format the engine will request.
- * @param {string[]} formats  from parseTileFormats
- * @param {{keepTransparency?: boolean}} opts  true: the engine's own pick
- *   (PNG first; partial bands, bands with gaps, the constructor's base);
- *   false: the lightest opaque format the host offers (what js/spectrum.js
- *   sets on an all-sky band without gaps)
- * @returns {'webp'|'jpeg'|'png'|null} null when no image format is offered
+ * The image format to request.
+ * @param {string[]} formats  from parseProperties
+ * @param {{keepTransparency?: boolean}} opts  true: the engine's own pick,
+ *   PNG first (partial bands, bands with gaps, the constructor's base);
+ *   false: JPEG when offered (an opaque all-sky band), else the engine's pick
+ * @returns {'jpeg'|'png'|'webp'|null} null when no image format is offered
  */
 export function tileFormat(formats, { keepTransparency = false } = {}) {
   const has = (f) => (formats || []).includes(f);
-  const order = keepTransparency ? ['png', 'webp', 'jpeg'] : ['webp', 'jpeg', 'png'];
-  return order.find(has) || null;
+  if (!keepTransparency && has('jpeg')) return 'jpeg';
+  return ['png', 'webp', 'jpeg'].find(has) || null;
 }
 
 /** The file extension HiPS uses for a format. */
 export const formatExt = (format) => (format === 'jpeg' ? 'jpg' : format);
 
+/**
+ * The cell holding an ICRS position at a survey's coverage order.
+ * @param {{coverOrder: number, frame: string}} cover  from parseProperties
+ * @param {{ra: number, dec: number}} at  degrees
+ * @returns {number|null} null for a frame this app cannot address
+ */
+export function coverageCell(cover, at) {
+  let lon = at.ra, lat = at.dec;
+  if (cover.frame.startsWith('gal')) ({ l: lon, b: lat } = equatorialToGalactic(at.ra, at.dec));
+  else if (!cover.frame.startsWith('equ')) return null;
+  return ang2pixNest(cover.coverOrder, (90 - lat) * D2R, lon * D2R);
+}
+
 // ---- the probe ----
 const IMAGE_MAGIC = [[0xff, 0xd8], [0x89, 0x50, 0x4e, 0x47], [0x52, 0x49, 0x46, 0x46]];   // JPEG, PNG, RIFF (webp)
 const isImage = (bytes) => IMAGE_MAGIC.some((sig) => sig.every((b, i) => bytes[i] === b));
 
+// 'image': a 2xx whose bytes are an image. 'missing': the host answered that
+// the tile does not exist (404, or the 403 an object store gives for a
+// missing key). 'failed': anything else, an error page served as 200 included.
 async function fetchImage(url, { signal, fetchFn }) {
   try {
     const r = await fetchFn(url, { mode: 'cors', signal });
-    if (!r.ok) return false;
-    return isImage(new Uint8Array(await r.arrayBuffer()));
-  } catch (err) { return false; }
+    if (r.ok) return isImage(new Uint8Array(await r.arrayBuffer())) ? 'image' : 'failed';
+    return r.status === 404 || r.status === 403 ? 'missing' : 'failed';
+  } catch (err) { return 'failed'; }
 }
 
 /**
- * Is this mirror serving the band? Reads its `properties` (the formats on
- * offer) and, unless the band is partial-coverage, fetches ONE real image —
- * the low-order `Allsky` mosaic, in the format the engine will be asked for
- * — and requires a 2xx response whose bytes are an image. A host without an
- * `Allsky` file is not wrong (the engine then draws from order-`min` tiles),
- * so it is asked for the first tile of its lowest order instead, which every
- * all-sky HiPS has; only then is it accepted, and the ledger is told not to
- * trust its `Allsky` answers. The request is CORS like the engine's own
- * (every mirror must allow it, or WebGL could not use its tiles), with the
- * same credentials mode, so the engine's identical request that follows can
- * come from the HTTP cache.
+ * Is this mirror serving the band? Reads its `properties` and fetches ONE
+ * real image, in the format the engine will be asked for, requiring a 2xx
+ * response whose bytes are an image:
  *
- * A partial-coverage band is not tile-probed: where it has no data its tiles
- * do not exist, and the spot probed may be one of those.
+ *  · an all-sky band — the low-order `Allsky` mosaic. A host without one is
+ *    not wrong (the engine then draws from tiles alone), so it is asked
+ *    for the first tile of its coverage order instead, which every all-sky
+ *    HiPS has; it is then accepted with `allsky: false`, and the ledger is
+ *    told not to trust its `Allsky` answers.
+ *  · a partial-coverage band (`at` given) — the tile holding that position,
+ *    at the survey's coverage order. An image means the band has imagery
+ *    there. A tile the host says does not exist means it has none THERE
+ *    (`covered: false`): the mirror is fine, and the answer is about the
+ *    position. (Its `Allsky` proves nothing about a position: real partial
+ *    surveys have one, black where they have no data.)
  *
- * @returns {Promise<{ok: boolean, formats?: string[], format?: string,
- *   allsky?: boolean|null}>}  allsky: whether its Allsky was proven (null:
- *   not probed)
+ * The requests are CORS like the engine's own (every mirror must allow it,
+ * or WebGL could not use its tiles), with the same credentials mode, so the
+ * engine's identical request that follows can come from the HTTP cache.
+ *
+ * @param {string} url  the mirror's base URL
+ * @param {{at?: {ra: number, dec: number}|null, keepTransparency?: boolean,
+ *   signal?: AbortSignal, fetchFn?: typeof fetch}} opts
+ * @returns {Promise<{ok: boolean, format?: string, allsky?: boolean,
+ *   covered?: boolean, cover?: {coverOrder: number, frame: string, cell: number}}>}
+ *   ok — the mirror answered as a serving host; format — what to request;
+ *   allsky — whether its Allsky was proven; covered — false when a partial
+ *   band has no imagery at `at`; cover — what was asked, so the caller can
+ *   tell when the view has moved to another cell.
  */
-export async function probeHost(url, { partial = false, keepTransparency = false, signal, fetchFn = globalThis.fetch } = {}) {
+export async function probeHost(url, { at = null, keepTransparency = false, signal, fetchFn = globalThis.fetch } = {}) {
   let text;
   try {
     const r = await fetchFn(url + '/properties', { mode: 'cors', signal });
     if (!r.ok) return { ok: false };
     text = await r.text().catch(() => '');
   } catch (err) { return { ok: false }; }
-  const formats = parseTileFormats(text);
-  const format = tileFormat(formats, { keepTransparency });
-  if (partial) return { ok: true, formats, format, allsky: null };
-  if (!format) return { ok: false, formats };
+  const info = parseProperties(text);
+  const format = tileFormat(info.formats, { keepTransparency });
+  if (!format) return { ok: false };
   const ext = formatExt(format);
-  if (await fetchImage(`${url}/Norder3/Allsky.${ext}`, { signal, fetchFn })) return { ok: true, formats, format, allsky: true };
-  if (signal?.aborted) return { ok: false, formats };
-  const order = parseOrderMin(text);
-  const tile = await fetchImage(`${url}/Norder${order}/Dir0/Npix0.${ext}`, { signal, fetchFn });
-  return tile ? { ok: true, formats, format, allsky: false } : { ok: false, formats };
+  const ask = (path) => fetchImage(`${url}/${path}.${ext}`, { signal, fetchFn });
+
+  const cell = at ? coverageCell(info, at) : null;
+  if (cell != null) {
+    const cover = { coverOrder: info.coverOrder, frame: info.frame, cell };
+    const got = await ask(tilePath(info.coverOrder, cell));
+    if (got === 'failed') return { ok: false };
+    return { ok: true, format, allsky: false, covered: got === 'image', cover };
+  }
+  if (await ask('Norder3/Allsky') === 'image') return { ok: true, format, allsky: true };
+  if (signal?.aborted) return { ok: false };
+  return await ask(tilePath(info.coverOrder, 0)) === 'image' ? { ok: true, format, allsky: false } : { ok: false };
 }
 
 // ---- the ledger ----
@@ -142,8 +227,7 @@ export function readEntry(e, { hideStatus = false } = {}) {
     url: e.name,
     kind,
     at: e.responseEnd || e.startTime || 1,
-    status: hideStatus ? 0 : (Number(e.responseStatus) || 0),
-    byEngine: e.initiatorType !== 'fetch'
+    status: hideStatus ? 0 : (Number(e.responseStatus) || 0)
   };
 }
 
@@ -175,9 +259,8 @@ export function createTileLedger(hosts) {
       for (const u of hosts) {
         if (!rec.url.startsWith(u + '/')) continue;
         const h = host(u);
-        if (rec.status > 0) h.statusVisible = true;
-        if (!rec.byEngine) continue;
         h.answer = Math.max(h.answer, rec.at);
+        if (rec.status > 0) h.statusVisible = true;
         if (rec.status >= 200 && rec.status < 300) h.okKnown = Math.max(h.okKnown, rec.at);
         else if (rec.status === 0) {
           if (rec.kind === 'allsky') h.unknownAllsky = Math.max(h.unknownAllsky, rec.at);
@@ -189,15 +272,15 @@ export function createTileLedger(hosts) {
     verify(u, { allsky = true } = {}) { host(u).verified = { allsky: allsky !== false }; },
     /** Time of the latest tile answer of any status (0: none). */
     lastAnswer: (u) => byHost.get(u)?.answer || 0,
-    /** Time of the latest tile that arrived (0: none). */
-    lastSuccess,
+    /** A tile request was answered, with any status, at or after `t`. */
     answeredSince: (u, t) => { const a = byHost.get(u)?.answer || 0; return a > 0 && a >= t; },
+    /** A tile arrived at or after `t`. */
     succeededSince: (u, t) => { const s = lastSuccess(u); return s > 0 && s >= t; },
+    /** A tile arrived from any host at all. */
+    anySuccess: () => [...byHost.keys()].some((u) => lastSuccess(u) > 0),
     /** Entries of unknown status have arrived and nothing has verified the
      *  host yet: only a probe can tell whether they were tiles. */
-    needsVerification: (u) => { const h = byHost.get(u); return !!h && !h.statusVisible && !h.verified && (h.unknownTile > 0 || h.unknownAllsky > 0); },
-    /** Whether this host's entries carry their status (not on Safari). */
-    statusVisible: (u) => !!byHost.get(u)?.statusVisible
+    needsVerification: (u) => { const h = byHost.get(u); return !!h && !h.statusVisible && !h.verified && (h.unknownTile > 0 || h.unknownAllsky > 0); }
   };
 }
 
@@ -229,7 +312,7 @@ export function watchEngineErrors(win, hosts, onFail) {
  * TEST-ONLY: window.__dsaTestHideTileStatus = true makes every entry's
  * status unknown, which is how Safari reports cross-origin tiles; the browser
  * suite sets it to prove that path on Chromium. Set by anything else it can
- * only select that same, safe path.
+ * only select that same, stricter path.
  */
 export function watchTiles(win, onRecord) {
   const hideStatus = win.__dsaTestHideTileStatus === true;

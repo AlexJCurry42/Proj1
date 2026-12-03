@@ -92,6 +92,7 @@ const SHELL = [
   'js/sound.js',
   'js/spectrum.js',
   'js/surveys.js',
+  'js/tilesignal.js',
   'js/starbloom.js',
   'js/suggest.js',
   'js/timesky.js',

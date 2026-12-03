@@ -1279,9 +1279,10 @@ const seedPrefs = (prefs) => (c) => c.addInitScript((p) => {
   try { for (const [k, v] of Object.entries(p)) localStorage.setItem('dsa-' + k, JSON.stringify(v)); } catch (e) { /* private */ }
 }, prefs);
 const savedBand = (page) => page.evaluate(() => { try { return JSON.parse(localStorage.getItem('dsa-band')); } catch (e) { return null; } });
+const HIDDEN = (hideStatus) => (hideStatus ? ' (statuses hidden, as on Safari)' : '');
 
-for (const [status, hideStatus] of [[404, false], [503, false], [429, false], [403, true], [404, true]]) {
-  await scenario(`rail: an all-sky band whose tiles all answer ${status}${hideStatus ? ' (statuses hidden, as on Safari)' : ''} fails over to its next mirror, never black`, async () => {
+for (const [status, hideStatus] of [[404, false], [503, false], [429, false], [403, false], [404, true], [403, true]]) {
+  await scenario(`rail: an all-sky band whose tiles all answer ${status} fails over to its next mirror, never black${HIDDEN(hideStatus)}`, async () => {
     const gaia = SV(GAIA);
     const { ctx, page } = await newPage(browser, baseURL, {
       geolocation: false, patienceMs: 4000, hideStatus,
@@ -1304,18 +1305,20 @@ for (const [status, hideStatus] of [[404, false], [503, false], [429, false], [4
   });
 }
 
-await scenario('rail: an all-sky band with no working mirror — told, glides back, base kept, never saved; a reload opens lit', async () => {
-  const { ctx, page } = await newPage(browser, baseURL, {
-    geolocation: false, patienceMs: 3000,
-    sky: ({ sv }) => (sv.id === WISE ? { status: 404 } : 'live')
+for (const hideStatus of [false, true]) {
+  await scenario(`rail: an all-sky band with no working mirror — told, glides back, base kept, never saved; a reload opens lit${HIDDEN(hideStatus)}`, async () => {
+    const { ctx, page } = await newPage(browser, baseURL, {
+      geolocation: false, patienceMs: 3000, hideStatus,
+      sky: ({ sv }) => (sv.id === WISE ? { status: 404 } : 'live')
   });
   await openRail(page);
   await pressRail(page, 'End');   // 2MASS → AllWISE: three mirrors, every tile 404
   const msg = "AllWISE isn't loading right now. Still showing 2MASS.";
-  let darkest = Infinity;
+  let darkest = Infinity, everSaved = false;
   const t0 = Date.now();
   while (Date.now() - t0 < 25000 && !(await page.evaluate((m) => window.__toasts.some((t) => t.includes(m)), msg))) {
     darkest = Math.min(darkest, (await skyBand(page)).luma);
+    everSaved = everSaved || (await savedBand(page)) === WISE;
   }
   const st = await railState(page);
   assert(st.toasts.some((t) => t.includes(msg)), `a band with no working mirror must be announced: ${st.toasts.join(' | ')}`);
@@ -1327,7 +1330,7 @@ await scenario('rail: an all-sky band with no working mirror — told, glides ba
   const layers = await engineLayers(page);
   assert(layers.length === 1 && SV(TWOMASS).urls.includes(layers[0][1]), `only the 2MASS base remains: ${JSON.stringify(layers)}`);
   assert(back.layersMin >= 1, `the engine dropped to ${back.layersMin} image layers: ${back.layersZero}`);
-  assert((await savedBand(page)) !== WISE, 'a band that never showed must not be saved as the user\'s choice');
+  assert(!everSaved && (await savedBand(page)) !== WISE, 'a band that never showed must not be saved as the user\'s choice, even while it was being tried');
   // The next launch opens lit, on the band that was showing.
   await page.reload();
   await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
@@ -1335,13 +1338,15 @@ await scenario('rail: an all-sky band with no working mirror — told, glides ba
   assert((await railState(page)).name === '2MASS', 'the reload opens on 2MASS');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
-});
+  });
+}
 
-await scenario('watchdog: a saved all-sky band whose tiles all fail is rescued at boot, not left black', async () => {
-  const { ctx, page } = await newPage(browser, baseURL, {
-    geolocation: false, settle: 0, patienceMs: 3000,
-    sky: ({ sv }) => (sv.id === GAIA ? { status: 404 } : 'live'),
-    beforeGoto: seedPrefs({ band: GAIA, unstick104: true, default2mass: true })
+for (const hideStatus of [false, true]) {
+  await scenario(`watchdog: a saved all-sky band whose tiles all fail is rescued at boot, not left black${HIDDEN(hideStatus)}`, async () => {
+    const { ctx, page } = await newPage(browser, baseURL, {
+      geolocation: false, settle: 0, patienceMs: 3000, hideStatus,
+      sky: ({ sv }) => (sv.id === GAIA ? { status: 404 } : 'live'),
+      beforeGoto: seedPrefs({ band: GAIA, unstick104: true, default2mass: true })
   });
   // Gaia's mirrors both fail every tile, so the watchdog's first rescue band
   // (DSS2) must take over, and say so.
@@ -1355,10 +1360,11 @@ await scenario('watchdog: a saved all-sky band whose tiles all fail is rescued a
   assert(layers.length === 1 && SV(DSS2).urls.includes(layers[0][1]), `only the DSS2 base remains: ${JSON.stringify(layers)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
-});
+  });
+}
 
 for (const hideStatus of [false, true]) {
-  await scenario(`rail: a band without an Allsky image whose tiles are slow never flashes black${hideStatus ? ' (statuses hidden)' : ''}`, async () => {
+  await scenario(`rail: a band without an Allsky image whose tiles are slow never flashes black${HIDDEN(hideStatus)}`, async () => {
     const { ctx, page } = await newPage(browser, baseURL, {
       geolocation: false, patienceMs: 15000, hideStatus,
       hash: `#ra=83.82200&dec=-5.39100&fov=2.000&survey=${encodeURIComponent(TWOMASS)}`,
