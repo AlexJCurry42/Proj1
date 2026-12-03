@@ -2940,8 +2940,10 @@ await scenario('universe map: decoded point files and the edge draw through the 
 // The map's data: universe/meta.json and its build directory are served from
 // the data foundation's fixture build (tests/fixtures/universe/), the same
 // way the live site serves a real build from universe/.
-const routeUniverseFixture = (ctx) => ctx.route('**/universe/**', async (route) => {
-  const rel = new URL(route.request().url()).pathname.split('/universe/').slice(1).join('/universe/');
+// Only the data folder at the site root: a glob such as '**/universe/**'
+// would also swallow the engine's own modules under js/universe/.
+const routeUniverseFixture = (ctx) => ctx.route((url) => url.pathname.startsWith('/universe/'), async (route) => {
+  const rel = new URL(route.request().url()).pathname.slice('/universe/'.length);
   try {
     const body = await readFile(path.join(ROOT, 'tests/fixtures/universe', rel));
     await route.fulfill({ body, contentType: rel.endsWith('.json') ? 'application/json' : 'application/octet-stream' });
