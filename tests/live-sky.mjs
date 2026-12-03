@@ -23,7 +23,8 @@ const ONLY = (process.env.SURVEYS_ONLY || '').split(',').map((s) => s.trim().toL
 const SHOTS = process.env.LIVE_SKY_SHOTS !== '0';
 
 // Where to look: somewhere each survey has data. SDSS, Pan-STARRS and DESI
-// LS do not cover the whole sky; everything else gets the galactic centre, wide.
+// LS do not cover the whole sky; everything else (SPHEREx and unWISE
+// included: both are all-sky) gets the galactic centre, wide.
 const CENTRE = { ra: 266.4, dec: -29.0, fov: 70 };
 const VIEW = {
   'P/SDSS9/color': { ra: 185.0, dec: 15.0, fov: 4 },
@@ -120,10 +121,8 @@ async function view(sv, v, label, how) {
     last = m ? m.lit : -1;
   }
   const name = await page.evaluate(() => document.getElementById('spectrum-name')?.textContent || '');
-  // Radio and gamma are legitimately near-empty: tiles arriving is the bar
-  // there. Everywhere else the middle of the view must actually be lit.
-  const sparse = sv.id === 'P/NVSS' || sv.id === 'P/Fermi/color';
-  const ok = !!m && tiles.ok > 0 && (sparse || m.lit > 0.2) && name === sv.name;
+  // Tiles must arrive AND the middle of the view must actually be lit.
+  const ok = !!m && tiles.ok > 0 && m.lit > 0.2 && name === sv.name;
   console.log(`${ok ? '  ok ' : 'FAIL '} ${sv.name.padEnd(11)} ${label.padEnd(26)} via ${how.padEnd(5)} lit=${m ? (m.lit * 100).toFixed(0) : '?'}% mean=${m ? m.mean.toFixed(0) : '?'} tiles=${tiles.ok} ok/${tiles.bad} bad ${(tiles.bytes / 1e6).toFixed(1)}MB rail="${name}"${errors.length ? ' errors=' + JSON.stringify(errors.slice(0, 2)) : ''}`);
   if (SHOTS) {
     const jpg = await page.screenshot({ type: 'jpeg', quality: 55 });
@@ -137,10 +136,7 @@ let failed = 0;
 for (const sv of SURVEYS) {
   if (ONLY.length && !ONLY.includes(sv.name.toLowerCase())) continue;
   const v = VIEW[sv.id] || CENTRE;
-  // The app refuses to OPEN on the two near-empty bands (app.js), so those
-  // can only be reached the way a person reaches them: from the rail.
-  const bootable = sv.id !== 'P/NVSS' && sv.id !== 'P/Fermi/color';
-  if (bootable && !await view(sv, v, 'wide', 'boot')) failed++;
+  if (!await view(sv, v, 'wide', 'boot')) failed++;
   if (!await view(sv, v, 'wide', 'rail')) failed++;
   for (const x of EXTRA[sv.id] || []) if (!await view(sv, x, x.label, 'boot')) failed++;
 }

@@ -1,6 +1,7 @@
 // Project Planetarium — the spectrum rail. Every imagery survey on one vertical
-// track at the top-right, ordered by wavelength: gamma-ray at the top, radio
-// at the bottom. The rail selects one survey; the engine renders the switch.
+// track at the top-right, ordered by wavelength: visible light at the top,
+// infrared at the bottom. The rail selects one survey; the engine renders
+// the switch.
 //
 // Interaction model:
 //  - the thumb critically-damps toward the pointer (eased glide, never a
@@ -52,6 +53,9 @@ export function initSpectrumBar(aladin, {
     dotsEl.appendChild(dot);
   }
   const dots = [...dotsEl.children];
+  // The slider's range follows the survey table, not the markup's guess.
+  track.setAttribute('aria-valuemin', '0');
+  track.setAttribute('aria-valuemax', String(MAX_VALUE));
 
   let value = DEFAULT_VALUE;   // displayed (eased) position
   let target = DEFAULT_VALUE;  // where the pointer/keyboard wants to be
@@ -743,7 +747,7 @@ export function initSpectrumBar(aladin, {
       const toV = i * STOP;
       const fromV = target;
       // The wavelength change gets its crystalline sweep — rising toward
-      // gamma (index 0), falling toward radio.
+      // the shorter, visible wavelengths (index 0), falling toward infrared.
       if (Math.round(fromV / STOP) !== i && motionOK()) spectrumShift(toV < fromV);
       showChip();
       // Commit the selection NOW — the survey swap, permalink, saved position

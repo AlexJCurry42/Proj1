@@ -14,8 +14,8 @@ import {
 } from './ui.js';
 import { initUiGuide } from './guide.js';
 import { primeConstellations } from './constellation.js';
-import { SURVEYS, initSpectrumBar } from './spectrum.js';
-import { surveyUrl } from './surveys.js';
+import { SURVEYS, STOP, initSpectrumBar } from './spectrum.js';
+import { surveyUrl, RESCUE_IDS } from './surveys.js';
 import { bootBand } from './bootband.js';
 import { readPref, writePref } from './prefs.js';
 import { initMarkerFades } from './markerfade.js';
@@ -56,21 +56,23 @@ async function main() {
   // tiny, but strictly off the boot path.
   (window.requestIdleCallback || ((fn) => setTimeout(fn, 4000)))(() => primeConstellations());
 
-  // Which band the sky opens on: a shared link, the saved rail position, the
-  // one-time migrations of that position across rail changes, and the
-  // refusals that keep the sky from OPENING black (never radio or gamma;
-  // never a partial-coverage band as the base layer). All of it is the pure
-  // function in js/bootband.js, where the unit suite walks every historical
-  // install state through it. The link is parsed BEFORE anything can touch
-  // the hash: a first visit is usually a shared link, and it must survive.
+  // Which band the sky opens on: a shared link, the saved band (stored by
+  // survey ID, so rail changes never need a migration; a legacy saved rail
+  // POSITION is converted once, against its own era's rail), and the
+  // refusals that keep the sky from OPENING black (a band no longer on the
+  // rail opens on 2MASS; a partial-coverage band only via a link; the base
+  // layer is always all-sky). All of it is the pure function in
+  // js/bootband.js, where the unit suite walks every historical install
+  // state through it. The link is parsed BEFORE anything can touch the hash:
+  // a first visit is usually a shared link, and it must survive.
   let linkedView = parseViewHash();
   const band = bootBand({
+    band: readPref('band', null),
     spectrum: readPref('spectrum', null),
     survey: readPref('survey', null),
     unstick104: readPref('unstick104', false),
     rail7: readPref('rail7', false),
     rail8: readPref('rail8', false),
-    rail9: readPref('rail9', false),
     default2mass: readPref('default2mass', false)
   }, linkedView?.survey ?? null);
   for (const [k, v] of Object.entries(band.writes)) writePref(k, v);
@@ -213,7 +215,8 @@ async function main() {
     // and the zoom floor like any settle, but is not the user's choice, so
     // it is not saved as their preferred band.
     onSettle: (v, { persist = true } = {}) => {
-      if (persist) writePref('spectrum', v);
+      // The band is saved by its ID, never by rail position (js/bootband.js).
+      if (persist) writePref('band', SURVEYS[Math.round(v / STOP)].id);
       view.updateHash();
       view.applyFovLimits();
     },
@@ -269,7 +272,9 @@ async function main() {
     const order = [];
     const boot = SURVEYS.find((sv) => sv.id === startSurvey);
     (boot ? boot.urls.slice(1) : []).forEach((url) => order.push({ id: startSurvey, url }));
-    for (const id of ['P/DSS2/color', 'P/2MASS/color', 'P/allWISE/color']) {
+    // All-sky bands with non-CDS mirrors only (RESCUE_IDS; the unit suite
+    // holds it to that): a band that depends on CDS alone never rescues.
+    for (const id of RESCUE_IDS) {
       if (id === startSurvey) continue;
       const sv = SURVEYS.find((x) => x.id === id);
       (sv ? sv.urls : []).forEach((url) => order.push({ id, url }));

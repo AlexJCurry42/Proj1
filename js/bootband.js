@@ -4,37 +4,36 @@
 // it. js/app.js reads the prefs, calls this, writes back `writes`, and drops
 // the URL hash when `dropHash` says so.
 //
-// Priority: a shared link > the saved rail position > the legacy saved survey
-// id > the 2MASS default. On top of that sit four one-time migrations, each
-// keyed by a flag so it runs once per install:
+// The saved band is stored as its survey ID (pref `band`), the app's stable
+// key (js/surveys.js), written whenever the rail settles. Adding, removing
+// or reordering bands on the rail therefore NEVER needs a migration again: a
+// saved ID still names the same band wherever it now sits, and an ID that is
+// no longer on the rail simply opens on the default band.
 //
-//   unstick104  A broken survey-switch build could leave BOTH the saved band
-//               and the permalink hash pinned to a band that is black at the
-//               viewed spot (radio and gamma are near-empty sky, the optical
-//               surveys have coverage gaps), so every reload booted to a black
-//               sphere. Once, for an install that HAS a saved band, reset it
-//               to 2MASS and drop the hash. Never on a fresh profile: there is
-//               nothing pinned to unstick, and a first visit is usually a
-//               shared link, which must survive.
-//   rail7       The rail lost its DESI stop (position 3); every stop after it
-//               moved up one.
-//   rail8       Gaia was inserted at position 4; every stop from 2MASS on
-//               moved down one.
-//   rail9       DESI LS came back at position 3; every stop from DSS2 on moved
-//               down one.
+// Older installs saved a rail POSITION instead (pref `spectrum`, a number,
+// 100 per stop), which three rail changes each had to convert. It is read
+// exactly once, against the rail as it was in that install's era — told
+// apart by the flags those conversions left behind — turned into an ID, and
+// never consulted again:
+//   no `rail7`          the original 8-stop rail (with DESI LS)
+//   `rail7`, no `rail8` the 7-stop rail (DESI LS removed)
+//   `rail8`             the 8-stop rail (Gaia added)
+//
+// Priority: a shared link > the saved band > the legacy saved survey id >
+// 2MASS. Two older one-time behaviours stay:
+//   unstick104    A broken survey-switch build could leave BOTH the saved band
+//                 and the permalink hash pinned to a band that was black at
+//                 the viewed spot, so every reload booted to a black sphere.
+//                 Once, for an install that HAS a saved band, reset it to
+//                 2MASS and drop the hash. Never on a fresh profile: there is
+//                 nothing pinned, and a first visit is usually a shared link,
+//                 which must survive.
 //   default2mass  2MASS became the default band; applied once, then the
-//               user's own choice persists.
+//                 user's own choice persists.
 //
-// Each rail migration converts a saved position into the NEXT rail's
-// coordinates, so an install can arrive from any era and run the tail of the
-// chain. One exception: an install that never ran rail7 saved its position on
-// the original DESI rail, which differs from today's only by Gaia (inserted
-// at 5), so it is mapped straight across — that keeps a saved DESI position
-// on DESI LS, where the step-by-step chain would have folded it into DSS2.
-//
-// Refusals decide what the sky OPENS on, never what the user can pick:
-//   · never open on radio (NVSS) or gamma (Fermi) — near-empty sky reads as a
-//     broken app; the rail opens on 2MASS instead.
+// And what the sky OPENS on, never what the user can pick:
+//   · a band no longer on the rail (Fermi, NVSS, anything unknown) — saved
+//     or linked — opens on 2MASS. A link's position and zoom still apply.
 //   · never open on a partial-coverage band (SDSS, Pan-STARRS, DESI LS) from
 //     a saved preference. Without a link the view opens on the galactic
 //     centre, which SDSS and DESI LS do not cover at all and Pan-STARRS only
@@ -45,76 +44,81 @@
 //     as an overlay above a 2MASS base, so the boot watchdog judges and, if
 //     need be, rescues a base that can paint anywhere.
 
-import { SURVEYS, isAllSky } from './surveys.js';
+import { SURVEYS, isAllSky, DEFAULT_SURVEY_ID } from './surveys.js';
 
 export const STOP = 100;
-const DEFAULT_ID = 'P/2MASS/color';
-const DEFAULT_IDX = SURVEYS.findIndex((s) => s.id === DEFAULT_ID);
-const NEVER_OPEN_ON = new Set(['P/NVSS', 'P/Fermi/color']);
+
+// The rails of the position-saving era, top to bottom, as survey IDs.
+const FERMI = 'P/Fermi/color', SDSS = 'P/SDSS9/color', PS1 = 'P/PanSTARRS/DR1/color-z-zg-g';
+const DESI = 'P/DESI-Legacy-Surveys/DR10/color', DSS2 = 'P/DSS2/color', GAIA = 'P/Gaia/color';
+const TWOMASS = 'P/2MASS/color', WISE = 'P/allWISE/color', NVSS = 'P/NVSS';
+export const LEGACY_RAILS = {
+  original: [FERMI, SDSS, PS1, DESI, DSS2, TWOMASS, WISE, NVSS],   // no rail7
+  rail7: [FERMI, SDSS, PS1, DSS2, TWOMASS, WISE, NVSS],            // rail7
+  rail8: [FERMI, SDSS, PS1, DSS2, GAIA, TWOMASS, WISE, NVSS]       // rail8
+};
+
+const onRail = (id) => SURVEYS.find((s) => s.id === id) || null;
+
+/** The band a legacy saved position meant, in that install's era. */
+export function legacyPositionToId(position, { rail7 = false, rail8 = false } = {}) {
+  if (typeof position !== 'number' || !Number.isFinite(position)) return null;
+  const rail = rail8 === true ? LEGACY_RAILS.rail8 : rail7 === true ? LEGACY_RAILS.rail7 : LEGACY_RAILS.original;
+  return rail[Math.max(0, Math.min(rail.length - 1, Math.round(position / STOP)))];
+}
 
 /**
  * @param {object} prefs  stored values (undefined/null when absent):
- *   spectrum (number), survey (legacy id), unstick104, rail7, rail8, rail9,
- *   default2mass (booleans)
+ *   band (survey id), spectrum (legacy position), survey (legacy id),
+ *   unstick104, rail7, rail8, default2mass (booleans)
  * @param {string|null} linkedSurveyId  the `survey` of the link being opened
- * @returns {{ spectrum: number, railId: string, baseId: string,
+ * @returns {{ railId: string, spectrum: number, baseId: string,
  *             writes: object, dropHash: boolean }}
- *   spectrum — the rail value to open on; railId — that band's id;
+ *   railId — the band the rail opens on; spectrum — its rail value;
  *   baseId — the survey for the engine's base layer (always all-sky);
  *   writes — prefs to store; dropHash — discard the link before using it.
  */
 export function bootBand(prefs = {}, linkedSurveyId = null) {
-  const last = SURVEYS.length - 1;
   const writes = {};
-  let saved = typeof prefs.spectrum === 'number' && Number.isFinite(prefs.spectrum) ? prefs.spectrum : null;
-  let linked = linkedSurveyId;
+  let linked = linkedSurveyId || null;
   let dropHash = false;
+
+  // The saved band, as an ID: the `band` pref, or — once — the legacy
+  // position read against its own era's rail.
+  let saved = typeof prefs.band === 'string' && prefs.band ? prefs.band : null;
+  if (!saved) {
+    saved = legacyPositionToId(prefs.spectrum, prefs);
+    if (saved) writes.band = saved;
+  }
 
   // unstick104: only an install that has a saved band can be stuck on one.
   if (prefs.unstick104 !== true) {
     writes.unstick104 = true;
-    if (saved != null || prefs.survey != null) {
-      saved = DEFAULT_IDX * STOP;   // already in today's rail coordinates
-      writes.spectrum = saved;
+    if (saved || prefs.survey != null) {
+      saved = DEFAULT_SURVEY_ID;
+      writes.band = saved;
       dropHash = !!linked;
       linked = null;
-      // The reset value needs no conversion: mark the rail migrations done.
-      prefs = { ...prefs, rail7: true, rail8: true, rail9: true };
     }
   }
-
-  if (saved != null && (prefs.rail7 !== true || prefs.rail8 !== true || prefs.rail9 !== true)) {
-    let i = Math.round(saved / STOP);
-    if (prefs.rail7 !== true) {
-      // Original 8-stop rail (… Pan-STARRS 2, DESI 3, DSS2 4, 2MASS 5 …) to
-      // today's: identical up to DSS2, then Gaia sits at 5.
-      if (i >= 5) i += 1;
-    } else {
-      if (prefs.rail8 !== true && i >= 4) i += 1;   // Gaia inserted at 4
-      if (prefs.rail9 !== true && i >= 3) i += 1;   // DESI LS back at 3
-    }
-    saved = Math.max(0, Math.min(last, i)) * STOP;
-    writes.spectrum = saved;
-  }
-  writes.rail7 = true;
-  writes.rail8 = true;
-  writes.rail9 = true;
 
   const migrated2mass = prefs.default2mass === true;
   if (!migrated2mass) writes.default2mass = true;
 
-  const linkedIdx = SURVEYS.findIndex((s) => s.id === linked);
-  const legacyIdx = SURVEYS.findIndex((s) => s.id === prefs.survey);
-  let spectrum = linkedIdx >= 0 ? linkedIdx * STOP
-    : !migrated2mass ? DEFAULT_IDX * STOP
-      : saved != null ? Math.max(0, Math.min(last * STOP, saved))
-        : legacyIdx >= 0 ? legacyIdx * STOP : DEFAULT_IDX * STOP;
-
-  let rail = SURVEYS[Math.round(spectrum / STOP)];
-  if (NEVER_OPEN_ON.has(rail.id) || (!isAllSky(rail) && rail.id !== linked)) {
-    spectrum = DEFAULT_IDX * STOP;
-    rail = SURVEYS[DEFAULT_IDX];
+  let railId;
+  if (linked) {
+    // A linked band that is no longer on the rail falls back to the default
+    // band; the rest of the link (position, zoom) still applies.
+    railId = onRail(linked) ? linked : DEFAULT_SURVEY_ID;
+  } else if (!migrated2mass) {
+    railId = DEFAULT_SURVEY_ID;
+  } else {
+    railId = [saved, prefs.survey].find((id) => onRail(id)) || DEFAULT_SURVEY_ID;
+    // Never open on a partial band without a link that put the view on it.
+    if (!isAllSky(onRail(railId))) railId = DEFAULT_SURVEY_ID;
   }
-  const baseId = isAllSky(rail) ? rail.id : DEFAULT_ID;
-  return { spectrum, railId: rail.id, baseId, writes, dropHash };
+
+  const rail = onRail(railId);
+  const baseId = isAllSky(rail) ? rail.id : DEFAULT_SURVEY_ID;
+  return { railId, spectrum: SURVEYS.indexOf(rail) * STOP, baseId, writes, dropHash };
 }

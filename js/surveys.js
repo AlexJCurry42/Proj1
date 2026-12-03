@@ -34,8 +34,6 @@
 // Kept DOM-free so the unit suite and the Node health check can import it.
 
 export const SURVEYS = [
-  { id: 'P/Fermi/color', name: 'Fermi', band: 'Gamma-ray — the violent universe', minFov: 1.0,
-    urls: ['https://skies.esac.esa.int/FermiColor'] },
   { id: 'P/SDSS9/color', name: 'SDSS9', band: 'Optical — Sloan digital survey', minFov: 0.05, coverage: 'partial',
     urls: ['https://irsa.ipac.caltech.edu/data/hips/CDS/SDSS/DR9/color',
       'https://skies.esac.esa.int/SDSS9Color'] },
@@ -77,14 +75,39 @@ export const SURVEYS = [
   { id: 'P/2MASS/color', name: '2MASS', band: 'Near-infrared — through the dust', minFov: 0.14,
     urls: ['https://irsa.ipac.caltech.edu/data/hips/CDS/2MASS/Color',
       'https://alasky.cds.unistra.fr/2MASS/Color'] },
+  // SPHEREx (NASA/JPL-Caltech/IPAC; HiPS by CDS): NASA's all-sky spectral
+  // survey, first released in 2026. This is CDS's colour mosaic of the QUICK
+  // release (registry ID P/SPHEREx/QR2/color; PNG tiles, order 7), which has
+  // a small patch of unfinished blocks at the galactic centre — swap it for
+  // the full data release once that is served as a colour HiPS. (IRSA serves
+  // only a spectral cube, spherex_allsky_cube, which is not a colour layer.)
+  // Heavy tiles: about 1 MB each at low orders. CDS is its only
+  // browser-usable host.
+  { id: 'P/SPHEREx/color', name: 'SPHEREx', band: 'Near-infrared — NASA\'s new all-sky spectral survey', minFov: 0.4,
+    registry: 'P/SPHEREx/QR2/color', cdsOnly: true,
+    urls: ['https://alasky.cds.unistra.fr/SPHEREx/color'] },
+  // unWISE (IPAC/NASA; reprocessing by D. Lang, A. Meisner and D. Schlegel):
+  // ten years of WISE/NEOWISE coadded (2022), sharper and deeper than
+  // AllWISE. JPEG tiles, order 8. CDS is its only host.
+  { id: 'P/unWISE/color-W2-W1W2-W1', name: 'unWISE', band: 'Infrared — ten years of WISE, sharper and deeper', minFov: 0.2,
+    cdsOnly: true,
+    urls: ['https://alasky.cds.unistra.fr/unWISE/color-W2-W1W2-W1'] },
   { id: 'P/allWISE/color', name: 'AllWISE', band: 'Mid-infrared — warm dust & AGN glow', minFov: 0.2,
     urls: ['https://irsa.ipac.caltech.edu/data/hips/CDS/AllWISE/RGB-W4-W2-W1',
       'https://skies.esac.esa.int/AllWISEColor',
-      'https://hips.china-vo.org/m/CDS_P_allWISE_color'] },
-  { id: 'P/NVSS', name: 'NVSS', band: 'Radio — jets, lobes & remnants', minFov: 0.6,
-    urls: ['https://casda.csiro.au/hips/NVSS',
-      'https://hips.china-vo.org/m/CDS_P_NVSS'] }
+      'https://hips.china-vo.org/m/CDS_P_allWISE_color'] }
 ];
+// Removed in December 2026, when the rail became visible light to infrared:
+// Fermi gamma-ray (P/Fermi/color) and NVSS radio (P/NVSS). A saved
+// preference or a link naming either opens on the default band
+// (js/bootband.js).
+
+/** The band the sky opens on by default, and falls back to. */
+export const DEFAULT_SURVEY_ID = 'P/2MASS/color';
+
+/** The boot watchdog's rescue bands, in order (js/app.js). Each must cover
+ *  the whole sky and must not depend on CDS alone (tests/unit.mjs). */
+export const RESCUE_IDS = ['P/DSS2/color', 'P/2MASS/color', 'P/allWISE/color'];
 
 export const surveyIndex = (id) => SURVEYS.findIndex((s) => s.id === id);
 
