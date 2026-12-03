@@ -22,16 +22,18 @@ export const LOCATION_DECIMALS = 1;
  * tour and the location messages all use it. The About panel says the same
  * at more length (js/ui.js).
  */
+/** A rounded observer position, degrees. @typedef {Readonly<{lat: number, lon: number}>} Observer */
+
 export const LOCATION_PRIVACY_NOTE = 'Your location is rounded to about 11 km on this device and is never stored or sent as a location, but while Sky Now points the view straight up, catalogue lookups and shared links reveal roughly where you are.';
 
-/** Round a coordinate to LOCATION_DECIMALS places, never returning -0. */
+/** Round a coordinate to LOCATION_DECIMALS places, never returning -0. @param {unknown} deg */
 export function coarsen(deg) {
   const f = 10 ** LOCATION_DECIMALS;
   const v = Math.round(Number(deg) * f) / f;
   return v === 0 ? 0 : v;
 }
 
-/** The only constructor for the cached observer: validates and rounds. */
+/** The only constructor for the cached observer: validates and rounds. @param {unknown} lat @param {unknown} lon @returns {Observer} */
 function makeObserver(lat, lon) {
   const la = Number(lat), lo = Number(lon);
   if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90) {
@@ -44,18 +46,22 @@ function makeObserver(lat, lon) {
   return Object.freeze({ lat: coarsen(la), lon: rlon });
 }
 
+/** @type {Observer | null} */
 let cache = null;
+/** @type {Set<(observer: Observer) => void>} */
 const subs = new Set();
 
 function notify() {
   for (const fn of subs) {
-    try { fn(cache); } catch (err) { /* one bad listener must not block the rest */ }
+    // notify() runs only once cache is set.
+    try { fn(/** @type {Observer} */ (cache)); } catch (err) { /* one bad listener must not block the rest */ }
   }
 }
 
 /** One-shot geolocation as a promise; cached for the session. Concurrent
  *  callers (a Horizon flip while the Sky Now prompt is up) share ONE
  *  in-flight request, so the browser is asked once and subscribers are
+ * @type {Promise<Observer> | null}
  *  notified once — the documented contract. */
 let pending = null;
 export function requestObserver() {
@@ -73,7 +79,7 @@ export function requestObserver() {
       },
       // Keep the GeolocationPositionError code (1 denied, 2 unavailable,
       // 3 timeout) so callers need not guess from the message text.
-      (e) => { const err = new Error(e.message); err.code = e.code; reject(err); },
+      (e) => { reject(Object.assign(new Error(e.message), { code: e.code })); },
       { timeout: 10000, maximumAge: 300000 }
     );
   });
@@ -84,6 +90,7 @@ export function requestObserver() {
 
 /** Adopt coordinates obtained elsewhere (e.g. the gyro tracker's fix).
  *  Rounded exactly like the geolocation path, so a seed can never smuggle a
+ * @param {unknown} lat @param {unknown} lon
  *  full-precision location into app state. */
 export function seedObserver(lat, lon) {
   const had = !!cache;
@@ -99,6 +106,7 @@ export function cachedObserver() { return cache; }
  * they already are). Lets location-dependent extras — like the ISS marker in
  * the Solar System layer — light up the moment ANY feature obtains a fix,
  * without ever prompting on their own.
+ * @param {(observer: Observer) => void} fn
  */
 export function onObserver(fn) {
   subs.add(fn);

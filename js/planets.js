@@ -52,6 +52,7 @@ const ELEMENTS = {
 
 const OBLIQUITY_J2000_DEG = 23.43929111;
 
+/** @param {number} deg */
 function normalizeDeg(deg) {
   let d = deg % 360;
   if (d > 180) d -= 360;
@@ -60,12 +61,14 @@ function normalizeDeg(deg) {
 }
 
 // Julian centuries since J2000.0 (JD 2451545.0) for a JS Date.
+/** @param {Date} date */
 function centuriesSinceJ2000(date) {
   const jd = date.getTime() / 86400000 + 2440587.5;
   return (jd - 2451545.0) / 36525;
 }
 
 // Heliocentric ecliptic rectangular coordinates (AU, J2000 ecliptic frame) for one body.
+/** @param {keyof typeof ELEMENTS} body @param {number} T */
 function heliocentricEcliptic(body, T) {
   const el = ELEMENTS[body];
   const a = el.a[0] + el.a[1] * T;
@@ -109,6 +112,7 @@ function heliocentricEcliptic(body, T) {
 }
 
 // Convert J2000 ecliptic rectangular coords to equatorial RA/Dec (degrees).
+/** @param {number} x @param {number} y @param {number} z */
 function eclipticToEquatorial(x, y, z) {
   const eps = OBLIQUITY_J2000_DEG * DEG2RAD;
   const yEq = y * Math.cos(eps) - z * Math.sin(eps);
@@ -129,7 +133,7 @@ export function computePlanetPositions(date = new Date()) {
   const earth = heliocentricEcliptic('earth', T);
 
   const results = [];
-  for (const body of Object.keys(ELEMENTS)) {
+  for (const body of /** @type {(keyof typeof ELEMENTS)[]} */ (Object.keys(ELEMENTS))) {
     if (body === 'earth') continue;
     const helio = heliocentricEcliptic(body, T);
     // Geocentric = heliocentric(planet) - heliocentric(Earth)
@@ -169,7 +173,9 @@ export function computeSunPosition(date = new Date()) {
  */
 export function computeMoonPosition(date = new Date()) {
   const T = centuriesSinceJ2000(date);
+  /** @param {number} d */
   const s = (d) => Math.sin(d * DEG2RAD);
+  /** @param {number} d */
   const c = (d) => Math.cos(d * DEG2RAD);
 
   // Ecliptic longitude (deg)

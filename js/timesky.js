@@ -20,12 +20,15 @@ import { cachedObserver } from './observer.js';
 
 const approxObserver = () => ({ lat: 35, lon: -(new Date().getTimezoneOffset() / 60) * 15 });
 
+/** @param {import('./types/sky-engine.js').SkyEngine} aladin */
 export function initTimeSky(aladin) {
   let lastT = appNow().getTime();
   let lastOffset = 0;   // clock offset at the last notify — see the scrub path
   let wasPlaying = false;
+  /** @type {number | null} */
   let raf = null;
 
+  /** @param {number} newT */
   function retarget(newT) {
     const obs = cachedObserver() || approxObserver();
     // Debounce WITHOUT advancing the anchor: at slow playback (1×–15×) the

@@ -14,6 +14,20 @@ import { motionOK } from './motion.js';
 
 const FADE_MS = 320;
 
+/**
+ * Anything fadeCatalog can toggle: an engine catalogue (mirrored while it
+ * fades) or a controller that fades itself (shown and hidden at once).
+ * @typedef {{show: () => void, hide: () => void, shape?: unknown, isShowing?: boolean,
+ *   getSources?: () => import('./types/sky-engine.js').SkySource[], sources?: import('./types/sky-engine.js').SkySource[],
+ *   displayLabel?: boolean, labelColor?: string, labelFont?: string}} FadeTarget
+ */
+/**
+ * @typedef {{cat: FadeTarget, shape: HTMLCanvasElement, state: {alpha: number, job: FadeJob | null},
+ *   sources: {ra: number, dec: number, name: string | null}[], from: number, to: number, t0: number,
+ *   label: string | null, labelFont: string, handed: boolean, linger: number}} FadeJob
+ */
+
+/** @param {unknown} c @returns {{r: number, g: number, b: number, a: number} | null} */
 function parseColor(c) {
   if (typeof c !== 'string') return null;
   if (c[0] === '#') {
@@ -30,10 +44,14 @@ function parseColor(c) {
   const p = m[1].split(',').map(Number);
   return { r: p[0], g: p[1], b: p[2], a: p[3] ?? 1 };
 }
+/** @param {{r: number, g: number, b: number, a: number}} c @param {number} a */
 const withAlpha = (c, a) => `rgba(${c.r},${c.g},${c.b},${(c.a * a).toFixed(3)})`;
 
+/** @param {import('./types/sky-engine.js').SkyEngine} aladin @returns {(cat: FadeTarget, visible: boolean) => void} */
 export function initMarkerFades(aladin) {
+  /** @type {Set<FadeJob>} */
   const jobs = new Set();
+  /** @type {WeakMap<FadeTarget, {alpha: number, job: FadeJob | null}>} */
   const states = new WeakMap(); // catalog -> { alpha, job }
 
   const ctl = getOverlay(aladin).addLayer({
@@ -82,6 +100,7 @@ export function initMarkerFades(aladin) {
   // the whole unified overlay engine out of its idle stop for the entire
   // session (permanent 60 Hz wakeups with every layer off).
 
+  /** @param {FadeJob} job */
   function jobAlpha(job) {
     const u = Math.min(1, (performance.now() - job.t0) / FADE_MS);
     return job.from + (job.to - job.from) * smoothstep(u);
@@ -93,7 +112,8 @@ export function initMarkerFades(aladin) {
    * self-fading controllers like the overlay layers themselves).
    */
   return function fadeCatalog(cat, visible) {
-    const shape = cat.shape && typeof cat.shape === 'object' && typeof cat.shape.getContext === 'function' ? cat.shape : null;
+    const shape = cat.shape && typeof cat.shape === 'object' && typeof /** @type {{getContext?: unknown}} */ (cat.shape).getContext === 'function'
+      ? /** @type {HTMLCanvasElement} */ (cat.shape) : null;
     let sources = null;
     try { sources = cat.getSources?.() || cat.sources || null; } catch (err) { /* progressive cat */ }
     if (!motionOK() || !shape || !sources || !sources.length || sources.length > 1200) {
@@ -118,7 +138,8 @@ export function initMarkerFades(aladin) {
       from: state.alpha, to: visible ? 1 : 0,
       t0: performance.now(),
       label: labelColor ? withAlpha(labelColor, 1) : null,
-      labelFont: cat.labelFont || '11px -apple-system, sans-serif'
+      labelFont: cat.labelFont || '11px -apple-system, sans-serif',
+      handed: false, linger: 0   // set when the fade hands the pixels back to the engine
     };
     state.job = job;
     jobs.add(job);

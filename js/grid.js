@@ -22,6 +22,7 @@ const RA_STEPS = [6, 3, 2, 1, 1 / 2, 1 / 3, 1 / 6, 1 / 12, 1 / 30, 1 / 60, 1 / 1
 
 // Pick the coarse/fine step pair bracketing the ideal spacing, plus the
 // fade progress t of the fine level (0 = coarse only, 1 = fine mature).
+/** @param {number[]} steps @param {number} ideal */
 function pickStep(steps, ideal) {
   let i = 0;
   while (i < steps.length - 1 && steps[i + 1] >= ideal) i++;
@@ -32,8 +33,10 @@ function pickStep(steps, ideal) {
   return { coarse, fine, t: Math.max(0, Math.min(1, t)) };
 }
 
+/** @param {number} v @param {number} step */
 const isMultiple = (v, step) => Math.abs(v / step - Math.round(v / step)) < 1e-6;
 
+/** @param {number} deg @param {number} step */
 function fmtDec(deg, step) {
   const sign = deg < 0 ? '−' : '+';
   const a = Math.abs(deg);
@@ -46,6 +49,7 @@ function fmtDec(deg, step) {
   return `${sign}${d}° ${String(m).padStart(2, '0')}′ ${String(s).padStart(2, '0')}″`;
 }
 
+/** @param {number} hours @param {number} stepH */
 function fmtRa(hours, stepH) {
   const a = ((hours % 24) + 24) % 24;
   const h = Math.floor(a + 1e-9);
@@ -59,6 +63,7 @@ function fmtRa(hours, stepH) {
 
 // Where a sampled polyline crosses a vertical guide x = gx (for dec
 // labels) or horizontal guide y = gy (for RA labels), in pixel space.
+/** @param {(ArrayLike<number> | null)[]} pts @param {'x' | 'y'} axis @param {number} guide @param {number} lo @param {number} hi */
 function crossing(pts, axis, guide, lo, hi) {
   for (let i = 1; i < pts.length; i++) {
     const p = pts[i - 1], q = pts[i];
@@ -75,7 +80,9 @@ function crossing(pts, axis, guide, lo, hi) {
   return null;
 }
 
+/** @param {import('./types/sky-engine.js').SkyEngine} aladin */
 export function initGridLayer(aladin) {
+  /** @type {import('./types/sky-engine.js').OverlayLayerSpec['draw']} */
   function draw(ctx, view, state) {
     const { W, H, fov } = view;
     const alpha = state.alpha;
@@ -96,8 +103,11 @@ export function initGridLayer(aladin) {
     const dec = pickStep(DEC_STEPS, Math.min(fovY, fov) / 4.5);
     const ra = pickStep(RA_STEPS, (fov / 4.5) / (15 * cosDec));
 
+    /** @param {number} r @param {number} g @param {number} b @param {number} a */
     const line = (r, g, b, a) => `rgba(${r}, ${g}, ${b}, ${a})`;
+    /** @type {[number, number, number]} */
     const COL = [120, 148, 210];
+    /** @type {[string, number, number, CanvasTextAlign, number][]} */
     const labels = []; // [text, x, y, align, a] — painted last, over the lines
 
     // Sample density tracks the field: wide views need dense sampling to
@@ -109,6 +119,7 @@ export function initGridLayer(aladin) {
 
     // ---- declination parallels ----
     const raSamples = dense ? 56 : 28;
+    /** @type {(ArrayLike<number> | null)[][][]} */
     const decLines = [[], []]; // [full-alpha batch, fading batch]
     for (let d = Math.ceil(decMin / dec.fine) * dec.fine; d <= decMax + 1e-9; d += dec.fine) {
       if (Math.abs(d) > 89.999) continue;
@@ -129,6 +140,7 @@ export function initGridLayer(aladin) {
 
     // ---- right-ascension meridians ----
     const decSamples = dense ? 40 : 20;
+    /** @type {(ArrayLike<number> | null)[][][]} */
     const raLines = [[], []];
     const seen = new Set();
     const stepDeg = ra.fine * 15;
@@ -155,7 +167,9 @@ export function initGridLayer(aladin) {
     // Two strokes per family: mature lines at full opacity, the arriving
     // finer level at its fade progress — the cross-fade IS the smoothness.
     ctx.lineWidth = 1;
-    for (const [batchIdx, fam, t] of [[0, decLines, 1], [1, decLines, dec.t], [0, raLines, 1], [1, raLines, ra.t]]) {
+    /** @type {[number, (ArrayLike<number> | null)[][][], number][]} */
+    const batches = [[0, decLines, 1], [1, decLines, dec.t], [0, raLines, 1], [1, raLines, ra.t]];
+    for (const [batchIdx, fam, t] of batches) {
       const batch = fam[batchIdx];
       if (!batch.length || t < 0.02) continue;
       ctx.beginPath();
@@ -176,6 +190,7 @@ export function initGridLayer(aladin) {
 
   // tracePath variant over pre-projected points (the grid projects its own
   // samples so label crossings reuse them).
+  /** @param {CanvasRenderingContext2D} ctx @param {import('./types/sky-engine.js').OverlayView} view @param {(ArrayLike<number> | null)[]} pts */
   function tracePathPts(ctx, view, pts) {
     const MAX_SEG = 0.6 * Math.max(view.W, view.H);
     let pen = false, px = 0, py = 0;

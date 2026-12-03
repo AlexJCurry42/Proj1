@@ -21,21 +21,31 @@
 
 import { motionOK } from './motion.js';
 
+/** @typedef {import('./types/sky-engine.js').SkyEngine} SkyEngine */
+/** @typedef {import('./types/sky-engine.js').SkyOverlay} SkyOverlay */
+/** @typedef {import('./types/sky-engine.js').OverlayLayerSpec} OverlayLayerSpec */
+/** @typedef {import('./types/sky-engine.js').OverlayState} OverlayState */
+/** @typedef {import('./types/sky-engine.js').OverlayView} OverlayView */
+
 // Checked live (not cached at load): the Animations toggle can flip mid-session.
 const fadeTau = () => (motionOK() ? 110 : 1);
 
+/** @type {SkyOverlay | null} */
 let inst = null;
 
+/** @param {SkyEngine} aladin @returns {SkyOverlay} */
 export function getOverlay(aladin) {
   if (inst) return inst;
 
-  const wrap = document.getElementById('sky-wrap');
+  // index.html always has #sky-wrap, and a 2-D context on a new canvas is always given.
+  const wrap = /** @type {HTMLElement} */ (document.getElementById('sky-wrap'));
   const canvas = document.createElement('canvas');
   canvas.id = 'overlay-canvas';
   wrap.appendChild(canvas);
-  const ctx = canvas.getContext('2d');
+  const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
 
   let dpr = 1, W = 0, H = 0;
+  /** @type {number | null} */
   let raf = null;
   let lastSig = '';
   let lastEngineSig = '';
@@ -65,12 +75,15 @@ export function getOverlay(aladin) {
   window.addEventListener('resize', resize);
   resize();
 
+  /** @type {(OverlayLayerSpec & {state: OverlayState})[]} */
   const layers = []; // sorted by z at registration
 
   // Screen projection shared by every layer, with per-frame result caching:
   // several layers ask for the same points (labels vs nodes), and the wasm
   // boundary crossing is the priciest part of a frame.
+  /** @type {Map<string, ArrayLike<number> | null>} */
   let projCache = new Map();
+  /** @param {number} ra @param {number} dec */
   const proj = (ra, dec) => {
     const key = ra + ',' + dec;
     let p = projCache.get(key);
@@ -84,6 +97,7 @@ export function getOverlay(aladin) {
     return p;
   };
 
+  /** @param {number} now */
   function frame(now) {
     raf = requestAnimationFrame(frame);
     const dt = Math.min(now - (lastT || now), 100);
@@ -108,7 +122,7 @@ export function getOverlay(aladin) {
     if (!anyVisible && !fading) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      cancelAnimationFrame(raf);
+      cancelAnimationFrame(/** @type {number} */ (raf));
       raf = null; // fully idle until a controller wakes the loop
       return;
     }
@@ -159,7 +173,7 @@ export function getOverlay(aladin) {
     addLayer(spec) {
       const L = {
         ...spec,
-        state: { alpha: 0, target: 0, revealStart: null }
+        state: /** @type {OverlayState} */ ({ alpha: 0, target: 0, revealStart: null })
       };
       layers.push(L);
       layers.sort((a, b) => (a.z || 0) - (b.z || 0));
@@ -192,6 +206,7 @@ export function getOverlay(aladin) {
  * Trace an [ra,dec] polyline as canvas subpaths via view.proj, breaking at
  * off-view gaps and projection glitches. Returns drawn pixel length (for
  * dash-based reveals).
+ * @param {CanvasRenderingContext2D} ctx @param {OverlayView} view @param {ArrayLike<number>[]} line [ra, dec] points
  */
 export function tracePath(ctx, view, line) {
   const MAX_SEG = 0.6 * Math.max(view.W, view.H);
@@ -210,7 +225,7 @@ export function tracePath(ctx, view, line) {
   return len;
 }
 
-/** Halo-backed label text (strokeText halo beats shadowBlur ~10×). */
+/** Halo-backed label text (strokeText halo beats shadowBlur ~10×). @param {CanvasRenderingContext2D} ctx @param {string} text @param {number} x @param {number} y @param {string} fill @param {string} halo @param {number} [haloWidth] */
 export function haloText(ctx, text, x, y, fill, halo, haloWidth = 3) {
   ctx.strokeStyle = halo;
   ctx.lineWidth = haloWidth;

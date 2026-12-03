@@ -23,6 +23,7 @@ import { getOverlay } from './overlay.js';
 
 // B−V color index → screen RGB, piecewise-linear over standard anchors
 // (blue-white O/B stars through yellow G to orange-red M).
+/** @type {[number, number[]][]} */
 const BV_STOPS = [
   [-0.30, [158, 183, 255]],
   [0.00, [195, 209, 255]],
@@ -32,6 +33,7 @@ const BV_STOPS = [
   [1.50, [255, 187, 123]],
   [2.00, [255, 165, 100]]
 ];
+/** @param {number} bv @returns {number[]} */
 function bvColor(bv) {
   if (!Number.isFinite(bv)) bv = 0.3;
   if (bv <= BV_STOPS[0][0]) return BV_STOPS[0][1];
@@ -58,7 +60,7 @@ function makeSprites() {
     const [cr, cg, cb] = bvColor(bv);
     const cv = document.createElement('canvas');
     cv.width = cv.height = SPRITE_R * 2;
-    const c = cv.getContext('2d');
+    const c = /** @type {CanvasRenderingContext2D} */ (cv.getContext('2d'));
     const g = c.createRadialGradient(SPRITE_R, SPRITE_R, 0, SPRITE_R, SPRITE_R, SPRITE_R);
     // Minimal-footprint profile: the opaque heart reaches just past the
     // clipped plate core (~55% of the radius), then a NARROW tinted skirt
@@ -74,8 +76,9 @@ function makeSprites() {
   }
   return sprites;
 }
+/** @param {HTMLCanvasElement[]} sprites @param {number | null} bv */
 const spriteFor = (sprites, bv) => {
-  const b = Number.isFinite(bv) ? bv : 0.3;
+  const b = typeof bv === 'number' && Number.isFinite(bv) ? bv : 0.3;
   const i = Math.round(((b + 0.3) / 2.3) * (BUCKETS - 1));
   return sprites[Math.max(0, Math.min(BUCKETS - 1, i))];
 };
@@ -85,6 +88,7 @@ const spriteFor = (sprites, bv) => {
 // every 2 magnitudes (calibrated against user screenshots). The bloom hugs
 // that core (fringes ride inside the opaque heart, which spans 55% of the
 // sprite): minimum footprint, the real halo does the rest.
+/** @param {number} v */
 const coreRadiusDeg = (v) => (10 / 60) * Math.pow(10, -v / 6.6);
 
 // The bloom exists ONLY where the artifact exists. A plate core smaller
@@ -92,10 +96,14 @@ const coreRadiusDeg = (v) => (10 / 60) * Math.pow(10, -v / 6.6);
 // nothing is drawn; from 14 px the glow FADES in, reaching full cover by
 // ~26 px. Each star activates at its own zoom — Sirius around a 13° field,
 // a 5th-magnitude star under ~1° — exactly tracking when its blotch shows.
+/** A star: [ra, dec, V magnitude, B-V or null]. @typedef {[number, number, number, number | null]} StarRow */
+
 const ACTIVATE_PX = 14;
 const FULL_PX = 26;
 
+/** @param {import('./types/sky-engine.js').SkyEngine} aladin */
 export async function initStarBloom(aladin) {
+  /** @type {StarRow[]} */
   let bright;
   try {
     bright = (await fetchJSON('data/brightstars.json')).stars;
@@ -112,8 +120,10 @@ export async function initStarBloom(aladin) {
   const sprites = makeSprites();
 
   // ---- faint tier: spatial grid, filled when the data arrives ----
+  /** @type {Map<string, StarRow[]>} */
   const cells = new Map(); // "cx,cy" → faint stars in that 10° cell
   let faintState = 'idle'; // idle → loading → ready|failed
+  /** @param {StarRow[]} stars */
   function indexFaint(stars) {
     for (const s of stars) {
       const key = `${Math.floor(s[0] / 10)},${Math.floor((s[1] + 90) / 10)}`;
@@ -145,6 +155,7 @@ export async function initStarBloom(aladin) {
     idle(() => loadFaint(), { timeout: 15000 });
   }
 
+  /** @param {number} ra @param {number} dec @param {number} radiusDeg @returns {Generator<StarRow>} */
   function* faintNear(ra, dec, radiusDeg) {
     const stretch = 1 / Math.max(0.15, Math.cos(dec * Math.PI / 180)); // RA cells shrink toward the poles
     const cy0 = Math.floor((Math.max(-90, dec - radiusDeg) + 90) / 10);
@@ -159,6 +170,7 @@ export async function initStarBloom(aladin) {
     }
   }
 
+  /** @param {CanvasRenderingContext2D} ctx @param {import('./types/sky-engine.js').OverlayView} view @param {number} layerAlpha @param {number} pxPerDeg @param {number} rMax @param {StarRow} s */
   function drawStar(ctx, view, layerAlpha, pxPerDeg, rMax, s) {
     const rPx = coreRadiusDeg(s[2]) * pxPerDeg;
     // Per-star activation ramp: invisible until the core resolves into
@@ -172,6 +184,7 @@ export async function initStarBloom(aladin) {
     ctx.drawImage(spriteFor(sprites, s[3]), p[0] - r, p[1] - r, r * 2, r * 2);
   }
 
+  /** @type {import('./types/sky-engine.js').OverlayLayerSpec['draw']} */
   function draw(ctx, view, state) {
     const { fov, W, H } = view;
     if (fov < 40) armPrefetch();

@@ -9,6 +9,7 @@ import { computePlanetPositions, computeSunPosition, computeMoonPosition, PLANET
 import { makePlanetIcon, makeGlowDot } from './markers.js';
 import { appNow, onTimeChange } from './clock.js';
 
+/** @param {import('./types/sky-engine.js').SkyEngine} aladin */
 export async function initPlanetsLayer(aladin) {
   const catPlanets = A.catalog({
     name: 'Solar System planets',

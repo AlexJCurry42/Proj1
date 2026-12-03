@@ -15,16 +15,20 @@ import { appNow, timeOffsetMs } from './clock.js';
 import { motionOK } from './motion.js';
 export { requestObserver } from './observer.js';
 
+/** @type {[string, number, boolean][]} */
 const CARDINALS = [
   ['N', 0, true], ['NE', 45, false], ['E', 90, true], ['SE', 135, false],
   ['S', 180, true], ['SW', 225, false], ['W', 270, true], ['NW', 315, false]
 ];
 
+/** @param {import('./types/sky-engine.js').SkyEngine} aladin @param {import('./observer.js').Observer} observer */
 export function initHorizonLayer(aladin, observer) {
   // alt/az (observer frame, now) -> screen px via the shared projector.
+  /** @type {import('./types/sky-engine.js').OverlayLayerSpec['draw']} */
   function draw(ctx, view, state) {
     const alpha = state.alpha;
     const date = appNow(); // follows the time scrubber — YOUR horizon, THEN
+    /** @param {number} altDeg @param {number} azDeg */
     const proj = (altDeg, azDeg) => {
       const { ra, dec } = altAzToRaDec(altDeg, azDeg, observer.lat, observer.lon, date);
       return view.proj(ra, dec);
@@ -121,10 +125,13 @@ export function initHorizonLayer(aladin, observer) {
  * its angle at rotation 0 MINUS the rotation — so adding the measured tilt
  * error to the current rotation re-levels the view. gotoRaDec preserves
  * rotation, so the lock composes cleanly with pans, flights and tracking.
+ * @param {import('./types/sky-engine.js').SkyEngine} aladin @param {(fn: () => void) => void} onPosition
  */
 export function initHorizonLock(aladin, onPosition) {
+  /** @type {import('./observer.js').Observer | null} */
   let observer = null;
   let enabled = false;
+  /** @type {number | null} */
   let raf = null;
   let lastActivityT = 0;
 
@@ -171,7 +178,9 @@ export function initHorizonLock(aladin, onPosition) {
   function zenithTilt() {
     let ra0, dec0, fov;
     try { [ra0, dec0] = aladin.getRaDec(); fov = aladin.getFov()[0]; } catch (err) { return null; }
-    const zen = zenithRaDec(observer.lat, observer.lon, appNow());
+    // Both callers return before this without an observer.
+    const obs = /** @type {import('./observer.js').Observer} */ (observer);
+    const zen = zenithRaDec(obs.lat, obs.lon, appNow());
     const c = raDecToVec(ra0, dec0);
     const z = raDecToVec(zen.ra, zen.dec);
     const dot = c[0] * z[0] + c[1] * z[1] + c[2] * z[2];
@@ -267,7 +276,9 @@ export function initHorizonLock(aladin, onPosition) {
   });
 
   return {
+    /** @param {import('./observer.js').Observer | null} obs */
     setObserver(obs) { observer = obs; },
+    /** @param {boolean} v */
     setEnabled(v) { enabled = v; if (v) wake(); }
   };
 }

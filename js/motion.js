@@ -22,6 +22,7 @@ export function motionOK() {
   return enabled;
 }
 
+/** @param {unknown} v */
 export function setAnimationsEnabled(v) {
   enabled = !!v;
   writePref('animations', enabled);

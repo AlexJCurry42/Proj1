@@ -4,17 +4,18 @@
 // and give black holes a miniature dark-core-with-glowing-ring icon that
 // echoes the full accretion-disk render in the detail panel.
 
+/** @param {string} hex */
 function hexRgb(hex) {
   const h = hex.replace('#', '');
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
-/** Soft luminous dot: bright white center falling off through the tint color. */
+/** Soft luminous dot: bright white center falling off through the tint color. @param {string} hex @param {number} [size] */
 export function makeGlowDot(hex, size = 16) {
   const s = size * 2; // draw at 2x for retina sharpness
   const c = document.createElement('canvas');
   c.width = c.height = s;
-  const ctx = c.getContext('2d');
+  const ctx = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
   const [r, g, b] = hexRgb(hex);
   const x = s / 2;
   const grad = ctx.createRadialGradient(x, x, 0, x, x, x);
@@ -27,12 +28,12 @@ export function makeGlowDot(hex, size = 16) {
   return c;
 }
 
-/** Black hole: pitch-dark core wrapped in a glowing accretion ring. */
+/** Black hole: pitch-dark core wrapped in a glowing accretion ring. @param {string} [ringHex] @param {number} [size] @param {number} [ringBoost] */
 export function makeBlackHoleIcon(ringHex = '#ff9f0a', size = 22, ringBoost = 1) {
   const s = size * 2;
   const c = document.createElement('canvas');
   c.width = c.height = s;
-  const ctx = c.getContext('2d');
+  const ctx = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
   const [r, g, b] = hexRgb(ringHex);
   const x = s / 2;
 
@@ -62,12 +63,12 @@ export function makeBlackHoleIcon(ringHex = '#ff9f0a', size = 22, ringBoost = 1)
   return c;
 }
 
-/** Bright planetary disc with a crisp rim — reads as "a world", not a star. */
+/** Bright planetary disc with a crisp rim — reads as "a world", not a star. @param {string} [hex] @param {number} [size] */
 export function makePlanetIcon(hex = '#7fd6ff', size = 18) {
   const s = size * 2;
   const c = document.createElement('canvas');
   c.width = c.height = s;
-  const ctx = c.getContext('2d');
+  const ctx = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
   const [r, g, b] = hexRgb(hex);
   const x = s / 2;
 
