@@ -32,7 +32,7 @@
 // Kept DOM-free so the unit suite can exercise it in plain Node, and so it
 // can run in a Worker.
 
-import { readHeader, checkProvenance } from './upc.js';
+import { readHeader, checkProvenance, exactKeys } from './upc.js';
 
 export const SBF_MAGIC = 'SBF1';
 export const SBF_RECORD_BYTES = 16;
@@ -58,7 +58,8 @@ function checkHeader(h) {
   if (!Array.isArray(h.classes) || h.classes.length !== SBF_CLASSES.length) throw new Error('header: classes must list every class');
   let total = 0;
   h.classes.forEach((c, i) => {
-    if (c === null || typeof c !== 'object' || c.id !== i || c.key !== SBF_CLASSES[i] || !isInt(c.count) || c.count < 0) {
+    exactKeys(c, ['id', 'key', 'count'], `classes[${i}]`);
+    if (c.id !== i || c.key !== SBF_CLASSES[i] || !isInt(c.count) || c.count < 0) {
       throw new Error(`header: bad classes[${i}]`);
     }
     total += c.count;
@@ -67,7 +68,8 @@ function checkHeader(h) {
   if (!Array.isArray(h.named)) throw new Error('header: named must be a list');
   let last = -1;
   h.named.forEach((n, i) => {
-    if (n === null || typeof n !== 'object' || !isInt(n.index) || n.index <= last || n.index >= h.count ||
+    exactKeys(n, ['index', 'name'], `named[${i}]`);
+    if (!isInt(n.index) || n.index <= last || n.index >= h.count ||
         typeof n.name !== 'string' || n.name.trim() === '') {
       throw new Error(`header: bad named[${i}]`);
     }

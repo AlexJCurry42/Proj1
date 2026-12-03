@@ -8,20 +8,30 @@ Called by .github/workflows/universe-build.yml. DIR ends up holding
 meta.json and one build directory, ready to be uploaded as an artifact or
 committed as universe/.
 
-A STAGE is a module exposing one function:
+A STAGE named X is the module tools.universe.builders.X (the builders own
+that directory), exposing:
 
-    def build(ctx: BuildContext) -> dict
+    def build(ctx: BuildContext) -> dict            (required)
+    def inputs(ctx: BuildContext) -> dict           (optional)
 
-It writes its output files into ctx.out_dir (with ctx.build in every header),
-may read pinned downloads through ctx.fetch(source_id), may leave hand-overs
-for later stages in ctx.work_dir, and returns the parts of meta.json only it
-knows. Every key is optional:
+build(ctx) writes its output files into ctx.out_dir (with ctx.build in
+every header), may read pinned downloads through ctx.fetch(source_id), may
+leave hand-overs for later stages in ctx.work_dir, and returns the parts of
+meta.json only it knows. Every key is optional:
 
     {'credits': {credit id: {'short', 'text', 'url', 'license'}},
      'accuracy': {layer: sentence},
      'nr': {'web_real': [[r_lo, r_hi, n], ...]},
      'scale_anchors': [{'id', 'label', 'r', 'unit'}, ...],
      'images': {file name: {'layer', 'license', 'credit_ids'}}}
+
+inputs(ctx) is for a stage whose inputs are not all files pinned in
+sources.lock.json (a live API query, a catalogue service). It runs for every
+selected stage BEFORE the build id exists (ctx.build and ctx.out_dir are
+None), fetches what the stage will use into ctx.cache_dir or ctx.work_dir,
+and returns {name: sha256 hex digest} of those inputs. The digests go into
+the build id, so different data never shares a build directory; build(ctx)
+must then use exactly what inputs(ctx) fetched.
 
 Stages run in the order of STAGES, whatever order they were asked for in, so
 a stage may rely on the hand-overs of an earlier one (web_fill needs
@@ -47,19 +57,12 @@ from .contract import BUILD_RE
 
 # Stage name -> module with build(ctx), in run order. A stage whose module
 # does not exist yet fails with a message naming the module expected.
-STAGES = {
-    'earth': 'tools.universe.build_earth',
-    'smallbodies': 'tools.universe.build_smallbodies',
-    'stars': 'tools.universe.build_stars',
-    'milkyway': 'tools.universe.build_milkyway',
-    'localvolume': 'tools.universe.build_localvolume',
-    'web_real': 'tools.universe.build_web_real',
-    'web_fill': 'tools.universe.build_fill',
-    'clusters': 'tools.universe.build_clusters',
-    'curated': 'tools.universe.build_curated',
-    # Not part of "all": the synthetic fixture, for exercising the workflow.
-    'fixture': 'tools.universe.make_fixture',
-}
+_BUILDERS = ('earth', 'smallbodies', 'spacecraft', 'stars', 'milkyway', 'localvolume', 'web_real',
+             'web_fill', 'clusters', 'structures', 'landmarks')
+STAGES = {name: f'tools.universe.builders.{name}' for name in _BUILDERS}
+# Not part of "all": the synthetic fixture, for exercising the pipeline.
+STAGES['fixture'] = 'tools.universe.make_fixture'
+
 REAL_STAGES = tuple(s for s in STAGES if s != 'fixture')
 
 SOURCES_LOCK = Path(__file__).resolve().parent / 'sources.lock.json'
@@ -142,8 +145,8 @@ def fetch(entry: dict, cache_dir, *, allow_file_urls: bool = False) -> Path:
 
 @dataclass
 class BuildContext:
-    build: str          # the build id; goes into every file's header
-    out_dir: Path       # write output files here (this is <root>/<build>/)
+    build: str | None   # the build id; goes into every file's header (None during inputs(ctx))
+    out_dir: Path | None  # write output files here, <root>/<build>/ (None during inputs(ctx))
     cache_dir: Path     # kept between workflow runs: verified downloads, reduced intermediates
     work_dir: Path      # this run only: hand-overs from one stage to a later one
     sources: dict       # {source id: entry} pinned for this stage in sources.lock.json
@@ -181,39 +184,66 @@ def _merge(parts: dict, stage: str, result) -> None:
     parts['fixture'] = parts['fixture'] or bool(result.get('fixture'))
 
 
+def _load_stage(stage: str):
+    try:
+        module = importlib.import_module(STAGES[stage])
+    except ModuleNotFoundError as err:
+        if err.name not in (STAGES[stage], STAGES[stage].rsplit('.', 1)[0]):
+            raise
+        raise BuildError(f'stage "{stage}" has no builder yet: expected module {STAGES[stage]} '
+                         'with build(ctx)') from None
+    if not callable(getattr(module, 'build', None)):
+        raise BuildError(f'{STAGES[stage]} has no build(ctx) function')
+    return module
+
+
+def _live_digests(stage: str, result) -> dict:
+    """Check what a stage's inputs(ctx) returned: {name: sha256 hex}."""
+    if not isinstance(result, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and len(v) == 64
+            and all(c in '0123456789abcdef' for c in v) for k, v in result.items()):
+        raise BuildError(f'stage {stage}: inputs(ctx) must return {{name: sha256 hex digest}}')
+    return dict(sorted(result.items()))
+
+
 def run(stages, out, cache, *, date=None, build=None, complete=False, forbid_fixture=False,
         sources_path=SOURCES_LOCK, allow_file_urls=False) -> dict:
     """Run `stages` (names, already in order) into the empty directory `out`.
     Returns the validation summary. Raises BuildError, FormatError or
-    validate.ValidationError; on any of them `out` holds nothing usable."""
+    validate.ValidationError; on any of them `out` holds no meta.json, so
+    nothing can mistake it for a build."""
     out, cache = Path(out), Path(cache)
     if out.exists() and any(out.iterdir()):
         raise BuildError(f'{out} is not empty: a build is always written from scratch')
     pinned = load_sources(sources_path)
     if build is not None and not BUILD_RE.fullmatch(build):
         raise BuildError(f'build id {build!r} is not u-YYYYMMDD-hhhhhhh')
-    if build is None:
-        date = date or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
-        build = meta_mod.build_id(date, {'code': meta_mod.code_digest(),
-                                         'sources': sources_digest(pinned, stages),
-                                         'stages': ' '.join(stages)})
+    modules = {stage: _load_stage(stage) for stage in stages}   # fail before any work is done
     work = out / '.work'
-    (out / build).mkdir(parents=True)
-    work.mkdir()
+    work.mkdir(parents=True)
+
+    def context(stage, build_id):
+        return BuildContext(build_id, None if build_id is None else out / build_id, cache, work,
+                            {e['id']: e for e in pinned.get(stage, [])}, allow_file_urls)
+
     parts = {'credits': {}, 'accuracy': {}, 'nr': {}, 'images': {}, 'scale_anchors': [], 'fixture': False}
     try:
-        for stage in stages:
-            try:
-                module = importlib.import_module(STAGES[stage])
-            except ModuleNotFoundError as err:
-                if err.name != STAGES[stage]:
-                    raise
-                raise BuildError(f'stage "{stage}" has no builder yet: expected module {STAGES[stage]} '
-                                 'with build(ctx)') from None
-            ctx = BuildContext(build, out / build, cache, work,
-                               {e['id']: e for e in pinned.get(stage, [])}, allow_file_urls)
-            print(f'--- stage {stage}', flush=True)
-            _merge(parts, stage, module.build(ctx))
+        live = {}
+        for stage, module in modules.items():
+            if callable(getattr(module, 'inputs', None)):
+                print(f'--- inputs of stage {stage}', flush=True)
+                live[stage] = _live_digests(stage, module.inputs(context(stage, None)))
+        if build is None:
+            date = date or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
+            build = meta_mod.build_id(date, {
+                'code': meta_mod.code_digest(),
+                'sources': sources_digest(pinned, stages),
+                'live': hashlib.sha256(canonical_json(live).encode()).hexdigest(),
+                'stages': ' '.join(stages)})
+        (out / build).mkdir()
+        for stage, module in modules.items():
+            print(f'--- stage {stage} (build {build})', flush=True)
+            _merge(parts, stage, module.build(context(stage, build)))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     anchors = sorted(parts['scale_anchors'], key=lambda a: a['r'] * meta_mod.UNIT_KM.get(a['unit'], 1.0))

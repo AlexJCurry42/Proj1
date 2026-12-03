@@ -70,17 +70,19 @@ def sha256_file(path) -> str:
 
 
 def code_digest(paths=None) -> str:
-    """One hash for the code that shapes a build: by default every .py file
-    of this package (tests excluded), requirements.txt and sources.lock.json."""
+    """One hash for the code and hand-kept inputs that shape a build: by
+    default every file under tools/universe/ (the builders, their curated
+    tables and requirements, sources.lock.json) except the tests, Python
+    caches and Markdown."""
     here = Path(__file__).resolve().parent
     if paths is None:
-        paths = sorted(p for p in here.rglob('*')
-                       if p.is_file() and 'tests' not in p.relative_to(here).parts
-                       and '__pycache__' not in p.parts
-                       and (p.suffix == '.py' or p.name in ('requirements.txt', 'sources.lock.json')))
+        paths = [p for p in here.rglob('*')
+                 if p.is_file() and 'tests' not in p.relative_to(here).parts
+                 and '__pycache__' not in p.parts and p.suffix not in ('.md', '.pyc')]
     h = hashlib.sha256()
-    for p in sorted(Path(p) for p in paths):
-        h.update(f'{p.name}\0{sha256_file(p)}\n'.encode())
+    for p in sorted(Path(p).resolve() for p in paths):
+        name = p.relative_to(here).as_posix() if p.is_relative_to(here) else p.name
+        h.update(f'{name}\0{sha256_file(p)}\n'.encode())
     return h.hexdigest()
 
 
@@ -315,6 +317,15 @@ def _check_tiers(files):
                     raise FormatError(f'layer {layer.id}: tier {e["tier"]} must start at fraction {edge}, '
                                       f'got {e["fraction"]}')
                 edge = e['fraction'][1]
+    # Real and simulated galaxies are drawn at the same fraction while the
+    # fill is on (DATA-DESIGN A6), so every fraction the fill can stop at
+    # must be one the measured web can stop at too.
+    def boundaries(layer):
+        return {e['fraction'][1] for e in files if e['layer'] == layer}
+    missing = boundaries('web_fill') - boundaries('web_real')
+    if missing and boundaries('web_real'):
+        raise FormatError(f'web_fill stops at fraction(s) {sorted(missing)} where web_real has no tier '
+                          'boundary: the two must be loadable to the same fraction')
 
 
 def check_meta(meta: dict) -> None:

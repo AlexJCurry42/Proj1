@@ -156,6 +156,19 @@ def particle_horizon() -> float:
     return float(HUBBLE_DISTANCE_MPC * (early + _integrate(lambda x: 1.0 / _f(x), np.float64(_A_MIN), one)))
 
 
+# IAU 2015 Resolution B3 nominal solar mass parameter. Using GM directly
+# keeps G (known to only 2e-5) out of a density quoted in solar masses.
+GM_SUN_M3_S2 = 1.3271244e20
+
+
+def critical_density(z=0.0):
+    """Critical density 3 H(z)^2 / (8 pi G) at redshift z, in solar masses
+    per cubic Mpc (cluster masses such as M500 are quoted against it)."""
+    hubble = _H0_SI * efunc(1.0 / _scale(z) - 1.0)                # 1/s
+    per_m3 = 3.0 * hubble ** 2 / (8.0 * math.pi * GM_SUN_M3_S2)   # solar masses per m^3
+    return _out(per_m3 * (MPC_KM * 1.0e3) ** 3)
+
+
 def redshift_at_comoving_distance(d_mpc):
     """Inverse of comoving_distance, for 0 <= d <= D_C(z = 1100)."""
     d = np.asarray(d_mpc, dtype=np.float64)

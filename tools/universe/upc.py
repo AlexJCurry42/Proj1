@@ -294,6 +294,10 @@ def _varint_decode(b: np.ndarray, max_bytes: int, what: str) -> np.ndarray:
     n = ends - starts + 1
     if int(n.max()) > max_bytes:
         raise FormatError(f'{what}: varint longer than {max_bytes} bytes')
+    if ((n > 1) & (b[ends] == 0)).any():
+        # A final byte of zero adds nothing: the writer never emits it, so
+        # one content has exactly one encoding (and one sha256).
+        raise FormatError(f'{what}: varint with a redundant zero byte (not the shortest form)')
     out = np.zeros(len(n), dtype=np.uint64)
     for k in range(int(n.max())):
         m = n > k
@@ -339,6 +343,8 @@ def _decode_rle(block: np.ndarray, count: int, name: str) -> np.ndarray:
     runs, values = pairs[0::2], pairs[1::2]
     if (runs == 0).any():
         raise FormatError(f'attribute "{name}": zero-length run')
+    if (values[1:] == values[:-1]).any():
+        raise FormatError(f'attribute "{name}": two consecutive runs hold the same value')
     if (values > 0xFFFF).any():
         raise FormatError(f'attribute "{name}": value above 16 bits')
     if int(runs.sum()) != count:
@@ -407,7 +413,7 @@ def check_header(h: dict) -> None:
     need_choice(h['origin'], ORIGINS, 'origin')
     if not isinstance(h['lattice'], dict):
         raise FormatError('lattice must be an object')
-    need_keys(h['lattice'], ('center', 'step'), 'lattice')
+    only_keys(h['lattice'], ('center', 'step'), (), 'lattice')
     need_vec3(h['lattice']['center'], 'lattice.center')
     if need_number(h['lattice']['step'], 'lattice.step') <= 0:
         raise FormatError(f'lattice.step must be positive, got {h["lattice"]["step"]!r}')
@@ -421,7 +427,7 @@ def check_header(h: dict) -> None:
     for i, a in enumerate(attrs):
         if not isinstance(a, dict):
             raise FormatError(f'attrs[{i}] must be an object')
-        need_keys(a, ('name', 'enc', 'bytes'), f'attrs[{i}]')
+        only_keys(a, ('name', 'enc', 'bytes'), (), f'attrs[{i}]')
         names.append(need_str(a['name'], f'attrs[{i}].name', ID_RE))
         need_int(a['bytes'], f'attrs[{i}].bytes', 1)
         if i == 0:
