@@ -3152,8 +3152,10 @@ async function swSession() {
   });
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 60000 })
     .catch(() => { throw new Error('the service worker never took control on 127.0.0.1'); });
-  // A load under the worker's control, so data goes through it too.
-  await page.reload();
+  // A load under the worker's control, so data goes through it too — at the
+  // app's start URL (the server answers '/' with the fixture page), the only
+  // page the worker answers for: an installed app opens there.
+  await page.goto(`${baseURL}/`);
   await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
   await page.waitForTimeout(2500);
   return { ctx, page };
@@ -3170,11 +3172,15 @@ await scenario('service worker: offline start, and a slow network falls back to 
       .catch(() => { throw new Error('offline start failed: the engine never came up from the cache'); });
     await waitForBand(page, TWOMASS, 20000, 'offline start: ');
     SRV.down = false;
-    // A weak signal: the page answers after 9 s. The cached page shows
-    // after the 2.5 s race; the late answer still refreshes the cache.
+    // A weak signal: the page answers after 9 s. The installed page shows
+    // after the 2.5 s race. A page that arrives is shown, never stored: the
+    // installed page is the one released with this version's code, and a
+    // newer deploy's page beside it would be a half-new app at the next
+    // offline start.
     const marker = '<meta name="dsa-test-fresh" content="yes" />';
-    SRV.body['/engine-test.html'] = (await readFile(path.join(CACHE, 'engine-test.html'), 'utf8')).replace('</head>', `${marker}\n</head>`);
-    SRV.delay['/engine-test.html'] = 9000;
+    const fixture = await readFile(path.join(CACHE, 'engine-test.html'), 'utf8');
+    SRV.body['/'] = fixture.replace('</head>', `${marker}\n</head>`);
+    SRV.delay['/'] = 9000;
     const t0 = Date.now();
     await page.reload({ waitUntil: 'domcontentloaded' });
     const took = Date.now() - t0;
@@ -3183,8 +3189,14 @@ await scenario('service worker: offline start, and a slow network falls back to 
     assert(!fresh, 'the slow answer cannot have been shown that fast');
     console.log(`      slow network: page shown after ${took} ms`);
     await page.waitForTimeout(9000);
-    const cached = await page.evaluate(async (v) => (await (await (await caches.open(v)).match('./'))?.text()) || '', SW_VERSION);
-    assert(cached.includes('dsa-test-fresh'), 'the late network answer must refresh the cached page');
+    const installedPage = () => page.evaluate(async (v) => (await (await (await caches.open(v)).match('./'))?.text()) || '', SW_VERSION);
+    assert(!(await installedPage()).includes('dsa-test-fresh'), 'a late network answer must not replace the installed page');
+    // A page that arrives in time is shown — and not stored either.
+    delete SRV.delay['/'];
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    assert(await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]')), 'a page that arrives in time must be shown');
+    await page.waitForTimeout(1000);
+    assert(!(await installedPage()).includes('dsa-test-fresh'), 'a navigation must never replace the installed page');
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { resetServer(); await ctx.close(); }
 });
@@ -3298,18 +3310,22 @@ await scenario('service worker: a redirected or failed navigation never replaces
   const { ctx, page } = await swSession();
   try {
     const shell = () => page.evaluate(async (v) => (await (await (await caches.open(v)).match('./'))?.text()) || '', SW_VERSION);
-    SRV.body['/portal.html'] = '<!doctype html><title>Wi-Fi login</title><p>PORTAL</p>';
-    SRV.redirect['/engine-test.html'] = '/portal.html';
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(3000);
-    assert(!(await page.content()).includes('PORTAL'), 'a redirected navigation must not be shown in place of the cached app');
-    assert(!(await shell()).includes('PORTAL'), 'a redirected answer must never be stored as the app shell');
-    delete SRV.redirect['/engine-test.html'];
-    for (const status of [404, 503]) {
-      SRV.status['/engine-test.html'] = status;
-      await page.reload({ waitUntil: 'domcontentloaded' });
+    // The cached app must open: a navigation that fails outright (the
+    // browser's error page) hides it as surely as a foreign page does.
+    const opensApp = async (what) => {
+      await page.reload({ waitUntil: 'domcontentloaded' })
+        .catch((err) => { throw new Error(`${what}: the navigation failed instead of opening the cached app (${err.message.split('\n')[0]})`); });
       await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
-        .catch(() => { throw new Error(`a fast ${status} was shown instead of the cached app`); });
+        .catch(async () => { throw new Error(`${what} was shown instead of the cached app: ${(await page.content()).slice(0, 120)}`); });
+    };
+    SRV.body['/portal.html'] = '<!doctype html><title>Wi-Fi login</title><p>PORTAL</p>';
+    SRV.redirect['/'] = '/portal.html';
+    await opensApp('a redirect to a captive portal');
+    assert(!(await shell()).includes('PORTAL'), 'a redirected answer must never be stored as the app shell');
+    delete SRV.redirect['/'];
+    for (const status of [404, 503]) {
+      SRV.status['/'] = status;
+      await opensApp(`a fast ${status}`);
       assert((await shell()).includes('spectrum-rail'), `the cached shell survives a ${status}`);
     }
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
@@ -3331,7 +3347,9 @@ await scenario('service worker: an update fetches every shell file by version, s
     await page.evaluate(() => navigator.serviceWorker.getRegistration().then((r) => r.update())).catch(() => {});
     await page.waitForFunction((x) => Number(sessionStorage.getItem('loads') || 0) > x, n, { timeout: 60000 })
       .catch(() => { throw new Error('the update never took over'); });
-    await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+    // What the new version stored, read before anything else: a stale
+    // module pinned in it can stop the app from booting at all.
+    await page.waitForLoadState('domcontentloaded');
     const got = await page.evaluate(async (name) => {
       const c = await caches.open(name);
       const text = async (u) => (await (await c.match(u))?.text()) || null;
@@ -3343,6 +3361,8 @@ await scenario('service worker: an update fetches every shell file by version, s
     const shellList = /const SHELL = \[([\s\S]*?)\];/.exec(SW_SRC)[1].match(/'([^']+)'/g).map((s) => s.slice(1, -1));
     const unversioned = shellList.filter((f) => !(SRV.queries[f === './' ? '/' : `/${f}`] || []).some((q) => q === `?v=${v}`));
     assert(unversioned.length === 0, `install requests without ?v=${v}: ${unversioned.join(', ')}`);
+    await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
+      .catch(() => { throw new Error('the updated version never booted'); });
     // And the version still starts offline from what it stored.
     SRV.down = true;
     await page.reload();

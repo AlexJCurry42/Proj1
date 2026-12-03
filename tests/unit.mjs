@@ -1011,7 +1011,16 @@ function startWorker({ stores = {} } = {}) {
         map.set(key(k), new Response(await res.arrayBuffer(), { status: res.status, headers: res.headers }));
       },
       async delete(k) { return map.delete(key(k)); },
-      async keys() { return [...map.keys()].map((p) => ({ url: SW_ORIGIN + p })); }
+      async keys() { return [...map.keys()].map((p) => ({ url: SW_ORIGIN + p })); },
+      // As the browser's: every request must answer 200 before anything is stored.
+      async addAll(reqs) {
+        const got = await Promise.all(reqs.map(async (r) => {
+          const res = await fetch(r);
+          if (!res.ok) throw new TypeError(`${r.url} answered ${res.status}`);
+          return [r, res];
+        }));
+        for (const [r, res] of got) await this.put(r, res);
+      }
     };
   };
   const listeners = {};
@@ -1021,23 +1030,38 @@ function startWorker({ stores = {} } = {}) {
     skipWaiting: async () => { w.skippedWaiting = true; },
     clients: { claim: async () => { w.claimed = true; } }
   };
+  // A worker resolves a relative URL against its own location; Node's Request does not.
+  class WorkerRequest extends Request {
+    constructor(input, init) { super(typeof input === 'string' ? new URL(input, self.location).href : input, init); }
+  }
   const fetch = async (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url, self.location);
-    // (init is copied: sw.js runs in another realm, and its plain objects would fail a strict deepEqual.)
-    w.asked.push({ path: url.pathname, search: url.search, init: { ...init, headers: init.headers && { ...init.headers } } });
+    // What was asked for, whether the options came as an init or on a Request.
+    // (Copied: sw.js runs in another realm, and its plain objects would fail a strict deepEqual.)
+    const options = { ...init, headers: init.headers && { ...init.headers } };
+    for (const k of ['cache', 'redirect']) if (options[k] === undefined && typeof input === 'object' && input[k] !== undefined) options[k] = input[k];
+    w.asked.push({ path: url.pathname, search: url.search, init: options });
     if (w.offline) throw new TypeError('Failed to fetch');
-    const res = await (w.network && w.network(url, init));
+    const res = await (w.network && w.network(url, options));
     if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     // By default every file exists, and says which deploy and URL it is.
     return res || answer(`live ${url.pathname}${url.search}`, { type: /\/$|\.html$/.test(url.pathname) ? 'text/html' : 'application/json' });
   };
+  const caches = {
+    open: async (name) => cache(name),
+    keys: async () => [...w.stores.keys()],
+    delete: async (name) => w.stores.delete(name),
+    // Every cache, oldest first, as the browser walks them.
+    async match(k) {
+      for (const name of w.stores.keys()) {
+        const hit = await cache(name).match(k);
+        if (hit) return hit;
+      }
+      return undefined;
+    }
+  };
   runInNewContext(readData(new URL('../sw.js', import.meta.url), 'utf8'), {
-    self, fetch, URL, Response, AbortController,
-    caches: {
-      open: async (name) => cache(name),
-      keys: async () => [...w.stores.keys()],
-      delete: async (name) => w.stores.delete(name)
-    },
+    self, location: self.location, fetch, URL, Request: WorkerRequest, Response, Headers, AbortController, caches,
     Date: { now: () => w.now },
     setTimeout: (fn) => w.timers.push(fn),
     clearTimeout: (id) => { w.timers[id - 1] = null; }
