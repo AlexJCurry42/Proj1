@@ -1497,7 +1497,6 @@ await scenario('center ID: a known object under the crosshair pops its card', as
 // ---- catalogue services: mirror failover and honest failure ----
 // Every catalogue host is faked with Playwright request routing, so these
 // run identically offline, in CI, and while CDS is down for real.
-const CORS = { 'access-control-allow-origin': '*' };
 const tapJson = (cols, rows) => JSON.stringify({ metadata: cols.map((name) => ({ name })), data: rows });
 const SIMBAD_HOSTS = /^simbad\.(harvard\.edu|cds\.unistra\.fr)$/;
 const SESAME_HOST = (u) => u.hostname === 'vizier.cfa.harvard.edu' || (u.hostname === 'cds.unistra.fr' && u.pathname.includes('sesame'));
