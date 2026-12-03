@@ -12,12 +12,10 @@ from __future__ import annotations
 
 import numpy as np
 
+from tools.universe import upc
 from tools.universe.builders.nearby import adapter
 
-ATTR_SCALES = {
-    "abs_g": {"min": -5.0, "max": 20.0, "max_bin": 255},
-    "bp_rp": {"min": -0.5, "max": 4.5, "max_bin": 254, "missing": 255},
-}
+ATTR_SCALES = {"abs_g": upc.SCALE_ABS_G, "bp_rp": upc.SCALE_BP_RP}
 
 
 def distance_pc(parallax_mas: np.ndarray) -> np.ndarray:
@@ -36,27 +34,13 @@ def positions_pc(ra_deg, dec_deg, parallax_mas) -> np.ndarray:
 
 
 def encode(name: str, values: np.ndarray) -> np.ndarray:
-    """Values to u8 bins of the named block (NaN -> missing, where the block has one)."""
-    scale = ATTR_SCALES[name]
-    values = np.asarray(values, dtype=np.float64)
-    span = scale["max"] - scale["min"]
-    bins = np.clip(np.rint((values - scale["min"]) / span * scale["max_bin"]), 0, scale["max_bin"])
-    missing = ~np.isfinite(values)
-    if missing.any():
-        if "missing" not in scale:
-            raise ValueError(f"{name}: {int(missing.sum())} values are not finite and the block has no missing bin")
-        bins = np.where(missing, scale["missing"], bins)
-    return bins.astype(np.uint8)
+    """Values to u8 bins of the named block (NaN -> missing; refused where the block has none)."""
+    return upc.to_bins(values, ATTR_SCALES[name])
 
 
 def decode(name: str, bins: np.ndarray) -> np.ndarray:
     """u8 bins back to values (NaN for the missing bin): what the engine computes."""
-    scale = ATTR_SCALES[name]
-    bins = np.asarray(bins)
-    values = scale["min"] + bins.astype(np.float64) / scale["max_bin"] * (scale["max"] - scale["min"])
-    if "missing" in scale:
-        values = np.where(bins == scale["missing"], np.nan, values)
-    return values
+    return upc.from_bins(bins, ATTR_SCALES[name])
 
 
 def angular_sep_deg(ra1, dec1, ra2, dec2) -> np.ndarray:

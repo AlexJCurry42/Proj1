@@ -3,7 +3,7 @@
 Demo scope (project manager, 3 Dec): one small file of the nearest
 intrinsically bright stars, with per-star absolute magnitude and colour:
   - Gaia DR3 from IRSA: parallax > 10 mas (within 100 pc), parallax/error > 10,
-    RUWE < 1.4 (DATA-DESIGN 2.3), and M_G < 8 (the design's tier 0);
+    RUWE < 1.4 (DATA-DESIGN 2.3), and M_G < 8 (the design's tier 0) or within 20 pc;
   - Hipparcos new reduction (HEASARC) for bright stars (Hp < 4.5) within
     100 pc that the Gaia selection does not contain (Gaia saturates on them).
 Deferred: the remaining ~310,000 Gaia stars (tier 1), stars_named.json.
@@ -30,6 +30,12 @@ LATTICE_CENTER = (0.0, 0.0, 0.0)
 GAIA_WHERE = "parallax > 10 AND parallax_over_error > 10 AND ruwe < 1.4"
 # Applied here, not in ADQL: IRSA's TAP (Oracle) has no LOG10 (run 47072757207).
 MAX_ABS_G = 8.0
+# Every star this close is kept whatever its brightness (Proxima Centauri is M_G = 13.4).
+ALL_STARS_WITHIN_PC = 20.0
+# Hipparcos 2007 parallaxes known to be wrong, replaced by a published value (mas, bibcode).
+# Alpha Centauri B: van Leeuwen 2007 gives 796.92 mas (1.255 pc), A gives 754.81 mas; the
+# orbit-based parallax of the pair is 747.17 +- 0.61 mas (Kervella et al. 2016, A&A 594, A107).
+PARALLAX_OVERRIDES = {71681: (747.17, "2016A&A...594A.107K"), 71683: (747.17, "2016A&A...594A.107K")}
 HIP_WHERE = "parallax > 10 AND parallax > 10 * parallax_error AND hip_mag < 4.5"
 # A Hipparcos star is the same star as a Gaia one within this radius and
 # magnitude difference (proper motion moves the nearest stars up to ~1 arcmin
@@ -77,7 +83,7 @@ ATTR_BLOCKS = {
               "meaning": "Gaia DR3 BP-RP colour; always 255 for Hipparcos-only stars"},
 }
 ACCURACY = ("Positions from Gaia (or Hipparcos for the brightest stars) parallaxes better than 10 percent; "
-            "every star within 100 parsecs brighter than absolute magnitude 8.")
+            "every star within 100 parsecs brighter than absolute magnitude 8, and every star within 20 parsecs.")
 
 
 def select_hipparcos_only(hip: dict, g: dict) -> np.ndarray:
@@ -96,7 +102,7 @@ def validate(report: Report, ra, dec, dist, abs_g, sample: bool) -> None:
     lo, hi = SAMPLE_COUNT_RANGE if sample else COUNT_RANGE
     report.check("star count in range", lo <= n <= hi, f"{n:,} in [{lo:,}, {hi:,}]")
     report.check("no NaN position or magnitude", bool(np.isfinite(dist).all() and np.isfinite(abs_g).all()))
-    report.check("every star within 100 pc", bool(dist.max() < 100.0), f"max {dist.max():.2f} pc")
+    report.check("every star within 100 pc", bool(dist.max() <= 100.0), f"max {dist.max():.4f} pc")
     report.check("every star brighter than M = 8", bool(abs_g.max() < 8.0), f"max {abs_g.max():.2f}")
     if sample:
         return
@@ -126,14 +132,20 @@ def main(argv: list[str] | None = None) -> int:
     g, service = gaia.fetch_first_available(args.gaia_service or ["irsa", "esa"], where, cache=cache,
                                             chunked=not args.sample, log=report.log)
     report.stage(f"Gaia DR3 rows from {gaia.SERVICES[service].name}", len(g["source_id"]))
-    bright = starmath.absolute_mag(g["phot_g_mean_mag"], g["parallax"]) < MAX_ABS_G
+    bright = ((starmath.absolute_mag(g["phot_g_mean_mag"], g["parallax"]) < MAX_ABS_G)
+              | (starmath.distance_pc(g["parallax"]) < ALL_STARS_WITHIN_PC))
     g = {name: column[bright] for name, column in g.items()}
-    report.stage(f"Gaia stars with M_G < {MAX_ABS_G:g}", len(g["source_id"]))
+    report.stage(f"Gaia stars with M_G < {MAX_ABS_G:g} or within {ALL_STARS_WITHIN_PC:g} pc", len(g["source_id"]))
     if len(np.unique(g["source_id"])) != len(g["source_id"]):
         raise SystemExit("Gaia answer has duplicate source_id values")
 
     hip = hipparcos.fetch_bright(HIP_WHERE, cache=cache)
     report.stage("Hipparcos rows (Hp < 4.5, within 100 pc, parallax/error > 10)", len(hip["ra"]))
+    for hip_number, (plx, ref) in PARALLAX_OVERRIDES.items():
+        hit = hip["hip_number"] == hip_number
+        if hit.any():
+            report.stage(f"HIP {hip_number} parallax {hip['parallax'][hit][0]:.2f} -> {plx} mas", ref)
+            hip["parallax"][hit] = plx
     only = select_hipparcos_only(hip, g)
     report.stage("Hipparcos stars not in the Gaia selection (added)", int(only.sum()))
 
@@ -157,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     report.gate()
 
     lattice = adapter.quantize(starmath.positions_pc(ra, dec, plx), LATTICE_CENTER, LATTICE_STEP_PC)
-    cls = np.array([adapter.cls_word(adapter.KIND_STAR, int(s)) for s in source], dtype=np.uint16)
+    cls = adapter.cls_words(adapter.KIND_STAR, source)
     attrs = {"abs_g": starmath.encode("abs_g", abs_g), "bp_rp": starmath.encode("bp_rp", colour)}
     out = adapter.out_dir()
     entry = adapter.write_upc(

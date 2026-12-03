@@ -105,7 +105,7 @@ def validate(report: Report, items: list[dict], rows: list[dict], names: dict, s
     rows_by_key = {r["key"]: r for r in rows}
     required = [k for k, r in names.items() if r["required"] == "1"
                 and lvdb._float(rows_by_key[k]["distance"]) <= limit]
-    missing = [k for k in required if f"lvdb:{k}" not in present]
+    missing = [k for k in required if lvdb.item_id(k) not in present]
     report.check("required major galaxies present", not missing, f"{len(required)} required, missing {missing}")
 
     dists = np.array([item["dist_kpc"] for item in items])
@@ -115,7 +115,7 @@ def validate(report: Report, items: list[dict], rows: list[dict], names: dict, s
     norms = np.linalg.norm(np.array([item["xyz_Mpc"] for item in items]), axis=1)
     report.check("xyz length equals the distance", bool(np.allclose(norms, dists / 1000, rtol=1e-5, atol=1e-6)))
     worst = max((abs(lvdb._float(r["distance"]) - lvdb.modulus_distance_kpc(r)) / lvdb._float(r["distance"])
-                 for r in rows if f"lvdb:{r['key']}" in present), default=0.0)
+                 for r in rows if lvdb.item_id(r["key"]) in present), default=0.0)
     report.check("LVDB distance agrees with its distance modulus", worst < MODULUS_TOLERANCE,
                  f"worst relative difference {worst:.2e}")
     unreferenced = [item["id"] for item in items if not (item["dist_ref"] or item["dist_ref_key"])]
@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     out = adapter.out_dir()
     build = adapter.build_id()
     entry = adapter.write_json_layer(
-        out / f"{LAYER}.json", layer=LAYER, unit=adapter.UNIT_MPC, origin=adapter.ORIGIN_SSB, items=items,
+        out / f"{LAYER}.json", layer=LAYER, items=items,
         source=f"LVDB {lvdb.RELEASE} ({lvdb.URL}) + tools/universe/curated/localvolume_*.csv",
         license="CC0-1.0", credit_ids=["lvdb"], build=build,
         extras={"outer_radius_Mpc": OUTER_RADIUS_MPC, "distances": "heliocentric, redshift-independent",
