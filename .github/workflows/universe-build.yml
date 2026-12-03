@@ -121,7 +121,11 @@ jobs:
           build="u-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
           if [[ -d "$RUNNER_TEMP/reuse" ]]; then
             # Every header names its build, so the reused files decide it.
-            build="$(python3 -c 'import sys,json,struct,glob; f=sorted(glob.glob(sys.argv[1]+"/*.upc"))[0]; d=open(f,"rb").read(65536); n=struct.unpack("<I",d[4:8])[0]; print(json.loads(d[8:8+n])["build"])' "$RUNNER_TEMP/reuse")"
+            # The kept output may hold its files at the top or in one folder.
+            first="$(find "$RUNNER_TEMP/reuse" -name '*.upc' | sort | head -n 1)"
+            [[ -n "$first" ]] || { echo "::error::the reused run kept no point files"; exit 2; }
+            echo "reuse_dir=$(dirname "$first")" >> "$GITHUB_OUTPUT"
+            build="$(python3 -c 'import sys,json,struct; d=open(sys.argv[1],"rb").read(65536); n=struct.unpack("<I",d[4:8])[0]; print(json.loads(d[8:8+n])["build"])' "$first")"
           fi
           [[ "$build" =~ ^u-[0-9]{8}-[0-9a-f]{7}$ ]] || { echo "::error::bad build id '$build'"; exit 2; }
           echo "build=$build" >> "$GITHUB_OUTPUT"
@@ -146,13 +150,14 @@ jobs:
       - name: Run the builders
         env:
           BUILD: ${{ steps.id.outputs.build }}
+          REUSE_DIR: ${{ steps.id.outputs.reuse_dir }}
           PYTHONPATH: ${{ github.workspace }}
           PYTHONUNBUFFERED: '1'
         run: |
           set -euo pipefail
           export UNIVERSE_BUILD="$BUILD" UNIVERSE_OUT="$RUNNER_TEMP/out/$BUILD" UNIVERSE_CACHE="$GITHUB_WORKSPACE/.universe-cache"
           mkdir -p "$UNIVERSE_OUT" "$UNIVERSE_CACHE"
-          if [[ -d "$RUNNER_TEMP/reuse" ]]; then cp -R "$RUNNER_TEMP/reuse/." "$UNIVERSE_OUT/"; fi
+          if [[ -n "${REUSE_DIR:-}" ]]; then cp -R "$REUSE_DIR/." "$UNIVERSE_OUT/"; fi
           while IFS=$'\t' read -r script args; do
             echo "::group::$script $args"
             read -r -a argv <<< "$args"
