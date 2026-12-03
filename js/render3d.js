@@ -59,7 +59,7 @@ export function fillPhotoCaption(cap, photo) {
   a.rel = 'noopener noreferrer';
   a.style.color = 'inherit';
   a.style.textDecoration = 'underline';
-  a.textContent = photo.license ? 'file page on Wikimedia Commons' : 'licence on Wikimedia Commons';
+  a.textContent = photo.license ? 'File page on Wikimedia Commons' : 'Licence: see Wikimedia Commons';
   cap.replaceChildren(document.createTextNode(`${kind} — ${photo.credit}${licence}. `), a, document.createTextNode('.'));
 }
 
