@@ -108,6 +108,7 @@ export function initDockCollapse() {
     if (persist) writePref('dockcollapsed', c);
   }
   btn.addEventListener('click', () => setCollapsed(!dock.classList.contains('collapsed'), true));
+  setTransient = (c) => setCollapsed(c); // never persists: see setDockCollapsed
   // Collapsed by default: the dock must not open itself over the sky on a
   // first visit — the guided tour points it out instead. The user's own
   // expand/collapse choice persists from then on.
@@ -132,6 +133,14 @@ export function initDockCollapse() {
 
 // Filled by initDockCollapse; a no-op until then (and with stale HTML).
 let autoCollapse = null;
+let setTransient = null;
+
+/**
+ * Fold (true) or unfold (false) the dock WITHOUT writing the preference:
+ * for a mode that borrows the screen (the 3-D cosmic web folds the dock on
+ * a phone and restores it on exit), not a choice the user made.
+ */
+export function setDockCollapsed(c) { setTransient?.(c); }
 
 /** Collapse the layer dock if it is open — the sky was touched or moved. */
 export function collapseDock() { autoCollapse?.(); }

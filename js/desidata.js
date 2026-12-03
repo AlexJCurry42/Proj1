@@ -23,17 +23,23 @@
 //                deltas against the previous point in Morton order
 //   then         ceil(N/8) bytes: bit i set = point i is a quasar
 //
-// DSW1 (legacy, still deployed until the pipeline reruns) — 8 bytes per
-// point: int16 x, y, z in units of `scale`, uint8 type, uint8 reserved.
+// DSW1 (legacy; the deployed file is DSW2, this reader is kept so an old
+// cached copy still opens) — 8 bytes per point: int16 x, y, z in units of
+// `scale`, uint8 type, uint8 reserved.
 //
-// Both parse to the SAME shape, deliberately quantized rather than float:
-// { count, origin, step, q: Int16Array(3N), type: Uint8Array(N) }. The GPU
-// consumes `q` directly as a SHORT attribute and rebuilds world position as
-// origin + q * step in the vertex shader, which keeps a 3-million-point map
-// at 6 bytes per point on the GPU instead of 12, and never materializes a
-// float array the size of the whole catalog.
+// Two output shapes, both deliberately quantized rather than float:
+//  · parseDesiWeb       → { count, origin, step, q: Int16Array(3N), type: Uint8Array(N) }
+//  · parseDesiWebPacked → { count, origin, step, v: Int16Array(4N) } — x, y, z,
+//    type per point, INTERLEAVED. This is what the GPU gets: one buffer with
+//    an 8-byte stride and a single 4 x SHORT attribute at offset 0, so every
+//    vertex fetch is 4-byte aligned. (The earlier 6-byte position stride plus
+//    a separate 1-byte type stream are formats Safari's Metal backend may have
+//    to convert into hidden aligned copies.) The vertex shader rebuilds world
+//    position as origin + v.xyz * step, so the map never becomes a float
+//    array: 8 bytes per point on the GPU instead of 16.
 //
-// Kept DOM-free so the unit suite can exercise it in plain Node.
+// Kept DOM-free so the unit suite can exercise it in plain Node, and so the
+// decode can run in a Worker (js/desiworker.js) off the main thread.
 
 export const DESI_MAGIC = 'DSW1';        // legacy
 export const DESI_MAGIC_V2 = 'DSW2';
@@ -60,6 +66,42 @@ export function parseDesiWeb(buffer) {
   throw new Error(`bad magic "${magic}"`);
 }
 
+/**
+ * Interleave separate position and type arrays into the GPU layout:
+ * Int16Array(4N) of x, y, z, type. Pure; used for the legacy format and as
+ * the reference the unit suite checks the direct packed decoder against.
+ */
+export function interleavePoints(q, type) {
+  const n = type.length;
+  if (q.length !== n * 3) throw new Error(`interleave: ${q.length} coords for ${n} types`);
+  const v = new Int16Array(n * 4);
+  for (let i = 0, j = 0, k = 0; i < n; i++, j += 3, k += 4) {
+    v[k] = q[j]; v[k + 1] = q[j + 1]; v[k + 2] = q[j + 2]; v[k + 3] = type[i];
+  }
+  return v;
+}
+
+/**
+ * Parse straight into the interleaved GPU layout (see the header). For DSW2
+ * the varints are decoded directly into the 4-wide array: no 3N intermediate
+ * the size of the map is ever allocated.
+ * @returns {{count:number, origin:Float64Array, step:number, v:Int16Array, version:number}}
+ */
+export function parseDesiWebPacked(buffer) {
+  const dv = new DataView(buffer);
+  if (buffer.byteLength < 12) throw new Error('truncated header');
+  const magic = magicOf(dv);
+  if (magic === DESI_MAGIC_V2) {
+    const d = parseV2(buffer, dv, true);
+    return { count: d.count, origin: d.origin, step: d.step, v: d.q, version: 2 };
+  }
+  if (magic === DESI_MAGIC) {
+    const d = parseV1(buffer, dv);
+    return { count: d.count, origin: d.origin, step: d.step, v: interleavePoints(d.q, d.type), version: 1 };
+  }
+  throw new Error(`bad magic "${magic}"`);
+}
+
 function parseV1(buffer, dv) {
   const count = dv.getUint32(4, true);
   const scaleMpc = dv.getFloat32(8, true);
@@ -79,7 +121,9 @@ function parseV1(buffer, dv) {
   return { count, origin: Float64Array.from([0, 0, 0]), step: scaleMpc, q, type, version: 1 };
 }
 
-function parseV2(buffer, dv) {
+// packed=false: q is Int16Array(3N) plus a separate type array.
+// packed=true:  q is Int16Array(4N) with the type in every 4th slot.
+function parseV2(buffer, dv, packed = false) {
   const count = dv.getUint32(4, true);
   const origin = Float64Array.from([dv.getFloat32(8, true), dv.getFloat32(12, true), dv.getFloat32(16, true)]);
   const step = dv.getFloat32(20, true);
@@ -91,9 +135,11 @@ function parseV2(buffer, dv) {
     throw new Error(`length mismatch: ${buffer.byteLength} bytes for ${count} points`);
   }
   const bytes = new Uint8Array(buffer, DESI_V2_HEADER_BYTES, posBytes);
-  const q = new Int16Array(count * 3);
+  const S = packed ? 4 : 3;
+  const q = new Int16Array(count * S);
   let p = 0, x = 0, y = 0, z = 0;
   for (let i = 0; i < count; i++) {
+    const o = i * S;
     // Three zigzag varints per point, inlined: at ~9 million varints for a
     // 3 M-point map, a helper call per value is the whole decode budget.
     for (let a = 0; a < 3; a++) {
@@ -106,13 +152,17 @@ function parseV2(buffer, dv) {
         if (shift > 35) throw new Error('varint too long');
       } while (b & 0x80);
       const d = (u >>> 1) ^ -(u & 1);   // un-zigzag
-      if (a === 0) { x += d; q[i * 3] = x; }
-      else if (a === 1) { y += d; q[i * 3 + 1] = y; }
-      else { z += d; q[i * 3 + 2] = z; }
+      if (a === 0) { x += d; q[o] = x; }
+      else if (a === 1) { y += d; q[o + 1] = y; }
+      else { z += d; q[o + 2] = z; }
     }
   }
   if (p !== posBytes) throw new Error(`varint block had ${posBytes - p} trailing bytes`);
   const bits = new Uint8Array(buffer, DESI_V2_HEADER_BYTES + posBytes, bitsetBytes);
+  if (packed) {
+    for (let i = 0; i < count; i++) q[i * 4 + 3] = (bits[i >> 3] >> (i & 7)) & 1;
+    return { count, origin, step, q, type: null, version: 2 };
+  }
   const type = new Uint8Array(count);
   for (let i = 0; i < count; i++) type[i] = (bits[i >> 3] >> (i & 7)) & 1;
   return { count, origin, step, q, type, version: 2 };
