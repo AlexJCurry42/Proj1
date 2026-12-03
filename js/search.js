@@ -70,31 +70,38 @@ export function parseCoordinates(raw) {
   return null;
 }
 
+/** The resolver block of a Sesame answer that carries a position, or null
+ *  for a valid answer that found nothing. */
+const sesameHit = (doc) => [...doc.querySelectorAll('Resolver')]
+  .find((r) => r.querySelector('jradeg')?.textContent && r.querySelector('jdedeg')?.textContent) || null;
+
 /**
  * Resolve an object name via the Sesame resolver (SIMBAD/NED/VizieR).
- * Two distinct failures: err.notFound (the service answered: no such
- * object) and err.unreachable (no mirror answered).
+ * A mirror answering "nothing found" is not the last word: a degraded mirror
+ * can say that about a real object, so the next mirror is asked as well.
+ * Two distinct failures: err.notFound (every mirror that answered found
+ * nothing) and err.kind 'unreachable'/'offline' (none answered: js/net.js).
+ * The result names the mirror that answered (result.mirror), for the credit.
  */
 export async function resolveName(name) {
   const key = name.trim().toLowerCase();
   if (sesameCache.has(key)) return sesameCache.get(key);
 
-  const { data: doc } = await fetchFromMirrors('sesame', (base) => base + encodeURIComponent(name.trim()),
-    { parse: parseSesameXml });
+  const { data: doc, mirror, empty } = await fetchFromMirrors('sesame', (base) => base + encodeURIComponent(name.trim()),
+    { parse: parseSesameXml, isEmpty: (d) => !sesameHit(d) });
+  if (empty) throw Object.assign(new Error(`"${name}" was not found`), { notFound: true });
 
-  const notFound = () => Object.assign(new Error(`"${name}" was not found`), { notFound: true });
-  const resolver = doc.querySelector('Resolver');
-  if (!resolver) throw notFound();
-
-  const jradeg = resolver.querySelector('jradeg')?.textContent;
-  const jdedeg = resolver.querySelector('jdedeg')?.textContent;
-  if (!jradeg || !jdedeg) throw notFound();
-
+  const resolver = sesameHit(doc);
   const otype = resolver.querySelector('otype')?.textContent || null;
   const oname = resolver.querySelector('oname')?.textContent || name.trim();
   const aliases = Array.from(resolver.querySelectorAll('alias')).map(a => a.textContent);
 
-  const result = { name: oname, ra: parseFloat(jradeg), dec: parseFloat(jdedeg), otype, aliases };
+  const result = {
+    name: oname,
+    ra: parseFloat(resolver.querySelector('jradeg').textContent),
+    dec: parseFloat(resolver.querySelector('jdedeg').textContent),
+    otype, aliases, mirror
+  };
   sesameCache.set(key, result);
   return result;
 }
@@ -150,7 +157,8 @@ export async function runSearch(aladin, rawQuery) {
     // aladin.gotoObject used to run as a fallback here: it calls the same
     // Sesame service, so it could only fail again — with a second toast.)
     if (err.notFound) showToast(searchNotFoundMsg(query), 'error');
-    else if (err.offline) showToast("Search can't reach the name service — you appear to be offline. Try a suggestion or coordinates.", 'error');
+    else if (err.kind === 'offline') showToast("Search can't reach the name service — you appear to be offline. Try a suggestion or coordinates.", 'error');
+    else if (err.kind === 'rejected') showToast("The name service couldn't handle that search. Try a suggestion or coordinates.", 'error', 8000);
     else showToast(SEARCH_UNREACHABLE_MSG, 'error', 8000);
     return null;
   }

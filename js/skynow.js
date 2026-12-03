@@ -11,7 +11,7 @@ import { showToast } from './ui.js';
 import { flyTo } from './search.js';
 import { D2R, R2D, altAzToRaDec, zenithRaDec, raDecToVec, vecToRaDec, vecMix } from './astro.js';
 import { appNow, isTimeShifted } from './clock.js';
-import { requestObserver, seedObserver } from './observer.js';
+import { requestObserver, seedObserver, LOCATION_PRIVACY_NOTE } from './observer.js';
 import { geoPermissionState, showLocationCard } from './loccard.js';
 import { motionOK } from './motion.js';
 import { acquireView, releaseView } from './cameraowner.js';
@@ -69,7 +69,7 @@ export async function locationFailureMessage(err) {
     try { denied = denied || (await geoPermissionState()) === 'denied'; } catch (e) { /* unknown */ }
   }
   if (!denied) {
-    return 'Sky Now couldn’t find your location just now. Check that Location Services are on, then tap Sky Now again. Your location never leaves this device.';
+    return `Sky Now couldn’t find your location just now. Check that Location Services are on, then tap Sky Now again. ${LOCATION_PRIVACY_NOTE}`;
   }
   const why = 'Sky Now needs your location, which is turned off for this site.';
   if (isIOS()) {

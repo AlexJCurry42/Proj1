@@ -8,6 +8,7 @@
 import { readPref, writePref } from './prefs.js';
 import { makeDismissable } from './ui.js';
 import { cardAppear } from './sound.js';
+import { LOCATION_PRIVACY_NOTE } from './observer.js';
 
 // target: element id (null = centered welcome). Text stays BRIEF — one
 // idea per stop, and the location step says plainly what Sky Now needs
@@ -22,7 +23,7 @@ const STEPS = [
   { target: 'cool-btn',
     text: '“Show me something cool” flies you to a famous object, with the story when you land.' },
   { target: 'skynow-btn',
-    text: 'Sky Now shows YOUR sky at this moment. It needs your location, and asks first: it stays on this device, rounded to about 11 km.' },
+    text: `Sky Now shows YOUR sky at this moment. It needs your location, and asks first. ${LOCATION_PRIVACY_NOTE}` },
   { target: 'search-form',
     text: 'Search anything — “Andromeda”, “Ring Nebula”, or coordinates.' }
 ];

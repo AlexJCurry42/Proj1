@@ -881,8 +881,8 @@ input[type="range"]::-moz-range-thumb{
       chain tuned so white lands on (239, 12, 12) and every grey on the
       same red ray (G and B about 5% of R), keeping tonal steps. No step
       clamps, so the result is the same whether a browser applies the
-      functions one by one or folds them into one matrix. The far brighter
-      3-D view needs its own chain, next to the sky's below.
+      functions one by one or folds them into one matrix. The 3-D view
+      uses it too, without the sky's lift (see below).
    (The old sky filter, sepia(1) saturate(6) hue-rotate(-50deg), turned a
    white star into (217, 198, 170): near-white light in night mode.) */
 body.redlight{
@@ -905,12 +905,10 @@ body.redlight{
 body.redlight #aladin-lite-div,
 body.redlight #overlay-canvas{ filter: var(--red-filter) brightness(1.4); }
 /* The 3-D view (js/cosmos3d.js) and the legend's two colour-key dots, the
-   only colour its chrome carries. Not the sky's chain: this view is far
-   brighter, and sepia → saturate on bright input clips and came out ORANGE
-   (Earth measured rgb 217,144,106). Going to grey and down in level first
-   keeps every colour here (blue/green Earth, warm galaxies, blue quasars,
-   white) deep red: green and blue stay under ~40% of red. */
-body.redlight :is(#cosmos-canvas, #cosmos-legend .cosmos-dot){ filter: grayscale(1) brightness(0.4) sepia(1) saturate(20) hue-rotate(-35deg) brightness(0.85); }
+   only colour its chrome carries: the sky's own chain, so both views turn
+   the same red (white lands on about rgb 239, 12, 12; green and blue stay
+   near 5% of red). Not lifted like the sky: the 3-D view is far brighter. */
+body.redlight :is(#cosmos-canvas, #cosmos-legend .cosmos-dot){ filter: var(--red-filter); }
 body.redlight :is(.glass-panel, .glass-btn, #search-form, .dropdown-list, .toast){
   background: rgba(28, 4, 4, 0.75) !important;
   border-color: rgba(255, 69, 58, 0.25) !important;
@@ -1537,12 +1535,12 @@ body.heaven #crosshair{
 }
 #cosmos-canvas:active{ cursor: grabbing; }
 body.cosmos-on #aladin-lite-div, body.cosmos-on #overlay-canvas{ visibility: hidden; }
-/* Sky-only controls act on the hidden sky, so in 3-D they would look dead:
-   hide them (js/cosmos3d.js also makes them inert, which takes them out of
-   the tab order and the accessibility tree, and restores both on exit). */
-body.cosmos-on :is(#view-toggle, #share-btn, #cool-btn, #bottom-bar, #spectrum-rail,
-  #spectrum-chip, #zoom-stack, #coords-hud, #time-panel, #time-chip, #crosshair,
-  #center-card, #detail-panel, #loc-card){ display: none !important; }
+/* Sky-only controls (marked data-sky-only in index.html, the one list) act
+   on the hidden sky, so in 3-D they would look dead: hide them. js/cosmos3d.js
+   also makes them inert, which takes them out of the tab order and the
+   accessibility tree, and restores both on exit. !important because this
+   mode switch must beat each control's own id-level display rule. */
+body.cosmos-on [data-sky-only]{ display: none !important; }
 /* Night vision in 3-D: see the 3-D rule in the red-light section. */
 /* In the top bar's row, centred, in the space "Show me something cool"
    vacates: clear of the layer dock below it on every screen size. */
@@ -1593,6 +1591,9 @@ body.cosmos-on :is(#view-toggle, #share-btn, #cool-btn, #bottom-bar, #spectrum-r
 #cosmos-legend .cosmos-dot-galaxy{ background: rgb(250, 224, 179); box-shadow: 0 0 6px rgba(250, 224, 179, 0.7); }
 #cosmos-legend .cosmos-dot-quasar{ background: rgb(115, 191, 255); box-shadow: 0 0 6px rgba(115, 191, 255, 0.7); margin-left: 6px; }
 #cosmos-legend .cosmos-credit{ color: var(--text-tertiary); font-size: 10.5px; }
+/* While the legend is open, toasts rise above it instead of covering it
+   (js/cosmos3d.js measures the clearance: the legend's height varies). */
+body.cosmos-legend-open #toast-container{ bottom: calc(var(--cosmos-legend-clear, 0px) + 8px); }
 /* Same dismissal contract as every other notification: an ✕ (toast-style,
    quiet until touched) — and the card itself swipes away. */
 #cosmos-legend .legend-close{

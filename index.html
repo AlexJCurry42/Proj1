@@ -25,16 +25,17 @@
 <title>Project Planetarium</title>
 <meta name="description" content="Project Planetarium — stars, galaxies, nebulae, exoplanets and black holes across the whole sky, powered by Aladin Lite and CDS/NASA data." />
 
-<!-- Warm up the critical origins: the boot survey's HiPS tile server
-     (2MASS, served by IRSA) gets a full preconnect; services queried later
-     get cheap DNS prefetch. (The exoplanet archive is deliberately absent —
-     its TAP has no CORS, so the browser never contacts it; only the Action
-     does.) -->
+<!-- Warm up the origins a visit actually uses first: the boot band's HiPS
+     tile server (2MASS, served by IRSA: js/surveys.js) gets a full
+     preconnect; what a tap, a search or an object photo asks next gets a
+     DNS lookup only — the FIRST mirror of SIMBAD and of Sesame in
+     js/services.js (both CfA today), and Wikimedia Commons, whose image
+     links redirect to upload.wikimedia.org. Fallback mirrors and the hosts
+     of lazy layers are not warmed: most visits never contact them. A unit
+     test keeps this list in step with the two tables. -->
 <link rel="preconnect" href="https://irsa.ipac.caltech.edu" crossorigin />
-<link rel="dns-prefetch" href="https://axel.u-strasbg.fr" />
-<link rel="dns-prefetch" href="https://simbad.cds.unistra.fr" />
-<link rel="dns-prefetch" href="https://cds.unistra.fr" />
-<link rel="dns-prefetch" href="https://tapvizier.cds.unistra.fr" />
+<link rel="dns-prefetch" href="https://simbad.harvard.edu" />
+<link rel="dns-prefetch" href="https://vizier.cfa.harvard.edu" />
 <link rel="dns-prefetch" href="https://commons.wikimedia.org" />
 <link rel="dns-prefetch" href="https://upload.wikimedia.org" />
 
@@ -113,8 +114,12 @@
      and the arrow keys pan the sky from it (js/viewstate.js). -->
 <main id="sky-wrap"><div id="aladin-lite-div" tabindex="-1" role="application" aria-label="Sky view. Arrow keys pan, plus and minus zoom."></div></main>
 
+<!-- data-sky-only marks a control that acts on the sky alone. The 3-D
+     cosmic-web mode hides every one of them (css/style.css) and makes them
+     inert (js/cosmos3d.js); this attribute is the only list of them. -->
+
 <!-- Center crosshair: four faint ticks marking the identification point -->
-<div id="crosshair" aria-hidden="true"></div>
+<div id="crosshair" data-sky-only aria-hidden="true"></div>
 
 
 <!-- Floating top controls -->
@@ -124,7 +129,7 @@
       <img src="assets/icon-192.png" alt="" class="brand-logo" width="24" height="24" />
       <span class="brand-name">Project&nbsp;Planetarium</span>
     </button>
-    <button id="view-toggle" class="glass-btn" aria-pressed="false" aria-label="Switch between orbiting the sky and standing inside it" title="Step inside the sky">
+    <button id="view-toggle" data-sky-only class="glass-btn" aria-pressed="false" aria-label="Switch between orbiting the sky and standing inside it" title="Step inside the sky">
       <!-- Outside (globe) mode: an arrow diving INTO the sphere — press to enter -->
       <svg class="icon icon-globe" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="6.6"/><ellipse cx="12" cy="13.5" rx="6.6" ry="2.4"/><line x1="12" y1="1.6" x2="12" y2="7"/><path d="M9.7 4.7L12 7l2.3-2.3"/></svg>
       <!-- Inside (planetarium) mode: an arrow rising OUT of the dome — press to orbit -->
@@ -133,10 +138,10 @@
   </div>
 
   <div id="top-bar-right">
-    <button id="share-btn" class="glass-btn" aria-label="Share this view" title="Share this view">
+    <button id="share-btn" data-sky-only class="glass-btn" aria-label="Share this view" title="Share this view">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><rect x="5" y="11" width="14" height="10" rx="3"/></svg>
     </button>
-    <button id="cool-btn" class="glass-btn wide" aria-label="Fly to a random spectacular place in the sky">
+    <button id="cool-btn" data-sky-only class="glass-btn wide" aria-label="Fly to a random spectacular place in the sky">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7z"/><path d="M18.5 15.5l.7 2.3 2.3.7-2.3.7-.7 2.3-.7-2.3-2.3-.7 2.3-.7z"/></svg>
       <span class="cool-label">Show&nbsp;me&nbsp;something&nbsp;cool</span>
     </button>
@@ -159,7 +164,7 @@
 </nav>
 
 <!-- Object detail panel -->
-<aside id="detail-panel" class="glass-panel" aria-label="Object details" hidden>
+<aside id="detail-panel" data-sky-only class="glass-panel" aria-label="Object details" hidden>
   <div class="sheet-grabber" aria-hidden="true"></div>
   <button id="detail-close" class="glass-btn small" aria-label="Close details">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="7" y1="7" x2="17" y2="17"/><line x1="17" y1="7" x2="7" y2="17"/></svg>
@@ -168,7 +173,7 @@
 </aside>
 
 <!-- Spectrum rail: every survey on one vertical track, visible light (top) to infrared (bottom) -->
-<div id="spectrum-rail" class="glass-panel" role="group" aria-label="Sky imagery across the electromagnetic spectrum">
+<div id="spectrum-rail" data-sky-only class="glass-panel" role="group" aria-label="Sky imagery across the electromagnetic spectrum">
   <button id="spectrum-collapse" class="fold-btn" aria-label="Collapse the spectrum control" aria-expanded="true">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5-5 5 5"/><path d="M7 19l5-5 5 5"/></svg>
   </button>
@@ -183,13 +188,13 @@
   </div>
   <span class="spectrum-end" aria-hidden="true">Infrared</span>
 </div>
-<div id="spectrum-chip" class="glass-panel" aria-hidden="true">
+<div id="spectrum-chip" data-sky-only class="glass-panel" aria-hidden="true">
   <span id="spectrum-name">DSS2</span>
   <span id="spectrum-band">Optical — the classic all-sky view</span>
 </div>
 
 <!-- Bottom bar: Sky Now on the left, search front-and-center (iOS Safari style) -->
-<div id="bottom-bar">
+<div id="bottom-bar" data-sky-only>
   <div id="bottom-left">
     <button id="skynow-btn" class="glass-btn wide" aria-label="Show my sky right now">
       <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5l18-8-8 18-2.2-7.8L3 11.5z"/></svg>
@@ -213,7 +218,7 @@
 </div>
 
 <!-- Zoom controls -->
-<div id="zoom-stack">
+<div id="zoom-stack" data-sky-only>
   <button id="zoom-in" class="glass-btn" aria-label="Zoom in">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="6" x2="12" y2="18"/><line x1="6" y1="12" x2="18" y2="12"/></svg>
   </button>
@@ -223,10 +228,10 @@
 </div>
 
 <!-- View-center coordinates: a single whisper of text -->
-<span id="coords-hud" aria-live="off"></span>
+<span id="coords-hud" data-sky-only aria-live="off"></span>
 
 <!-- Time scrubber: popover above the clock button; amber chip while shifted -->
-<div id="time-panel" class="glass-panel" role="dialog" aria-label="Show the sky at another time" tabindex="-1" hidden>
+<div id="time-panel" data-sky-only class="glass-panel" role="dialog" aria-label="Show the sky at another time" tabindex="-1" hidden>
   <span class="time-title" id="time-title">Show the sky at&hellip;</span>
   <!-- Separate fields: nudging the TIME must never open a calendar. -->
   <div class="time-inputs">
@@ -248,19 +253,21 @@
 </div>
 
 <!-- Location consent: the app asks in its own words BEFORE any browser
-     geolocation prompt; the real prompt is anchored to the accept tap. -->
-<div id="loc-card" class="glass-panel" role="dialog" aria-label="Use your location?" hidden>
+     geolocation prompt; the real prompt is anchored to the accept tap. Its
+     privacy sentence is LOCATION_PRIVACY_NOTE in js/observer.js, word for
+     word (a unit test compares them). -->
+<div id="loc-card" data-sky-only class="glass-panel" role="dialog" aria-label="Use your location?" hidden>
   <svg class="icon loc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-10.2a6.5 6.5 0 0 1 13 0C18.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.4"/></svg>
   <div class="loc-text">
     <strong>See your own sky?</strong>
-    <span>Your location draws your horizon, compass and zenith on the sky — used on this device only, never sent anywhere.</span>
+    <span>Used to draw your horizon, compass and zenith on the sky. Your location is rounded to about 11 km on this device and is never stored or sent as a location, but while Sky Now points the view straight up, catalogue lookups and shared links reveal roughly where you are.</span>
   </div>
   <div class="loc-actions">
     <button id="loc-accept" class="glass-btn small wide loc-primary">Use my location</button>
     <button id="loc-decline" class="glass-btn small wide">Not now</button>
   </div>
 </div>
-<button id="time-chip" hidden aria-label="The sky is time-shifted — tap to adjust or reset"></button>
+<button id="time-chip" data-sky-only hidden aria-label="The sky is time-shifted — tap to adjust or reset"></button>
 
 <!-- First-run guided tour: built dynamically by js/guide.js — a click-through
      callout with a highlight ring, replacing the old static tips card. -->
@@ -277,6 +284,7 @@
     <div><span>Two-finger twist</span><span>Rotate the view</span></div>
     <div><kbd>/</kbd><span>Search</span></div>
     <div><span><kbd>+</kbd> <kbd>−</kbd></span><span>Zoom in / out</span></div>
+    <div><span><kbd aria-label="Left arrow">←</kbd> <kbd aria-label="Up arrow">↑</kbd> <kbd aria-label="Down arrow">↓</kbd> <kbd aria-label="Right arrow">→</kbd></span><span>Pan the sky (in 3-D: orbit)</span></div>
     <div><kbd>Esc</kbd><span>Close panels</span></div>
     <div><kbd>?</kbd><span>This sheet</span></div>
   </div>
@@ -286,7 +294,7 @@
      crosshair (with its description when one is known), regardless of
      which layers are switched on. Placed AFTER the location card so CSS
      can shift it up when both are visible on a phone. -->
-<div id="center-card" class="glass-panel" role="status" hidden>
+<div id="center-card" data-sky-only class="glass-panel" role="status" hidden>
   <button id="center-close" class="glass-btn small" aria-label="Dismiss">
     <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="7" y1="7" x2="17" y2="17"/><line x1="17" y1="7" x2="7" y2="17"/></svg>
   </button>

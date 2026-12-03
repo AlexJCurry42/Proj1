@@ -13,8 +13,10 @@ import { showToast } from './ui.js';
  *   layerFailMsg('Galaxies', 'galaxy database', err)
  */
 export function layerFailMsg(layer, source, err, retry = 'Switch the layer off and on to retry.') {
-  const why = err?.offline ? 'You appear to be offline.'
-    : err?.unreachable ? `The ${source} isn't answering right now.`
+  // err.kind comes from js/net.js; anything else (a parse failure here, say)
+  // is an answer the app could not use.
+  const why = err?.kind === 'offline' ? 'You appear to be offline.'
+    : err?.kind === 'unreachable' ? `The ${source} isn't answering right now.`
     : `The ${source} sent an answer the app couldn't use.`;
   return `${layer} couldn't load. ${why} ${retry}`;
 }
@@ -30,7 +32,7 @@ function debounce(fn, ms) {
  *   maxRadiusDeg (default 4)    — cone cap at wide fields
  *   hint                        — one-time toast when enabled very zoomed-out
  *   failMsg(err)                — the one toast when the source fails
- *                                 (err.unreachable: every mirror is down)
+ *                                 (err.kind from js/net.js says why)
  *   onUnavailable(err)          — called once on that failure, so the dock
  *                                 can return the layer's switch to off
  *   fetchSources(ra, dec, radiusDeg) → Promise<A.source[]>

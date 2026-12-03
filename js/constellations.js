@@ -281,7 +281,7 @@ export async function loadConstellationBorders(aladin) {
     return { catalogs: [asCatalog(ctl)], count: items.length };
   } catch (err) {
     console.error('Constellation boundaries failed to build:', err);
-    showToast(`Constellation boundaries failed: ${err.message}`, 'error', 10000);
+    showToast('Constellation boundaries couldn\'t be drawn. Switch the layer off and on to retry.', 'error', 10000);
     return { catalogs: [], count: 0 };
   }
 }

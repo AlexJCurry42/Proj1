@@ -35,7 +35,9 @@ async function build() {
 
   if (messier) {
     for (const o of [...messier.messier, ...messier.ngc_ic]) {
-      add(o.name, o.ra, o.dec, 'Deep-sky object', { fov: 1, keys: o.name !== o.id ? [o.id.toLowerCase()] : [] });
+      // Searchable by name, catalogue id and NGC cross-id ("M31", "NGC 224").
+      const ids = [o.id, o.ngc].filter((k) => k && k !== o.name).map((k) => k.toLowerCase());
+      add(o.name, o.ra, o.dec, 'Deep-sky object', { fov: 1, keys: ids });
     }
   }
   if (stellar) for (const o of stellar.objects) {
@@ -75,6 +77,54 @@ export async function querySuggestions(q, max = 7) {
     if (starts.length >= max) break;
   }
   return [...starts, ...contains].slice(0, max);
+}
+
+// ------------------------------------------------- Enter in the search box
+// Which bundled object a typed query NAMES, so it resolves with no network
+// (instantly, and while the name service is down). The rule:
+//   · Compare normalised text: lower case, accents removed, curly quotes
+//     straightened, runs of spaces as one.
+//   · EXACT: the query equals a name or alias, with or without spaces
+//     ("M 31" = "M31", "NGC224" = "NGC 224", "Andrómeda galaxy").
+//   · THE SAME PROPER NAME, WITH OR WITHOUT ITS TYPE WORDS: one side is
+//     the whole leading words of the other, and every word left over is a
+//     generic type word ("Andromeda" → "Andromeda Galaxy", "Ring" → "Ring
+//     Nebula", "Pleiades cluster" → "Pleiades").
+//   · Nothing else. A query that merely STARTS a longer name could be a
+//     truncated designation ("M3" / "M31", "NGC 1" / "NGC 1277", "Sirius" /
+//     "Sirius B", "Alpha" / "Alpha Centauri"), and only the network resolver
+//     knows what it means: those return null and Sesame answers.
+// The first matching entry in index order wins (the curated Messier and
+// NGC/IC objects come first).
+const TYPE_WORDS = new Set(['galaxy', 'galaxies', 'nebula', 'cluster', 'star', 'stars', 'cloud', 'clouds',
+  'remnant', 'supernova', 'planetary', 'globular', 'open', 'dwarf', 'spiral', 'elliptical', 'group',
+  'black', 'hole', 'pulsar', 'quasar', 'nova']);
+const norm = (s) => String(s).normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase()
+  .replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\s+/g, ' ').trim();
+const compact = (s) => s.replace(/ /g, '');
+
+/** Does `key` (normalised) name what the normalised query `q` names? */
+function namesSame(key, q) {
+  if (key === q || compact(key) === compact(q)) return 'exact';
+  const [short, long] = key.length < q.length ? [key, q] : [q, key];
+  if (!long.startsWith(short + ' ')) return null;
+  return long.slice(short.length + 1).split(' ').every((w) => TYPE_WORDS.has(w)) ? 'proper' : null;
+}
+
+/** The bundled object a typed query names (see the rule above), or null. */
+export async function findLocalMatch(query) {
+  const q = norm(query);
+  if (q.length < 2) return null;
+  const entries = await getSuggestionIndex();
+  let proper = null;
+  for (const e of entries) {
+    for (const k of e.keys) {
+      const how = namesSame(norm(k), q);
+      if (how === 'exact') return e;
+      if (how === 'proper' && !proper) proper = e;
+    }
+  }
+  return proper;
 }
 
 /** Resolve a suggestion to current coordinates (Solar System moves). */

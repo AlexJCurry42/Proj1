@@ -4,31 +4,13 @@
 // js/search.js; the suggestion index in js/suggest.js.
 
 import { runSearch, supersedeSearch, getHistory, addToHistory, flyTo, parseCoordinates } from './search.js';
-import { querySuggestions, suggestionCoords } from './suggest.js';
+import { querySuggestions, suggestionCoords, findLocalMatch } from './suggest.js';
 import { renderDetailPanel, currentDetailEpoch, humanObjectType } from './ui.js';
+import { serviceCredit } from './services.js';
 
 function debounce(fn, ms) {
   let t = null;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
-}
-
-/**
- * The bundled object a typed query names, if any: an exact name/alias
- * match first, else the top suggestion when it is a PREFIX match (what the
- * dropdown shows first). "M 31" also tries "M31". Null when nothing local
- * fits — the network resolver takes over then.
- */
-export async function findLocalMatch(query) {
-  const q = query.trim().toLowerCase();
-  if (q.length < 2) return null;
-  for (const needle of new Set([q, q.replace(/\s+/g, '')])) {
-    const suggs = await querySuggestions(needle);
-    const exact = suggs.find((s) => s.keys?.includes(needle));
-    if (exact) return exact;
-    const top = suggs[0];
-    if (top && top.keys?.some((k) => k.startsWith(needle))) return top;
-  }
-  return null;
 }
 
 export function initSearchUI(aladin) {
@@ -39,9 +21,18 @@ export function initSearchUI(aladin) {
   if (!searchForm || !searchInput) return;
   let currentSuggs = [];
   let activeIdx = -1;
+  // Submit token: runSearch already refuses to fly for a superseded search,
+  // but the panel render after it awaits one more lookup — guard it too so
+  // a slow older submit can't overwrite the newer search's panel. Picking a
+  // suggestion supersedes a pending submit the same way.
+  let submitSeq = 0;
 
-  // The visible "Searching…" state while a network lookup is in flight
-  // (aria-busy on the form for assistive tech).
+  // The visible "Searching…" state (aria-busy on the form for assistive
+  // tech). It means exactly "a network search that is still the current one
+  // is in flight": on while the current submit awaits the resolver, off the
+  // moment that one settles OR anything newer supersedes it (another submit,
+  // or a picked suggestion). A superseded search skips its own cleanup, so
+  // whatever supersedes it clears the state.
   const busyEl = document.createElement('span');
   busyEl.className = 'search-busy';
   busyEl.textContent = 'Searching…';
@@ -137,6 +128,8 @@ export function initSearchUI(aladin) {
     const c = suggestionCoords(s);
     if (!c) return;
     supersedeSearch(); // a slow pending submit must not fly us away later
+    submitSeq++;       // …nor render its panel: it is no longer current
+    setBusy(false);
     flyTo(aladin, c.ra, c.dec, s.fov ?? 0.8);
     addToHistory({ query: s.name, ra: c.ra, dec: c.dec, label: s.name });
     renderDetailPanel({ name: s.name, typeLabel: s.typeLabel, ra: c.ra, dec: c.dec });
@@ -183,25 +176,23 @@ export function initSearchUI(aladin) {
     }
   });
 
-  // Submit token: runSearch already refuses to fly for a superseded search,
-  // but the panel render below awaits one more lookup — guard it too so a
-  // slow older submit can't overwrite the newer search's panel.
-  let submitSeq = 0;
   searchForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const token = ++submitSeq;
+    setBusy(false); // a search still in flight is no longer the current one
     suggList.hidden = true;
     syncExpanded();
     const epoch = currentDetailEpoch();
     const query = searchInput.value;
     // A name the app already knows ("Andromeda", "Ring Nebula", "M31")
     // resolves locally — instantly, and even while the name service is down.
-    if (!parseCoordinates(query)) {
+    const coords = parseCoordinates(query);
+    if (!coords) {
       const local = await findLocalMatch(query);
       if (token !== submitSeq) return;
       if (local && suggestionCoords(local)) { pickSuggestion(local); return; }
     }
-    setBusy(true);
+    setBusy(!coords && !!query.trim()); // coordinates need no network
     let result;
     try {
       result = await runSearch(aladin, query);
@@ -220,7 +211,8 @@ export function initSearchUI(aladin) {
         typeLabel,
         ra: result.ra,
         dec: result.dec,
-        source: 'CDS Sesame name resolver (SIMBAD/NED/VizieR)'
+        // The catalogue layers' credit helper, naming the mirror that answered.
+        source: `${serviceCredit('sesame', result.mirror)}: SIMBAD, NED and VizieR`
       });
     }
   });

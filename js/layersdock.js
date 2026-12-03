@@ -14,7 +14,7 @@ import { initPlanetsLayer } from './planetslayer.js';
 import { loadConstellations, loadConstellationBorders } from './constellations.js';
 import { initHorizonLayer, initHorizonLock, requestObserver } from './horizon.js';
 import { initStarBloom } from './starbloom.js';
-import { onObserver, cachedObserver } from './observer.js';
+import { onObserver, cachedObserver, LOCATION_PRIVACY_NOTE } from './observer.js';
 import { motionOK, setAnimationsEnabled } from './motion.js';
 import { addDockSection, addToggle } from './dock.js';
 import { initGridLayer } from './grid.js';
@@ -71,7 +71,7 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
           horizonRef.ctl = initHorizonLayer(aladin, obs);
           horizonLock.setObserver(obs);
         } catch (err) {
-          showToast('The horizon overlay needs your location to know which sky is yours — it never leaves this device.', 'error', 8000);
+          showToast(`The horizon overlay needs your location to know which sky is yours. ${LOCATION_PRIVACY_NOTE}`, 'error', 12000);
           horizonToggle.setChecked(false);
         }
         horizonToggle.setLoading(false);

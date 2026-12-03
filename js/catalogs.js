@@ -50,9 +50,9 @@ export async function initGaiaHips(aladin) {
   try {
     hit = await fetchFromMirrors('gaiaHips', (base) => `${base}/properties`, { parse: parseHipsCatalogProperties });
   } catch (err) {
-    showToast(err.offline
+    showToast(err.kind === 'offline'
       ? 'The Gaia star catalogue needs a connection — you appear to be offline. Switch the layer off and on to retry.'
-      : 'The Gaia star catalogue is offline (CDS outage). Switch the layer off and on to retry.', 'error', 9000);
+      : 'The Gaia star catalogue isn\'t answering right now. Switch the layer off and on to retry.', 'error', 9000);
     return null;
   }
   try {
