@@ -42,6 +42,7 @@
 import { pathToFileURL } from 'node:url';
 import { SERVICES, tapQueryUrl } from '../js/services.js';
 import { SURVEYS } from '../js/surveys.js';
+import { ang2pixNest, equatorialToGalactic } from '../js/tilesignal.js';
 
 const UA = 'ProjectPlanetarium-healthcheck/2 (+https://github.com/AlexJCurry42/Proj1)';
 export const ORIGIN = 'https://alexjcurry42.github.io';
@@ -104,31 +105,11 @@ function snip(s) { return String(s || '').slice(0, 100).replace(/\s+/g, ' '); }
 // (Górski et al. 2005; HEALPix's ang2pix_nest / pix2ang_nest). Unit-tested.
 
 const D2R = Math.PI / 180;
-// Interleave the bits of x (even positions) and y (odd positions).
-const spread = (v) => { let r = 0; for (let b = 0; b < 30; b++) if (v & (1 << b)) r += 2 ** (2 * b); return r; };
 const compress = (v) => { let r = 0; for (let b = 0; b < 30; b++) if (Math.floor(v / 2 ** (2 * b)) % 2) r |= 1 << b; return r; };
 
-/** NESTED HEALPix pixel index at `order` for colatitude theta, longitude phi (radians). */
-export function ang2pixNest(order, theta, phi) {
-  const nside = 2 ** order;
-  const z = Math.cos(theta), za = Math.abs(z);
-  const tt = (((phi % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 2);   // in [0, 4)
-  let face, ix, iy;
-  if (za <= 2 / 3) {                       // equatorial region
-    const t1 = nside * (0.5 + tt), t2 = nside * z * 0.75;
-    const jp = Math.floor(t1 - t2), jm = Math.floor(t1 + t2);
-    const ifp = Math.floor(jp / nside), ifm = Math.floor(jm / nside);
-    face = ifp === ifm ? (ifp % 4) + 4 : ifp < ifm ? ifp % 4 : (ifm % 4) + 8;
-    ix = ((jm % nside) + nside) % nside;
-    iy = nside - (((jp % nside) + nside) % nside) - 1;
-  } else {                                  // polar caps
-    const ntt = Math.min(3, Math.floor(tt)), tp = tt - ntt;
-    const tmp = nside * Math.sqrt(3 * (1 - za));
-    const jp = Math.min(nside - 1, Math.floor(tp * tmp)), jm = Math.min(nside - 1, Math.floor((1 - tp) * tmp));
-    if (z >= 0) { face = ntt; ix = nside - jm - 1; iy = nside - jp - 1; } else { face = ntt + 8; ix = jp; iy = jm; }
-  }
-  return face * nside * nside + spread(ix) + 2 * spread(iy);
-}
+// ang2pixNest and equatorialToGalactic are the app's own (js/tilesignal.js
+// asks a partial band for the tile under the view with them).
+export { ang2pixNest, equatorialToGalactic };
 
 /** The centre of NESTED pixel `pix` at `order`, as { theta, phi } (radians). */
 export function pix2angNest(order, pix) {
@@ -146,16 +127,6 @@ export function pix2angNest(order, pix) {
   if (jp > nl4) jp -= nl4;
   if (jp < 1) jp += nl4;
   return { theta: Math.acos(Math.max(-1, Math.min(1, z))), phi: (jp - (kshift + 1) * 0.5) * (Math.PI / 2 / nr) };
-}
-
-/** ICRS (J2000) RA/Dec in degrees → galactic { l, b } in degrees. */
-export function equatorialToGalactic(ra, dec) {
-  const R = [[-0.0548755604, -0.8734370902, -0.4838350155],
-    [0.4941094279, -0.4448296300, 0.7469822445],
-    [-0.8676661490, -0.1980763734, 0.4559837762]];
-  const v = [Math.cos(dec * D2R) * Math.cos(ra * D2R), Math.cos(dec * D2R) * Math.sin(ra * D2R), Math.sin(dec * D2R)];
-  const g = R.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
-  return { l: ((Math.atan2(g[1], g[0]) / D2R) + 360) % 360, b: Math.asin(Math.max(-1, Math.min(1, g[2]))) / D2R };
 }
 
 // Inside every band's coverage, partial ones included: M51 (SDSS, Pan-STARRS

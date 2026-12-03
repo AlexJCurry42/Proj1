@@ -24,6 +24,7 @@
 import { motionOK } from './motion.js';
 import { spectrumShift } from './sound.js';
 import { SURVEYS } from './surveys.js';
+import { createTileLedger, watchTiles, watchEngineErrors, probeHost } from './tilesignal.js';
 
 export { SURVEYS };
 
@@ -35,7 +36,7 @@ const PAD = 15; // px of thumb-travel inset at each end of the track
 const smoothstep = (t) => t * t * (3 - 2 * t);
 
 export function initSpectrumBar(aladin, {
-  onSettle, collapsed = false, onCollapse, baseSurveyId, onUnavailable, patienceMs
+  onSettle, onShown, collapsed = false, onCollapse, baseSurveyId, onUnavailable, patienceMs
 } = {}) {
   const rail = document.getElementById('spectrum-rail');
   const track = document.getElementById('spectrum-track');
@@ -122,23 +123,30 @@ export function initSpectrumBar(aladin, {
   //
   // Every selection rides above the base as a named overlay, and arrives in
   // three steps, each of which can fail over to the band's next mirror:
-  //   1. PREFLIGHT — the mirror's `properties` is fetched by this module
-  //      first. The engine loads layers strictly in order (each new layer
-  //      waits for every earlier one to settle), so one host that hangs
-  //      inside the engine's queue would freeze ALL imagery; a mirror that
-  //      does not answer here never gets that far.
+  //   1. PREFLIGHT — this module asks the mirror itself first (probeHost in
+  //      js/tilesignal.js): its `properties`, and ONE real image in the
+  //      format the layer will request. A host can serve `properties` and
+  //      fail every tile (tiles moved, a CDN error, a refusal, rate
+  //      limiting), and a layer whose tiles all fail paints black; and the
+  //      engine loads layers strictly in order (each new layer waits for
+  //      every earlier one to settle), so one host that hangs inside the
+  //      engine's queue would freeze ALL imagery. A mirror that does not
+  //      serve an image here never gets that far.
   //   2. LOAD — the layer is handed to the engine at opacity 0. A layer whose
   //      tiles have not arrived paints BLACK, not transparent, so it must not
   //      be visible yet.
-  //   3. REVEAL — once the engine holds it AND a tile for it has arrived, it
-  //      fades in over the picture on screen, and only then is the outgoing
-  //      layer removed. There is never a frame with nothing (or nothing but
-  //      black) up, and a band that never loads leaves the previous picture
-  //      exactly where it was.
-  // An error naming the mirror's URL, or silence past `patienceMs`, moves on
+  //   3. REVEAL — once the engine holds it AND a tile of it has ARRIVED (a
+  //      successful response, not merely an answer: see `ready`), it fades
+  //      in over the picture on screen, and only then is the outgoing layer
+  //      removed. There is never a frame with nothing (or nothing but black)
+  //      up, and a band that never loads leaves the previous picture exactly
+  //      where it was.
+  // An error naming the mirror's URL, or no tile past `patienceMs`, moves on
   // to the next mirror; the mirror that worked is remembered for the session.
   // When every mirror has failed the user is told once and the rail glides
-  // back to the band actually on screen, so the label never lies.
+  // back to the band actually on screen, so the label never lies. A band is
+  // saved as the user's choice only once it is on screen (`onShown`), so a
+  // band that never painted is never what the next launch opens on.
   //
   // The base changes only through forceBase (the boot watchdog's rescue),
   // which goes through the same three steps and slots the new base in UNDER
@@ -180,41 +188,34 @@ export function initSpectrumBar(aladin, {
   // boot watchdog walks real mirrors instead, so that fallback is switched off.
   try { if (engineView()) engineView().empty = false; } catch (err) { /* non-fatal */ }
 
-  // ---- has a survey's HOST answered with tiles? ----
-  // The engine asks for tiles only once a survey's descriptor parsed, and a
-  // resource-timing entry exists only once a response arrived, so an entry
-  // under a survey URL means its host is serving this page. Any status
-  // counts: a partial survey answers 404 where it has no data, and that is
-  // coverage, not a dead server. Only TILE requests count (`Norder…/Npix…`
-  // or `Norder…/Allsky`): the engine also asks for side files (Moc.fits,
-  // Metadata.xml) that answer at once — a 404 included — long before any
-  // imagery, and counting those revealed a band before it had a tile.
-  const lastAnswer = new Map();  // survey URL -> performance.now() of its latest tile response
-  const TILE_PATH = /\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\.[a-z]+(\?|$)/i;
+  // ---- which tiles have arrived ----
+  // js/tilesignal.js keeps the evidence, per mirror: a tile ANSWER (a
+  // response of any status) and a tile SUCCESS (a 2xx; or, where the browser
+  // hides statuses, an answer from a host a probe has verified). An all-sky
+  // layer is revealed, made the base and judged live on SUCCESS: a 404, 5xx,
+  // 403 or 429 is an answer, and a layer with nothing but those is black.
   const ALL_URLS = SURVEYS.flatMap((s) => s.urls);
-  let canSeeTiles = false;
-  try {
-    new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) {
-        if (!TILE_PATH.test(e.name)) continue;
-        for (const u of ALL_URLS) {
-          if (e.name.startsWith(u + '/')) lastAnswer.set(u, Math.max(lastAnswer.get(u) || 0, e.responseEnd || e.startTime || 1));
-        }
-      }
-    }).observe({ type: 'resource', buffered: true });
-    canSeeTiles = true;
-  } catch (err) { /* no resource timing: the engine's acceptance is all there is to see */ }
+  const ledger = createTileLedger(ALL_URLS);
+  // Mirrors a layer of this session was shown from: their tiles are probably
+  // in the browser's caches (see `ready`).
+  const shown = new Set();
+  // The constructor's base is the one layer no preflight vouched for. Where
+  // statuses are hidden its answers mean nothing until a probe has verified
+  // its host, so that probe is made, once, when its first tile answers.
+  const bootUrl = base.url;
+  let bootProbed = false;
+  function verifyBootBase() {
+    if (bootProbed || !ledger.needsVerification(bootUrl)) return;
+    bootProbed = true;
+    probeHost(bootUrl, { keepTransparency: true })
+      .then((res) => { if (res.ok) ledger.verify(bootUrl, { allsky: res.allsky }); });
+  }
+  const canSeeTiles = watchTiles(window, (rec) => { ledger.note(rec); verifyBootBase(); });
 
   // A failed survey raises an error naming its URL ("HiPS … not found at url
-  // <url>") — the same signal the boot watchdog uses.
+  // <url>").
   const erroredUrls = new Set();
-  const noteError = (m) => {
-    const t = String(m || '');
-    if (!/HiPS/i.test(t)) return;
-    for (const u of ALL_URLS) if (t.includes(u)) erroredUrls.add(u);
-  };
-  window.addEventListener('error', (e) => noteError(e?.message || e?.error?.message));
-  window.addEventListener('unhandledrejection', (e) => noteError(e?.reason?.message || e?.reason));
+  watchEngineErrors(window, ALL_URLS, (u) => erroredUrls.add(u));
 
   // Take a not-yet-accepted layer out of the engine's load queue, so a hung
   // request cannot hold every LATER layer. Layers queued before this moment
@@ -258,18 +259,34 @@ export function initSpectrumBar(aladin, {
     if (baseAttempt && name === baseAttempt.name) placeBase(baseAttempt);
   });
 
-  // Step 1: is the mirror there at all? (No timeout here: the watch loop
-  // gives up on silence and aborts.)
+  const viewCentre = () => {
+    try {
+      const [ra, dec] = aladin.getRaDec();
+      return Number.isFinite(ra) && Number.isFinite(dec) ? { ra, dec } : null;
+    } catch (err) { return null; }
+  };
+  // Step 1: is the mirror serving this band's tiles? An all-sky band is
+  // asked for its low-order mosaic; a partial band for the tile under the
+  // view, where "no such tile" is coverage and not a failed mirror. (No
+  // timeout here: the watch loop gives up on silence and aborts.)
   function preflight(entry, then) {
     entry.state = 'preflight';
     entry.t0 = Date.now();
     entry.ctl = typeof AbortController === 'function' ? new AbortController() : null;
-    fetch(entry.url + '/properties', { mode: 'cors', signal: entry.ctl?.signal })
-      .then((r) => (r.ok ? r.text().then((t) => {
-        entry.formats = (/^\s*hips_tile_format\s*=\s*(.*)$/m.exec(t)?.[1] || '').toLowerCase().split(/[\s,]+/).filter(Boolean);
-        return true;
-      }, () => true) : false), () => false)
-      .then((ok) => { if (entry.state === 'preflight') then(ok); });
+    probeHost(entry.url, {
+      at: partial(entry.idx) ? viewCentre() : null,
+      keepTransparency: keepsBase(entry.idx),
+      signal: entry.ctl?.signal
+    }).then((res) => {
+      if (entry.state !== 'preflight') return;
+      if (res.ok) {
+        entry.format = res.format;
+        // A real image arrived from this host: where statuses are hidden,
+        // its tile answers can now be believed.
+        if (res.covered !== false) ledger.verify(entry.url, { allsky: res.allsky });
+      }
+      then(res.ok);
+    });
   }
   // Step 2: hand it to the engine, invisible.
   function load(entry) {
@@ -280,19 +297,13 @@ export function initSpectrumBar(aladin, {
     } catch (err) { layer = null; }
     if (!layer) return false;
     try { layer.setOpacity?.(0); } catch (err) { /* non-fatal */ }
-    // Lighter tiles where the mirror offers a choice. Given several formats
-    // the engine picks webp, then PNG, then JPEG — and a colour PNG tile is
-    // several times the bytes of the same tile as JPEG (Gaia's and
-    // SPHEREx's run to about 1 MB). PNG matters only for its transparency:
-    // where a band has no data, or gaps, the layer below shows through. So
-    // an all-sky band without gaps is asked for JPEG when its own
-    // `properties` (read in preflight) list it; the engine keeps a format
-    // set before its descriptor parses whenever the descriptor lists it.
-    // webp, where offered, is lighter still and is left to the engine. (A
-    // layer created from a URL starts out claiming 'png': a placeholder the
-    // engine replaces with its own pick unless the descriptor lists it.)
-    if (!keepsBase(entry.idx) && (entry.formats || []).includes('jpeg') && !(entry.formats || []).includes('webp')) {
-      try { layer.imgFormat = 'jpeg'; } catch (err) { /* engine default */ }
+    // The format the preflight probed is the format requested (tileFormat
+    // in js/tilesignal.js chose it: JPEG for a band with no transparency to
+    // keep, where offered without webp). The engine keeps a format set before its
+    // descriptor parses whenever the descriptor lists it, and this one came
+    // from that list.
+    if (entry.format) {
+      try { layer.imgFormat = entry.format; } catch (err) { /* engine default */ }
     }
     Object.assign(entry, { name, layer, state: 'loading', t0: Date.now(), t0Perf: performance.now(), query: 'pending' });
     erroredUrls.delete(entry.url);   // a fresh attempt gets a clean slate
@@ -305,17 +316,21 @@ export function initSpectrumBar(aladin, {
     return true;
   }
   const hasFailed = (entry) => entry.query === 'failed' || erroredUrls.has(entry.url);
-  // Step 3's gate: the engine holds the layer AND a tile for it has arrived
-  // since it was created. If nothing new arrives (all from the memory cache,
-  // or a partial band with nothing to show here) acceptance plus a moment
-  // will do — short for a host that has served tiles this session, longer
-  // otherwise (in-flight tiles paint black), but always inside the patience.
-  const QUIET_MS = Math.min(4000, PATIENCE_MS * 0.6);
+  // Step 3's gate: the engine holds the layer AND it has something to show.
+  // For an all-sky band that is a tile that ARRIVED since the layer was
+  // created; a host answering 404, 5xx, 403 or 429 has shown nothing. For a
+  // partial band any tile answer will do (a 404 is normal outside its
+  // footprint), but never none at all: a partial band whose tile host hangs
+  // is not revealed, and its mirror's patience runs out like any other's.
+  // If nothing answers at all, the tiles may all have come from the
+  // browser's memory cache, which leaves no trace: for a mirror already
+  // shown this session, acceptance plus a moment will do.
   function ready(entry) {
     if (!inStack(entry.name)) return false;
-    if (!canSeeTiles || (lastAnswer.get(entry.url) || 0) >= entry.t0Perf) return true;
-    const quiet = Date.now() - entry.t0;
-    return (lastAnswer.has(entry.url) && quiet > 1500) || (partial(entry.idx) && quiet > QUIET_MS);
+    if (!canSeeTiles) return true;
+    const since = entry.t0Perf;
+    if (partial(entry.idx) ? ledger.answeredSince(entry.url, since) : ledger.succeededSince(entry.url, since)) return true;
+    return shown.has(entry.url) && !ledger.answeredSince(entry.url, since) && Date.now() - entry.t0 > 1500;
   }
 
   // Fast-forward any fade in flight: land it on its final opacity and run its
@@ -343,8 +358,8 @@ export function initSpectrumBar(aladin, {
     fadeRaf = requestAnimationFrame(step);
   }
 
-  function startIncoming(idx, mirror, { fadeMs, prev = liveLayer, tried = 1 } = {}) {
-    const entry = { kind: 'overlay', idx, mirror, url: SURVEYS[idx].urls[mirror], prev, tried, fadeMs, requeued: 0 };
+  function startIncoming(idx, mirror, { fadeMs, persist = false, prev = liveLayer, tried = 1 } = {}) {
+    const entry = { kind: 'overlay', idx, mirror, url: SURVEYS[idx].urls[mirror], prev, tried, fadeMs, persist, requeued: 0 };
     incoming = entry;
     syncLoading();
     preflight(entry, (ok) => {
@@ -358,9 +373,11 @@ export function initSpectrumBar(aladin, {
   // retire what it replaced.
   function reveal(entry) {
     goodMirror.set(entry.idx, entry.mirror);
+    shown.add(entry.url);
     incoming = null;
     liveLayer = entry;
     syncLoading();
+    if (entry.persist) onShown?.(SURVEYS[entry.idx].id);
     settleFade();
     ramp(entry.layer, 0, 1, () => {
       const prev = entry.prev;
@@ -396,13 +413,11 @@ export function initSpectrumBar(aladin, {
     const e = liveLayer;
     if (!e || incoming || baseAttempt || fadeRaf || !e.revealedAt || e.prev) return false;
     if (keepsBase(e.idx) || !inStack(e.name)) return false;
-    if (!base.name || base.name === e.name || !inStack(base.name)) return false;
-    if (canSeeTiles && !lastAnswer.has(base.url)) return false;
+    if (!base.name || base.name === e.name || !baseLive()) return false;
     const now = Date.now();
     if (now - e.revealedAt < 1000) return false;
     if (!canSeeTiles) return now - e.revealedAt > SOLE_QUIET_MS * 2;
-    const last = lastAnswer.get(e.url) || 0;
-    return last >= e.t0Perf && performance.now() - last > SOLE_QUIET_MS;
+    return ledger.succeededSince(e.url, e.t0Perf) && performance.now() - ledger.lastAnswer(e.url) > SOLE_QUIET_MS;
   }
   // Polled while the band is settling; given up after two minutes of a
   // view that never goes quiet (it then simply keeps both layers).
@@ -411,7 +426,7 @@ export function initSpectrumBar(aladin, {
   function consolidate() {
     const e = liveLayer;
     const old = base;
-    base = { name: e.name, layer: e.layer, idx: e.idx, url: e.url };
+    base = { name: e.name, layer: e.layer, idx: e.idx, url: e.url, proven: true };
     baseIdx = e.idx;
     liveLayer = null;
     dropLayer(old);
@@ -424,14 +439,17 @@ export function initSpectrumBar(aladin, {
     syncLoading();
     const n = SURVEYS[entry.idx].urls.length;
     if (entry.tried < n) {
-      startIncoming(entry.idx, (entry.mirror + 1) % n, { fadeMs: entry.fadeMs, prev: entry.prev, tried: entry.tried + 1 });
+      startIncoming(entry.idx, (entry.mirror + 1) % n, { fadeMs: entry.fadeMs, persist: entry.persist, prev: entry.prev, tried: entry.tried + 1 });
     } else {
       goodMirror.delete(entry.idx);
       bandFailed(entry.idx);
     }
   }
 
-  function commitSurvey(idx, fadeMs) {
+  // `persist`: this is the user's own choice of band, to be saved as theirs
+  // once it is on screen (onShown) and not before: a band that never paints
+  // is never saved.
+  function commitSurvey(idx, fadeMs, persist = false) {
     idx = Math.max(0, Math.min(SURVEYS.length - 1, idx));
     if (idx === appliedIdx) return;
     appliedIdx = idx;
@@ -439,22 +457,25 @@ export function initSpectrumBar(aladin, {
     if (incoming) { dropLayer(incoming); incoming = null; }
     syncLoading();
     announce(idx);
+    const onScreen = () => { if (persist) onShown?.(SURVEYS[idx].id); };
 
     // Back to the band already on screen: nothing to load.
-    if (liveLayer && idx === liveLayer.idx) return;
+    if (liveLayer && idx === liveLayer.idx) { onScreen(); return; }
 
     // Back to the survey the base holds: fade the overlay off and drop it —
-    // but only when the engine really holds that base. Dropping the last
-    // overlay above a base that is gone would leave no image layer at all;
-    // then the band is loaded like any other.
-    if (idx === baseIdx && (!liveLayer || inStack(base.name))) {
+    // but only above a base that has painted. Dropping the overlay above a
+    // base that is gone would leave no image layer at all, and above one
+    // whose tiles never arrived it would uncover black; then the band is
+    // loaded like any other.
+    if (idx === baseIdx && (!liveLayer || baseLive())) {
       const out = liveLayer;
       liveLayer = null;
       if (out) ramp(out.layer, 1, 0, () => dropLayer(out), fadeMs);
+      onScreen();
       return;
     }
 
-    startIncoming(idx, goodMirror.get(idx) ?? 0, { fadeMs });
+    startIncoming(idx, goodMirror.get(idx) ?? 0, { fadeMs, persist });
   }
 
   // A band that will not load: say so, and glide the rail back to the band
@@ -523,6 +544,19 @@ export function initSpectrumBar(aladin, {
     }
   }
 
+  // The base is live once the engine holds it and a tile of it has arrived:
+  // always so for a base this module revealed or promoted, and for the
+  // constructor's base from its first successful tile on. (Without resource
+  // timing, the engine holding it is all that can be known.)
+  function baseLive() {
+    if (!base.name || !inStack(base.name)) return false;
+    if (!base.proven && (!canSeeTiles || ledger.succeededSince(base.url, 0))) {
+      base.proven = true;
+      shown.add(base.url);
+    }
+    return !!base.proven;
+  }
+
   // A rescue base the engine has accepted goes just ABOVE the base it is
   // replacing (or to the very bottom if that one is gone) and so under any
   // band the user picked. It stays invisible until its tiles arrive.
@@ -543,15 +577,16 @@ export function initSpectrumBar(aladin, {
   }
   // Its tiles are arriving: it becomes the base. The old base goes, and —
   // only if the user has not picked a band of their own — the rail moves to
-  // it and the rest of the app is told (hash, zoom floor), without saving it
-  // as their preference.
+  // it and the rest of the app is told (hash, zoom floor). It is not their
+  // choice, so it is not saved as one (no onShown).
   function promoteBase(entry) {
     baseAttempt = null;
     placeBase(entry);
     try { entry.layer.setOpacity?.(1); } catch (err) { /* non-fatal */ }
     const old = base;
     const userPicked = !!liveLayer || !!incoming || appliedIdx !== old.idx;
-    base = { name: entry.name, layer: entry.layer, idx: entry.idx, url: entry.url };
+    shown.add(entry.url);
+    base = { name: entry.name, layer: entry.layer, idx: entry.idx, url: entry.url, proven: true };
     baseIdx = entry.idx;
     // The old one (black, or at best stalled) goes a beat later, once the
     // new base has had a moment to paint over it.
@@ -565,7 +600,7 @@ export function initSpectrumBar(aladin, {
       value = target = baseIdx * STOP;
       applyEngine(value);
       paint(value);
-      onSettle?.(value, { persist: false });
+      onSettle?.(value);
     } else if (liveLayer && liveLayer.idx === baseIdx && !incoming) {
       // The user's band IS the rescued band: the base now shows it, so the
       // duplicate overlay above can fade away.
@@ -689,7 +724,10 @@ export function initSpectrumBar(aladin, {
       value = target;
       applyEngine(value);
       paint(value);
-      commitSurvey(Math.round(value / STOP)); // settled: apply the survey once
+      // Settled: apply the survey once. A drag's release is the user's
+      // choice; the end of a glide whose band was committed when it began
+      // (fadeToSurvey, a failed band's glide back) changes nothing here.
+      commitSurvey(Math.round(value / STOP), undefined, settlePending);
       raf = null;
       if (settlePending) {
         settlePending = false;
@@ -872,7 +910,7 @@ export function initSpectrumBar(aladin, {
     },
     // What the boot watchdog needs to know about the base: which URL it is
     // trying, whether that attempt has already failed, whether the base is
-    // in the engine with its host answering, whether the last rescue moved
+    // in the engine with a tile of it arrived, whether the last rescue moved
     // the rail, and how many image layers the engine holds at all (0 = a
     // black sky, whatever else is going on).
     baseState() {
@@ -880,7 +918,7 @@ export function initSpectrumBar(aladin, {
       return {
         url: baseAttempt ? baseAttempt.url : base.url,
         attemptFailed: !!baseAttempt && baseAttempt.state === 'dead',
-        live: !baseAttempt && !!base.name && layers.includes(base.name) && (!canSeeTiles || lastAnswer.has(base.url)),
+        live: !baseAttempt && baseLive(),
         snapped,
         canSeeTiles,
         layerCount: layers.length + queuedCount()
@@ -892,7 +930,7 @@ export function initSpectrumBar(aladin, {
       value = target = Math.max(0, Math.min(MAX_VALUE, v));
       applyEngine(value);
       paint(value);
-      commitSurvey(Math.round(value / STOP)); // apply immediately (no glide)
+      commitSurvey(Math.round(value / STOP), undefined, settle); // apply immediately (no glide)
       if (settle) onSettle?.(value);
     },
     getValue: () => target,
@@ -923,7 +961,7 @@ export function initSpectrumBar(aladin, {
       // commit to it left the sky (and the hash) a beat behind the tap. The
       // thumb still eases over for feedback; when motion is reduced it snaps.
       target = toV;
-      commitSurvey(i, Number.isFinite(ms) && ms > 0 ? Math.min(ms, 4000) : undefined);
+      commitSurvey(i, Number.isFinite(ms) && ms > 0 ? Math.min(ms, 4000) : undefined, true);
       scheduleChipHide();
       onSettle?.(toV);
       if (motionOK()) {
