@@ -238,6 +238,14 @@ const INIT = () => {
 // fetch" — without them the suite was red on webkit for four releases while
 // chromium passed, which is exactly the engine the users are on.
 const IGNORE_ERR = /HiPS|CDS ID|Failed to fetch|points to a HiPS|NetworkError|Load failed|access control checks|not allowed by Access-Control-Allow-Origin/i;
+// Playwright reports every JavaScript console ERROR on WebKit as a page
+// error (Chromium reports only uncaught exceptions). WebKit logs one such
+// line, "<words> <url>.", for a fetch that fails, even one the app catches:
+// offline, a runtime data file that was never cached fails that way, and
+// js/constellation.js and js/descriptions.js catch it (retrying later).
+// Playwright splits the line at its first colon, inside the URL. Only that
+// shape, for the app's own data files, is set aside; it is printed.
+const WEBKIT_FAILED_LOAD = (e) => /https?$/.test(e.name || '') && /^\/127\.0\.0\.1:\d+\/data\/[\w./-]+\.$/.test(e.message || '');
 
 // ---- a deterministic fake sky ----
 // The suite used to pass on a completely black sky: nothing asserted that
@@ -424,7 +432,11 @@ async function newPage(browser, baseURL, {
   lastPage = page;
   page.__errors = [];
   page.__console = [];
-  page.on('pageerror', (e) => { if (!IGNORE_ERR.test(e.message)) page.__errors.push(e.message); });
+  page.on('pageerror', (e) => {
+    if (IGNORE_ERR.test(e.message)) return;
+    if (WEBKIT_FAILED_LOAD(e)) { page.__console.push(`[webkit failed load] ${e.name}:/${e.message}`); return; }
+    page.__errors.push(e.message);
+  });
   page.on('console', (m) => { page.__console.push(`[${m.type()}] ${m.text()}`.slice(0, 300)); });
   await page.addInitScript(INIT);
   await page.addInitScript(SKY_PROBE, patienceMs);
@@ -3205,7 +3217,7 @@ await scenario('location denied: plain words, never the raw browser error', asyn
       geo.getCurrentPosition = (ok, fail, opts) => {
         let answered = false;
         const once = (fn) => (arg) => { if (!answered) { answered = true; fn?.(arg); } };
-        const t = setTimeout(once(() => { window.__geoPromptUnanswered = true; fail?.({ code: 1, message: 'User denied Geolocation' }); }), 3000);
+        const t = setTimeout(once(() => { console.info('dsa-test: location prompt unanswered'); fail?.({ code: 1, message: 'User denied Geolocation' }); }), 3000);
         real(once((p) => { clearTimeout(t); ok?.(p); }), once((e) => { clearTimeout(t); fail?.(e); }), opts);
       };
     })
@@ -3220,7 +3232,7 @@ await scenario('location denied: plain words, never the raw browser error', asyn
   if (await card()) await page.click('#loc-accept');
   await page.waitForFunction(() => !!document.querySelector('.toast-error .toast-msg'), null, { timeout: 15000 })
     .catch(() => { throw new Error('a denied location never said so in a toast'); });
-  if (await page.evaluate(() => !!window.__geoPromptUnanswered)) console.log('      the browser never answered the location prompt: answered as a denial after 3 s');
+  if (page.__console.some((l) => l.includes('dsa-test: location prompt unanswered'))) console.log('      the browser never answered the location prompt: answered as a denial after 3 s');
   const msg = await page.evaluate(() => document.querySelector('.toast-error .toast-msg').textContent);
   assert(/Sky Now needs your location/.test(msg) && /tap Sky Now again/.test(msg),
     `a denial must say in plain words how to allow location: ${msg}`);
@@ -3824,6 +3836,11 @@ async function swSession({ swBody = null } = {}) {
   return { ctx, page };
 }
 const loads = (page) => page.evaluate(() => Number(sessionStorage.getItem('loads') || 0));
+// WebKit's console lines for failed loads the app caught (see WEBKIT_FAILED_LOAD).
+const printFailedLoads = (page) => {
+  const seen = [...new Set(page.__console.filter((l) => l.startsWith('[webkit failed load]')))];
+  if (seen.length) console.log(`      caught by the app, logged by WebKit (not page errors): ${seen.join(' | ')}`);
+};
 
 // The installed app, started offline, paints its boot band. The sky hosts
 // are faked by Playwright's routes, and on WebKit those never see the
@@ -3910,6 +3927,7 @@ await scenario('service worker: offline start, and a slow network falls back to 
     assert(await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]')), 'a page that arrives in time must be shown');
     await page.waitForTimeout(1000);
     assert(!(await installedPage()).includes('dsa-test-fresh'), 'a navigation must never replace the installed page');
+    printFailedLoads(page);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { resetServer(); await ctx.close(); }
 });
@@ -4117,6 +4135,7 @@ await scenario('service worker: an update fetches every shell file by version, s
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
       .catch(() => { throw new Error('offline start failed after a versioned install'); });
     await offlineBand(page, ctx, 'offline start after the update: ', routed);
+    printFailedLoads(page);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { resetServer(); await ctx.close(); }
 });
