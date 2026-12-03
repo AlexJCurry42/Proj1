@@ -904,11 +904,16 @@ body.redlight{
    (the lift only clips the brightest stars, still pure red). */
 body.redlight #aladin-lite-div,
 body.redlight #overlay-canvas{ filter: var(--red-filter) brightness(1.4); }
-/* The 3-D view (js/cosmos3d.js) and the legend's two colour-key dots, the
-   only colour its chrome carries: the sky's own chain, so both views turn
+/* The 3-D view (js/cosmos3d.js): the sky's own chain, so both views turn
    the same red (white lands on about rgb 239, 12, 12; green and blue stay
    near 5% of red). Not lifted like the sky: the 3-D view is far brighter. */
-body.redlight :is(#cosmos-canvas, #cosmos-legend .cosmos-dot){ filter: var(--red-filter); }
+body.redlight #cosmos-canvas{ filter: var(--red-filter); }
+/* The legend's two colour-key dots, the only colour its chrome carries: the
+   red that chain gives their colours (as Chromium renders it), set directly.
+   Filtered, WebKit's saturate(12) turned the soft edge of the galaxy dot's
+   glow purple. */
+body.redlight #cosmos-legend .cosmos-dot-galaxy{ background: rgb(212, 11, 11); box-shadow: 0 0 6px rgba(212, 11, 11, 0.7); }
+body.redlight #cosmos-legend .cosmos-dot-quasar{ background: rgb(168, 9, 9); box-shadow: 0 0 6px rgba(168, 9, 9, 0.7); }
 body.redlight :is(.glass-panel, .glass-btn, #search-form, .dropdown-list, .toast){
   background: rgba(28, 4, 4, 0.75) !important;
   border-color: rgba(255, 69, 58, 0.25) !important;

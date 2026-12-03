@@ -25,6 +25,12 @@ on:
       - 'tests/browser/**'
       - '.github/workflows/browser-tests.yml'
   workflow_dispatch:
+    inputs:
+      scenarios:
+        description: 'Optional: run only the scenarios whose name matches this regular expression (empty: all)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -67,4 +73,7 @@ jobs:
       - name: Run browser regression suite (${{ matrix.engine }})
         env:
           BROWSER_ENGINE: ${{ matrix.engine }}
+          # Passed as data, never spliced into the command: run.mjs compiles
+          # it as a regular expression and stops on one that is not.
+          SCENARIOS: ${{ inputs.scenarios }}
         run: node tests/browser/run.mjs
