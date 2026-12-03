@@ -21,10 +21,10 @@ NEW_REDUCTION_TABLE = "hipnewcat"
 MAIN_TABLE = "hipparcos"
 
 
-def fetch_bright(where: str, *, cache: Path) -> dict[str, np.ndarray]:
-    """hip_number, ra, dec (J1991.25, ICRS), parallax, parallax_error (mas), hip_mag of matching rows."""
-    adql = (f"SELECT hip_number, ra, dec, parallax, parallax_error, hip_mag "
-            f"FROM {NEW_REDUCTION_TABLE} WHERE {where}")
+def fetch_bright(where: str, *, cache: Path, extra: tuple[str, ...] = ()) -> dict[str, np.ndarray]:
+    """hip_number, ra, dec (J1991.25, ICRS), parallax, parallax_error (mas), hip_mag of matching rows,
+    plus any further float columns named in ``extra`` (bv_color, ...), from the same query."""
+    names = ("hip_number", "ra", "dec", "parallax", "parallax_error", "hip_mag") + tuple(extra)
+    adql = f"SELECT {', '.join(names)} FROM {NEW_REDUCTION_TABLE} WHERE {where}"
     cols = tap.query(HEASARC, adql, cache=cache)
-    return {name: tap.as_float(cols[name]) for name in ("hip_number", "ra", "dec", "parallax",
-                                                         "parallax_error", "hip_mag")}
+    return {name: tap.as_float(cols[name]) for name in names}

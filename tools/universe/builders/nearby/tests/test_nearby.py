@@ -95,3 +95,21 @@ def test_lvdb_items_carry_host_reference():
     sat = next(i for i in items if i["id"] == "lvdb:sat")
     assert sat["dist_ref"] == "2009AJ....138..323T" and sat["host"] == "Host"
     assert np.linalg.norm(sat["xyz_Mpc"]) == pytest.approx(1.0, rel=1e-6)
+
+
+def test_stars_bright_quality_and_overlap_with_stars_near():
+    from tools.universe.builders import stars_bright as sb
+    # Relative parallax error below 10 % is 0, below 20 % is 1, else 2.
+    assert sb.quality(np.array([10.0, 10.0, 10.0]), np.array([0.5, 1.5, 3.0])).tolist() == [0, 1, 2]
+    hip = {
+        "ra": np.array([10.0, 20.0, 30.0, 40.0]), "dec": np.array([0.0, 0.0, 0.0, 0.0]),
+        "hip_mag": np.array([1.0, 5.0, 5.0, 5.0]),
+        "parallax": np.array([50.0, 50.0, 3.0, 3.0]), "parallax_error": np.array([1.0, 1.0, 0.5, 0.5]),
+    }
+    # One Gaia star of the stars_near selection, 10 arcsec from the second and 0.2 mag fainter.
+    g = {"ra": np.array([20.0 + 10 / 3600]), "dec": np.array([0.0]), "phot_g_mean_mag": np.array([5.2])}
+    # 0: a Hipparcos star stars.py adds itself; 1: the Gaia star's twin; 2, 3: beyond 100 pc, kept.
+    assert sb.held_by_stars_near(hip, g).tolist() == [True, True, False, False]
+    # The magnitude block reaches the most luminous naked-eye supergiants, and B-V may be missing.
+    assert sb.encode("abs_hp", np.array([-9.0, 12.0])).tolist() == [31, 245]
+    assert sb.encode("b_v", np.array([np.nan]))[0] == 255

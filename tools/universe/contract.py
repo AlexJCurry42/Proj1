@@ -44,6 +44,7 @@ LAYERS = {layer.id: layer for layer in (
     Layer('smallbodies',    'sbf1',  'AU',  'heliocentre', False, None,       True),
     Layer('spacecraft',     'json',  'AU',  'heliocentre', False, None,       True),
     Layer('stars_near',     'upc1',  'pc',  'SSB',         False, 'priority', True),
+    Layer('stars_bright',   'upc1',  'pc',  'SSB',         False, 'priority', False),
     Layer('stars_named',    'json',  'pc',  'SSB',         False, None,       True),
     Layer('milkyway_model', 'upc1',  'pc',  'SSB',         False, 'single',   True),
     Layer('localvolume',    'json',  'Mpc', 'SSB',         False, None,       True),

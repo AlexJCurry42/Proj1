@@ -97,6 +97,27 @@ vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
 `
 });
 
+/**
+ * The naked-eye stars beyond the measured bubble (stars_bright, Hipparcos):
+ * absolute Hp magnitude and B-V colour, the same rule H8. The colour ramp in
+ * B-V is a display choice (blue-white, white, orange, red), not a conversion.
+ */
+export const BRIGHT_STAR_APPEARANCE = Object.freeze({
+  photometric: true,
+  attributes: Object.freeze(['abs_hp', 'b_v']),
+  glsl: `
+vec3 starColourBV(float bv) {
+  vec3 c = mix(vec3(0.66, 0.76, 1.0), vec3(1.0, 0.97, 0.92), smoothstep(-0.3, 0.45, bv));
+  c = mix(c, vec3(1.0, 0.86, 0.62), smoothstep(0.45, 1.1, bv));
+  return mix(c, vec3(1.0, 0.62, 0.42), smoothstep(1.1, 1.9, bv));
+}
+vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
+  vec3 colour = measured.y ? starColourBV(value.y) : vec3(1.0);
+  return colour * apparentLight(apparentMagnitude(value.x, eyeSpace));
+}
+`
+});
+
 /** A galaxy with no measured luminosity is drawn as if this faint (an ultra-faint dwarf). */
 export const GALAXY_UNMEASURED_ABS_MAG = -6;
 /**

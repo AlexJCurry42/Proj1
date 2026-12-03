@@ -9,7 +9,7 @@ import { createPointLayer } from './layers/points.js';
 import { regionFade, censusWeight } from './handover.js';
 import { WEB_REAL, WEB_FILL } from './data.js';
 import { KPC_M } from './units.js';
-import { STAR_APPEARANCE, GALAXY_APPEARANCE } from './shaders/points.js';
+import { STAR_APPEARANCE, BRIGHT_STAR_APPEARANCE, GALAXY_APPEARANCE } from './shaders/points.js';
 import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
 import { markersFromEnvelope } from './markers.js';
 
@@ -51,7 +51,7 @@ const webFade = (() => {
   return (/** @type {FrameState} */ fs) => region(fs) * webExposure(fs.d);
 })();
 
-export const STARS_NEAR = 'stars_near', STARS_NAMED = 'stars_named';
+export const STARS_NEAR = 'stars_near', STARS_BRIGHT = 'stars_bright', STARS_NAMED = 'stars_named';
 // Rule H4 for the measured stars around the Sun (about 100 pc): the bubble
 // fades as the EYE leaves it, 10^19.3 to 10^20.1 m from home (ENGINE-DESIGN
 // 2.4), because beyond it nothing is measured: the fade is the edge of the
@@ -60,7 +60,7 @@ export const STARS_NEAR = 'stars_near', STARS_NAMED = 'stars_named';
 const STARS_FADE = { anchorM: [0, 0, 0], fromLog: 19.3, toLog: 20.1, fadeOut: true };
 
 /** The data layers this scene draws points for, in the order they load: file jobs for any other point layer are not fetched. */
-export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL, STARS_NEAR]);
+export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL, STARS_NEAR, STARS_BRIGHT]);
 /** JSON layers the scene itself turns into drawing (the rest are markers only). */
 export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED]);
 
@@ -80,6 +80,9 @@ export function createScene(renderer) {
   layers.add(createEdgeLayer());
   for (const id of [WEB_REAL, WEB_FILL]) layers.add(createPointLayer({ id, fade: webFade, light: WEB_LIGHT, hole: webHole }));
   layers.add(createPointLayer({ id: STARS_NEAR, appearance: STAR_APPEARANCE, fade: regionFade(STARS_FADE) }));
+  // The naked-eye stars beyond the bubble (a stand-in, JOURNEY.md 6): a
+  // selection by brightness as seen from Earth, so it hands over with the bubble.
+  layers.add(createPointLayer({ id: STARS_BRIGHT, appearance: BRIGHT_STAR_APPEARANCE, fade: regionFade(STARS_FADE) }));
   // Rule H9: each galaxy as bright as it is, blending into one web point's light.
   const localVolume = createPointLayer({ id: LOCALVOLUME, appearance: GALAXY_APPEARANCE,
     uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: WEB_LIGHT * webFade(fs) }) });
