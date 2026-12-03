@@ -44,6 +44,21 @@ import scipy.fft
 VOID, WALL, FILAMENT, NODE = 0, 1, 2, 3
 CLASS_NAMES = ("void", "wall", "filament", "node")
 
+# Where the result goes in the 16-bit ``cls`` word (DATA-DESIGN.md A4 and
+# contract update U3): bits 3-4 environment, bit 7 "environment classified".
+CLS_ENV_SHIFT = 3
+CLS_CLASSIFIED_BIT = 1 << 7
+
+
+def cls_environment_bits(code, classified):
+    """The ``cls`` bits for these tags: environment in bits 3-4 and bit 7 set
+    where classified; all zero for unclassified points (never "void")."""
+    code = np.asarray(code, dtype=np.uint16)
+    classified = np.asarray(classified, dtype=bool)
+    if np.any(code > NODE):
+        raise ValueError("environment code above 3")
+    return np.where(classified, (code << CLS_ENV_SHIFT) | CLS_CLASSIFIED_BIT, 0).astype(np.uint16)
+
 
 @dataclass(frozen=True)
 class EnvironmentParams:
@@ -74,9 +89,14 @@ class EnvironmentParams:
 class EnvironmentResult:
     """Tags per galaxy and the per-shell record of how they were made."""
 
-    code: np.ndarray               # uint8 [N]: 0 void, 1 wall, 2 filament, 3 node
+    code: np.ndarray               # uint8 [N]: 0 void, 1 wall, 2 filament, 3 node (0 where not classified)
     classified: np.ndarray         # bool [N]: False means "not classified"
-    coverage: np.ndarray           # float32 [N]: smoothed surveyed fraction (NaN outside classified shells)
+    # float32 [N]: fraction of the Gaussian (R_s) neighbourhood of the point's
+    # grid cell that is surveyed, i.e. not forced to contrast 0 for lack of
+    # expected density; 1 deep inside coverage, 0 in unsurveyed sky, NaN for
+    # points outside classified shells. Points below params.min_coverage are
+    # left unclassified; a caller may apply a stricter cut.
+    coverage: np.ndarray
     shell_classified: np.ndarray   # bool [K]
     smoothing_mpc: np.ndarray      # float64 [K]: R_s
     threshold: np.ndarray          # float64 [K]: eigenvalue threshold (NaN where not classified)
@@ -125,6 +145,56 @@ def symmetric_eigenvalues(m11, m22, m33, m12, m13, m23):
     smallest = q + 2.0 * p * np.cos(phi + 2.0 * np.pi / 3.0)
     middle = 3.0 * q - largest - smallest
     return largest, middle, smallest
+
+
+def count_above(eigenvalues, threshold):
+    """Environment code: how many of the eigenvalues exceed the threshold."""
+    return sum((e > threshold).astype(np.uint8) for e in eigenvalues)
+
+
+def hessian_eigenvalues(contrast, cell, smoothing_mpc, cells, workers=-1):
+    """Eigenvalues, largest first, of M = -R_s^2 x Hessian of the contrast
+    smoothed with a Gaussian of radius R_s, at chosen cells (steps 2-3).
+
+    contrast       (n, n, n) density contrast on a periodic grid.
+    cell           grid cell in Mpc.
+    smoothing_mpc  R_s in Mpc.
+    cells          flat (C-order) indices of the cells to evaluate.
+
+    Returns three arrays (largest, middle, smallest). This is the step
+    ``classify_environment`` applies per shell; it is public so that the
+    geometry can be checked on noiseless fields and used in diagnostics.
+    """
+    n = contrast.shape[0]
+    if contrast.shape != (n, n, n):
+        raise ValueError("contrast must be a cube")
+    k_axes = _wavenumbers(n, cell)
+    k2 = k_axes[0] ** 2 + k_axes[1] ** 2 + k_axes[2] ** 2
+    smooth_k = scipy.fft.rfftn(contrast, workers=workers) * np.exp(-0.5 * smoothing_mpc**2 * k2)
+    (values,) = _eigenvalues_at(smooth_k, k_axes, n, smoothing_mpc, (np.asarray(cells),), workers)
+    return values
+
+
+def _wavenumbers(n, cell):
+    """Angular wavenumbers (1/Mpc) of an rfftn grid, as broadcastable float32 axes."""
+    k_1d = 2.0 * np.pi * scipy.fft.fftfreq(n, d=cell)
+    return (k_1d[:, None, None].astype(np.float32), k_1d[None, :, None].astype(np.float32),
+            (2.0 * np.pi * scipy.fft.rfftfreq(n, d=cell))[None, None, :].astype(np.float32))
+
+
+def _eigenvalues_at(smooth_k, k_axes, n, r_s, index_sets, workers):
+    """Eigenvalues of M at each set of flat cell indices, one real-space
+    component of M at a time (so only one extra grid is alive)."""
+    # M_ij = -R_s^2 d_i d_j (smoothed contrast); in Fourier space the two
+    # minus signs cancel: M_ij(k) = R_s^2 k_i k_j x smoothed contrast(k).
+    picked = [[] for _ in index_sets]
+    for i, j in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)):
+        component = scipy.fft.irfftn(smooth_k * (r_s**2 * k_axes[i] * k_axes[j]),
+                                     s=(n, n, n), workers=workers).ravel()
+        for out, cells in zip(picked, index_sets):
+            out.append(component[cells])
+        del component
+    return [symmetric_eigenvalues(*components) for components in picked]
 
 
 def classify_environment(xyz, shell_edges_mpc, n_target, expected_density=None,
@@ -251,9 +321,7 @@ def _classify_band(band, xyz, radius, point_shell, taggable, edges, n_target, sm
     all_surveyed = bool(surveyed.all())
     surveyed_k = None if all_surveyed else scipy.fft.rfftn(surveyed.astype(np.float32), workers=workers)
 
-    k_1d = 2.0 * np.pi * scipy.fft.fftfreq(n, d=cell)
-    k_axes = (k_1d[:, None, None].astype(np.float32), k_1d[None, :, None].astype(np.float32),
-              (2.0 * np.pi * scipy.fft.rfftfreq(n, d=cell))[None, None, :].astype(np.float32))
+    k_axes = _wavenumbers(n, cell)
     k2 = k_axes[0] ** 2 + k_axes[1] ** 2 + k_axes[2] ** 2
     r2_grid = (centre_1d[:, None, None] ** 2 + centre_1d[None, :, None] ** 2
                + centre_1d[None, None, :] ** 2)
@@ -296,20 +364,12 @@ def _classify_band(band, xyz, radius, point_shell, taggable, edges, n_target, sm
                     f"{len(calibration_cells)} usable cells, not classified")
             continue
 
-        # M_ij = -R_s^2 d_i d_j (smoothed contrast); in Fourier space the two
-        # minus signs cancel: M_ij(k) = R_s^2 k_i k_j x smoothed contrast(k).
-        at_cells, at_points = [], []
-        for i, j in ((0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)):
-            component = scipy.fft.irfftn(smooth_k * (r_s**2 * k_axes[i] * k_axes[j]),
-                                         s=(n, n, n), workers=workers).ravel()
-            at_cells.append(component[calibration_cells])
-            at_points.append(component[point_cells])
-        del component, smooth_k
-
-        cell_eigen = symmetric_eigenvalues(*at_cells)
+        cell_eigen, point_eigen = _eigenvalues_at(smooth_k, k_axes, n, r_s,
+                                                  (calibration_cells, point_cells), workers)
+        del smooth_k
         threshold = float(np.quantile(cell_eigen[0], params.void_volume_fraction))
-        cell_code = sum((e > threshold).astype(np.uint8) for e in cell_eigen)
-        point_code = sum((e > threshold).astype(np.uint8) for e in symmetric_eigenvalues(*at_points))
+        cell_code = count_above(cell_eigen, threshold)
+        point_code = count_above(point_eigen, threshold)
 
         tagged = (point_coverage >= params.min_coverage) & surveyed.ravel()[point_cells]
         result.code[points[tagged]] = point_code[tagged]
