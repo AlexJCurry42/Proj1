@@ -75,7 +75,7 @@
     {"id": "mom-z14", "name": "MoM-z14", "category": "record", "kind": "galaxy", "status": "single-study",
      "record": "most distant spectroscopically confirmed galaxy",
      "position": {"fulltext": "2505.11263", "ra": 150.0935, "dec": 2.2733,
-                  "patterns": ["10\\D{1,3}00\\D{1,3}22\\.4", "02\\D{1,3}16\\D{1,3}23\\.7"]},
+                  "patterns": ["150\\.09\\d*\\D{1,12}\\+?2\\.27\\d*"]},
      "z": 14.44, "z_kind": "spectroscopic",
      "arxiv": "2505.11263", "expect": ["14.44"],
      "refs": ["Naidu et al. 2025, arXiv:2505.11263"],
