@@ -126,7 +126,122 @@ def main(argv=None) -> int:
         status = probe(cache_dir)
         print(f"\nprobe finished in {time.time() - started:.1f} s")
         return status
-    raise SystemExit("the merge is not implemented yet")
+    return build(cache_dir, Path(args.out), sample=args.sample, started=started)
+
+
+# Fold order = position precedence: X-ray centres first, then SZ (arcmin
+# beams), then Planck (5-10 arcmin) and Abell's plate centroids.
+MERGE_ORDER = ("MCXC", "ACT-DR5", "SPT", "SPT-3G-deep", "PSZ2", "Abell")
+SAMPLE_ROWS = 400               # --sample: the first rows of each catalogue
+LICENSE = "public catalogues; cite each reference (see credits)"
+
+
+def _head(catalogue, n):
+    """The first n rows of a Catalogue (for --sample)."""
+    return sources.Catalogue(
+        key=catalogue.key, names=catalogue.names[:n], ra=catalogue.ra[:n],
+        dec=catalogue.dec[:n], z=catalogue.z[:n], z_err=catalogue.z_err[:n],
+        z_kind=catalogue.z_kind[:n], m500=catalogue.m500[:n],
+        alt_names=catalogue.alt_names[:n])
+
+
+def build(cache_dir: Path, out_dir: Path, *, sample: bool, started: float) -> int:
+    import json
+
+    from tools.universe.builders import clusters_build as assemble
+    from tools.universe.builders import clusters_merge as merging
+    from tools.universe.builders import landmarks_adapter as adapter
+    catalogues = {}
+    for key in MERGE_ORDER:
+        source = sources.SOURCES[key]
+        print(f"--- {key}")
+        columns = sources.fetch_columns(source, cache_dir)
+        rows = len(next(iter(columns.values())))
+        low, high = source.expected_rows
+        if not low <= rows <= high:
+            raise SystemExit(f"{key}: {rows} rows, expected {low}-{high}")
+        catalogue = sources.NORMALISERS[key](columns)
+        if sample:
+            catalogue = _head(catalogue, SAMPLE_ROWS)
+        with_z = int(np.sum(np.isfinite(catalogue.z)))
+        masses = catalogue.m500[np.isfinite(catalogue.m500)]
+        mass_text = f"median M500 {np.median(masses):.2f}e14 Msun" if len(masses) else "no masses"
+        print(f"    {len(catalogue):,} rows, {with_z:,} with a redshift; kinds "
+              f"{dict(Counter(k for k in catalogue.z_kind if k))}; {mass_text}")
+        catalogues[key] = catalogue
+    floors = {k: sources.SOURCES[k].position_floor_arcmin for k in MERGE_ORDER}
+    clusters, report = merging.merge(catalogues, floors, MERGE_ORDER)
+    print("--- merge (rows / joined an existing cluster / new / dropped, no redshift)")
+    for key in MERGE_ORDER:
+        print(f"    {key:<12} {report.rows[key]:>6,} {report.matched[key]:>6,} "
+              f"{report.new[key]:>6,} {report.dropped_no_z[key]:>6,}")
+    print(f"    clusters: {len(clusters):,}; seen by n catalogues: "
+          f"{dict(sorted(Counter(len(c.members) for c in clusters).items()))}")
+    psz2_check(catalogues, clusters)
+    alt_names = {(c.key, i): list(c.alt_names[i]) for c in catalogues.values()
+                 for i in range(len(c))}
+    items, named = assemble.build_items(clusters, alt_names, assemble.load_curated_names(),
+                                        sources.SOURCES)
+    print(f"--- {len(items):,} items; z_kind {dict(Counter(it['z_kind'] for it in items))}; "
+          f"with M500 {sum(it['M500_1e14Msun'] is not None for it in items):,}")
+    for name, item in sorted(named.items()):
+        print(f"    named {name:<28} {item['names'][:4]} z={item['z']} ({item['z_kind']}) "
+              f"ra={item['ra']} dec={item['dec']} D={item['dc_Mpc']} Mpc")
+    distant = assemble.most_distant(items)
+    by_id = {it["id"]: it for it in items}
+    print("--- most distant, spectroscopic redshift:")
+    for cid in distant:
+        it = by_id[cid]
+        print(f"    z={it['z']:.4f} {it['names'][:3]} ra={it['ra']} dec={it['dec']} "
+              f"D={it['dc_Mpc']} Mpc from {it['z_source']}")
+    top_phot = sorted((it for it in items if it["z_kind"] != "spectroscopic"),
+                      key=lambda it: -it["z"])[:3]
+    print("    highest non-spectroscopic: " + "; ".join(
+        f"z={it['z']} {it['names'][0]} ({it['z_kind']})" for it in top_phot))
+    problems = assemble.validate(items, named, (1, 9000) if sample else
+                                 assemble.EXPECTED_ITEMS)
+    if sample:      # a few hundred rows per catalogue need not contain Coma
+        problems = [p for p in problems if "not found" not in p]
+    if problems:
+        print("VALIDATION FAILED:\n  " + "\n  ".join(problems[:40]))
+        return 1
+    used = [sources.SOURCES[k] for k in MERGE_ORDER]
+    envelope = adapter.json_envelope(
+        "clusters", items, unit="Mpc",
+        source="; ".join(f"{s.key}: {s.reference}" for s in used),
+        license=LICENSE, credit_ids=[s.credit_id for s in used],
+        build="dev-sample" if sample else "dev",
+        extras={"most_distant_spectroscopic": distant,
+                "sources_deferred": ["eRASS1 (Bulbul et al. 2024): files answer HTTP 403"],
+                "credits": {s.credit_id: {"short": s.key, "text": s.credit_text,
+                                          "reference": s.reference, "license": s.license}
+                            for s in used}})
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "clusters.json"
+    path.write_text(json.dumps(envelope, separators=(",", ":")))
+    print(f"--- wrote {path} {path.stat().st_size:,} B, {len(items):,} items, "
+          f"{time.time() - started:.1f} s; validation passed")
+    return 0
+
+
+def psz2_check(catalogues: dict, clusters: list) -> None:
+    """Agreement of the positional match with Planck's own MCXC
+    cross-identifications (PSZ2 column MCXC): a check on the tolerances."""
+    psz2 = catalogues["PSZ2"]
+    mcxc_names = {n.replace("MCXC ", ""): i for i, n in enumerate(catalogues["MCXC"].names)}
+    cluster_of = {}
+    for index, cluster in enumerate(clusters):
+        for member in cluster.members:
+            cluster_of[(member.catalog, member.row)] = index
+    agree = total = 0
+    for row, alts in enumerate(psz2.alt_names):
+        for alt in alts:
+            if alt.startswith("J") and alt in mcxc_names:
+                total += 1
+                agree += cluster_of.get(("PSZ2", row)) == cluster_of.get(("MCXC", mcxc_names[alt]))
+    if total:
+        print(f"    PSZ2's own MCXC identifications reproduced: {agree}/{total} "
+              f"({100 * agree / total:.1f}%)")
 
 
 if __name__ == "__main__":

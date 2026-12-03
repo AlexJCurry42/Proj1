@@ -79,33 +79,10 @@ class Source:
     fallback_table: str | None = None  # HEASARC copy, used when the file fails
 
 
-EROSITA_ACK = (
-    "This work is based on data from eROSITA, the soft X-ray instrument aboard SRG, a joint "
-    "Russian-German science mission supported by the Russian Space Agency (Roskosmos), in the "
-    "interests of the Russian Academy of Sciences represented by its Space Research Institute "
-    "(IKI), and the Deutsches Zentrum fuer Luft- und Raumfahrt (DLR). The SRG spacecraft was "
-    "built by Lavochkin Association (NPOL) and its subcontractors, and is operated by NPOL with "
-    "support from the Max Planck Institute for Extraterrestrial Physics (MPE). The development "
-    "and construction of the eROSITA X-ray instrument was led by MPE, with contributions from "
-    "the Dr. Karl Remeis Observatory Bamberg & ECAP (FAU Erlangen-Nuernberg), the University of "
-    "Hamburg Observatory, the Leibniz Institute for Astrophysics Potsdam (AIP), and the "
-    "Institute for Astronomy and Astrophysics of the University of Tuebingen, with the support "
-    "of DLR and the Max Planck Society. The Argelander Institute for Astronomy of the "
-    "University of Bonn and the Ludwig Maximilians Universitaet Munich also participated in the "
-    "science preparation for eROSITA. The eROSITA data shown here were processed using the "
-    "eSASS software system developed by the German eROSITA consortium.")
-
+# eRASS1 (DATA-DESIGN.md 2.8) is deferred: its server lists the directory but
+# answers HTTP 403 for the files (runs 47069003336, 47071560875), HEASARC has
+# no copy and VizieR is down.
 SOURCES = {
-    "eRASS1": Source(
-        key="eRASS1", credit_id="erass1_clusters",
-        reference="Bulbul et al. 2024, A&A 685, A106; Kluge et al. 2024, A&A 688, A210",
-        license="eROSITA-DE DR1 public data; acknowledgement text required",
-        credit_text=EROSITA_ACK,
-        url=("https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/Catalogues_dr1/"
-             "BulbulE_DR1/erass1cl_primary_v3.2.fits"),
-        via="fits", expected_rows=(12247, 12247),
-        mass_ref="X-ray count rate, weak-lensing calibrated (Bulbul et al. 2024, A&A 685, A106)",
-        position_floor_arcmin=2.0),
     "ACT-DR5": Source(
         key="ACT-DR5", credit_id="act_dr5_clusters",
         reference="Hilton et al. 2021, ApJS 253, 3",
@@ -126,9 +103,21 @@ SOURCES = {
                     "(Bleem et al. 2015; Bocquet et al. 2019).",
         url=("https://pole.uchicago.edu/public/data/sptsz-clusters/"
              "2500d_cluster_sample_Bocquet19.fits"),
-        via="fits", expected_rows=(600, 720),
+        via="fits", expected_rows=(677, 677),
         mass_ref="Sunyaev-Zel'dovich significance, weak-lensing calibrated "
                  "(Bocquet et al. 2019, ApJ 878, 55)",
+        position_floor_arcmin=2.0),
+    "SPT-3G-deep": Source(
+        key="SPT-3G-deep", credit_id="spt3g_deep_clusters",
+        reference="SPT-3G and SPTpol deep-field joint cluster catalogue, arXiv:2503.17271",
+        license="public (South Pole Telescope data products); cite the reference",
+        credit_text="South Pole Telescope SPT-3G and SPTpol deep-field cluster catalogue "
+                    "(arXiv:2503.17271).",
+        url=("https://pole.uchicago.edu/public/data/spt3g_deep_cluster_sample/"
+             "SPT3G_pol_Deep_joint_catalog.fits"),
+        via="fits", expected_rows=(546, 546),
+        mass_ref="Sunyaev-Zel'dovich significance, weak-lensing calibrated "
+                 "(SPT-3G deep-field catalogue, arXiv:2503.17271)",
         position_floor_arcmin=2.0),
     "PSZ2": Source(
         key="PSZ2", credit_id="planck_psz2",
@@ -297,25 +286,6 @@ def _split_names(text: str) -> list:
     return [part.strip() for part in str(text).replace(";", ",").split(",") if part.strip()]
 
 
-def normalise_erass1(columns: Mapping) -> Catalogue:
-    """eRASS1 primary cluster catalogue v3.2 (Bulbul et al. 2024, Table B.1;
-    Kluge et al. 2024). BEST_Z_TYPE is 'photo_z', 'spec_z' or 'lit_z';
-    M500 is in units of 1e13 solar masses."""
-    name, ra, dec, z, z_err, z_type, m500 = _need(
-        columns, "eRASS1", "NAME", "RA", "DEC", "BEST_Z", "BEST_ZERR", "BEST_Z_TYPE", "M500")
-    kind_of = {"spec_z": SPECTROSCOPIC, "photo_z": PHOTOMETRIC, "lit_z": UNRECORDED}
-    unknown = sorted({t for t in z_type if t not in kind_of})
-    if unknown:
-        raise ValueError(f"eRASS1: unexpected BEST_Z_TYPE values {unknown}")
-    bad_z = ~(np.asarray(z, float) > 0)
-    return Catalogue(
-        key="eRASS1", names=[str(n) for n in name], ra=np.asarray(ra, float),
-        dec=np.asarray(dec, float), z=_nan_where(z, bad_z),
-        z_err=_nan_where(z_err, ~(np.asarray(z_err, float) > 0)),
-        z_kind=[kind_of[t] for t in z_type],
-        m500=_nan_where(np.asarray(m500, float) / 10.0, ~(np.asarray(m500, float) > 0)))
-
-
 def normalise_act_dr5(columns: Mapping) -> Catalogue:
     """ACT DR5 v1.1 (Hilton et al. 2021, Table 1). redshiftType is 'spec' or
     'phot'; masses are in 1e14 solar masses."""
@@ -349,6 +319,23 @@ def normalise_spt(columns: Mapping) -> Catalogue:
         z_kind=[(SPECTROSCOPIC if s == 1 else PHOTOMETRIC) if ok else ""
                 for s, ok in zip(np.asarray(specz), confirmed)],
         m500=_nan_where(m500, ~(np.asarray(m500, float) > 0) | ~confirmed))
+
+
+def normalise_spt3g_deep(columns: Mapping) -> Catalogue:
+    """SPT-3G + SPTpol deep-field joint catalogue (arXiv:2503.17271), columns
+    as read in run 47071996639. Only CONFIRMED = 1 rows with REDSHIFT > 0 have
+    a redshift; SPECZ = 1 marks a spectroscopic one; M500 in 1e14 solar masses."""
+    name, ra, dec, z, z_err, specz, m500, confirmed = _need(
+        columns, "SPT-3G-deep", "SPT_ID", "RA", "DEC", "REDSHIFT", "REDSHIFT_UNC", "SPECZ",
+        "M500", "CONFIRMED")
+    ok = (np.asarray(z, float) > 0) & (np.asarray(confirmed) == 1)
+    return Catalogue(
+        key="SPT-3G-deep", names=[str(n) for n in name], ra=np.asarray(ra, float),
+        dec=np.asarray(dec, float), z=_nan_where(z, ~ok),
+        z_err=_nan_where(z_err, ~(np.asarray(z_err, float) > 0)),
+        z_kind=[(SPECTROSCOPIC if s == 1 else PHOTOMETRIC) if good else ""
+                for s, good in zip(np.asarray(specz), ok)],
+        m500=_nan_where(m500, ~(np.asarray(m500, float) > 0) | ~ok))
 
 
 def normalise_psz2(columns: Mapping) -> Catalogue:
@@ -411,7 +398,7 @@ def normalise_abell(columns: Mapping) -> Catalogue:
         m500=np.full(len(name), np.nan))
 
 
-NORMALISERS = {"eRASS1": normalise_erass1, "ACT-DR5": normalise_act_dr5,
+NORMALISERS = {"ACT-DR5": normalise_act_dr5, "SPT-3G-deep": normalise_spt3g_deep,
                "SPT": normalise_spt, "PSZ2": normalise_psz2,
                "MCXC": normalise_mcxc, "Abell": normalise_abell}
 
