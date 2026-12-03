@@ -2005,6 +2005,10 @@ await scenario('cosmic web: sky-only controls are hidden and unfocusable in 3-D,
     '#view-toggle', '#share-btn', '#zoom-in', '#coords-hud'];
   const shown = async () => { const out = {}; for (const s of SKY) out[s] = await visible(page, s); return out; };
   const before = await shown();
+  // Some things are inert on the sky too (the collapsed layer list), so the
+  // bar is "3-D mode leaves nothing inert that was not inert before".
+  const inertIds = () => page.evaluate(() => [...document.querySelectorAll('[inert]')].map((n) => n.id || n.className).sort().join(','));
+  const inertBefore = await inertIds();
   assert(before['#cool-btn'] && before['#search-input'] && before['#skynow-btn'], `sky controls should start visible: ${JSON.stringify(before)}`);
   await flipRow(page, 'Cosmic web 3-D');
   await cosmosOn(page);
@@ -2047,7 +2051,7 @@ await scenario('cosmic web: sky-only controls are hidden and unfocusable in 3-D,
   const after = await shown();
   const lost = SKY.filter((s) => before[s] && !after[s]);
   assert(lost.length === 0, `sky controls not restored after exit: ${lost.join(', ')}`);
-  assert(await page.evaluate(() => !document.querySelector('[inert]')), 'no control may stay inert after exit');
+  assert(await inertIds() === inertBefore, `3-D mode must leave inert exactly as it found it: before "${inertBefore}", after "${await inertIds()}"`);
   await page.keyboard.press('/');
   assert(await page.evaluate(() => document.activeElement?.id === 'search-input'), '"/" must work again on the sky');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
