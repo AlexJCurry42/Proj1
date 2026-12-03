@@ -21,7 +21,12 @@
   /* Text */
   --text-primary: rgba(255, 255, 255, 0.94);
   --text-secondary: rgba(235, 235, 245, 0.58);
-  --text-tertiary: rgba(235, 235, 245, 0.32);
+  /* 0.55 (was 0.32, ~2.6:1): the faintest text must still read at 4.5:1
+     or better on every surface it sits on. Computed (WCAG 2), not eyeballed:
+     5.4:1 over black sky, 5.4:1 on glass and on thick glass over black,
+     4.9:1 under the glass sheen's brightest corner, 4.5:1 on glass over a
+     mid-grey (64) patch of sky. Still well below primary (0.94, 14:1). */
+  --text-tertiary: rgba(235, 235, 245, 0.55);
 
   /* System tints (iOS palette) */
   --blue: #0a84ff;
@@ -109,7 +114,6 @@ select option, select optgroup{
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; z-index: 4;
 }
-body.redlight #overlay-canvas{ filter: sepia(1) saturate(6) hue-rotate(-50deg) brightness(0.85); }
 
 /* ================= Shared materials ================= */
 .glass-panel{
@@ -278,7 +282,10 @@ body.redlight #overlay-canvas{ filter: sepia(1) saturate(6) hue-rotate(-50deg) b
   position: fixed; z-index: 44;
   top: calc(64px + var(--safe-top));
   left: calc(12px + var(--safe-left));
-  width: 224px;
+  /* 240 (was 224): at the 13.5 px row font "Horizon & compass" ellipsized
+     by 6 px on tablets and desktops. Same guarantee the phone rule makes at
+     its 13 px font: no switch label is ever truncated. */
+  width: 240px;
   max-height: calc(100vh - 170px);
   display: flex; flex-direction: column;
   overflow: hidden;
@@ -296,7 +303,7 @@ body.redlight #overlay-canvas{ filter: sepia(1) saturate(6) hue-rotate(-50deg) b
   -webkit-overflow-scrolling: touch;
   /* Fixed content width: while the fold animates, rows slide behind the
      clipped edge instead of reflowing and re-ellipsizing mid-animation. */
-  min-width: 200px;
+  min-width: 216px;
   transition: opacity 0.22s ease;
 }
 #layer-dock-list::-webkit-scrollbar{ width: 0; }
@@ -709,16 +716,24 @@ input[type="range"]::-moz-range-thumb{
   position: fixed; z-index: 40;
   right: calc(64px + var(--safe-right));
   bottom: calc(70px + var(--safe-bottom));
-  font-size: 10px; font-weight: 500; letter-spacing: 0.02em;
-  color: rgba(235, 235, 245, 0.48);
+  /* 11 px at 0.6 alpha (was 10 px at 0.48, and 9 px on phones): still a
+     whisper, but legible: 6.4:1 over black sky, 5.5:1 over grey (40). */
+  font-size: 11px; font-weight: 500; letter-spacing: 0.02em;
+  color: rgba(235, 235, 245, 0.6);
   font-variant-numeric: tabular-nums;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
   pointer-events: none; white-space: nowrap;
 }
 
 /* The engine's own location/FoV/status widgets are disabled via init
-   options; this is the backstop in case an engine update renames them. */
-#aladin-lite-div :is(.aladin-location, .aladin-fov, .aladin-status-bar){ display: none !important; }
+   options; this is the backstop in case an engine update renames them.
+   Its logo link goes too: a 32 px external link that sat on the search
+   pill's right end on phones and tablets, opened a new tab (from a Home
+   Screen app: thrown out into Safari on a stray tap) and was an unnamed
+   second Tab stop. display:none also takes it out of the Tab order and the
+   accessibility tree. Aladin Lite is credited by name, with its link, in
+   the About panel — where credits belong. */
+#aladin-lite-div :is(.aladin-location, .aladin-fov, .aladin-status-bar, .aladin-logo-container){ display: none !important; }
 
 @keyframes card-in{ from{ opacity: 0; transform: scale(0.94) translateY(10px); } }
 
@@ -770,7 +785,9 @@ input[type="range"]::-moz-range-thumb{
    (both are pointer-interactive). #toast-container follows #time-panel in
    the DOM, so the sibling combinator reaches it. */
 #time-panel:not([hidden]) ~ #toast-container{
-  bottom: calc(262px + var(--safe-bottom));
+  /* 310, not the panel's ~255: slack for Safari, whose taller date and
+     time controls can wrap onto two rows (see #time-panel). */
+  bottom: calc(310px + var(--safe-bottom));
 }
 .toast{
   pointer-events: auto;
@@ -803,6 +820,18 @@ input[type="range"]::-moz-range-thumb{
 .toast.toast-out{ animation: toast-out 0.28s ease forwards; }
 @keyframes toast-out{ to{ opacity: 0; transform: translateY(8px) scale(0.97); } }
 
+/* ================= Hit areas for the small, quiet controls =================
+   The toast ✕ (20 px), the 3-D legend ✕ (22 px) and the tour's Skip (about
+   25 px tall) look right small, but a finger needs 44 × 44. Same trick as
+   .glass-btn::after: an invisible centred pseudo-element at least 44 px each
+   way (a tap on it is a tap on its button). Nothing visible changes. */
+.toast .toast-close, #ui-guide .guide-skip{ position: relative; }
+:is(.toast .toast-close, #cosmos-legend .legend-close, #ui-guide .guide-skip)::after{
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: max(100%, 44px); height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+
 /* ================= Fatal banner & debug console ================= */
 #fatal-banner{
   position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -828,14 +857,105 @@ input[type="range"]::-moz-range-thumb{
 #debug-pane div{ padding: 2px 0; border-bottom: 1px dotted #222; }
 
 /* ================= Red-light night-vision mode ================= */
-body.redlight #aladin-lite-div{ filter: sepia(1) saturate(6) hue-rotate(-50deg) brightness(0.85); }
+/* The point of the mode is dark adaptation: NOTHING on screen may emit
+   white, blue or green light. Two tools:
+   1. Tokens. Every colour the chrome takes from a variable turns red here.
+   2. --red-filter, for content whose colours can't be re-tokened (imagery,
+      the spectrum gradient, per-layer legend dots, the app icon). It maps
+      LUMINANCE to pure red: grayscale, then a linear sepia/hue/saturate
+      chain tuned so white lands on (239, 12, 12) and every grey on the
+      same red ray (G and B about 5% of R), keeping tonal steps. No step
+      clamps, so the result is the same whether a browser applies the
+      functions one by one or folds them into one matrix.
+   (The old sky filter, sepia(1) saturate(6) hue-rotate(-50deg), turned a
+   white star into (217, 198, 170): near-white light in night mode.) */
+body.redlight{
+  --red-filter: grayscale(1) brightness(0.195) sepia(1) hue-rotate(-49deg) saturate(12);
+  --text-primary: #ff6b60;
+  --text-secondary: rgba(255, 107, 96, 0.6);
+  /* Red mode is deliberately dim; tertiary keeps its step below secondary. */
+  --text-tertiary: rgba(255, 107, 96, 0.5);
+  --blue: #ff6b60; --green: #a83a32;
+  --yellow: #ff6b60; --orange: #ff6b60; --purple: #ff6b60;
+  --hairline: rgba(255, 69, 58, 0.18);
+  --hairline-strong: rgba(255, 69, 58, 0.26);
+  --liquid-edge: inset 0 1px 0 rgba(255, 69, 58, 0.16), inset 0 -1px 0 rgba(255, 69, 58, 0.04);
+  --sheen: linear-gradient(transparent, transparent);
+}
+/* Sky and overlays: luminance to red, lifted so the sky keeps its presence
+   (the lift only clips the brightest stars, still pure red). */
+body.redlight #aladin-lite-div,
+body.redlight #overlay-canvas{ filter: var(--red-filter) brightness(1.4); }
 body.redlight :is(.glass-panel, .glass-btn, #search-form, .dropdown-list, .toast){
   background: rgba(28, 4, 4, 0.75) !important;
   border-color: rgba(255, 69, 58, 0.25) !important;
 }
-body.redlight #coords-hud{ color: rgba(255, 107, 96, 0.45); }
-body.redlight{ --text-primary: #ff6b60; --text-secondary: rgba(255, 107, 96, 0.6); --text-tertiary: rgba(255, 107, 96, 0.35); --blue: #ff6b60; --green: #a83a32; }
-body.redlight .render-canvas{ filter: sepia(1) saturate(4) hue-rotate(-50deg) brightness(0.8); }
+/* Pressed and active states would otherwise vanish under the rule above. */
+body.redlight :is(.glass-btn[aria-pressed="true"], #time-btn.time-active){
+  background: rgba(120, 18, 14, 0.8) !important;
+  border-color: rgba(255, 69, 58, 0.6) !important;
+  color: var(--text-primary);
+}
+body.redlight #coords-hud{ color: rgba(255, 107, 96, 0.6); }
+/* Imagery and multi-coloured marks: luminance to red. */
+body.redlight :is(.render-canvas, .render-photo, #lightbox img, .brand-logo,
+  .legend-dot, .center-dot, .spectrum-glyph, #spectrum-track){ filter: var(--red-filter); }
+/* (A pseudo-element can't sit inside :is(), so the picker icon stands alone.) */
+body.redlight input::-webkit-calendar-picker-indicator{ filter: var(--red-filter); }
+body.redlight #cool-btn .icon{ color: var(--text-primary); }
+/* Switches: red knob on a dark-red track, the checked track a deeper red. */
+body.redlight .toggle-list input[type="checkbox"]:not(.sub){ background: rgba(80, 14, 10, 0.55); }
+body.redlight .toggle-list input[type="checkbox"]:not(.sub):checked{ background: var(--green); }
+body.redlight .toggle-list input[type="checkbox"]:not(.sub)::after{ background: #b9483f; box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.5); }
+body.redlight .toggle-list input[type="checkbox"]:not(.sub):checked::after{ background: #ff6b60; }
+body.redlight .toggle-list input.sub{ border-color: rgba(255, 107, 96, 0.5); }
+body.redlight .toggle-list input.sub:checked::after{ border-color: #1c0303; }
+body.redlight .toggle-list li{ border-bottom-color: rgba(255, 69, 58, 0.08); }
+body.redlight :is(.toggle-list li:hover, .dropdown-list li:hover, .dropdown-list li.active){ background: rgba(255, 69, 58, 0.1); }
+/* Sliders (generic and the time-lapse speed). */
+body.redlight input[type="range"]::-webkit-slider-runnable-track{ background: rgba(255, 69, 58, 0.25); }
+body.redlight input[type="range"]::-moz-range-track{ background: rgba(255, 69, 58, 0.25); }
+body.redlight input[type="range"]::-webkit-slider-thumb{ background: #ff6b60; }
+body.redlight input[type="range"]::-moz-range-thumb{ background: #ff6b60; }
+body.redlight #time-speed::-webkit-slider-runnable-track{ background: linear-gradient(90deg, rgba(255, 69, 58, 0.18), rgba(255, 69, 58, 0.55)); }
+body.redlight #time-speed::-moz-range-track{ background: linear-gradient(90deg, rgba(255, 69, 58, 0.18), rgba(255, 69, 58, 0.55)); }
+body.redlight #time-speed::-webkit-slider-thumb{ background: #ff6b60; }
+body.redlight #time-speed::-moz-range-thumb{ background: #ff6b60; }
+body.redlight ::selection{ background: rgba(255, 69, 58, 0.4); color: #ff6b60; }
+/* Time travel: the amber chip and fields go red. */
+body.redlight #time-chip{
+  background: rgba(40, 6, 6, 0.7); border-color: rgba(255, 69, 58, 0.5);
+  color: var(--text-primary);
+}
+body.redlight :is(#time-date, #time-time){ background: rgba(255, 69, 58, 0.1); }
+/* Search focus, detail-panel accents, consent card, tour, keys, closers. */
+body.redlight #search-form:focus-within{ border-color: rgba(255, 69, 58, 0.55); box-shadow: 0 0 0 3px rgba(255, 69, 58, 0.15); }
+body.redlight #detail-content .dtype{ background: rgba(255, 69, 58, 0.2); color: var(--text-primary); }
+body.redlight #detail-content .dlinks a{ background: rgba(255, 69, 58, 0.14); }
+body.redlight #detail-content .badge-eht{ background: rgba(255, 69, 58, 0.2); border-color: rgba(255, 69, 58, 0.45); color: var(--text-primary); }
+body.redlight #detail-content .drow{ border-bottom-color: rgba(255, 69, 58, 0.1); }
+body.redlight #loc-card .loc-primary{ background: rgba(120, 18, 14, 0.6); border-color: rgba(255, 69, 58, 0.5); color: var(--text-primary); }
+body.redlight #guide-ring{ border-color: rgba(255, 69, 58, 0.85); box-shadow: 0 0 0 4px rgba(255, 69, 58, 0.16), 0 0 18px rgba(255, 69, 58, 0.3); }
+body.redlight #ui-guide .guide-dots span{ background: rgba(255, 69, 58, 0.25); }
+body.redlight #ui-guide .guide-dots span.on{ background: var(--blue); }
+body.redlight :is(#ui-guide .guide-next, .btn-primary, .skip-link){ color: #1c0303; }
+body.redlight #shortcuts-sheet kbd{ background: rgba(255, 69, 58, 0.12); border-color: rgba(255, 69, 58, 0.3); }
+body.redlight :is(.toast .toast-close, #cosmos-legend .legend-close){ background: rgba(255, 69, 58, 0.12); }
+body.redlight .sheet-grabber::after{ background: rgba(255, 69, 58, 0.35); }
+body.redlight select option{ background-color: #1c0303; color: #ff6b60; }
+body.redlight .boot-fill{ background: #a83a32; }
+/* Breathing hints keep their exact timing; only the glow's colour changes. */
+body.redlight .glass-btn.nudge{ border-color: rgba(255, 69, 58, 0.45) !important; animation-name: nudge-glow-red; }
+body.redlight #gyro-toggle.acquiring{ animation-name: acquire-pulse-red; }
+@keyframes nudge-glow-red{
+  0%, 100%{ box-shadow: var(--liquid-edge), 0 0 0 0 rgba(255, 69, 58, 0); }
+  50%{ box-shadow: var(--liquid-edge), 0 0 14px 2px rgba(255, 69, 58, 0.35); }
+}
+@keyframes acquire-pulse-red{
+  0%{ box-shadow: 0 0 0 0 rgba(255, 69, 58, 0.45); }
+  70%{ box-shadow: 0 0 0 14px rgba(255, 69, 58, 0); }
+  100%{ box-shadow: 0 0 0 0 rgba(255, 69, 58, 0); }
+}
 
 /* ================= Lightbox ================= */
 #lightbox{
@@ -869,10 +989,12 @@ body.redlight .render-canvas{ filter: sepia(1) saturate(4) hue-rotate(-50deg) br
 
 /* ================= Animations off ================= */
 /* One global kill switch instead of per-site @media rules. js/motion.js puts
-   .reduce-motion on <body> when animations are off — by OS preference
-   (prefers-reduced-motion) or by the dock's Animations switch, whose user
-   choice overrides the OS in either direction. Durations go to ~0 rather
-   than `none` so animationend/transitionend listeners still fire. */
+   .reduce-motion on <body> ONLY when the dock's Animations switch is off.
+   The OS "reduce motion" preference (prefers-reduced-motion) is
+   deliberately not consulted, here or in JS: animations stay on unless the
+   user flips that switch (the owner's decision; see js/motion.js).
+   Durations go to ~0 rather than `none` so animationend/transitionend
+   listeners still fire. */
 body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after{
   animation-duration: 0.001ms !important;
   animation-delay: 0ms !important;
@@ -925,7 +1047,7 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after{
   }
   #detail-close{ top: 14px; }
 
-  #coords-hud{ right: calc(12px + var(--safe-right)); font-size: 9px; }
+  #coords-hud{ right: calc(12px + var(--safe-right)); }
 
   /* Phone bottom bar: Sky Now + search share one row, search takes the rest */
   #bottom-bar{
@@ -957,21 +1079,28 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after{
   left: calc(12px + var(--safe-left));
   bottom: calc(70px + var(--safe-bottom));
   display: flex; flex-direction: column; gap: 10px;
-  padding: 14px; width: 236px;
+  /* 288 (was 236): Chromium clipped the date to "12/03/202…". The fields
+     carry minimum widths and WRAP rather than clip, which also leaves slack
+     for Safari's taller, wider native date and time controls. */
+  padding: 14px; width: 288px;
+  max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right));
   animation: pop-in 0.2s var(--spring);
 }
 #time-panel[hidden]{ display: none; }
+/* Opening moves focus onto the dialog itself (js/timeui.js) so its label
+   is announced; the panel is already plainly visible, so no ring on it. */
+#time-panel:focus{ outline: none; }
 .time-title{ font-size: 13px; font-weight: 600; color: var(--text-secondary); }
-.time-inputs{ display: flex; gap: 8px; }
+.time-inputs{ display: flex; flex-wrap: wrap; gap: 8px; }
 #time-date, #time-time{
-  height: 40px; padding: 0 8px; min-width: 0;
+  min-height: 40px; padding: 0 8px; min-width: 0;
   border-radius: 10px; border: 0.5px solid var(--hairline);
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary); font: 500 13.5px var(--font);
   color-scheme: dark; /* dark native picker on iOS/Android/desktop */
 }
-#time-date{ flex: 1.35; }
-#time-time{ flex: 1; }
+#time-date{ flex: 1 1 136px; }
+#time-time{ flex: 1 1 108px; }
 #time-now{ width: 100%; font-size: 13px; font-weight: 600; }
 
 /* Clock button glows amber while the sky is time-shifted */
