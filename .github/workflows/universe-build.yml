@@ -24,6 +24,10 @@ on:
         description: 'Commit the finished build to this branch'
         type: boolean
         default: false
+      reuse_run:
+        description: 'Optional run id of "Universe dev" whose kept output is copied in first (to avoid a second multi-gigabyte survey download)'
+        required: false
+        default: ''
   push:
     paths:
       - 'tools/universe/**'
@@ -68,6 +72,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read   # to fetch the kept output of an earlier development run
     outputs:
       build: ${{ steps.id.outputs.build }}
     steps:
@@ -97,9 +104,27 @@ jobs:
             printf '%s\t%s\n' "$script" "${args:-}" >> "$RUNNER_TEMP/scripts.txt"
           done
           [[ -s "$RUNNER_TEMP/scripts.txt" ]] || { echo "::error::no scripts given"; exit 2; }
-      - name: Build id (date and commit)
+      - name: Fetch the kept output of an earlier development run
+        if: inputs.reuse_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_RUN: ${{ inputs.reuse_run }}
+        run: |
+          set -euo pipefail
+          [[ "$REUSE_RUN" =~ ^[0-9]+$ ]] || { echo "::error::reuse_run must be a run id"; exit 2; }
+          gh run download "$REUSE_RUN" --repo "$GITHUB_REPOSITORY" --name universe-dev-out --dir "$RUNNER_TEMP/reuse"
+          ls -la "$RUNNER_TEMP/reuse"
+      - name: Build id (date and commit, or the one the reused files carry)
         id: id
-        run: echo "build=u-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          build="u-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          if [[ -d "$RUNNER_TEMP/reuse" ]]; then
+            # Every header names its build, so the reused files decide it.
+            build="$(python3 -c 'import sys,json,struct,glob; f=sorted(glob.glob(sys.argv[1]+"/*.upc"))[0]; d=open(f,"rb").read(65536); n=struct.unpack("<I",d[4:8])[0]; print(json.loads(d[8:8+n])["build"])' "$RUNNER_TEMP/reuse")"
+          fi
+          [[ "$build" =~ ^u-[0-9]{8}-[0-9a-f]{7}$ ]] || { echo "::error::bad build id '$build'"; exit 2; }
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Install pinned requirements
         run: |
           set -euo pipefail
@@ -116,6 +141,7 @@ jobs:
           set -euo pipefail
           export UNIVERSE_BUILD="$BUILD" UNIVERSE_OUT="$RUNNER_TEMP/out/$BUILD" UNIVERSE_CACHE="$RUNNER_TEMP/cache"
           mkdir -p "$UNIVERSE_OUT" "$UNIVERSE_CACHE"
+          if [[ -d "$RUNNER_TEMP/reuse" ]]; then cp -R "$RUNNER_TEMP/reuse/." "$UNIVERSE_OUT/"; fi
           while IFS=$'\t' read -r script args; do
             echo "::group::$script $args"
             read -r -a argv <<< "$args"

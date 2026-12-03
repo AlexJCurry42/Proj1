@@ -134,6 +134,13 @@ def main(argv=None) -> int:
 MERGE_ORDER = ("MCXC", "ACT-DR5", "SPT", "SPT-3G-deep", "PSZ2", "Abell")
 SAMPLE_ROWS = 400               # --sample: the first rows of each catalogue
 LICENSE = "public catalogues; cite each reference (see credits)"
+# The build id the assemble step expects in every header (UNIVERSE_BUILD); a
+# dev run without one gets a placeholder of the right form.
+BUILD_ID = os.environ.get("UNIVERSE_BUILD", "u-00000000-0000000")
+ACCURACY = ("Galaxy clusters from X-ray and Sunyaev-Zel'dovich surveys and the Abell "
+            "catalogue, one marker per cluster however many surveys saw it. Distances come "
+            "from redshifts, which are approximate (photometric ones especially); Virgo and "
+            "Fornax use measured distances instead.")
 
 
 def _head(catalogue, n):
@@ -206,19 +213,22 @@ def build(cache_dir: Path, out_dir: Path, *, sample: bool, started: float) -> in
         print("VALIDATION FAILED:\n  " + "\n  ".join(problems[:40]))
         return 1
     used = [sources.SOURCES[k] for k in MERGE_ORDER]
-    envelope = adapter.json_envelope(
-        "clusters", items, unit="Mpc",
-        source="; ".join(f"{s.key}: {s.reference}" for s in used),
-        license=LICENSE, credit_ids=[s.credit_id for s in used],
-        build="dev-sample" if sample else "dev",
-        extras={"most_distant_spectroscopic": distant,
-                "sources_deferred": ["eRASS1 (Bulbul et al. 2024): files answer HTTP 403"],
-                "credits": {s.credit_id: {"short": s.key, "text": s.credit_text,
-                                          "reference": s.reference, "license": s.license}
-                            for s in used}})
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "clusters.json"
-    path.write_text(json.dumps(envelope, separators=(",", ":")))
+    adapter.write_layer(
+        path, "clusters", items,
+        source="; ".join(f"{s.key}: {s.reference}" for s in used),
+        license=LICENSE, credit_ids=[s.credit_id for s in used], build=BUILD_ID,
+        extra={"z_frame": "microwave background (z_helio: as catalogued)",
+               "most_distant_spectroscopic": distant,
+               "sources_deferred": ["eRASS1 (Bulbul et al. 2024): files answer HTTP 403"]})
+    manifest = {"credits": {s.credit_id: {"short": s.key, "text": f"{s.credit_text} "
+                                          f"Reference: {s.reference}.", "url": s.url
+                                          if s.url.startswith("https://") else
+                                          "https://heasarc.gsfc.nasa.gov/", "license": s.license}
+                            for s in used},
+                "accuracy": {"clusters": ACCURACY}}
+    (out_dir / "manifest-clusters.json").write_text(json.dumps(manifest, indent=1))
     print(f"--- wrote {path} {path.stat().st_size:,} B, {len(items):,} items, "
           f"{time.time() - started:.1f} s; validation passed")
     return 0

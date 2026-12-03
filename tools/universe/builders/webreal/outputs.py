@@ -60,27 +60,25 @@ def tier_intervals(u: np.ndarray, sizes_per_point: float,
     return out
 
 
-def write_tiers(points: Points, out_dir: Path, common_header: dict,
-                bytes_per_point: float = 8.0, max_fraction: float = 1.0) -> list[dict]:
-    """Write every tier file and return their manifest entries."""
-    lattice = adapter.lattice_values(points.xyz, LATTICE_CENTER, LATTICE_STEP_MPC)
+def write_tiers(points: Points, out_dir: Path, source: str, license_text: str,
+                extra: dict, bytes_per_point: float = 8.0, max_fraction: float = 1.0) -> list[dict]:
+    """Write every tier file; return {'path', 'tier', 'fraction', 'bytes', 'count', 'credit_ids'} each."""
+    lattice = adapter.lattice(LATTICE_CENTER, LATTICE_STEP_MPC)
     entries = []
     intervals = tier_intervals(points.u, bytes_per_point, max_fraction)
     for tier, (lo, hi) in enumerate(intervals):
         sel = (points.u >= lo) & (points.u < hi)
         credit_ids = [SOURCES[s] for s in np.unique(points.src[sel])]
         name = f'{LAYER}_t{tier}.upc'
-        header = dict(common_header)
-        header.update({'layer': LAYER, 'tier': tier, 'fraction': [lo, hi],
-                       'lattice': {'center': list(LATTICE_CENTER), 'step': LATTICE_STEP_MPC},
-                       'credit_ids': credit_ids})
-        written = adapter.write_point_file(out_dir / name, header, lattice[sel], points.cls[sel])
+        written = adapter.write_point_file(
+            out_dir / name, layer=LAYER, tier=tier, fraction=(lo, hi), lattice_obj=lattice,
+            xyz=points.xyz[sel], cls=points.cls[sel], source=source, license_text=license_text,
+            credit_ids=credit_ids, extra=extra)
         if written['bytes'] > MAX_FILE_BYTES:
             raise ValueError(f'{name}: {written["bytes"]} bytes exceeds {MAX_FILE_BYTES}; '
                              f'raise bytes_per_point (now {bytes_per_point})')
-        entries.append(adapter.manifest_entry(
-            f'{LAYER}_t{tier}', name, written, LAYER, tier, (lo, hi), 'Mpc', 'SSB',
-            common_header['license'], credit_ids))
+        entries.append({'path': name, 'tier': tier, 'fraction': [lo, hi], 'bytes': written['bytes'],
+                        'sha256': written['sha256'], 'count': written['count'], 'credit_ids': credit_ids})
     return entries
 
 

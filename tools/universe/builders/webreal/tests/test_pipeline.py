@@ -1,5 +1,7 @@
 """Source row reduction and the demo pipeline end to end, with synthetic rows."""
 
+import json
+
 import numpy as np
 
 from tools.universe.builders.webreal import adapter, pipeline, src_desi, src_sdss, validate
@@ -71,10 +73,29 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     assert summary['distance_mpc'][0] >= 3.0
     total = 0
     for entry in summary['files']:
-        header, lattice, cls = adapter.read_point_file(tmp_path / 'web' / entry['path'])
+        header, xyz, cls = adapter.read_point_file(tmp_path / entry['path'])
+        assert header['layer'] == 'web_real' and header['tier'] == entry['tier']
         assert header['credit_ids'] == ['desi_dr1', 'sdss_dr17'] and not header['simulated']
         assert header['lattice'] == {'center': [0.0, 0.0, 0.0], 'step': 0.5}
         assert ((cls >> 7) & 1).sum() == 0           # no environment classification yet
         assert set(((cls >> 8) & 0xF).tolist()) <= {0, 1}
+        assert np.linalg.norm(xyz, axis=1).min() >= 3.0 - 0.5
         total += header['count']
     assert 0.08 * 250_000 < total < 0.12 * 250_000
+    fragment = json.loads((tmp_path / 'manifest-webreal.json').read_text())
+    assert set(fragment['credits']) == {'desi_dr1', 'sdss_dr17'}
+    assert set(fragment['accuracy']) == {'web_real'}
+
+
+def test_assemble_accepts_the_output(tmp_path, monkeypatch):
+    """The foundation's assemble step builds meta.json from what we write."""
+    from tools.universe import assemble
+    rng = np.random.default_rng(6)
+    desi = _synthetic('desi_dr1', 100_000, rng, coma=10_000)
+    sdss = _synthetic('sdss_dr17', 20_000, rng)
+    monkeypatch.setattr(src_desi, 'load', lambda sample: (desi, {'kept': len(desi)}))
+    monkeypatch.setattr(src_sdss, 'load', lambda sample: (sdss, {'kept': len(sdss)}))
+    monkeypatch.setenv('UNIVERSE_BUILD', 'u-20261203-abcdef0')
+    pipeline.run(tmp_path / 'u-20261203-abcdef0', sample=False, max_fraction=0.10)
+    assemble.assemble(tmp_path, 'u-20261203-abcdef0')
+    assert (tmp_path / 'u-20261203-abcdef0' / 'meta.json').exists() or (tmp_path / 'meta.json').exists()

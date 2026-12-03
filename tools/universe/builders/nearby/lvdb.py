@@ -79,6 +79,22 @@ KINDS = ("spiral", "irregular", "elliptical", "lenticular", "dwarf_irregular", "
          "dwarf", "ultra_faint", "galaxy", "globular_cluster")
 
 # ADS bibcode: year (4), journal (5), volume (4), qualifier (1), page (4), initial (1).
+# The foundation's `kind` vocabulary (tools/universe/jsonlayer.py LOCALVOLUME_KINDS) has no
+# lenticular and no "type unknown". `morphology` keeps the precise value; `kind` maps it:
+# lenticulars are grouped with the early types (elliptical); a galaxy whose type the LVDB
+# does not give is shown by the usual Local Group trend (satellites mostly gas-poor
+# spheroidals, isolated dwarfs mostly gas-rich irregulars) and marked kind_inferred.
+_KIND_FOR_MORPHOLOGY = {"lenticular": "elliptical"}
+_UNKNOWN_TYPE = ("dwarf", "galaxy")
+
+
+def coarse_kind(morphology: str, has_host: bool) -> tuple[str, bool]:
+    """(kind in the foundation's vocabulary, whether it is inferred rather than recorded)."""
+    if morphology in _UNKNOWN_TYPE:
+        return ("dwarf_spheroidal" if has_host else "dwarf_irregular"), True
+    return _KIND_FOR_MORPHOLOGY.get(morphology, morphology), False
+
+
 _BIBCODE = re.compile(r"\d{4}[A-Za-z&.]{5}[\w.]{9}[A-Z.]")
 
 
@@ -101,6 +117,11 @@ def _float(text: str) -> float:
         return float(text)
     except ValueError:
         return math.nan
+
+
+def item_id(key: str) -> str:
+    """Item id of an LVDB key: ids are lower case (FORMATS.md)."""
+    return f"lvdb:{key.lower()}"
 
 
 def bibcode(ref: str) -> str | None:
@@ -175,6 +196,10 @@ def _optional(text: str, digits: int) -> float | None:
     return round(value, digits) if math.isfinite(value) else None
 
 
+def _positive(value: float | None) -> float | None:
+    return value if value is not None and value > 0 else None
+
+
 def _position(ra: float, dec: float, dist_kpc: float) -> list[float]:
     xyz = adapter.unit_vector(ra, dec) * (dist_kpc / 1000.0)
     return [round(float(v), 7) for v in xyz]
@@ -215,19 +240,20 @@ def _lvdb_item(row: dict, name_row: dict | None) -> dict:
     ra, dec, dist = _float(row["ra"]), _float(row["dec"]), _float(row["distance"])
     method = row["distance_measurement_method"]
     return {
-        "id": f"lvdb:{row['key']}",
+        "id": item_id(row["key"]),
+        "lvdb_key": row["key"],
         "name": (name_row or {}).get("name") or row["name"],
         "catalog_name": row["name"],
-        "kind": kind(row, (name_row or {}).get("kind", "")),
+        "morphology": kind(row, (name_row or {}).get("kind", "")),
         "ra": round(ra, 6), "dec": round(dec, 6),
         "dist_kpc": round(dist, 3),
         "dist_err_kpc": distance_errors_kpc(row),
         "dist_method": METHOD_LABELS[method],
         "dist_ref": bibcode(row["ref_distance"]),
         "dist_ref_key": row["ref_distance"] or None,
-        "host_id": (MILKY_WAY_ID if row["host"] == "mw" else f"lvdb:{row['host']}") if row["host"] else None,
+        "host_id": (MILKY_WAY_ID if row["host"] == "mw" else item_id(row["host"])) if row["host"] else None,
         "MV": _optional(row["M_V"], 2),
-        "rhalf_arcmin": _optional(row["rhalf"], 3),
+        "rhalf_arcmin": _positive(_optional(row["rhalf"], 3)),
         "ellipticity": _optional(row["ellipticity"], 3),
         "pa_deg": _optional(row["position_angle"], 1),
         "xyz_Mpc": _position(ra, dec, dist),
@@ -238,7 +264,7 @@ def _lvdb_item(row: dict, name_row: dict | None) -> dict:
 def _curated_item(r: dict) -> dict:
     ra, dec, dist = _float(r["ra_deg"]), _float(r["dec_deg"]), _float(r["dist_kpc"])
     return {
-        "id": r["id"], "name": r["name"], "catalog_name": r["name"], "kind": r["kind"],
+        "id": r["id"], "name": r["name"], "lvdb_key": None, "catalog_name": r["name"], "morphology": r["kind"],
         "ra": ra, "dec": dec, "dist_kpc": dist,
         "dist_err_kpc": [_float(r["dist_err_lo_kpc"]), _float(r["dist_err_hi_kpc"])],
         "dist_method": r["method"], "dist_ref": r["ref_bibcode"], "dist_ref_key": None,
@@ -279,7 +305,7 @@ def build_items(rows: list[dict], names: dict[str, dict], additions: list[dict]
     items += [_curated_item(r) for r in additions]
 
     by_id = {item["id"]: item for item in items}
-    lvdb_names = {f"lvdb:{r['key']}": r["name"] for r in rows}
+    lvdb_names = {item_id(r["key"]): r["name"] for r in rows}
     rows_by_key = {r["key"]: r for r in rows}
 
     def host_reference(key: str) -> str:
@@ -296,8 +322,8 @@ def build_items(rows: list[dict], names: dict[str, dict], additions: list[dict]
 
     # A satellite placed at its host's distance carries the host's reference.
     for item in items:
-        if item["dist_method"] == METHOD_LABELS["host"] and not item["dist_ref_key"] and item["id"].startswith("lvdb:"):
-            key = host_reference(item["id"][len("lvdb:"):])
+        if item["dist_method"] == METHOD_LABELS["host"] and not item["dist_ref_key"] and item.get("lvdb_key"):
+            key = host_reference(item["lvdb_key"])
             item["dist_ref_key"] = key or None
             item["dist_ref"] = bibcode(key)
     for item in items:
@@ -308,6 +334,8 @@ def build_items(rows: list[dict], names: dict[str, dict], additions: list[dict]
             item["host"] = by_id[host_id]["name"]
         else:                               # host itself left out (e.g. no distance)
             item["host"] = lvdb_names.get(host_id, host_id)
+    for item in items:
+        item["kind"], item["kind_inferred"] = coarse_kind(item["morphology"], item["host_id"] is not None)
     hosts = {item["host_id"] for item in items}
     for item in items:
         item["is_host"] = item["id"] in hosts

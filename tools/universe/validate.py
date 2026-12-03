@@ -41,7 +41,7 @@ def find_item(doc: dict, name: str) -> dict:
     ignoring case. Raises FormatError if it is absent."""
     want = name.casefold()
     for item in doc['items']:
-        names = item.get('names') or [item.get('name', '')]
+        names = [item.get('name', ''), *(item.get('names') or [])]
         if any(n.casefold() == want for n in names):
             return item
     raise FormatError(f'{doc["layer"]}: no item named "{name}"')
@@ -62,10 +62,12 @@ def check_m31(localvolume: dict) -> None:
 
 
 def check_coma(clusters: dict) -> None:
-    """The Coma cluster at z 0.022-0.024, in Coma Berenices."""
+    """The Coma cluster at z 0.022-0.025, in Coma Berenices. The range covers
+    both frames: about 0.0231 heliocentric and 0.0240 in the
+    microwave-background frame, which is the one cluster files carry."""
     coma = find_item(clusters, 'Coma Cluster')
-    if not 0.022 <= coma['z'] <= 0.024:
-        raise FormatError(f'the Coma cluster has z = {coma["z"]}, expected 0.022 to 0.024')
+    if not 0.022 <= coma['z'] <= 0.025:
+        raise FormatError(f'the Coma cluster has z = {coma["z"]}, expected 0.022 to 0.025')
     _need_direction(coma['ra'], coma['dec'], 194.95, 27.98, 0.5, 'the Coma cluster')
 
 

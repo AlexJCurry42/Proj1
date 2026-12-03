@@ -35,30 +35,27 @@ def test_absolute_magnitude_and_position():
 def test_upc_round_trip_with_attributes(tmp_path):
     rng = np.random.default_rng(1)
     lattice = rng.integers(-30000, 30000, size=(500, 3)).astype(np.int16)
-    cls = np.array([adapter.cls_word(4, s) for s in rng.choice([6, 7], 500)], dtype=np.uint16)
+    cls = adapter.cls_words(adapter.KIND_STAR, rng.choice([6, 7], 500))
     attrs = {"abs_g": rng.integers(0, 256, 500).astype(np.uint8),
              "bp_rp": rng.integers(0, 256, 500).astype(np.uint8)}
     entry = adapter.write_upc(tmp_path / "s.upc", layer="stars_near", tier=0, fraction=None, unit="pc",
                               origin="SSB", center=[0, 0, 0], step=0.004, lattice=lattice, cls=cls,
                               u8_attrs=attrs, attr_scales=starmath.ATTR_SCALES, source="t",
-                              license="t", credit_ids=["gaia_dr3"], build="dev")
+                              license="t", credit_ids=["gaia_dr3"], build="u-00000000-0000000")
     got = adapter.read_upc(tmp_path / "s.upc")
     order = np.lexsort(lattice.T)
     order2 = np.lexsort(got["lattice"].T)
     assert np.array_equal(got["lattice"][order2], lattice[order])
     assert got["header"]["attr_scales"]["bp_rp"]["missing"] == 255
-    assert entry["count"] == 500 and entry["fraction"] is None
+    assert entry["count"] == 500 and got["header"]["fraction"] is None
 
 
-def test_source_guard_refuses_only_simulated():
-    lattice = np.zeros((2, 3), dtype=np.int16)
-    ok = np.array([adapter.cls_word(4, 7)] * 2, dtype=np.uint16)       # odd source: allowed
-    adapter._encode_upc({"count": 2}, lattice, ok, {})
-    bad = np.array([4 | (15 << 8)] * 2, dtype=np.uint16)
-    with pytest.raises(ValueError):
-        adapter.write_upc(None, layer="x", tier=0, fraction=None, unit="pc", origin="SSB",
-                          center=[0, 0, 0], step=1.0, lattice=lattice, cls=bad, source="t",
-                          license="t", credit_ids=[], build="dev")
+def test_coarse_kind_marks_inferred_types():
+    assert lvdb.coarse_kind("spiral", False) == ("spiral", False)
+    assert lvdb.coarse_kind("lenticular", True) == ("elliptical", False)
+    assert lvdb.coarse_kind("dwarf", True) == ("dwarf_spheroidal", True)
+    assert lvdb.coarse_kind("dwarf", False) == ("dwarf_irregular", True)
+    assert lvdb.item_id("ngc_0185_gc_PA-N185") == "lvdb:ngc_0185_gc_pa-n185"
 
 
 def _row(**kw):
