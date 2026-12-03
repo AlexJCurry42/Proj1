@@ -2729,7 +2729,7 @@ await test('universe/shaders: every program is built from the shared chunk; attr
   }
 });
 
-await test('universe/mode: lazy, behind the development switch, and in step with the mode it replaces', () => {
+await test('universe/mode: lazy, behind the development switch, and in step with the mode it replaces', async () => {
   const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   // Nothing in js/universe/ may be a static import of the boot graph.
   const statics = (f) => [...read(f).matchAll(/^\s*(?:import|export)\s[^;]*?from\s*['"](\.[^'"]+)['"]/gm)].map((m) => new URL(m[1], `https://x/${f}`).pathname.slice(1));
@@ -2749,6 +2749,15 @@ await test('universe/mode: lazy, behind the development switch, and in step with
   assert.equal(selector(read('js/universe/mode.js')), '[data-sky-only]');
   assert.equal(selector(read('js/cosmos3d.js')), '[data-sky-only]');
   assert.match(read('css/style.css'), /body\.cosmos-on \[data-sky-only\]\{ display: none !important; \}/);
+  // The switch is read from the query or from the end of the fragment, where people type it.
+  const { universeAskedIn: askedIn } = await import('../js/prefs.js');
+  assert.equal(askedIn('?universe=1', ''), '1');
+  assert.equal(askedIn('?a=b&universe=0', '#ra=1'), '0');
+  assert.equal(askedIn('', '#ra=240.05&dec=-39.3&fov=180&survey=P%2FSPHEREx%2Fcolor?universe=1'), '1');
+  assert.equal(askedIn('', '#ra=240.05&universe=1&fov=180'), '1');
+  assert.equal(askedIn('', '#universe=0'), '0');
+  assert.equal(askedIn('', '#ra=1&dec=2'), null);
+  assert.equal(askedIn('?universe=2', '#notuniverse=1x'), null);
   // The mode-switch contract's names.
   const mode = read('js/universe/mode.js');
   for (const name of ['setUniverseMap', 'universeState', 'showView', 'universeDebug', 'setReleaseGrace']) assert.match(mode, new RegExp(`export (async )?function ${name}\\(`));

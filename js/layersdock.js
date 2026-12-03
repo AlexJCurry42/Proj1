@@ -20,14 +20,19 @@ import { addDockSection, addToggle } from './dock.js';
 import { initGridLayer } from './grid.js';
 import { geoPermissionState } from './loccard.js';
 import { setSfxEnabled } from './sound.js';
-import { readPref, writePref } from './prefs.js';
+import { readPref, writePref, universeAskedIn } from './prefs.js';
 
 // Development switch for the v119 "Map of the universe" (js/universe/). Off
 // for everyone until the release is cut. Opening the app with `?universe=1`
 // turns it on for this browser and opens the map; `?universe=0` turns it off
 // again. While on, the Universe switch below opens the new map INSTEAD of
 // the cosmic web (the two share their chrome and never run in one page).
-const universeAsked = () => new URLSearchParams(location.search).get('universe');
+// The app's address always ends in a #fragment holding the view, so people
+// type the switch at the very end: `universe=1` is accepted there too,
+// after `?` or `&`. Read once, when this module loads, before the app
+// rewrites the fragment.
+const UNIVERSE_ASKED = universeAskedIn(location.search, location.hash);
+const universeAsked = () => UNIVERSE_ASKED;
 function universeMapEnabled() {
   const asked = universeAsked();
   if (asked === '1' || asked === '0') writePref('universe-dev', asked === '1');
