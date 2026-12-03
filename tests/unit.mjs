@@ -1529,8 +1529,9 @@ await test('universe/camera: latticeEye and ts carry every large subtraction in 
       const e = (fs.eye[k] - centreM[k]) / stepM;
       assert.ok(Number.isInteger(cell[k]) && cell[k] >= -(2 ** 31) && cell[k] <= 2 ** 31 - 1, `cell ${cell[k]} must be an int32`);
       near(cell[k] + frac[k], e, Math.abs(e) * 1e-15, 'cell + frac is the eye');
-      // Inside the lattice's range the split is floor and fraction; beyond it the cell is clamped and frac takes the rest.
-      if (Math.abs(e) < 2 ** 31 - 1) assert.ok(cell[k] === Math.floor(e) && frac[k] >= 0 && frac[k] < 1);
+      // Inside the lattice's range the cell is the NEAREST node (|frac| <= 0.5, so frac's float32 rounding is
+      // relative to every point's offset); beyond it the cell is clamped and frac takes the rest.
+      if (Math.abs(e) < 2 ** 31 - 1) assert.ok(cell[k] === Math.round(e) && Math.abs(frac[k]) <= 0.5);
       else assert.ok(Math.abs(cell[k]) >= 2 ** 31 - 1);
     }
   }
@@ -1669,7 +1670,7 @@ function fakeMeta(change = (m) => m) {
   const sha = (n) => n.toString(16).padStart(64, '0');
   let n = 0;
   const file = (layer, tier, fraction, bytes, extra = {}) => ({
-    id: `${layer}_t${tier}`, path: `${layer}_t${tier}.${extra.format === 'json' ? 'json' : 'upc'}`, format: 'upc1', bytes, sha256: sha(++n),
+    id: tier === null ? layer : `${layer}_t${tier}`, path: `${tier === null ? layer : `${layer}_t${tier}`}.${extra.format === 'json' ? 'json' : 'upc'}`, format: 'upc1', bytes, sha256: sha(++n),
     decoded_sha256: sha(1000 + n), count: Math.round(bytes / 4), layer, tier, fraction, unit: 'Mpc', origin: 'SSB',
     simulated: layer === 'web_fill', license: 'CC BY 4.0', credit_ids: [layer === 'web_fill' ? 'simulated' : 'desi_dr1'], ...extra
   });
@@ -1684,8 +1685,9 @@ function fakeMeta(change = (m) => m) {
       file('stars', 0, null, 4e5, { unit: 'pc', credit_ids: ['gaia_dr3'] }),
       file('stars', 1, null, 2e6, { unit: 'pc', credit_ids: ['gaia_dr3'] }),
       file('milkyway', 0, null, 1.6e6, { unit: 'pc', credit_ids: ['mw_model'] }),
-      file('landmarks', 0, null, 25e3, { format: 'json', unit: 'Mpc', credit_ids: [] }),
-      file('clusters', 0, null, 2.6e6, { format: 'json', credit_ids: ['erass1'] })
+      // A layer's only file has tier null (the data foundation's fixture build).
+      file('landmarks', null, null, 25e3, { format: 'json', unit: 'Mpc', credit_ids: [] }),
+      file('clusters', null, null, 2.6e6, { format: 'json', credit_ids: ['erass1'] })
     ]
   });
 }
@@ -1707,6 +1709,8 @@ await test('universe/data: meta.json is checked before anything trusts it', () =
   bad((m) => { m.files[0].bytes = 0; return m; }, /bytes/);
   bad((m) => { m.files[0].format = 'zip'; return m; }, /unknown format/);
   bad((m) => { m.files[0].fraction = [0.2, 0.1]; return m; }, /fraction/);
+  bad((m) => { m.files[0].tier = 1.5; return m; }, /tier must be/);
+  bad((m) => { m.files.at(-1).layer = 'landmarks'; m.files.at(-1).tier = 0; return m; }, /untiered file must be its layer's only file/);
   bad((m) => { m.files[0].unit = 'furlong'; return m; }, /unknown length unit/);
   // Simulated is a layer of its own: a measured layer cannot carry the flag, nor the fill lack it.
   bad((m) => { m.files[0].simulated = true; return m; }, /simulated flag and layer disagree/);
@@ -1765,8 +1769,8 @@ await test('universe/data: jobs carry what the engine needs, in the order the ma
   const { readMeta, planFiles } = U.data;
   const p = planFiles(readMeta(fakeMeta()), { metaUrl: META_URL_FOR_TESTS, tier: 'phone' });
   // Labels first, then the whole-universe web (real and fill together), then the rest, then refinements.
-  assert.deepEqual(p.jobs.map((j) => `${j.stage} ${j.id}`), ['entry landmarks_t0', 'first web_real_t0', 'first web_fill_t0',
-    'first stars_t0', 'first milkyway_t0', 'first clusters_t0', 'refine web_real_t1', 'refine web_fill_t1']);
+  assert.deepEqual(p.jobs.map((j) => `${j.stage} ${j.id}`), ['entry landmarks', 'first web_real_t0', 'first web_fill_t0',
+    'first stars_t0', 'first milkyway_t0', 'first clusters', 'refine web_real_t1', 'refine web_fill_t1']);
   const j = p.jobs.find((x) => x.id === 'web_fill_t1');
   assert.deepEqual(j, {
     id: 'web_fill_t1', url: 'https://example.test/app/universe/u-20270115-3f2a9c1/web_fill_t1.upc', format: 'upc1', layer: 'web_fill', tier: 1,
@@ -1778,7 +1782,7 @@ await test('universe/data: jobs carry what the engine needs, in the order the ma
   for (const job of p.jobs) assert.ok(job.url.startsWith('https://example.test/app/universe/u-20270115-3f2a9c1/'), job.url);
   // The scene says which layers its opening view needs first.
   const near1 = planFiles(readMeta(fakeMeta()), { metaUrl: META_URL_FOR_TESTS, tier: 'phone', layerOrder: ['stars', 'milkyway'] });
-  assert.deepEqual(near1.jobs.slice(0, 3).map((x) => x.id), ['landmarks_t0', 'stars_t0', 'milkyway_t0']);
+  assert.deepEqual(near1.jobs.slice(0, 3).map((x) => x.id), ['landmarks', 'stars_t0', 'milkyway_t0']);
   // The engine holds no file name of its own: none appears anywhere in js/universe/.
   for (const f of readdirSync(new URL('../js/universe/', import.meta.url), { recursive: true }).filter((x) => x.endsWith('.js'))) {
     const src = readFileSync(new URL(`../js/universe/${f}`, import.meta.url), 'utf8').replace(/\bmeta\.json/g, '');

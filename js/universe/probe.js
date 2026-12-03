@@ -2,21 +2,71 @@
 // by the browser test suite and by anyone checking a device; the app itself
 // never imports it.
 //
-// It answers one question: where does the GPU put a point, against where
-// float64 says it belongs? The vertex shader under test is the layer's REAL
-// one, run through the renderer's real uniform path; transform feedback
-// captures its gl_Position, so nothing is rasterised and the answer is not
-// limited to a pixel. Any layer added later is probed the same way, with
-// its own vertex source (ENGINE-DESIGN.md 11.1: maximum error under
-// 0.01 px for every layer type at every decade).
+// It answers one question: where does the GPU put a point, against where it
+// truly belongs? The vertex shader under test is the layer's REAL one, run
+// through the renderer's real uniform path; transform feedback captures its
+// gl_Position, so nothing is rasterised and the answer is not limited to a
+// pixel. Any layer added later is probed the same way, with its own vertex
+// source (ENGINE-DESIGN.md 11.1: maximum error under 0.01 px for every
+// layer type at every decade).
+//
+// THE REFERENCE IS EXACT. A point is origin + v * unit (a lattice node, or a
+// mesh vertex), seen from the camera's eye; all of those are float64 values
+// (v an integer or a float32). Computed in float64, origin + v * unit and
+// then minus the eye would each round at the size of the larger operand,
+// which near the edge of the universe is 10^11 m, as much as the GPU error
+// being measured. So the offset from the eye is computed EXACTLY, as a
+// BigInt count of powers of two, and rounded once; only then is it
+// projected (camera.projectRelative) in float64.
 
-import { frameState, project } from './camera.js';
+import { frameState, projectRelative } from './camera.js';
 import { FRAGMENT_HEAD } from './shaders/chunks.js';
-import { POINTS_VERTEX } from './shaders/points.js';
-import { SHELL_VERTEX } from './shaders/shell.js';
+import { pointsVertex } from './shaders/points.js';
 
 const NO_FRAGMENT = `${FRAGMENT_HEAD}out vec4 o;\nvoid main() { o = vec4(0.0); }\n`;
 const INT16_MAX = 32767, INT32_MAX = 2147483647;
+
+// ---- exact arithmetic on float64 values ----
+
+const bits = new DataView(new ArrayBuffer(8));
+/** A finite float64 as { m, e } with x = m * 2^e exactly (m a BigInt). */
+function exact(x) {
+  bits.setFloat64(0, x);
+  const word = bits.getBigUint64(0);
+  const biased = Number((word >> 52n) & 0x7ffn);
+  const fraction = word & 0xfffffffffffffn;
+  const m = biased ? fraction | 0x10000000000000n : fraction;
+  return { m: word >> 63n ? -m : m, e: Math.max(biased, 1) - 1075 };
+}
+const times = (a, b) => ({ m: a.m * b.m, e: a.e + b.e });
+function plus(...terms) {
+  const e = Math.min(...terms.map((t) => t.e));
+  return { m: terms.reduce((sum, t) => sum + (t.m << BigInt(t.e - e)), 0n), e };
+}
+/** m * 2^e rounded to float64 (truncated to 64 bits first: within 2^-52 of the value, far below anything measured). */
+function toNumber({ m, e }) {
+  const negative = m < 0n;
+  const mag = negative ? -m : m;
+  const drop = Math.max(0, mag.toString(2).length - 64);
+  let x = Number(mag >> BigInt(drop)), p = e + drop;
+  // Scale by 2^p in steps that cannot overflow or underflow on the way.
+  while (p > 0) { const k = Math.min(p, 1000); x *= 2 ** k; p -= k; }
+  while (p < 0) { const k = Math.max(p, -1000); x *= 2 ** k; p -= k; }
+  return negative ? -x : x;
+}
+
+/**
+ * The exact offset from the eye, in metres, of origin + v * unit (each
+ * component rounded once to float64).
+ * @param {number[]} originM  float64
+ * @param {ArrayLike<number>} v  three integers (a lattice node) or float32 values (a mesh vertex)
+ * @param {number} unitM
+ * @param {number[]} eyeM
+ */
+export function exactOffset(originM, v, unitM, eyeM) {
+  const unit = exact(unitM);
+  return [0, 1, 2].map((k) => toNumber(plus(exact(originM[k]), times(exact(v[k]), unit), exact(-eyeM[k]))));
+}
 
 /**
  * Lattice nodes spread through the view, for a probe: the node nearest the
@@ -25,8 +75,8 @@ const INT16_MAX = 32767, INT32_MAX = 2147483647;
  * left out.
  * @returns {Int16Array|Int32Array} x, y, z, 0 per point
  */
-export function sampleLattice(fs, { centreM, stepM, bits, count = 200 }) {
-  const max = bits === 16 ? INT16_MAX : INT32_MAX;
+export function sampleLattice(fs, { centreM, stepM, bits: width, count = 200 }) {
+  const max = width === 16 ? INT16_MAX : INT32_MAX;
   let seed = 12345;
   const random = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
   const nodes = [];
@@ -40,7 +90,7 @@ export function sampleLattice(fs, { centreM, stepM, bits, count = 200 }) {
     const nx = (random() * 1.8 - 0.9) / fs.fx, ny = (random() * 1.8 - 0.9) / fs.fy;
     push([0, 1, 2].map((k) => fs.eye[k] + (fs.forward[k] + fs.right[k] * nx + fs.up[k] * ny) * w));
   }
-  return bits === 16 ? Int16Array.from(nodes) : Int32Array.from(nodes);
+  return width === 16 ? Int16Array.from(nodes) : Int32Array.from(nodes);
 }
 
 /** @param {ReturnType<import('./gl.js').createRenderer>} renderer */
@@ -84,11 +134,11 @@ export function createProbe(renderer) {
   // Compare captured clip coordinates with the float64 projection of the
   // same points. Only points on or near the screen count: an error far off
   // screen is never seen.
-  function compare(fs, clip, worldOf, count) {
+  function compare(fs, clip, offsetOf, count) {
     let inView = 0, maxErrorPx = 0;
     const first = { gpu: null, exact: null };
     for (let i = 0; i < count; i++) {
-      const exact = project(fs, worldOf(i));
+      const exact = projectRelative(fs, offsetOf(i));
       if (!exact || exact.x < -fs.cssW || exact.x > 2 * fs.cssW || exact.y < -fs.cssH || exact.y > 2 * fs.cssH) continue;
       const w = clip[4 * i + 3];
       const gpu = { x: (clip[4 * i] / w * 0.5 + 0.5) * fs.cssW, y: (0.5 - clip[4 * i + 1] / w * 0.5) * fs.cssH };
@@ -107,22 +157,22 @@ export function createProbe(renderer) {
      * @param {object} c
      * @param {{focus:number[], logD:number, yaw:number, pitch:number}} c.view
      * @param {{cssW:number, cssH:number}} c.viewport
-     * @param {Int16Array|Int32Array} c.points  x, y, z, cls per point
+     * @param {Int16Array|Int32Array} c.points  `components` integers per point, x, y, z first
      * @param {number[]} c.centreM  lattice centre, world metres
      * @param {number} c.stepM
      * @param {string} [c.vertexSource]  the layer's vertex shader (default: the point layer's)
      * @param {string} [c.attribute]
      * @returns {{inView:number, maxErrorPx:number, first:{gpu:Object, exact:Object}}}
      */
-    lattice({ view, viewport, points, centreM, stepM, vertexSource = POINTS_VERTEX, attribute = 'aPoint' }) {
+    lattice({ view, viewport, points, centreM, stepM, vertexSource = pointsVertex(), attribute = 'aPoint', components = 4 }) {
       const fs = frameState(view, viewport);
       const program = programFor(vertexSource);
-      const count = points.length / 4;
+      const count = points.length / components;
       gl.useProgram(program.handle);
       renderer.bindFrame(program, fs);
       renderer.bindLattice(program, fs, centreM, stepM);
-      const clip = capture(program, attribute, points, 4, count);
-      return compare(fs, clip, (i) => [0, 1, 2].map((k) => centreM[k] + points[4 * i + k] * stepM), count);
+      const clip = capture(program, attribute, points, components, count);
+      return compare(fs, clip, (i) => exactOffset(centreM, points.subarray(components * i, components * i + 3), stepM, fs.eye), count);
     },
 
     /**
@@ -131,8 +181,9 @@ export function createProbe(renderer) {
      * @param {Float32Array} c.positions  x, y, z per vertex, in the shape's own units
      * @param {number[]} c.originM  the shape's origin, world metres
      * @param {number} c.unitM      metres per local unit
+     * @param {string} c.vertexSource  the layer's vertex shader
      */
-    local({ view, viewport, positions, originM, unitM, vertexSource = SHELL_VERTEX, attribute = 'aPos' }) {
+    local({ view, viewport, positions, originM, unitM, vertexSource, attribute = 'aPos' }) {
       const fs = frameState(view, viewport);
       const program = programFor(vertexSource);
       const count = positions.length / 3;
@@ -140,7 +191,7 @@ export function createProbe(renderer) {
       renderer.bindFrame(program, fs);
       renderer.bindLocal(program, fs, originM, unitM);
       const clip = capture(program, attribute, positions, 3, count);
-      return compare(fs, clip, (i) => [0, 1, 2].map((k) => originM[k] + positions[3 * i + k] * unitM), count);
+      return compare(fs, clip, (i) => exactOffset(originM, positions.subarray(3 * i, 3 * i + 3), unitM, fs.eye), count);
     },
 
     /**

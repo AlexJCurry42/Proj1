@@ -36,10 +36,16 @@ import { appNow, onTimeChange } from '../clock.js';
 import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
 import { createRenderer } from './gl.js';
-import { createCamera, project, sizePx, VIEWS } from './camera.js';
-import { createScene } from './scene.js';
+import { createCamera, project, sizePx, metresPerPx, VIEWS } from './camera.js';
+import { createScene, POINT_LAYERS } from './scene.js';
 import { detectTier, lowerTier, fixedGovernor } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
+import { META_URL, readMeta, planFiles, createLoadSession, WEB_FILL } from './data.js';
+import { latticeOf } from './layer.js';
+import { createFetchLoader } from './loader.js';
+import { attachInput } from './input.js';
+import { createMarkerOverlay, markersFromEnvelope } from './markers.js';
+import { readoutLines, distanceText, createCosmology } from './scale.js';
 
 /** The event every entry control listens for. detail: { state: 'off'|'on', reason }. */
 export const UNIVERSE_STATE_EVENT = 'universe:state';
@@ -62,13 +68,21 @@ const SKY_ONLY = ['view-toggle', 'share-btn', 'cool-btn', 'bottom-bar', 'spectru
 // over: one press turns the view 3 degrees or zooms by half again.
 const KEY_ORBIT_RAD = 3 * Math.PI / 180;
 const KEY_ZOOM_FACTOR = 1.5;
+// The demo loads the web at the phone tier's sampling fraction on every
+// device: enough to show the web, light on an iPhone (ENGINE-DESIGN 8.2).
+// Device tiers and the governor come with the data stream.
+const DATA_TIER = 'phone';
+// JSON layers drawn as named markers, and the order their files load in
+// after the web (DATA-DESIGN A7, U6).
+const MARKER_LAYERS = ['landmarks', 'structures', 'clusters'];
 
 // ---- module state (one instance ever) ----
 let active = false;
 // Chrome: built once, tiny, kept.
-let legend = null, exitBtn = null, infoBtn = null;
+let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null;
 // The GPU session: built per visit, released after the grace period.
-let canvas = null, renderer = null, scene = null, governor = null;
+let canvas = null, renderer = null, scene = null, governor = null, input = null, marks = null, load = null;
+let cosmology = null;             // from meta.json's distance_table, once loaded
 let tier = null;                 // chosen on first entry; a lost context lowers it once
 let rebuiltLower = false;
 let releaseTimer = null;
@@ -79,7 +93,7 @@ let sunM = [0, 0, 0];            // the Sun from Earth at the app clock, metres
 let stopClock = null;
 let raf = null, dirty = false, lastFs = null, lastViewKey = '';
 let madeInert = [], dockWasOpen = false;
-const stats = { frames: 0, releases: 0, contextsLost: 0 };
+const stats = { frames: 0, releases: 0, contextsLost: 0, markers: 0 };
 
 function announce(state, reason) {
   document.dispatchEvent(new CustomEvent(UNIVERSE_STATE_EVENT, { detail: { state, reason } }));
@@ -124,8 +138,11 @@ function buildChrome() {
   legend = el('div', { id: 'cosmos-legend', className: 'glass-panel' },
     el('strong', { textContent: 'Map of the universe' }),
     el('p', { textContent: 'Earth is at the centre and every distance is to scale; up is the north celestial pole.' }),
-    el('p', { className: 'cosmos-key', textContent: 'The glowing sphere is the edge of the observable universe, 46 billion light-years away.' }),
-    el('p', { className: 'cosmos-credit', textContent: 'In development. Arrow keys turn the view; + and − zoom.' }),
+    el('p', { className: 'cosmos-key', textContent: 'Each point is a measured galaxy or quasar. The glowing sphere is the edge of the observable universe, 46 billion light-years away; just inside it, the afterglow of the Big Bang.' }),
+    simulatedNote = el('p', { className: 'cosmos-key', hidden: true,
+      textContent: 'Grey-violet points are simulated: what the standard cosmological model predicts where no survey has looked. Not real galaxies.' }),
+    dataNote = el('p', { className: 'cosmos-hint', hidden: true }),
+    el('p', { className: 'cosmos-credit', textContent: 'In development. Drag to turn, pinch or scroll to zoom; arrow keys and + and − work too.' }),
     close);
   legend.setAttribute('role', 'region');
   legend.setAttribute('aria-label', 'About this map');
@@ -137,7 +154,17 @@ function buildChrome() {
   infoBtn.setAttribute('aria-controls', 'cosmos-legend');
   infoBtn.setAttribute('aria-expanded', 'false');
   infoBtn.addEventListener('click', () => { if (legendOpen()) hideLegend(); else setLegend(true, true); });
-  document.body.append(legend, infoBtn, exitBtn);
+  // Zooming about the cursor moves the focus; this puts Earth back at the
+  // centre at the same scale.
+  homeBtn = el('button', { id: 'universe-home', className: 'glass-btn', textContent: 'Centre on Earth' });
+  Object.assign(homeBtn.style, { display: 'none', position: 'fixed', zIndex: '46', width: 'auto', height: '36px', padding: '0 14px',
+    fontSize: '13px', fontWeight: '600', left: 'calc(12px + var(--safe-left))', bottom: 'calc(12px + var(--safe-bottom))' });
+  homeBtn.addEventListener('click', () => { camera.set({ focus: VIEWS.earth.focus }); invalidate(); });
+  readout = el('div', { id: 'universe-readout', className: 'glass-panel' });
+  readout.setAttribute('role', 'status');
+  Object.assign(readout.style, { display: 'none', position: 'fixed', zIndex: '46', top: 'calc(56px + var(--safe-top))', left: 'calc(12px + var(--safe-left))',
+    padding: '6px 10px', fontSize: '12px', lineHeight: '1.45', maxWidth: 'calc(100vw - 24px)', pointerEvents: 'none' });
+  document.body.append(legend, infoBtn, exitBtn, homeBtn, readout);
 }
 
 // ---- the GPU session ----
@@ -166,6 +193,48 @@ function startSession() {
   canvas = c;
   tier ??= detectTier();
   governor = fixedGovernor(tier);
+  marks = createMarkerOverlay(document.body);
+  input = attachInput(c, camera, { viewport: () => renderer.viewport(), wake: invalidate, onExplore: noteExploring });
+  startData();
+}
+
+// ---- data: meta.json, then the files this scene draws ----
+function setDataNote(text) {
+  dataNote.textContent = text;
+  dataNote.hidden = !text;
+}
+
+async function startData() {
+  const mine = renderer;
+  let meta;
+  const metaUrl = new URL(META_URL, document.baseURI).href;
+  try {
+    const response = await fetch(metaUrl, { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    meta = readMeta(await response.json());
+  } catch (err) {
+    if (renderer === mine) setDataNote('The galaxy data is not available yet: only the edge is drawn.');
+    return;
+  }
+  if (renderer !== mine) return;   // the session ended while meta.json was in flight
+  try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
+  const wanted = new Set([...POINT_LAYERS, ...MARKER_LAYERS]);
+  const { jobs } = planFiles(meta, { metaUrl, tier: DATA_TIER, layerOrder: [...POINT_LAYERS, ...MARKER_LAYERS] });
+  load = createLoadSession({ jobs: jobs.filter((j) => wanted.has(j.layer)), loader: createFetchLoader() });
+  load.on('file', ({ job, data }) => {
+    if (job.format === 'upc1') {
+      scene.layers.get(job.layer)?.addPoints({ points: data.points, lattice: latticeOf(data.header), simulated: job.simulated });
+    } else if (job.format === 'json') {
+      marks.set(job.layer, markersFromEnvelope(job.layer, data));
+    }
+    invalidate();
+  });
+  load.on('layer', ({ layer, state }) => {
+    // The fill is explained wherever it is drawn: never mistaken for measured galaxies.
+    if (layer === WEB_FILL) simulatedNote.hidden = state !== 'ready';
+  });
+  load.on('done', ({ failed }) => setDataNote(failed.length ? `Some data could not be loaded (${failed.map((j) => j.layer).join(', ')}).` : ''));
+  load.start();
 }
 
 // Forget the session and take its canvas out of the page. Callers have
@@ -173,8 +242,13 @@ function startSession() {
 function dropSession() {
   if (raf != null) cancelAnimationFrame(raf);
   raf = null;
+  load?.cancel();
+  input?.detach();
+  marks?.dispose();
   canvas?.remove();
-  canvas = renderer = scene = governor = lastFs = null;
+  canvas = renderer = scene = governor = lastFs = input = marks = load = null;
+  simulatedNote.hidden = true;
+  setDataNote('');
 }
 
 // The grace period ran out: give every GPU object back, then the context.
@@ -238,8 +312,23 @@ function frame() {
     const plan = renderer.frame(lastFs, scene.layers, governor.budget({ moving: false }));
     stats.frames++;
     dirty = plan.animating;
+    stats.markers = marks.update(lastFs);
+    showReadout(lastFs);
   }
   if (dirty) raf = requestAnimationFrame(frame);
+}
+
+// The readout (ENGINE-DESIGN 4.2): where the focus is, how long its light
+// has travelled, and how wide the view is, all worded by scale.js.
+function showReadout(fs) {
+  const viewAcrossM = metresPerPx(fs) * Math.min(fs.cssW, fs.cssH);
+  const lines = readoutLines({
+    focusDistanceM: Math.hypot(...fs.focus), viewAcrossM, eyeDistanceM: Math.hypot(...fs.eye), cosmology
+  });
+  if (!/across$/.test(lines[1])) lines.push(`View ${distanceText(viewAcrossM)} across`);
+  readout.replaceChildren(...lines.filter(Boolean).map((t, i) => Object.assign(document.createElement('div'), {
+    textContent: t, style: i ? 'color: var(--text-secondary)' : 'color: var(--text-primary); font-weight: 600'
+  })));
 }
 
 function resize() {
@@ -341,6 +430,9 @@ function enter() {
   setLegend(!legendSeen);
   exitBtn.style.display = 'flex';
   infoBtn.style.display = 'flex';
+  homeBtn.style.display = 'flex';
+  readout.style.display = 'block';
+  marks.show(true);
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onResize);
   // The Solar System is live at the app clock: recomputed on entry and when
@@ -364,7 +456,7 @@ function exit(reason) {
   document.removeEventListener('keydown', onKey, true);
   window.removeEventListener('resize', onResize);
   // Focus must not be stranded on a control that is about to disappear.
-  const hadFocus = [exitBtn, infoBtn, legend].some((el) => el.contains(document.activeElement));
+  const hadFocus = [exitBtn, infoBtn, homeBtn, legend].some((el) => el.contains(document.activeElement));
   document.body.classList.remove('cosmos-on');
   setSkyControlsInert(false);
   if (dockWasOpen) setDockCollapsed(false);
@@ -379,6 +471,9 @@ function exit(reason) {
   setLegend(false);
   exitBtn.style.display = 'none';
   infoBtn.style.display = 'none';
+  homeBtn.style.display = 'none';
+  readout.style.display = 'none';
+  marks?.show(false);
   if (hadFocus) document.getElementById('aladin-lite-div')?.focus({ preventScroll: true });
   clearTimeout(releaseTimer);
   releaseTimer = renderer ? setTimeout(releaseSession, releaseGraceMs) : null;
@@ -436,6 +531,8 @@ export function universeDebug() {
     view: camera.view(),
     earth,
     layers: scene ? scene.layers.stats() : {},
+    data: load ? load.state() : null,
+    readout: readout ? readout.textContent : '',
     gpu: renderer ? renderer.live() : null,
     ...stats
   };

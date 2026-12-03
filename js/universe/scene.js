@@ -5,6 +5,30 @@
 
 import { createLayerRegistry } from './layer.js';
 import { createEdgeLayer } from './layers/edge.js';
+import { createPointLayer } from './layers/points.js';
+import { regionFade } from './handover.js';
+import { WEB_REAL, WEB_FILL } from './data.js';
+import { KPC_M } from './units.js';
+
+// Rule H4 for the galaxy web: it fades in as the EYE leaves the Milky Way,
+// 10^21.15 to 10^21.75 m from the Galactic centre (ENGINE-DESIGN 2.4), so a
+// view of the Galaxy is not painted over by the universe behind it. The
+// anchor is the Galactic centre seen from Earth (RA 266.405, Dec -28.936,
+// 8.2 kpc); the Sun's 1 AU offset is nothing at this scale.
+const GALACTIC_CENTRE_M = (() => {
+  const a = 266.405 * Math.PI / 180, b = -28.936 * Math.PI / 180, r = 8.2 * KPC_M;
+  return [r * Math.cos(b) * Math.cos(a), r * Math.cos(b) * Math.sin(a), r * Math.sin(b)];
+})();
+const WEB_FADE = { anchorM: GALACTIC_CENTRE_M, fromLog: 21.15, toLog: 21.75 };
+/**
+ * Light per web point. Points add linearly and nothing tone-maps them yet
+ * (the renderer stream's HDR pipeline), so a modest value keeps dense
+ * regions from burning out to white.
+ */
+const WEB_LIGHT = 0.45;
+
+/** The data layers this scene draws points for: file jobs for any other point layer are not fetched. */
+export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL]);
 
 /**
  * Build the layers of one map session on a renderer.
@@ -14,5 +38,6 @@ import { createEdgeLayer } from './layers/edge.js';
 export function createScene(renderer) {
   const layers = createLayerRegistry(renderer);
   layers.add(createEdgeLayer());
+  for (const id of POINT_LAYERS) layers.add(createPointLayer({ id, fade: regionFade(WEB_FADE), light: WEB_LIGHT }));
   return { layers, dispose: () => layers.dispose() };
 }

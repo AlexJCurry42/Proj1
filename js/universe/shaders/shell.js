@@ -2,16 +2,22 @@
 // map (the edge of the observable universe and the afterglow just inside
 // it). A shell is light, not a surface: thin, brighter where the line of
 // sight grazes it, almost invisible face-on.
+//
+// Its vertices are an int32 lattice (geometry.js latticeSphere), not a float
+// mesh: the camera can focus on a quasar near the edge, with the eye a
+// sliver of the radius from the shell, and only the exact path keeps the
+// limb steady there.
 
-import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LOCAL_CHUNK } from './chunks.js';
+import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK } from './chunks.js';
+import { SPHERE_LATTICE_RADIUS } from '../geometry.js';
 
-export const SHELL_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
-in vec3 aPos;   // unit sphere
-out vec3 vPos;
+export const SHELL_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LATTICE_CHUNK}
+in ivec3 aQ;    // a node of the lattice sphere
+out vec3 vPos;  // the same point on the unit sphere
 
 void main() {
-  vPos = aPos;
-  gl_Position = projectEye(localToEye(aPos));
+  vPos = vec3(aQ) / ${SPHERE_LATTICE_RADIUS}.0;
+  gl_Position = projectEye(latticeToEye(aQ));
 }
 `;
 

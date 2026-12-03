@@ -4,13 +4,13 @@
 // Bang is now. They are the map's boundary, not its subject
 // (ENGINE-DESIGN.md 4.3; owner decision 3).
 //
-// This is the REFERENCE implementation of the Layer contract for a
-// body-local mesh: a unit sphere placed with bindLocal, faded with the
-// shared rules, offering labels. The near-home stream finishes it (the
+// This is the REFERENCE implementation of the Layer contract for a mesh: a
+// lattice sphere (geometry.js) drawn through the exact path with
+// bindLattice, faded with the shared rules, offering labels. The near-home stream finishes it (the
 // "Before the first galaxies" band and the cards).
 
 import { SHELL_VERTEX, SHELL_FRAGMENT } from '../shaders/shell.js';
-import { unitSphere } from '../geometry.js';
+import { latticeSphere, SPHERE_LATTICE_RADIUS } from '../geometry.js';
 import { regionFade, smoothstep } from '../handover.js';
 import { labelRecord } from '../labels.js';
 import { EDGE_RADIUS_M, AFTERGLOW_RADIUS_M } from '../units.js';
@@ -58,16 +58,16 @@ export function createEdgeLayer() {
       renderer = r;
       gl = r.gl;
       program = r.program(SHELL_VERTEX, SHELL_FRAGMENT);
-      const mesh = unitSphere();
+      const mesh = latticeSphere();
       vao = r.vertexArray();
       gl.bindVertexArray(vao);
-      positions = r.buffer(gl.ARRAY_BUFFER, mesh.positions);
-      gl.enableVertexAttribArray(program.attributes.aPos);
-      gl.vertexAttribPointer(program.attributes.aPos, 3, gl.FLOAT, false, 0, 0);
+      positions = r.buffer(gl.ARRAY_BUFFER, mesh.points);
+      gl.enableVertexAttribArray(program.attributes.aQ);
+      gl.vertexAttribIPointer(program.attributes.aQ, 3, gl.INT, 0, 0);
       indices = r.buffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indices);
       gl.bindVertexArray(null);
       indexCount = mesh.indices.length;
-      bytes = mesh.positions.byteLength + mesh.indices.byteLength;
+      bytes = mesh.points.byteLength + mesh.indices.byteLength;
     },
 
     prepare(fs) {
@@ -90,7 +90,7 @@ export function createEdgeLayer() {
       gl.bindVertexArray(vao);
       gl.uniform3fv(program.uniforms.uColour, WARM);
       for (const { s, light } of prepared.shells) {
-        renderer.bindLocal(program, fs, EARTH, s.radiusM);
+        renderer.bindLattice(program, fs, EARTH, s.radiusM / SPHERE_LATTICE_RADIUS);
         gl.uniform3f(program.uniforms.uEyeLocal, fs.eye[0] / s.radiusM, fs.eye[1] / s.radiusM, fs.eye[2] / s.radiusM);
         gl.uniform1f(program.uniforms.uLight, light);
         gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_SHORT, 0);

@@ -64,8 +64,8 @@ float backgroundFalloff(float w) {
  * vertexAttribIPointer with SHORT or INT).
  */
 export const LATTICE_CHUNK = `
-uniform ivec3 uEyeCell;     // the eye's lattice cell
-uniform vec3 uEyeFrac;      // the eye's offset from that cell, in lattice steps
+uniform ivec3 uEyeCell;     // the lattice node nearest the eye
+uniform vec3 uEyeFrac;      // the eye's offset from that node, in lattice steps (within +-0.5)
 uniform float uStepOverD;   // lattice step / d
 
 // q - cell, exactly. Subtracting whole int32 values could overflow when a
@@ -73,6 +73,10 @@ uniform float uStepOverD;   // lattice step / d
 // 16-bit halves are subtracted separately (each difference fits easily) and
 // recombined in float: hi * 65536 is exact, and the one rounding left is
 // relative to the result. Whenever |q - cell| < 2^24 the result is exact.
+// Then uEyeFrac: because the cell is the NEAREST node, |frac| <= |q - cell -
+// frac| on every axis, so frac's own float32 rounding is relative to the
+// point's offset too. Every rounding in latticeToEye is therefore relative
+// to the point's distance from the eye (ENGINE-CONTRACTS.md 3.1).
 vec3 latticeDelta(ivec3 q, ivec3 cell) {
   ivec3 hi = (q >> 16) - (cell >> 16);
   ivec3 lo = (q & 0xFFFF) - (cell & 0xFFFF);

@@ -98,8 +98,9 @@ function backOf(yaw, pitch) {
  *           for a unit mesh or any body-local shape: eye-relative translation
  *           (origin - eye)/d and scale unit/d
  * @property {(centreM:number[], stepM:number) => {cell:number[], frac:number[], stepOverD:number}} latticeEye
- *           for an integer lattice: the eye's lattice cell (int32), its
- *           offset from that cell in lattice steps, and step/d
+ *           for an integer lattice: the lattice node nearest the eye (int32),
+ *           the eye's offset from that node in lattice steps (each component
+ *           within +-0.5 unless the eye is beyond the int32 range), and step/d
  */
 
 /**
@@ -149,11 +150,17 @@ export function frameState(view, viewport, { time = 0, sunM = EARTH } = {}) {
       const cell = [0, 0, 0], frac = [0, 0, 0];
       for (let k = 0; k < 3; k++) {
         const e = (eye[k] - centreM[k]) / stepM;
-        // The shader subtracts `cell` from each point as INTEGERS, exactly.
-        // An eye beyond the int32 range of this lattice is clamped to its
-        // end; the rest goes into `frac`, which is then large, but so is the
-        // distance to every point, so the error stays relative to it.
-        cell[k] = clamp(Math.floor(e), INT32_MIN, INT32_MAX);
+        // The shader subtracts `cell` from each point as INTEGERS, exactly,
+        // then subtracts `frac`, which reaches it rounded to float32. The
+        // cell is the NEAREST node, not the floor: with |frac| <= 0.5 every
+        // node is at least |frac| away along each axis, so that rounding is
+        // relative to the point's own offset from the eye. With floor(),
+        // frac near 1 carried an absolute error of 3e-8 steps, which is
+        // pixels when the step is far larger than d (a star lattice seen
+        // from a planet's distance). An eye beyond the int32 range of the
+        // lattice is clamped to its end; the rest goes into `frac`, which is
+        // then large, but so is the distance to every point.
+        cell[k] = clamp(Math.round(e), INT32_MIN, INT32_MAX);
         frac[k] = e - cell[k];
       }
       return { cell, frac, stepOverD: stepM / d };
@@ -168,12 +175,21 @@ export function frameState(view, viewport, { time = 0, sunM = EARTH } = {}) {
  *          left and depth in units of d; null in front of the near plane.
  */
 export function project(fs, pointM) {
-  const rel = sub(pointM, fs.eye);
-  const w = dot(fs.forward, rel) / fs.d;
+  return projectRelative(fs, sub(pointM, fs.eye));
+}
+
+/**
+ * project() for a point given as its offset from the eye, in metres. Far
+ * from Earth the subtraction point - eye is where float64 loses precision,
+ * so a caller that holds the offset more exactly than the two positions
+ * (the precision probe's exact reference) passes it here.
+ */
+export function projectRelative(fs, relM) {
+  const w = dot(fs.forward, relM) / fs.d;
   if (!(w > NEAR_D)) return null;
   return {
-    x: (dot(fs.right, rel) / fs.d * fs.fx / w * 0.5 + 0.5) * fs.cssW,
-    y: (0.5 - dot(fs.up, rel) / fs.d * fs.fy / w * 0.5) * fs.cssH,
+    x: (dot(fs.right, relM) / fs.d * fs.fx / w * 0.5 + 0.5) * fs.cssW,
+    y: (0.5 - dot(fs.up, relM) / fs.d * fs.fy / w * 0.5) * fs.cssH,
     w
   };
 }

@@ -71,7 +71,8 @@ function checkFile(f, seen) {
   if (!/^[0-9a-f]{64}$/.test(f.sha256 || '')) fail(`${where}: sha256 must be 64 hex digits`);
   if (typeof f.simulated !== 'boolean') fail(`${where}: simulated must be true or false`);
   if (!FORMATS.includes(f.format)) fail(`${where}: unknown format ${JSON.stringify(f.format)}`);
-  if (!Number.isInteger(f.tier) || f.tier < 0) fail(`${where}: tier must be an integer, 0 or more`);
+  // tier null: the layer's one and only file (a JSON layer, an image).
+  if (f.tier !== null && (!Number.isInteger(f.tier) || f.tier < 0)) fail(`${where}: tier must be an integer, 0 or more, or null`);
   // A file is identified by (layer, tier): there are no part files.
   if (seen.has(`${f.layer}\n${f.tier}`)) fail(`${where}: a second file for tier ${f.tier} of ${f.layer}`);
   seen.add(`${f.layer}\n${f.tier}`);
@@ -113,6 +114,9 @@ export function readMeta(json) {
   if (!Array.isArray(json.files)) fail('no files list');
   const seen = new Set();
   for (const f of json.files) checkFile(f, seen);
+  for (const f of json.files) {
+    if (f.tier === null && json.files.some((g) => g !== f && g.layer === f.layer)) fail(`files entry ${JSON.stringify(f.id)}: an untiered file must be its layer's only file`);
+  }
   const freeze = (o) => { if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); Object.values(o).forEach(freeze); } return o; };
   return freeze(json);
 }
@@ -127,7 +131,7 @@ export function readMeta(json) {
  * @property {string} url        absolute URL to fetch (meta.base + file.path against meta.json's URL): also the immutable cache key
  * @property {'upc1'|'sbf1'|'json'|'image'} format  how to decode it
  * @property {string} layer      the layer it belongs to (LayerRegistry routes on this)
- * @property {number} tier       tier index within its layer; (layer, tier) identifies a file
+ * @property {number|null} tier  tier index within its layer, null for a layer's only file; (layer, tier) identifies a file
  * @property {number[]|null} fraction  [lo, hi) sampling interval of a uniformly sampled layer, else null
  * @property {number} bytes      size on the wire
  * @property {string} sha256     of the file as served
@@ -146,10 +150,11 @@ export function readMeta(json) {
 // predecessor is absent is dropped with everything above it: for a sampled
 // layer it would not be a uniform sample, and for any layer the lower tier
 // is what the higher one refines.
+const tierOf = (f) => f.tier ?? 0;   // an untiered file is its layer's tier 0
 function tiersOf(files) {
   const run = [];
-  for (const f of [...files].sort((a, b) => a.tier - b.tier)) {
-    if (f.tier !== run.length) break;
+  for (const f of [...files].sort((a, b) => tierOf(a) - tierOf(b))) {
+    if (tierOf(f) !== run.length) break;
     if (f.fraction && Math.abs(f.fraction[0] - (run.length ? run[run.length - 1].fraction[1] : 0)) > F_EPS) break;
     run.push(f);
   }
@@ -207,7 +212,7 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
     const web = layer === WEB_REAL || layer === WEB_FILL;
     // The web pair is held to the common fraction; every other layer, whether
     // sampled or by priority, takes its tiers up to the device's detail tier.
-    const run = tiersOf(files).filter((f) => (web ? f.fraction && f.fraction[1] <= fraction + F_EPS : f.tier <= budget.detailTier));
+    const run = tiersOf(files).filter((f) => (web ? f.fraction && f.fraction[1] <= fraction + F_EPS : tierOf(f) <= budget.detailTier));
     run.forEach((f, index) => {
       const step = web ? stops.findIndex((h) => f.fraction[1] <= h + F_EPS) : index;
       jobs.push({

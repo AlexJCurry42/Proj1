@@ -23,12 +23,13 @@ import { setSfxEnabled } from './sound.js';
 import { readPref, writePref } from './prefs.js';
 
 // Development switch for the v119 "Map of the universe" (js/universe/). Off
-// for everyone until the release is cut. Opening the app once with
-// `?universe=1` turns it on for this browser and `?universe=0` turns it off
-// again; while on, the Universe switch below opens the new map INSTEAD of
+// for everyone until the release is cut. Opening the app with `?universe=1`
+// turns it on for this browser and opens the map; `?universe=0` turns it off
+// again. While on, the Universe switch below opens the new map INSTEAD of
 // the cosmic web (the two share their chrome and never run in one page).
+const universeAsked = () => new URLSearchParams(location.search).get('universe');
 function universeMapEnabled() {
-  const asked = new URLSearchParams(location.search).get('universe');
+  const asked = universeAsked();
   if (asked === '1' || asked === '0') writePref('universe-dev', asked === '1');
   return readPref('universe-dev', false) === true;
 }
@@ -423,6 +424,9 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   // The map is also left from inside (Escape, "Back to the sky", eviction):
   // the switch follows the mode's own announcement.
   if (universeMap) document.addEventListener('universe:state', (e) => cosmosToggle.setChecked(e.detail.state === 'on'));
+  if (universeMap && universeAsked() === '1') {
+    import('./universe/mode.js').then((m) => m.setUniverseMap(true)).catch((err) => console.error('universe map:', err));
+  }
 
   // -------------------------------------------------------------- Display ---
   addDockSection(catalogList, 'Display');
