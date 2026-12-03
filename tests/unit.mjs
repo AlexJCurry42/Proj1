@@ -767,6 +767,186 @@ await test('service worker: shell code never changes under an unchanged VERSION'
     `Bump VERSION in sw.js and SHELL_VERSION in js/version.js to the same new value, then run \`${shellLock.LOCK_COMMAND}\` and commit tests/shell.lock.json.`);
 });
 
+// ------------------------------------------- catalogue mirror failover ---
+
+await test('services table: every mirror is https, CDS stays as a fallback, CfA first where verified', async () => {
+  const { SERVICES, SIMBAD_PAGE_URL, tapQueryUrl, serviceCredit } = await import('../js/services.js');
+  for (const [key, svc] of Object.entries(SERVICES)) {
+    assert.ok(svc.label && svc.mirrors.length > 0, `${key} needs a label and at least one mirror`);
+    for (const m of svc.mirrors) {
+      assert.equal(new URL(m.url).protocol, 'https:', `${key}: ${m.url} must be https`);
+      assert.ok(m.name, `${key}: ${m.url} needs a credit name`);
+    }
+  }
+  assert.match(SERVICES.simbadTap.mirrors[0].url, /harvard\.edu/, 'SIMBAD: the CfA mirror answers; CDS 404s');
+  assert.ok(SERVICES.simbadTap.mirrors.some((m) => /cds\.unistra\.fr/.test(m.url)), 'SIMBAD keeps CDS as a fallback');
+  assert.match(SERVICES.sesame.mirrors[0].url, /harvard\.edu.*\?$/, 'Sesame: CfA first, ending in ?');
+  assert.ok(SERVICES.sesame.mirrors.every((m) => m.url.endsWith('?')), 'Sesame bases take the name appended');
+  assert.match(SIMBAD_PAGE_URL, /^https:\/\/simbad\.harvard\.edu\//);
+  assert.equal(tapQueryUrl('https://x/sync', "SELECT 'a b'"),
+    "https://x/sync?request=doQuery&lang=adql&format=json&query=SELECT%20'a%20b'");
+  assert.equal(serviceCredit('simbadTap', SERVICES.simbadTap.mirrors[0]), 'SIMBAD (CfA mirror)');
+  // The service worker must precache the new module (offline boot).
+  const { readFileSync } = await import('node:fs');
+  assert.ok(readFileSync(new URL('../sw.js', import.meta.url), 'utf8').includes("'js/services.js'"),
+    'sw.js SHELL must list js/services.js');
+});
+
+await test('fetchFromMirrors: which failures move on, 400 does not, sticky winner, unparseable 200', async () => {
+  const { fetchFromMirrors, resetMirrorState, mirrorOrder } = await import('../js/net.js');
+  const { SERVICES, parseTapJson } = await import('../js/services.js');
+  const [cfa, cds] = SERVICES.simbadTap.mirrors.map((m) => m.url);
+  const TAP_OK = JSON.stringify({ metadata: [{ name: 'main_id' }], data: [['M 31']] });
+  // A scripted fetch: per base URL, what that server does.
+  const stub = (script) => {
+    const calls = [];
+    const fn = async (url, init) => {
+      calls.push(url);
+      const r = script[url.startsWith(cfa) ? cfa : cds];
+      if (r === 'network') throw new TypeError('Failed to fetch');
+      if (r === 'hang') {
+        return new Promise((resolve, reject) => init.signal.addEventListener('abort',
+          () => reject(new DOMException('The operation was aborted.', 'AbortError'))));
+      }
+      return { ok: r.status >= 200 && r.status < 300, status: r.status, text: async () => r.body ?? '' };
+    };
+    fn.calls = calls;
+    return fn;
+  };
+  const go = (fetchImpl, extra = {}) =>
+    fetchFromMirrors('simbadTap', (b) => `${b}?q`, { parse: parseTapJson, fetchImpl, ...extra });
+
+  for (const failure of [{ status: 404 }, { status: 429 }, { status: 500 }, { status: 503 }, 'network',
+    { status: 200, body: '<html>Down for maintenance</html>' }]) {
+    resetMirrorState();
+    const f = stub({ [cfa]: failure, [cds]: { status: 200, body: TAP_OK } });
+    const r = await go(f);
+    assert.equal(r.mirror.url, cds, `${JSON.stringify(failure)} on the first mirror must fail over`);
+    assert.equal(r.host, new URL(cds).host);
+    assert.deepEqual(r.data.data, [['M 31']]);
+    assert.equal(f.calls.length, 2, 'one attempt per mirror: no same-host retry');
+  }
+
+  // 400: the query itself is wrong — every mirror would reject it.
+  resetMirrorState();
+  let f = stub({ [cfa]: { status: 400 }, [cds]: { status: 200, body: TAP_OK } });
+  await assert.rejects(go(f), (e) => e.status === 400 && !e.unreachable);
+  assert.equal(f.calls.length, 1, 'a 400 must not be retried on another mirror');
+
+  // Sticky: the mirror that answered is asked FIRST next time.
+  resetMirrorState();
+  f = stub({ [cfa]: { status: 404 }, [cds]: { status: 200, body: TAP_OK } });
+  await go(f);
+  assert.deepEqual(mirrorOrder('simbadTap').map((m) => m.url), [cds, cfa]);
+  f = stub({ [cfa]: { status: 200, body: TAP_OK }, [cds]: { status: 200, body: TAP_OK } });
+  assert.equal((await go(f)).mirror.url, cds, 'the last winner is asked first');
+  assert.equal(f.calls.length, 1);
+
+  // pin: only that mirror, and it does not move the sticky choice.
+  resetMirrorState();
+  f = stub({ [cfa]: { status: 200, body: TAP_OK }, [cds]: { status: 404 } });
+  await assert.rejects(go(f, { pin: cds }), (e) => e.unreachable);
+  assert.equal(f.calls.length, 1);
+  assert.equal(mirrorOrder('simbadTap')[0].url, cfa);
+
+  // A hung mirror times out and fails over.
+  resetMirrorState();
+  f = stub({ [cfa]: 'hang', [cds]: { status: 200, body: TAP_OK } });
+  assert.equal((await go(f, { timeoutMs: 50 })).mirror.url, cds);
+
+  // Everything down: one error, marked unreachable, naming the service.
+  resetMirrorState();
+  f = stub({ [cfa]: { status: 503 }, [cds]: 'network' });
+  await assert.rejects(go(f), (e) => e.unreachable === true && /SIMBAD is unreachable/.test(e.message));
+  resetMirrorState();
+});
+
+await test('health check: verdicts from canned responses (OK / OUTAGE / DRIFT / hard gates)', async () => {
+  const hc = await import('./health-check.mjs');
+  const ok = { status: 200, cors: '*', shapeOk: true };
+  const noCors = { status: 200, cors: null, shapeOk: true };
+  const notFound = { status: 404, cors: null, shapeOk: false };
+  const dead = { status: 0, cors: null, shapeOk: false, error: 'ETIMEDOUT' };
+  const wrongShape = { status: 200, cors: '*', shapeOk: false, note: 'columns missing [otype]' };
+  const maintenance = { status: 200, cors: '*', shapeOk: false, note: 'not JSON' };
+
+  // One live mirror is enough; the dead CDS host is just noted.
+  let v = hc.serviceVerdict([{ host: 'simbad.harvard.edu', query: ok }, { host: 'simbad.cds.unistra.fr', query: notFound }]);
+  assert.equal(v.verdict, 'OK');
+  assert.match(v.detail, /served by simbad\.harvard\.edu/);
+  // Down everywhere, canary included — an upstream 404 is an OUTAGE, not drift.
+  v = hc.serviceVerdict([{ host: 'a', query: notFound, canary: notFound }, { host: 'b', query: dead, canary: dead }]);
+  assert.equal(v.verdict, 'OUTAGE');
+  // The canary answers but our query no longer fits: DRIFT.
+  v = hc.serviceVerdict([{ host: 'a', query: wrongShape, canary: ok }, { host: 'b', query: dead, canary: dead }]);
+  assert.equal(v.verdict, 'DRIFT');
+  // CORS gone everywhere: the browser can't use it — drift, not an outage…
+  assert.equal(hc.serviceVerdict([{ host: 'a', query: noCors, canary: noCors }]).verdict, 'DRIFT');
+  // …but a server-side pipeline doesn't need CORS.
+  assert.equal(hc.serviceVerdict([{ host: 'a', query: noCors }], { cors: false }).verdict, 'OK');
+  // A maintenance page on query AND canary is an outage.
+  assert.equal(hc.serviceVerdict([{ host: 'a', query: maintenance, canary: maintenance }]).verdict, 'OUTAGE');
+
+  // Rail bands: hard gate; down to the last of several mirrors = DEGRADED.
+  assert.equal(hc.bandVerdict('DSS2', [{ host: 'a', ok: false, note: 'x' }, { host: 'b', ok: false, note: 'y' }]).verdict, 'FAIL');
+  assert.equal(hc.bandVerdict('DSS2', [{ host: 'a', ok: true }, { host: 'b', ok: false, note: 'y' }]).verdict, 'DEGRADED');
+  assert.equal(hc.bandVerdict('2MASS', [{ host: 'a', ok: true }]).verdict, 'OK');
+  assert.equal(hc.bandVerdict('DSS2', [{ host: 'a', ok: true }, { host: 'b', ok: true }]).verdict, 'OK');
+
+  // Photos: a 404 is a hard failure; rate limits and 5xx are an outage.
+  assert.equal(hc.photoVerdict([{ file: 'a', status: 200 }, { file: 'b', status: 404 }]).verdict, 'FAIL');
+  assert.equal(hc.photoVerdict([{ file: 'a', status: 200 }, { file: 'b', status: 429 }]).verdict, 'OUTAGE');
+  assert.equal(hc.photoVerdict([{ file: 'a', status: 200 }]).verdict, 'OK');
+
+  // Only red verdicts fail the job; outages and degraded bands are warnings.
+  const results = [
+    { name: 'x', verdict: 'OK', detail: '' }, { name: 'y', verdict: 'OUTAGE', detail: 'down' },
+    { name: 'z', verdict: 'DEGRADED', detail: 'last mirror' }, { name: 'i', verdict: 'INFO', detail: '' }
+  ];
+  assert.equal(hc.finalExitCode(results), 0);
+  assert.equal(hc.finalExitCode([...results, { name: 'd', verdict: 'DRIFT', detail: '' }]), 1);
+  assert.equal(hc.finalExitCode([...results, { name: 'f', verdict: 'FAIL', detail: '' }]), 1);
+  assert.equal(hc.annotation(results[1]), '::warning title=OUTAGE::y: down');
+  assert.match(hc.annotation({ name: 'd', verdict: 'DRIFT', detail: 'q' }), /^::error title=DRIFT::/);
+  assert.equal(hc.annotation(results[0]), null);
+  const table = hc.summaryTable([...results, { name: 'p|q', verdict: 'DRIFT', detail: 'a\nb' }]);
+  assert.ok(table.includes('| Check | Verdict | Detail |'));
+  assert.ok(table.includes('| p\\|q | ❌ DRIFT | a b |'), table);
+});
+
+await test('health check: gatherService probes the real query, canaries only on failure', async () => {
+  const hc = await import('./health-check.mjs');
+  const { SERVICES } = await import('../js/services.js');
+  const TAP = (cols) => JSON.stringify({ metadata: cols.map((name) => ({ name })), data: [cols.map(() => 1)] });
+  const bases = SERVICES.simbadTap.mirrors.map((m) => m.url);
+  const seen = [];
+  // CfA answers the canary but the real query lost a column (drift); CDS 404s.
+  const fakeProbe = async (url) => {
+    seen.push(url);
+    if (url.startsWith(bases[1])) return { status: 404, cors: null, body: 'nope' };
+    return { status: 200, cors: '*', body: url.endsWith('canary') ? TAP(['main_id']) : TAP(['main_id', 'ra', 'dec']) };
+  };
+  const canary = Object.assign((b) => `${b}?canary`, { shape: hc.tapShape(['main_id']) });
+  const drift = await hc.gatherService({
+    mirrors: bases, canary,
+    query: (b, p) => hc.step(`${b}?galaxies`, hc.tapShape(['main_id', 'otype', 'ra', 'dec']), p)
+  }, fakeProbe);
+  assert.equal(seen.length, 4, 'the query on both mirrors, then a canary on both');
+  const v = hc.serviceVerdict(drift);
+  assert.equal(v.verdict, 'DRIFT');
+  assert.match(v.detail, /otype/);
+  // Healthy: no canary requests at all.
+  seen.length = 0;
+  const good = await hc.gatherService({
+    mirrors: bases, canary, query: (b, p) => hc.step(`${b}?x`, hc.tapShape(['main_id']), p)
+  }, fakeProbe);
+  assert.equal(seen.length, 2);
+  assert.equal(hc.serviceVerdict(good).verdict, 'OK');
+  // The Gaia check must demand a CATALOGUE descriptor, not any HiPS.
+  assert.equal(hc.hipsCatalogShape('hips_tile_format = png\ndataproduct_type = image').ok, false);
+  assert.equal(hc.hipsCatalogShape('dataproduct_type = catalog\nhips_order = 10').ok, true);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

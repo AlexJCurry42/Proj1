@@ -908,6 +908,217 @@ await scenario('center ID: a known object under the crosshair pops its card', as
   await ctx.close();
 });
 
+// ---- catalogue services: mirror failover and honest failure ----
+// Every catalogue host is faked with Playwright request routing, so these
+// run identically offline, in CI, and while CDS is down for real.
+const CORS = { 'access-control-allow-origin': '*' };
+const tapJson = (cols, rows) => JSON.stringify({ metadata: cols.map((name) => ({ name })), data: rows });
+const SIMBAD_HOSTS = /^simbad\.(harvard\.edu|cds\.unistra\.fr)$/;
+const SESAME_HOST = (u) => u.hostname === 'vizier.cfa.harvard.edu' || (u.hostname === 'cds.unistra.fr' && u.pathname.includes('sesame'));
+const sesameXml = (name, ra, dec) => `<?xml version="1.0" encoding="UTF-8"?>
+<Sesame><Target option="SNVA"><name>${name}</name>
+${ra == null ? '<INFO>*** Nothing found ***</INFO>' : `<Resolver name="S=Simbad"><otype>*</otype><jradeg>${ra}</jradeg><jdedeg>${dec}</jdedeg><oname>${name}</oname></Resolver>`}
+</Target></Sesame>`;
+// Every toast ever shown (showToast replaces the visible one, so counting
+// what is on screen would hide a double message).
+const watchToasts = (page) => page.evaluate(() => {
+  window.__toasts = [];
+  new MutationObserver((muts) => {
+    for (const m of muts) for (const n of m.addedNodes) {
+      if (n.classList?.contains('toast')) window.__toasts.push({ kind: n.className, text: n.textContent || '' });
+    }
+  }).observe(document.getElementById('toast-container'), { childList: true });
+});
+const toasts = (page) => page.evaluate(() => window.__toasts);
+// waitForFunction with a diagnosis: on timeout, say what WAS on screen.
+async function waitFor(page, fn, arg, timeout, what) {
+  try {
+    await page.waitForFunction(fn, arg, { timeout });
+  } catch (err) {
+    const seen = await toasts(page).catch(() => null);
+    throw new Error(`${what}: timed out; toasts=${JSON.stringify(seen)}; console tail: ${page.__console.slice(-6).join(' | ')}`);
+  }
+}
+const tapRawObject = (page, ra, dec) => page.evaluate(([r, d]) =>
+  window.__aladin.callbacksByEventName.objectClicked({ ra: r, dec: d, data: {} }), [ra, dec]);
+
+await scenario('catalogue failover: SIMBAD primary 404s, the next mirror answers a tap silently', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  const hits = [];
+  await page.route((u) => SIMBAD_HOSTS.test(u.hostname), (route) => {
+    const u = new URL(route.request().url());
+    const q = u.searchParams.get('query') || '';
+    hits.push(`${u.hostname} ${/allfluxes/.test(q) ? 'allfluxes' : 'detail'}`);
+    if (u.hostname === 'simbad.harvard.edu') return route.fulfill({ status: 404, headers: CORS, body: 'not here' });
+    const body = /allfluxes/.test(q)
+      ? tapJson(['V'], [[3.44]])
+      : tapJson(['oid', 'main_id', 'otype', 'ra', 'dec', 'plx_value', 'sp_type', 'dist'],
+        [[1575544, 'M  31', 'AGN', 10.684708, 41.26875, null, null, 0.0001]]);
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'application/json', body });
+  });
+  await tapRawObject(page, 10.6847, 41.2691);
+  await waitFor(page, () => !document.getElementById('detail-panel').hidden &&
+    /M\s+31/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'detail panel for the mirror-resolved object');
+  const panel = await page.evaluate(() => ({
+    text: document.getElementById('detail-content').textContent,
+    simbad: [...document.querySelectorAll('#detail-content .dlinks a')].find((a) => a.textContent === 'SIMBAD')?.href || ''
+  }));
+  assert(/3\.44/.test(panel.text), 'the magnitude (allfluxes) must come from the mirror that resolved the object');
+  assert(JSON.stringify(hits) === JSON.stringify(['simbad.harvard.edu detail', 'simbad.cds.unistra.fr detail', 'simbad.cds.unistra.fr allfluxes']),
+    `expected primary 404 → mirror, then allfluxes pinned to the same mirror; got ${hits.join(', ')}`);
+  assert(panel.simbad.startsWith('https://simbad.harvard.edu/simbad/sim-basic?Ident='), `SIMBAD link must use the live page host, got ${panel.simbad}`);
+  // A fallback that works stays silent.
+  assert(!(await toasts(page)).some((t) => /error/.test(t.kind)), `no error toast expected: ${JSON.stringify(await toasts(page))}`);
+  // A second tap starts at the mirror that answered (sticky): one request, no 404 first.
+  hits.length = 0;
+  await tapRawObject(page, 10.70, 41.30);
+  await page.waitForTimeout(500);
+  assert(hits[0] === 'simbad.cds.unistra.fr detail', `the next lookup must start at the last good mirror, got ${hits.join(', ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('catalogue outage: every SIMBAD mirror down — one clear message, panel closes, switch returns to off', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  let simbadAsked = 0;
+  await page.route((u) => SIMBAD_HOSTS.test(u.hostname), (route) => {
+    simbadAsked++;
+    return new URL(route.request().url()).hostname === 'simbad.harvard.edu'
+      ? route.fulfill({ status: 503, headers: CORS, body: '<html>maintenance</html>' })
+      : route.abort('connectionrefused');
+  });
+  await tapRawObject(page, 10.6847, 41.2691);
+  await waitFor(page, () => document.getElementById('detail-panel').hidden, null, 20000, 'detail panel closing after the failed lookup');
+  let shown = (await toasts(page)).filter((t) => /error/.test(t.kind));
+  assert(shown.length === 1, `exactly one error toast for a failed tap, got ${JSON.stringify(shown)}`);
+  assert(/unreachable right now/.test(shown[0].text) && !/HTTP \d/.test(shown[0].text),
+    `the message must say the source is unreachable (no raw HTTP code), got "${shown[0].text}"`);
+
+  // A live catalogue layer: one message in plain words, and its switch
+  // goes back to off instead of sitting on with nothing drawn.
+  await page.evaluate(() => { window.__toasts.length = 0; });
+  await flipRow(page, 'Galaxies');
+  await waitFor(page, () => {
+    const li = [...document.querySelectorAll('#layer-dock-list li')].find((el) => el.querySelector('.toggle-text')?.textContent === 'Galaxies');
+    return li && !li.querySelector('input').checked;
+  }, null, 20000, 'galaxies switch returning to off');
+  shown = (await toasts(page)).filter((t) => /error/.test(t.kind));
+  assert(shown.length === 1, `exactly one message for the layer, got ${JSON.stringify(shown)}`);
+  assert(/Galaxies couldn.t load/.test(shown[0].text) && /off and on/.test(shown[0].text),
+    `layer message must say what failed and how to retry, got "${shown[0].text}"`);
+  assert(!/SIMBAD|TAP|next session/.test(shown[0].text), `no jargon / false retry promise: "${shown[0].text}"`);
+  // Retry = switch it on again: it really queries again, and on a second
+  // failure the switch returns to off again (the same message stays up).
+  const before = simbadAsked;
+  await flipRow(page, 'Galaxies');
+  assert((await rowState(page, 'Galaxies')).checked === true, 'the switch flips on for the retry');
+  await waitFor(page, () => {
+    const li = [...document.querySelectorAll('#layer-dock-list li')].find((el) => el.querySelector('.toggle-text')?.textContent === 'Galaxies');
+    return li && !li.querySelector('input').checked;
+  }, null, 20000, 'galaxies switch off after the retry');
+  assert(simbadAsked > before, 'switching the layer on again must re-query');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('Gaia stars: every catalogue host down — the message shows and the switch returns to off', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  const asked = [];
+  await page.route((u) => /^(hipscat\.cds\.unistra\.fr|axel\.u-strasbg\.fr)$/.test(u.hostname), (route) => {
+    asked.push(new URL(route.request().url()).hostname);
+    return asked.length === 1
+      ? route.fulfill({ status: 404, headers: CORS, body: 'no' })
+      : route.abort('timedout');
+  });
+  await flipRow(page, 'Gaia stars');
+  await waitFor(page, () => window.__toasts.some((t) => /Gaia star catalogue is offline \(CDS outage\)/.test(t.text)), null, 20000, 'the Gaia outage message');
+  const row = await rowState(page, 'Gaia stars');
+  assert(row.checked === false, 'the Gaia switch must return to off');
+  assert(!row.loading, 'the shimmer must clear');
+  assert(asked.join(',') === 'hipscat.cds.unistra.fr,axel.u-strasbg.fr', `both catalogue hosts must be tried in order, got ${asked.join(',')}`);
+  assert((await toasts(page)).filter((t) => /error/.test(t.kind)).length === 1, 'exactly one message');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('name search: local names need no network; Sesame fails over; outages say so exactly once', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  const asked = [];
+  let mode = { cfa: 'ok', cds: 'ok', delay: 0 };
+  await page.route((u) => SESAME_HOST(new URL(u)), async (route) => {
+    const u = new URL(route.request().url());
+    const host = u.hostname === 'vizier.cfa.harvard.edu' ? 'cfa' : 'cds';
+    asked.push(host);
+    if (mode.delay) await new Promise((r) => setTimeout(r, mode.delay));
+    const name = decodeURIComponent(u.search.slice(1));
+    if (mode[host] === 'down') return route.abort('connectionrefused');
+    if (mode[host] === 'nothing') return route.fulfill({ status: 200, headers: CORS, contentType: 'text/xml', body: sesameXml(name, null) });
+    return route.fulfill({ status: 200, headers: CORS, contentType: 'text/xml', body: sesameXml(name, 12.3456, 45.678) });
+  });
+  const search = async (q) => {
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    asked.length = 0;
+    await page.fill('#search-input', q);
+    await page.waitForTimeout(300); // let the suggestion list render, as a typist would see it
+    await page.press('#search-input', 'Enter');
+  };
+  const errorToasts = async () => (await toasts(page)).filter((t) => /error/.test(t.kind));
+
+  // 1. Bundled names resolve locally — even with every name service down.
+  mode = { cfa: 'down', cds: 'down', delay: 0 };
+  await search('Ring Nebula');
+  await waitFor(page, () => /Ring Nebula/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 5000, 'Ring Nebula resolved locally');
+  await search('Andromeda');
+  await waitFor(page, () => /Andromeda Galaxy/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 5000, 'Andromeda resolved locally');
+  assert(asked.length === 0, `local names must not touch the network, asked: ${asked.join(',')}`);
+  assert((await errorToasts()).length === 0, 'no error for a locally known name');
+
+  // 2. The first Sesame mirror (CfA) answers.
+  mode = { cfa: 'ok', cds: 'ok', delay: 0 };
+  await search('HD 4747');
+  await waitFor(page, () => /HD 4747/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'HD 4747 from the first mirror');
+  assert(asked.join(',') === 'cfa', `the first Sesame mirror must be asked first and only, got ${asked.join(',')}`);
+
+  // 3. The first mirror fails: the second answers, silently.
+  mode = { cfa: 'down', cds: 'ok', delay: 0 };
+  await search('HD 4748');
+  await waitFor(page, () => /HD 4748/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'HD 4748 from the second mirror');
+  assert(asked.join(',') === 'cfa,cds', `must fail over to the second mirror, got ${asked.join(',')}`);
+  assert((await errorToasts()).length === 0, 'a working fallback stays silent');
+
+  // 4. Both down: a visible "Searching…" state while in flight, then
+  //    exactly one plain message — no raw error text, no "No results".
+  mode = { cfa: 'down', cds: 'down', delay: 400 };
+  await search('HD 9999');
+  await waitFor(page, () => document.getElementById('search-form').getAttribute('aria-busy') === 'true' &&
+    !document.querySelector('#search-form .search-busy').hidden, null, 3000, 'the Searching… busy state');
+  await waitFor(page, () => window.__toasts.length > 0, null, 20000, 'the unreachable message');
+  await page.waitForTimeout(1500); // a stray second message would land here
+  let errs = await errorToasts();
+  assert(errs.length === 1, `exactly one message when the name service is unreachable, got ${JSON.stringify(errs)}`);
+  assert(errs[0].text.includes("Search can't reach the name service right now. Try a suggestion or coordinates."),
+    `plain unreachable message expected, got "${errs[0].text}"`);
+  assert(await page.evaluate(() => !document.getElementById('search-form').hasAttribute('aria-busy') &&
+    document.querySelector('#search-form .search-busy').hidden), 'the busy state must clear');
+
+  // 5. A genuine negative answer is the only "No results found" — and it
+  //    is an answer, so no other mirror is asked.
+  mode = { cfa: 'nothing', cds: 'nothing', delay: 0 };
+  await search('Zorblax 9');
+  await waitFor(page, () => window.__toasts.length > 0, null, 10000, 'the not-found message');
+  await page.waitForTimeout(800);
+  errs = await errorToasts();
+  assert(errs.length === 1 && /No results found for "Zorblax 9"/.test(errs[0].text),
+    `a not-found answer must say so once, got ${JSON.stringify(errs)}`);
+  assert(asked.length === 1, `a negative answer is an answer: no failover, got ${asked.join(',')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('onboarding: guided tour steps through, persists; ? and / work', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { geolocation: false, guide: true });
   // Menus must NOT open themselves on a first visit — the tour points

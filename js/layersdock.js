@@ -242,21 +242,42 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   });
 
   // Off by default, created lazily on first enable: heavy/bulk layers.
-  let gaiaCat = null;
-  addToggle(catalogList, {
+  //
+  // Live layers can find their source down (the CDS outage of November
+  // 2026). Each says so once, in plain words, and its switch returns to OFF
+  // — a switch that sits on with nothing drawn reads as a broken app. The
+  // user retries by switching it on again.
+  const gaiaRef = { cat: null, loading: false };
+  const gaiaToggle = addToggle(catalogList, {
     label: 'Gaia stars', color: '#ffffff', checked: false,
-    onToggle: (v) => {
-      if (v && !gaiaCat) gaiaCat = initGaiaHips(aladin);
-      else setCatalogVisible(gaiaCat, v);
+    onToggle: async (v) => {
+      if (v && !gaiaRef.cat) {
+        if (gaiaRef.loading) return;
+        gaiaRef.loading = true;
+        gaiaToggle.setLoading(true);
+        try {
+          gaiaRef.cat = await initGaiaHips(aladin); // null: unreachable, already explained
+        } finally {
+          gaiaRef.loading = false;
+          gaiaToggle.setLoading(false);
+        }
+        if (!gaiaRef.cat) { gaiaToggle.setChecked(false); return; }
+        // Switched off again while the descriptor was in flight.
+        if (!gaiaToggle.isChecked()) setCatalogVisible(gaiaRef.cat, false);
+      } else {
+        setCatalogVisible(gaiaRef.cat, v);
+      }
     }
   });
 
   let galaxiesCat = null;
-  addToggle(catalogList, {
+  const galaxiesToggle = addToggle(catalogList, {
     label: 'Galaxies', color: '#ffcc66', checked: false,
     onToggle: (v) => {
       if (v && !galaxiesCat) {
-        galaxiesCat = initGalaxiesLayer(aladin, onZoom, onPosition);
+        galaxiesCat = initGalaxiesLayer(aladin, onZoom, onPosition, {
+          onUnavailable: () => { galaxiesToggle.setChecked(false); setCatalogVisible(galaxiesCat, false); }
+        });
       } else {
         galaxiesCat?.dsaSetEnabled?.(v); // stop/restart live SIMBAD queries
         setCatalogVisible(galaxiesCat, v);
@@ -309,6 +330,9 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
         setCatalogVisible(stellarRef.catalog, v);
       }
       if (v && !simbadBhCat) {
+        // The switch keeps the curated black holes on screen when the live
+        // catalogue is down (its message says so), so it stays on: only the
+        // live part stands down until the next off-and-on.
         simbadBhCat = initSimbadBlackHolesLayer(aladin, onZoom, onPosition);
       } else {
         simbadBhCat?.dsaSetEnabled?.(v); // stop/restart live SIMBAD queries
@@ -339,11 +363,13 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   });
 
   let milliquasCat = null;
-  addToggle(catalogList, {
+  const milliquasToggle = addToggle(catalogList, {
     label: 'AGN & quasars', color: '#ff453a', checked: false,
     onToggle: (v) => {
       if (v && !milliquasCat) {
-        milliquasCat = initMilliquasLayer(aladin, onZoom, onPosition);
+        milliquasCat = initMilliquasLayer(aladin, onZoom, onPosition, {
+          onUnavailable: () => { milliquasToggle.setChecked(false); setCatalogVisible(milliquasCat, false); }
+        });
       } else {
         milliquasCat?.dsaSetEnabled?.(v); // stop/restart live VizieR queries
         setCatalogVisible(milliquasCat, v);

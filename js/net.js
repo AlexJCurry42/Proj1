@@ -1,5 +1,9 @@
 // Project Planetarium — shared network helper: every external request gets a
 // 10s timeout and a single retry, per the project's engineering standards.
+// Catalogue services with mirrors go through fetchFromMirrors() instead,
+// which trades the same-host retry for a walk down the mirror list.
+
+import { SERVICES } from './services.js';
 
 const DEFAULT_TIMEOUT_MS = 10000;
 
@@ -29,6 +33,85 @@ export async function fetchText(url, { timeoutMs = DEFAULT_TIMEOUT_MS, retries =
   } finally {
     clearTimeout(timer);
   }
+}
+
+// ------------------------------------------------------ mirror failover ---
+
+const MIRROR_TIMEOUT_MS = 8000;
+// Which mirror of each service answered last this session. The next call
+// starts there, so a dead primary costs one timeout per session, not one
+// per query.
+const stickyMirror = new Map(); // service key -> mirror url
+
+/** Forget the sticky choices (unit tests). */
+export function resetMirrorState() { stickyMirror.clear(); }
+
+/** The mirrors of a service in the order the next call will try them. */
+export function mirrorOrder(key) {
+  const svc = SERVICES[key];
+  if (!svc) throw new Error(`unknown service "${key}"`);
+  const sticky = stickyMirror.get(key);
+  const first = svc.mirrors.find((m) => m.url === sticky);
+  return first ? [first, ...svc.mirrors.filter((m) => m !== first)] : [...svc.mirrors];
+}
+
+// A 400 means the QUERY is wrong: every mirror runs the same software and
+// would reject it the same way, so moving on only wastes time. Everything
+// else that goes wrong (network error, timeout, 404, 429, 5xx, a 200 that
+// is not the expected format) is the HOST's problem: try the next one.
+const movesOn = (err) => err.status !== 400;
+
+/**
+ * Fetch from the first mirror of SERVICES[key] that gives a usable answer.
+ *   buildUrl(base)  → the full request URL for one mirror
+ *   parse(text)     → the parsed data; THROW for an unusable body (e.g. a
+ *                     maintenance HTML page served with 200)
+ *   pin             → a mirror url: ask only that mirror (a follow-up query
+ *                     that must hit the server that answered the first one)
+ * Returns { data, mirror, host }. When every mirror fails, throws an Error
+ * with .unreachable = true (and .status/.cause from the last failure).
+ */
+export async function fetchFromMirrors(key, buildUrl, {
+  parse = (t) => t, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null
+} = {}) {
+  const doFetch = fetchImpl || ((...a) => fetch(...a));
+  const svc = SERVICES[key];
+  const order = pin ? svc.mirrors.filter((m) => m.url === pin) : mirrorOrder(key);
+  if (!order.length) throw new Error(`no such mirror for ${key}: ${pin}`);
+  let lastErr = null;
+  for (const mirror of order) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await doFetch(buildUrl(mirror.url), { signal: controller.signal });
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      const text = await res.text();
+      let data;
+      try { data = parse(text); } catch (e) {
+        throw new Error(`unexpected response (${e.message})`);
+      }
+      if (!pin) stickyMirror.set(key, mirror.url);
+      return { data, mirror, host: new URL(mirror.url).host };
+    } catch (e) {
+      // (A DOMException's message is read-only: wrap rather than rewrite.)
+      const err = controller.signal.aborted && !e.status ? new Error(`timed out after ${timeoutMs / 1000} s`) : e;
+      if (!movesOn(err)) throw err;
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const err = new Error(offline ? 'you appear to be offline' : `${svc.label} is unreachable right now`);
+  err.unreachable = true;
+  err.offline = offline;
+  err.status = lastErr?.status;
+  err.cause = lastErr;
+  throw err;
 }
 
 // Bundled data files are immutable within a session (the service worker

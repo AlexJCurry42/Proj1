@@ -7,6 +7,18 @@
 
 import { showToast } from './ui.js';
 
+/**
+ * The plain-language failure line for a live layer: what failed, why, and
+ * how to retry — no service jargon (users don't know what a TAP is).
+ *   layerFailMsg('Galaxies', 'galaxy database', err)
+ */
+export function layerFailMsg(layer, source, err, retry = 'Switch the layer off and on to retry.') {
+  const why = err?.offline ? 'You appear to be offline.'
+    : err?.unreachable ? `The ${source} isn't answering right now.`
+    : `The ${source} sent an answer the app couldn't use.`;
+  return `${layer} couldn't load. ${why} ${retry}`;
+}
+
 function debounce(fn, ms) {
   let t = null;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
@@ -17,7 +29,10 @@ function debounce(fn, ms) {
  *   name, shape, sourceSize     — engine catalog config
  *   maxRadiusDeg (default 4)    — cone cap at wide fields
  *   hint                        — one-time toast when enabled very zoomed-out
- *   failMsg                     — one-shot toast when the endpoint is down
+ *   failMsg(err)                — the one toast when the source fails
+ *                                 (err.unreachable: every mirror is down)
+ *   onUnavailable(err)          — called once on that failure, so the dock
+ *                                 can return the layer's switch to off
  *   fetchSources(ra, dec, radiusDeg) → Promise<A.source[]>
  */
 export function makeConeLayer(aladin, onZoom, onPosition, opts) {
@@ -57,9 +72,17 @@ export function makeConeLayer(aladin, onZoom, onPosition, opts) {
       if (typeof cat.removeAll === 'function') cat.removeAll();
       cat.addSources(sources);
     } catch (err) {
-      if (token !== seq) return;
+      if (token !== seq || !enabled) return;
+      // One failure, one message, and the layer stands down: no further
+      // queries until the user switches it off and on again (a deliberate
+      // re-toggle is the retry — see dsaSetEnabled below). The dock turns
+      // the switch off, so it never sits "on" with nothing drawn.
       failed = true;
-      showToast(opts.failMsg, 'error');
+      enabled = false;
+      lastKey = '';
+      try { if (typeof cat.removeAll === 'function') cat.removeAll(); } catch (e) { /* engine mid-redraw */ }
+      showToast(typeof opts.failMsg === 'function' ? opts.failMsg(err) : opts.failMsg, 'error', 9000);
+      opts.onUnavailable?.(err);
     }
   }
 
@@ -69,9 +92,9 @@ export function makeConeLayer(aladin, onZoom, onPosition, opts) {
   // Lets the layer toggle stop live queries entirely while hidden.
   cat.dsaSetEnabled = (v) => {
     enabled = v;
-    // A transient error (even our own 10 s timeout mid-pan) latches
-    // `failed`; a deliberate re-toggle is the user asking for one more
-    // try — grant it without giving up the anti-hammer property.
+    // A failure (even a single timeout mid-pan) latches `failed` and turns
+    // the switch off; a deliberate re-toggle is the user asking for one
+    // more try — grant it without giving up the anti-hammer property.
     if (v) { failed = false; lastKey = ''; refresh(); }
   };
   return cat;

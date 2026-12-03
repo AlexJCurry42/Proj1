@@ -3,7 +3,8 @@
 // (service-probe.yml, manual dispatch). It replays the app's REAL catalogue
 // queries (same ADQL, same parameters as js/catalogs.js, js/ui.js,
 // js/blackholes.js, js/search.js) against the current endpoint and candidate
-// mirrors, the way a browser on the deployed site would send them: a plain
+// mirrors (the app's own mirror lists live in js/services.js), the way a
+// browser on the deployed site would send them: a plain
 // GET with an Origin header. For each it prints the HTTP status, the
 // Access-Control-Allow-Origin header, the latency and whether the response
 // has the shape the app parses. Read-only; nothing is written anywhere.
@@ -57,9 +58,9 @@ const tap = (base, query, fmt = 'json') =>
 
 // ------------------------------------------------------------- candidates --
 const SIMBAD_TAPS = [
-  'https://simbad.cds.unistra.fr/simbad/sim-tap/sync',      // what the app uses
+  'https://simbad.cds.unistra.fr/simbad/sim-tap/sync',      // app fallback (js/services.js)
   'https://simbad.u-strasbg.fr/simbad/sim-tap/sync',        // legacy CDS name
-  'https://simbad.harvard.edu/simbad/sim-tap/sync',         // CfA mirror
+  'https://simbad.harvard.edu/simbad/sim-tap/sync',         // CfA mirror: app primary
   'https://simbad.cfa.harvard.edu/simbad/sim-tap/sync'      // older CfA name
 ];
 const VIZIER_HOSTS = [
@@ -67,15 +68,15 @@ const VIZIER_HOSTS = [
   'vizier.nao.ac.jp', 'vizier.idia.ac.za', 'vizier.hia.nrc.ca'
 ];
 const VIZIER_TAPS = [
-  'https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync',    // what the app uses
+  'https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync',    // the app's only VizieR TAP host
   'https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync',
   'https://tapvizier.cfa.harvard.edu/TAPVizieR/tap/sync',
   ...VIZIER_HOSTS.slice(1).map((h) => `https://${h}/TAPVizieR/tap/sync`)
 ];
 const GAIA_HIPS = [
-  'https://axel.u-strasbg.fr/HiPSCatService/I/355/gaiadr3', // what the app uses
+  'https://axel.u-strasbg.fr/HiPSCatService/I/355/gaiadr3', // app fallback
   'https://axel.cds.unistra.fr/HiPSCatService/I/355/gaiadr3', // engine's built-in default
-  'https://hipscat.cds.unistra.fr/HiPSCatService/I/355/gaiadr3', // current registry entry
+  'https://hipscat.cds.unistra.fr/HiPSCatService/I/355/gaiadr3', // current registry entry: app primary
   'https://alasky.cds.unistra.fr/HiPSCatService/I/355/gaiadr3' // alasky itself answers
 ];
 

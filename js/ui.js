@@ -1,7 +1,8 @@
 // Project Planetarium — UI chrome: toasts, object detail panel, sky destinations,
 // about/credits modal, red-light night-vision mode.
 
-import { fetchJSON } from './net.js';
+import { fetchJSON, fetchFromMirrors } from './net.js';
+import { tapQueryUrl, parseTapJson, serviceCredit, SIMBAD_PAGE_URL } from './services.js';
 import { SHELL_VERSION } from './version.js';
 import { constellationAt } from './constellation.js';
 import { readPref, writePref } from './prefs.js';
@@ -13,8 +14,6 @@ import { cachedObserver } from './observer.js';
 import { appNow } from './clock.js';
 import { SURVEYS } from './spectrum.js';
 import { motionOK } from './motion.js';
-
-const SIMBAD_TAP_URL = 'https://simbad.cds.unistra.fr/simbad/sim-tap/sync';
 
 let objectTypesDict = null;
 const simbadCache = new Map(); // "ra,dec,radius" (rounded) -> result
@@ -41,9 +40,12 @@ export function showToast(message, kind = 'info', timeoutMs = 6000) {
     activeToast.remove(); // replaced instantly: never two on screen
   }
 
+  // ONE announcement mechanism: the container is the live region (errors
+  // assertive, the rest polite). A role=alert/status on each toast as well
+  // made screen readers announce the same message twice.
+  container.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
   const el = document.createElement('div');
   el.className = `toast toast-${kind}`;
-  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
   const msgSpan = document.createElement('span');
   msgSpan.className = 'toast-msg';
   msgSpan.textContent = message;
@@ -137,8 +139,10 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
     `WHERE CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', ${raQ}, ${decQ}, ${radiusDeg})) = 1 ` +
     `ORDER BY dist ASC`;
 
-  const url = `${SIMBAD_TAP_URL}?request=doQuery&lang=adql&format=json&query=${encodeURIComponent(query)}`;
-  const json = await fetchJSON(url);
+  // Through the mirror failover (js/services.js): the CfA mirror first while
+  // the CDS host is down. A total failure throws with a plain message —
+  // "SIMBAD is unreachable right now" — which the tap handler shows once.
+  const { data: json, mirror } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, query), { parse: parseTapJson });
   const rows = json.data || [];
   if (!rows.length) throw new Error('No SIMBAD object found at this position');
 
@@ -153,16 +157,22 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
     dec: get('dec'),
     distancePc: get('plx_value') ? 1000 / get('plx_value') : null,
     spType: get('sp_type') || null,
-    mag: null
+    mag: null,
+    // The credit names the server that actually answered.
+    source: `${serviceCredit('simbadTap', mirror)}, via SIMBAD TAP cone search`
   };
 
   // V magnitude via a SEPARATE query so a schema hiccup in the flux table
   // can never break the main lookup (a compound join here once 400-ed).
+  // It joins on `oid`, an internal id of the server that answered above, so
+  // it is pinned to that same mirror — another server's oid would name a
+  // different object.
   try {
-    const oid = get('oid');
-    if (oid != null) {
+    const oid = Number(get('oid'));
+    if (Number.isInteger(oid)) {
       const magQuery = `SELECT V FROM allfluxes WHERE oidref = ${oid}`;
-      const magJson = await fetchJSON(`${SIMBAD_TAP_URL}?request=doQuery&lang=adql&format=json&query=${encodeURIComponent(magQuery)}`);
+      const { data: magJson } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, magQuery),
+        { parse: parseTapJson, pin: mirror.url });
       const v = magJson.data?.[0]?.[0];
       if (v != null) result.mag = v;
     }
@@ -400,7 +410,7 @@ export function renderDetailPanel(obj) {
     ${obj.approxNote ? `<p class="approx-note">⚠ ${escapeHtml(obj.approxNote)}</p>` : ''}
     ${obj.source ? `<p class="hint">Source: ${escapeHtml(obj.source)}</p>` : ''}
     <div class="dlinks">
-      <a href="https://simbad.cds.unistra.fr/simbad/sim-basic?Ident=${nameForLinks}" target="_blank" rel="noopener">SIMBAD</a>
+      <a href="${SIMBAD_PAGE_URL}?Ident=${nameForLinks}" target="_blank" rel="noopener">SIMBAD</a>
       <a href="https://ned.ipac.caltech.edu/cgi-bin/objsearch?objname=${nameForLinks}" target="_blank" rel="noopener">NED</a>
       <a href="https://en.wikipedia.org/w/index.php?search=${nameForLinks}" target="_blank" rel="noopener">Wikipedia</a>
     </div>
@@ -678,10 +688,6 @@ export async function initTours(aladin, spectrum) {
     const destFloor = SURVEYS.find(s => s.id === t.survey)?.minFov;
     try { aladin.setFoVRange?.(Math.min(destFloor ?? 0.02, t.fov_deg), 320); } catch (err) { /* older builds */ }
 
-    // Destination tiles start fetching NOW, behind an invisible overlay, so
-    // the reveal later is a pure opacity ramp instead of a cold tile load.
-    spectrum?.primeSurvey?.(t.survey);
-
     // The wavelength reveal rides the final 45% of the arc — the fast pan
     // happens in one steady light, and the new survey breathes in as the
     // camera settles onto the destination.
@@ -727,9 +733,10 @@ export function initAboutModal() {
     <p>Project Planetarium: a browser-based window on the whole sky, built with <a href="https://aladin.cds.unistra.fr/AladinLite/" target="_blank" rel="noopener">Aladin Lite v3</a>, streaming imagery and catalog data live from public astronomical archives.</p>
     <h3>Imagery &amp; sky rendering</h3>
     <ul>
-      <li><strong>Aladin Lite v3.9.0-beta</strong> &mdash; CDS, Observatoire de Strasbourg &amp; CNRS. Bundled with this app; LGPL-3.0-or-later, <a href="https://github.com/cds-astro/aladin-lite" target="_blank" rel="noopener">source</a></li>
+      <li><strong>Aladin Lite v3.9.0-beta</strong> &mdash; CDS, Observatoire de Strasbourg &amp; CNRS. Bundled with this app as a <em>modified</em> copy (the changes are listed in <a href="https://github.com/AlexJCurry42/Proj1/blob/main/js/vendor/aladin/PATCHES.md" target="_blank" rel="noopener">js/vendor/aladin/PATCHES.md</a> in the repository); LGPL-3.0-or-later, <a href="https://github.com/cds-astro/aladin-lite" target="_blank" rel="noopener">upstream source</a></li>
       <li><strong>satellite.js</strong> (SGP4 propagation) &mdash; MIT license, bundled</li>
       <li>DSS2, SDSS9, 2MASS, AllWISE, Pan-STARRS DR1, Fermi and NVSS radio HiPS surveys, created by CDS and served from mirrors at NASA/IPAC, ESA, CSIRO, STScI and China-VO</li>
+      <li><strong>DESI Legacy Imaging Surveys</strong> (DR10; DR11 as fallback), colour HiPS created and served by CDS, Strasbourg &mdash; credit: Legacy Surveys / D. Lang (Perimeter Institute)</li>
       <li><strong>Gaia DR4 star map</strong> &mdash; ESA/Gaia/DPAC, served by ESA's ESASky (the DR3 map is the fallback). Built from the measured brightness of the individual stars Gaia observed, not from photographs</li>
     </ul>
     <p class="hint">Why do bright stars look blotchy up close? The DSS2 optical imagery comes from photographic sky-survey plates: a bright star saturated the emulsion, and the red and blue exposures were taken years apart, so their images don't quite align — the orange/blue/black cores are plate artifacts, not real structure. Other bands (2MASS, Pan-STARRS) have their own, different bright-star artifacts. The <strong>Clean bright stars</strong> checkbox (layer dock → Display) covers those cores with a synthetic glow — positioned, sized and colored from the Yale Bright Star Catalogue — and can be switched off any time to see the raw observations.</p>
@@ -737,22 +744,23 @@ export function initAboutModal() {
     <p class="hint">The <strong>Gaia</strong> stop is a different kind of picture. ESA's Gaia spacecraft never photographed the sky: it measured the position, brightness and colour of each star individually, and this map adds up that measured light. It has no plate seams or saturated star cores, but it stops being sharp sooner than DSS2 when you zoom in, and nebulae and galaxies show only where Gaia resolved individual points in them.</p>
     <h3>Catalogs</h3>
     <ul>
-      <li><strong>SIMBAD</strong> astronomical database &mdash; CDS, Strasbourg</li>
+      <li><strong>SIMBAD</strong> astronomical database &mdash; CDS, Strasbourg; queried through its mirror at the Center for Astrophysics | Harvard &amp; Smithsonian (CfA), with CDS as the fallback</li>
       <li><strong>VizieR</strong> catalog service &mdash; CDS, Strasbourg, including the Million Quasars (Milliquas) catalog</li>
       <li><strong>Gaia</strong> DR3 &mdash; ESA / Gaia Data Processing and Analysis Consortium</li>
       <li><strong>NASA Exoplanet Archive</strong> &mdash; NASA/IPAC, operated by Caltech</li>
       <li>Messier &amp; NGC/IC positions curated from standard published (SEDS/OpenNGC-derived) coordinates</li>
-      <li>Constellation figures, names and IAU boundaries from the <strong>d3-celestial</strong> project (Olaf Frohn, BSD-3-Clause), based on Stellarium sky-culture data</li>
-      <li><strong>DESI DR1</strong> redshifts power the Cosmic web 3-D mode &mdash; DESI Collaboration, obtained via the NOIRLab Astro Data Lab TAP service. Every point is a real spectroscopic measurement (a uniform 400,000-object subsample of 18.7 million); the only modeling is redshift &rarr; distance, computed with flat Planck-2018 &Lambda;CDM</li>
+      <li>The full NGC/IC catalogue from <strong>OpenNGC</strong> by Mattia Verga, licensed <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">CC BY-SA 4.0</a> (<a href="https://github.com/mattiaverga/OpenNGC" target="_blank" rel="noopener">source</a>)</li>
+      <li>Constellation figures, names and IAU boundaries from the <strong>d3-celestial</strong> project (Olaf Frohn, BSD-3-Clause), based on Stellarium sky-culture data. Copyright (c) 2015, Olaf Frohn. All rights reserved. Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met: (1) Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer. (2) Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution. (3) Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.</li>
+      <li><strong>DESI DR1</strong> redshifts power the Cosmic web 3-D mode &mdash; DESI Collaboration, obtained via the NOIRLab Astro Data Lab TAP service. Every point is a real spectroscopic measurement (a uniform random subsample of 3 million of DESI DR1's 18.7 million redshifts); the only modeling is redshift &rarr; distance, computed with flat Planck-2018 &Lambda;CDM</li>
     </ul>
-    <h3>Black holes &amp; gravitational waves</h3>
+    <h3>Black holes &amp; satellites</h3>
     <ul>
       <li>Stellar-mass black hole X-ray binaries curated from the <strong>BlackCAT</strong> catalog (Corral-Santana et al. 2016) and subsequent literature</li>
       <li>Sgr A* and M87* parameters from the <strong>Event Horizon Telescope Collaboration</strong> and <strong>GRAVITY Collaboration</strong></li>
-      <li><strong>CelesTrak</strong> orbital element sets (TLEs) for the ISS and bright satellites</li>
+      <li><strong>CelesTrak</strong> orbital element set (TLE) for the International Space Station</li>
     </ul>
     <h3>Name resolution</h3>
-    <p>Object search uses the CDS <strong>Sesame</strong> name resolver, querying SIMBAD, NED and VizieR.</p>
+    <p>Object search first checks the app's own catalogue of notable objects (no network), then asks the CDS <strong>Sesame</strong> name resolver, which queries SIMBAD, NED and VizieR &mdash; through its CfA Harvard mirror, with CDS as the fallback.</p>
     <h3>Photographs &amp; artist impressions</h3>
     <p>Object photographs are real mission and observatory images — NASA/JPL-Caltech, NASA/ESA Hubble, ESO, ALMA, MESSENGER, Cassini, Voyager, New Horizons, and the Event Horizon Telescope Collaboration — served via <strong>Wikimedia Commons</strong> and credited individually beneath each image. Famous exoplanets use official NASA/ESO artist impressions.</p>
     <h3>Object descriptions</h3>
@@ -760,8 +768,8 @@ export function initAboutModal() {
     <h3>Procedural renders</h3>
     <p>Objects without real imagery fall back to <strong>procedural illustrations</strong> generated in-browser from published parameters (planet class, stellar temperature, accretion physics) — never passed off as observations, and labeled as such.</p>
     <h3>Privacy</h3>
-    <p><strong>No tracking by this app, ever.</strong> No analytics, no cookies, no accounts. Preferences (layers, night-vision mode) live only in your browser's local storage. The Sky&nbsp;Now feature reads your location and motion sensors <em>on this device only</em> — your coordinates are never sent anywhere.</p>
-    <p class="hint">To show the sky at all, the app necessarily talks to public astronomy services: imagery tiles stream from CDS Strasbourg, object lookups and name searches query SIMBAD/VizieR/Sesame, and photographs load from Wikimedia Commons. Like any web request, those providers see standard connection metadata (your IP address, the tiles or object names requested). The app adds nothing to that — no identifiers, no profiling — and your precise location is never part of any request.</p>
+    <p><strong>No tracking by this app, ever.</strong> No analytics, no cookies, no accounts. Preferences (layers, night-vision mode) live only in your browser's local storage. The horizon overlay and Sky&nbsp;Now read your location and motion sensors on this device. Your location stays on the device and is rounded to about 11&nbsp;km (0.1&deg;) before the app uses it.</p>
+    <p class="hint">To show the sky at all, the app necessarily talks to public astronomy services: imagery tiles stream from survey mirrors at NASA/IPAC (IRSA), STScI (MAST, hosted on Amazon S3), ESA (ESASky), CSIRO (CASDA) and China-VO, plus CDS Strasbourg for the DESI Legacy Surveys and as a last resort for DSS2 and 2MASS; catalogue lookups and name searches go to SIMBAD, VizieR and Sesame (the CfA Harvard mirror or CDS); photographs load from Wikimedia Commons. Like any web request, those providers see standard connection metadata (your IP address, the tiles, sky regions or object names requested). The app adds no identifiers and no profiling. One thing to know: Sky&nbsp;Now points the view at the sky straight above you, and the view's centre is what catalogue layers query and what shared links contain &mdash; so while Sky&nbsp;Now is in use, those requests and links reveal your approximate latitude.</p>
     <h3>Open source</h3>
     <p>MIT-licensed. Source, bug reports and suggestions: <a href="https://github.com/AlexJCurry42/Proj1" target="_blank" rel="noopener">github.com/AlexJCurry42/Proj1</a>. Curated data last reviewed July 2026.</p>
     <p class="hint">Every dataset should be cited per its provider's own guidelines in any derived publication. This tool is for exploration and education, not a substitute for primary catalogs. Planet/Moon positions are geocentric and approximate (±arcminutes; Moon up to ~1° due to parallax).</p>
