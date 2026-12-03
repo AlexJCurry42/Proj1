@@ -525,5 +525,8 @@ function showFatalError(message, title = 'The sky engine failed to start') {
 initDebugConsole();
 main().catch(err => {
   window.__boot?.done(true); // force: no sky is coming, and the banner (z:150) sits below the boot screen (z:400)
-  showFatalError(err.message);
+  // The banner says it in plain words; the exception itself (whose text can
+  // be anything, and means nothing to a visitor) goes to the console.
+  console.error('Project Planetarium: startup failed:', err);
+  showFatalError('the app could not finish starting. The details are in the browser console.');
 });

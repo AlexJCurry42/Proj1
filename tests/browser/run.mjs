@@ -1356,6 +1356,8 @@ for (const hideStatus of [false, true]) {
   assert(st.toasts.some((t) => /Gaia isn't loading right now\. Showing DSS2 instead\./.test(t)), `the rescue must be announced: ${st.toasts.join(' | ')}`);
   assert(st.name === 'DSS2', `the rail names what is on screen: ${st.name}`);
   assert(!st.toasts.some((t) => OUTAGE_RE.test(t)), 'not an outage');
+  // The failed base is retired a beat after the rescue has painted over it.
+  await page.waitForFunction(() => window.__aladin.getStackLayers().length === 1, null, { timeout: 5000 }).catch(() => {});
   const layers = await engineLayers(page);
   assert(layers.length === 1 && SV(DSS2).urls.includes(layers[0][1]), `only the DSS2 base remains: ${JSON.stringify(layers)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);

@@ -93,7 +93,8 @@ export const tilePath = (order, ipix) => `Norder${order}/Dir${Math.floor(ipix / 
 // listed, then webp, then JPEG. PNG matters only for its transparency, and a
 // colour PNG tile is several times the bytes of the same tile as JPEG
 // (Gaia's and SPHEREx's run to about 1 MB), so a band with no transparency
-// to keep is asked for JPEG when its host offers it. Whoever probes a host
+// to keep is asked for JPEG when its host offers it and no webp (as in
+// v117; a host offering webp is left to the engine). Whoever probes a host
 // must probe the format that will be requested: tileFormat() is the one
 // place that choice is made, and js/spectrum.js sets its answer on the layer.
 
@@ -121,12 +122,13 @@ export function parseProperties(text) {
  * @param {string[]} formats  from parseProperties
  * @param {{keepTransparency?: boolean}} opts  true: the engine's own pick,
  *   PNG first (partial bands, bands with gaps, the constructor's base);
- *   false: JPEG when offered (an opaque all-sky band), else the engine's pick
+ *   false: JPEG when offered without webp (an opaque all-sky band), else
+ *   the engine's pick
  * @returns {'jpeg'|'png'|'webp'|null} null when no image format is offered
  */
 export function tileFormat(formats, { keepTransparency = false } = {}) {
   const has = (f) => (formats || []).includes(f);
-  if (!keepTransparency && has('jpeg')) return 'jpeg';
+  if (!keepTransparency && has('jpeg') && !has('webp')) return 'jpeg';
   return ['png', 'webp', 'jpeg'].find(has) || null;
 }
 

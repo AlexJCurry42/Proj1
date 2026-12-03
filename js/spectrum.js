@@ -299,7 +299,7 @@ export function initSpectrumBar(aladin, {
     try { layer.setOpacity?.(0); } catch (err) { /* non-fatal */ }
     // The format the preflight probed is the format requested (tileFormat
     // in js/tilesignal.js chose it: JPEG for a band with no transparency to
-    // keep, where offered). The engine keeps a format set before its
+    // keep, where offered without webp). The engine keeps a format set before its
     // descriptor parses whenever the descriptor lists it, and this one came
     // from that list.
     if (entry.format) {
@@ -320,20 +320,17 @@ export function initSpectrumBar(aladin, {
   // For an all-sky band that is a tile that ARRIVED since the layer was
   // created; a host answering 404, 5xx, 403 or 429 has shown nothing. For a
   // partial band any tile answer will do (a 404 is normal outside its
-  // footprint). If nothing answers at all, the tiles may all have come from
-  // the browser's memory cache, which leaves no trace: for a mirror already
-  // shown this session, acceptance plus a moment will do. A partial band
-  // with nothing to show here gets a longer moment (in-flight tiles paint
-  // black), but always inside the patience.
-  const QUIET_MS = Math.min(4000, PATIENCE_MS * 0.6);
+  // footprint), but never none at all: a partial band whose tile host hangs
+  // is not revealed, and its mirror's patience runs out like any other's.
+  // If nothing answers at all, the tiles may all have come from the
+  // browser's memory cache, which leaves no trace: for a mirror already
+  // shown this session, acceptance plus a moment will do.
   function ready(entry) {
     if (!inStack(entry.name)) return false;
     if (!canSeeTiles) return true;
     const since = entry.t0Perf;
     if (partial(entry.idx) ? ledger.answeredSince(entry.url, since) : ledger.succeededSince(entry.url, since)) return true;
-    const quiet = Date.now() - entry.t0;
-    if (shown.has(entry.url) && !ledger.answeredSince(entry.url, since) && quiet > 1500) return true;
-    return partial(entry.idx) && quiet > QUIET_MS;
+    return shown.has(entry.url) && !ledger.answeredSince(entry.url, since) && Date.now() - entry.t0 > 1500;
   }
 
   // Fast-forward any fade in flight: land it on its final opacity and run its

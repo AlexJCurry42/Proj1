@@ -1341,7 +1341,8 @@ await test('tile signal: the probed format is the requested format; the probe ne
   // The engine keeps PNG when listed; an opaque band is asked for JPEG.
   assert.equal(tileFormat(['png', 'jpeg'], { keepTransparency: true }), 'png');
   assert.equal(tileFormat(['png', 'jpeg']), 'jpeg');
-  assert.equal(tileFormat(['webp', 'png', 'jpeg']), 'jpeg');
+  assert.equal(tileFormat(['webp', 'png', 'jpeg']), 'png', 'webp on offer: left to the engine, as in v117');
+  assert.equal(tileFormat(['webp', 'jpeg']), 'webp');
   assert.equal(tileFormat(['webp', 'png']), 'png', 'no JPEG on offer: the engine\'s own pick');
   assert.equal(tileFormat(['webp', 'jpeg'], { keepTransparency: true }), 'webp');
   assert.equal(tileFormat(['jpeg'], { keepTransparency: true }), 'jpeg');
