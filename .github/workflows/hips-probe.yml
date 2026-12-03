@@ -1,0 +1,33 @@
+# Manual discovery probe: which hosts serve a HiPS image survey matching a
+# keyword, with the CORS headers the browser engine needs. Read-only; prints
+# its findings to the job log. Used when adding or re-homing a survey.
+
+name: HiPS survey probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      keyword:
+        description: 'Keyword to look for in the survey registries (letters, digits, space, . _ -)'
+        required: true
+        default: 'gaia'
+      extra_urls:
+        description: 'Optional extra HiPS base URLs to test (space separated, https only)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe HiPS registries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        env:
+          KEYWORD: ${{ inputs.keyword }}
+          EXTRA_URLS: ${{ inputs.extra_urls }}
+        run: node tools/probe-hips.mjs
