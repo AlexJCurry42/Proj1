@@ -9,7 +9,7 @@
 //
 //   ONLY=datalab,heasarc TIMEOUT_MS=60000 node tools/probe-universe.mjs
 //
-// Groups: datalab heasarc gaia irsa vizier desi surveys local clusters
+// Groups: datalab heasarc gaia irsa vizier desi surveys local clusters followup
 //         quasars solar earth sims zenodo
 
 const UA = 'ProjectPlanetarium-universeprobe/1 (+https://github.com/AlexJCurry42/Proj1)';
@@ -58,9 +58,21 @@ async function tap(label, base, query, { show = SHOW, fmt = 'csv' } = {}) {
     const { res, ms } = await get(url);
     const text = await readCapped(res);
     const err = /QUERY_STATUS[^>]*value="ERROR"[^>]*>([\s\S]*?)<\/INFO>/i.exec(text);
-    const lines = text.split('\n').filter(Boolean).length;
-    console.log(`[${label}] HTTP ${res.status} ${ms()}ms lines=${lines}${err ? ' TAP-ERROR' : ''}\n    Q: ${query.slice(0, 220)}\n    ${clean(err ? err[1] : text, show)}`);
-    return res.ok && !err ? text : null;
+    // Some services (HEASARC) refuse CSV: retry as VOTable and flatten
+    // its TABLEDATA into CSV-like lines so the rest reads the same.
+    if (err && fmt === 'csv' && /unsupported format/i.test(err[1])) {
+      return tap(label, base, query, { show, fmt: 'votable' });
+    }
+    let body = text;
+    if (fmt === 'votable' && !err) {
+      const names = [...text.matchAll(/<FIELD[^>]*name="([^"]+)"/g)].map((m) => m[1]);
+      const rows = [...text.matchAll(/<TR>([\s\S]*?)<\/TR>/g)]
+        .map((m) => [...m[1].matchAll(/<TD[^>]*>([\s\S]*?)<\/TD>|<TD\/>/g)].map((c) => (c[1] || '').trim()).join(','));
+      body = [names.join(','), ...rows].join('\n');
+    }
+    const lines = body.split('\n').filter(Boolean).length;
+    console.log(`[${label}] HTTP ${res.status} ${ms()}ms lines=${lines}${err ? ' TAP-ERROR' : ''}${fmt !== 'csv' ? ` (${fmt})` : ''}\n    Q: ${query.slice(0, 220)}\n    ${clean(err ? err[1] : body, show)}`);
+    return res.ok && !err ? body : null;
   } catch (e) {
     console.log(`[${label}] UNREACHABLE (${why(e)})\n    Q: ${query.slice(0, 220)}`);
     return null;
@@ -113,7 +125,7 @@ async function json(label, url, pick = (j) => j, init = {}) {
     const { res, ms } = await get(url, init);
     const text = await readCapped(res);
     let out;
-    try { out = JSON.stringify(pick(JSON.parse(text))); } catch (e) { out = `not JSON: ${clean(text, 300)}`; }
+    try { out = JSON.stringify(pick(JSON.parse(text))); } catch (e) { out = `not JSON: ${clean(text.replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " "), 1700)}`; }
     console.log(`[${label}] HTTP ${res.status} ${ms()}ms\n    ${url.slice(0, 200)}\n    ${clean(out, 1800)}`);
   } catch (e) {
     console.log(`[${label}] UNREACHABLE (${why(e)})\n    ${url.slice(0, 200)}`);
@@ -296,6 +308,64 @@ const groups = {
     await listing('AbacusSummit data access', 'https://abacussummit.readthedocs.io/en/latest/data-access.html', /http|globus|nersc|olcf/i, 40);
     await listing('CLUES', 'https://www.clues-project.org/', null, 40);
     await json('PyPI camb', 'https://pypi.org/pypi/camb/json', (j) => ({ v: j.info.version, files: j.urls.map((u) => `${u.filename}:${u.size}`).slice(0, 4) }));
+  },
+
+  // Second round: follow-ups on what the first round found.
+  async followup() {
+    section('Follow-ups: DESI mocks, groups, voids, footprint');
+    await listing('DESI cosmosim', 'https://data.desi.lbl.gov/public/cosmosim/', null, 80);
+    await listing('DESI DR1 mocks/AbacusSummit', 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/mocks/AbacusSummit/', null, 80);
+    await listing('DESI DR1 mocks/EZmock', 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/mocks/EZmock/', null, 80);
+    await json('DESI DR1 mocks README (text)', 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/mocks/README.md', (j) => j);
+    await listing('DESI DR1 VAC bgs-groups', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/bgs-groups/', null, 60);
+    await listing('DESI DR1 VAC gfinder', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/gfinder/', null, 60);
+    await listing('DESI DR1 VAC desivast', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/desivast/', null, 60);
+    await listing('DESI DR1 LSS v1.5', 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/LSS/iron/LSScats/v1.5/', null, 120);
+    await listing('DESI DR1 QSO catalog dir', 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/QSO/', null, 60);
+    await json('DESI DR1 LICENSE (text)', 'https://data.desi.lbl.gov/public/dr1/LICENSE.md', (j) => j);
+    section('Follow-ups: clusters');
+    await listing('ACT DR6 cluster get page', 'https://lambda.gsfc.nasa.gov/product/act/actadv_dr6_szcluster_catalog_get.html', /\.fits|\.tgz|\.txt|\.sh/i, 40);
+    await size('ACT DR6 clusters (guess 1)', 'https://lambda.gsfc.nasa.gov/data/act/ACT_dr6/DR6_cluster-catalog_v1.0.fits');
+    await size('ACT DR6 clusters (guess 2)', 'https://lambda.gsfc.nasa.gov/data/suborbital/ACT/ACT_dr6/DR6_cluster-catalog_v1.0.fits');
+    await listing('SPT-3G clusters', 'https://pole.uchicago.edu/public/data/spt3g-clusters/', null, 40);
+    await listing('SPTpol 500d clusters', 'https://pole.uchicago.edu/public/data/sptpol_500d_clusters/', null, 40);
+    await listing('SPT+Planck clusters', 'https://pole.uchicago.edu/public/data/sptplanck_cluster/', null, 40);
+    await listing('SPT-3G deep clusters', 'https://pole.uchicago.edu/public/data/spt3g_deep_cluster_sample/', null, 40);
+    await listing('eROSITA DR1 root (terms)', 'https://erosita.mpe.mpg.de/dr1/', /licen|term|ack|cite|policy/i, 40);
+    section('Follow-ups: catalogue mirrors and readmes');
+    for (const u of ['https://cdsarc.cds.unistra.fr/ftp/cats/J/ApJ/944/94/', 'https://cdsarc.u-strasbg.fr/ftp/J/ApJ/944/94/',
+      'https://cdsarc.cds.unistra.fr/viz-bin/cat/J/ApJ/944/94', 'https://vizier.cfa.harvard.edu/ftp/cats/J/ApJ/944/94/']) {
+      await listing(`CF4 mirror ${new URL(u).host}`, u, /table|ReadMe|\.dat|\.gz|\.fits/i, 30);
+    }
+    await json('Milliquas ReadMe (text head)', 'https://quasars.org/Milliquas-ReadMe.txt', (j) => j);
+    await size('Milliquas FITS zip', 'https://quasars.org/milliquas.fits.zip');
+    await json('2MRS readme (text head)', 'http://tdc-www.harvard.edu/2mrs/2mrs_readme.html', (j) => j);
+    await json('6dFGS intro (text head)', 'http://www-wfau.roe.ac.uk/6dFGS/intro.html', (j) => j);
+    await listing('2dFGRS root', 'http://www.2dfgrs.net/', null, 60);
+    await listing('2dFGRS public', 'http://www.2dfgrs.net/Public/', null, 60);
+    section('Follow-ups: Manticore, Uchuu, Earth imagery');
+    await size('Manticore-Local clusters CSV', 'https://digitaltwin.fysik.su.se/downloads/manticore-local-clusters.csv');
+    await json('Manticore-Local clusters CSV (head)', 'https://digitaltwin.fysik.su.se/downloads/manticore-local-clusters.csv', (j) => j);
+    await size('Manticore posterior cluster catalogue h5', 'https://digitaltwin.fysik.su.se/downloads/manticore_local_posterior_associations/manticore_local_posterior_cluster_catalog.h5');
+    await json('Manticore association README (text head)', 'https://digitaltwin.fysik.su.se/downloads/manticore_local_posterior_associations/README.md', (j) => j);
+    await listing('Manticore voids portal', 'https://voids.cosmictwin.org/', null, 40);
+    await json('Manticore data-access terms (text)', 'https://digitaltwin.fysik.su.se/data-access.html', (j) => j);
+    await listing('Uchuu public data access', 'https://skiesanduniverses.org/Simulations/Uchuu/PublicDataAccess/', /http|\.h5|\.hdf|\.fits|\.tar|\.gz|data/i, 60);
+    await listing('Uchuu SDSS mocks', 'https://skiesanduniverses.org/Products/MockCatalogues/SDSS/', /http|\.h5|\.hdf|\.fits|\.tar|\.gz|data/i, 60);
+    await json('Commons: NASA whole-world mosaic', 'https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url|size|extmetadata&titles=' +
+      encodeURIComponent('File:Whole world - land and oceans 12000.jpg|File:Land ocean ice 8192.png|File:Blue Marble 2002.png'),
+      (j) => Object.values(j.query?.pages || {}).map((p) => ({ t: p.title, url: p.imageinfo?.[0]?.url, w: p.imageinfo?.[0]?.width, h: p.imageinfo?.[0]?.height, bytes: p.imageinfo?.[0]?.size, lic: p.imageinfo?.[0]?.extmetadata?.LicenseShortName?.value, credit: String(p.imageinfo?.[0]?.extmetadata?.Credit?.value || '').slice(0, 120) })));
+    await listing('Visible Earth BMNG (world links)', 'https://visibleearth.nasa.gov/images/74042/august-blue-marble-next-generation-w-topography-and-bathymetry', /world/i, 40);
+    await size('NASA science assets BMNG (guess)', 'https://assets.science.nasa.gov/content/dam/science/esd/eo/images/imagerecords/74000/74042/world.200408.3x5400x2700.jpg');
+    section('Follow-ups: Gaia (single queries, spaced)');
+    await tap('GCNS count', GAIA, 'SELECT COUNT(*) AS n FROM external.gaiaedr3_gcns_main_1');
+    await new Promise((r) => setTimeout(r, 5000));
+    await tap('gaia dr4 tables?', GAIA, "SELECT TOP 40 schema_name, table_name FROM tap_schema.tables WHERE schema_name LIKE '%dr4%'", { show: 2000 });
+    await new Promise((r) => setTimeout(r, 5000));
+    await tap('Hipparcos new reduction count', GAIA, 'SELECT COUNT(*) AS n FROM public.hipparcos_newreduction');
+    await tap('IRSA Gaia DR3 parallax<10%, d<3kpc in 1/1000 random_index slice', IRSA,
+      'SELECT COUNT(*) AS n FROM gaia_dr3_source WHERE random_index < 1811709 AND parallax_over_error > 10 AND parallax > 0.3333');
+    await listing('Zenodo 6244866 (SDSS-IV cosmic web catalog)', 'https://zenodo.org/records/6244866', /arxiv|doi|\.fits|\.csv/i, 20);
   },
 
   async zenodo() {
