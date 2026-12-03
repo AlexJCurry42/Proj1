@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import fitsstream
+from . import cache, fitsstream
 from .catalog import KIND_BLUE, KIND_GALAXY, KIND_QUASAR, KIND_RED, Catalog
 
 URL = 'https://data.sdss.org/sas/dr17/sdss/spectro/redux/specObj-dr17.fits'
@@ -49,6 +49,13 @@ def _reduce(block: np.ndarray) -> dict[str, np.ndarray]:
 
 
 def load(sample: bool) -> tuple[Catalog, dict]:
+    """The reduced catalogue; a full read happens once and is then cached (cache.py)."""
+    if sample:
+        return _read(sample)
+    return cache.cached_catalog('sdss_dr17', [URL], __file__, lambda: _read(sample))
+
+
+def _read(sample: bool) -> tuple[Catalog, dict]:
     layout = fitsstream.read_layout(URL)
     spans = (fitsstream.sample_spans(layout.n_rows, 16, 15_000) if sample
              else fitsstream.row_spans(layout.n_rows, 16))

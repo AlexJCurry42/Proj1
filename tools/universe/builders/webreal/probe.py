@@ -74,6 +74,71 @@ def _tap(label: str, url: str, query: str, fmt: str | None) -> None:
     print('  ' + body[:1500].decode('utf-8', 'replace').replace('\n', '\n  '))
 
 
+ACK_PAGES = (
+    ('DESI acknowledgments', 'https://data.desi.lbl.gov/doc/acknowledgments/'),
+    ('DESI DR1 licence', 'https://data.desi.lbl.gov/public/dr1/LICENSE.md'),
+    ('SDSS-IV acknowledgement', 'https://www.sdss4.org/collaboration/citing-sdss/'),
+    ('SDSS DR17 acknowledging', 'https://www.sdss4.org/dr17/'),
+)
+FLOW_PAGES = (
+    ('NED velocity correction help', 'https://ned.ipac.caltech.edu/help/velc_help.html'),
+    ('NED velocity calculator', 'https://ned.ipac.caltech.edu/velc/'),
+)
+
+
+def _page_text(url: str) -> str:
+    import html
+    import re
+    body = net.get_bytes(url, max_bytes=8 << 20).decode('utf-8', 'replace')
+    body = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', body)
+    body = re.sub(r'(?i)<br\s*/?>|</p>|</li>|</h\d>|</tr>', '\n', body)
+    text = html.unescape(re.sub(r'<[^>]+>', ' ', body))
+    return '\n'.join(re.sub(r'[ \t]+', ' ', line).strip() for line in text.splitlines() if line.strip())
+
+
+def _print_matching(label: str, url: str, words: tuple[str, ...], context: int = 6) -> None:
+    lines = _page_text(url).splitlines()
+    print(f'[{label}] {url}: {len(lines)} lines of text')
+    shown = set()
+    for i, line in enumerate(lines):
+        if any(w.lower() in line.lower() for w in words):
+            for j in range(max(0, i - 1), min(len(lines), i + context)):
+                if j not in shown:
+                    shown.add(j)
+                    print(f'  {j:4d}| {lines[j][:1500]}')
+
+
+def run_extra(cache_dir: Path) -> None:
+    """`--probe-extra`: Milliquas at HEASARC, acknowledgement texts, the flow model's source."""
+    _section('Milliquas at HEASARC (TAP)')
+    _guard('milliquas columns', lambda: _tap(
+        'milliquas columns', HEASARC_TAP,
+        "SELECT column_name, datatype, unit, description FROM TAP_SCHEMA.columns "
+        "WHERE table_name = 'milliquas'", None))
+
+    def milliquas_rows() -> None:
+        from . import tap
+        table = tap.query_votable(HEASARC_TAP, 'SELECT TOP 20 * FROM milliquas')
+        print(table)
+        counts = tap.query_votable(HEASARC_TAP, 'SELECT COUNT(*) AS n FROM milliquas')
+        print(f'  rows: {counts}')
+    _guard('milliquas rows', milliquas_rows)
+    _guard('2MRS HEASARC count', lambda: _tap(
+        '2MRS HEASARC count', HEASARC_TAP, 'SELECT COUNT(*) AS n FROM twomassrsc', None))
+
+    _section('Acknowledgement texts')
+    for label, url in ACK_PAGES:
+        _guard(label, lambda label=label, url=url: _print_matching(
+            label, url, ('acknowledg', 'funding', 'Alfred P. Sloan', 'U.S. Department of Energy',
+                         'DESI', 'CC BY'), context=4))
+
+    _section('Flow model (Mould et al. 2000) as NED documents it')
+    for label, url in FLOW_PAGES:
+        _guard(label, lambda label=label, url=url: _print_matching(
+            label, url, ('Virgo', 'Shapley', 'Attractor', 'Mould', 'Local Group', 'gamma', 'V_fid',
+                         'triple'), context=8))
+
+
 def run(cache_dir: Path) -> None:
     _section('DESI DR1 file server')
     _guard('DESI zall-pix', lambda: _fits_table(

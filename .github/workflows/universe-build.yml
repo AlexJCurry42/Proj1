@@ -132,6 +132,17 @@ jobs:
           for req in tools/universe/requirements.txt tools/universe/builders/**/requirements*.txt; do
             python -m pip install --quiet -r "$req"
           done
+      # The real-web builder's reduced survey rows, shared with universe-dev.yml
+      # (same path and key prefix; see the comment there), so a build does not
+      # read the multi-gigabyte catalogues again.
+      - name: Restore the real-web survey cache
+        id: webreal-cache
+        if: contains(inputs.scripts, 'web_real.py')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .universe-cache/webreal
+          key: universe-webreal-${{ github.run_id }}
+          restore-keys: universe-webreal-
       - name: Run the builders
         env:
           BUILD: ${{ steps.id.outputs.build }}
@@ -139,7 +150,7 @@ jobs:
           PYTHONUNBUFFERED: '1'
         run: |
           set -euo pipefail
-          export UNIVERSE_BUILD="$BUILD" UNIVERSE_OUT="$RUNNER_TEMP/out/$BUILD" UNIVERSE_CACHE="$RUNNER_TEMP/cache"
+          export UNIVERSE_BUILD="$BUILD" UNIVERSE_OUT="$RUNNER_TEMP/out/$BUILD" UNIVERSE_CACHE="$GITHUB_WORKSPACE/.universe-cache"
           mkdir -p "$UNIVERSE_OUT" "$UNIVERSE_CACHE"
           if [[ -d "$RUNNER_TEMP/reuse" ]]; then cp -R "$RUNNER_TEMP/reuse/." "$UNIVERSE_OUT/"; fi
           while IFS=$'\t' read -r script args; do
@@ -148,6 +159,21 @@ jobs:
             python "$script" "${argv[@]}"
             echo "::endgroup::"
           done < "$RUNNER_TEMP/scripts.txt"
+      - name: Key of the real-web survey cache
+        id: webreal-key
+        if: ${{ !cancelled() && steps.webreal-cache.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          f=.universe-cache/webreal/CACHE-KEY
+          if [[ -s "$f" ]]; then
+            echo "key=universe-webreal-$(sha256sum "$f" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save the real-web survey cache
+        if: ${{ !cancelled() && steps.webreal-key.outputs.key != '' && steps.webreal-key.outputs.key != steps.webreal-cache.outputs.cache-matched-key }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .universe-cache/webreal
+          key: ${{ steps.webreal-key.outputs.key }}
       - name: Assemble meta.json and validate (Python)
         env:
           BUILD: ${{ steps.id.outputs.build }}

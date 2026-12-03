@@ -57,11 +57,29 @@ jobs:
       - name: Cache large downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .universe-cache
+          # The real-web survey products have their own entry (below).
+          path: |
+            .universe-cache
+            !.universe-cache/webreal
           key: universe-dl-${{ inputs.script }}-${{ github.run_id }}
           restore-keys: |
             universe-dl-${{ inputs.script }}-
             universe-dl-
+      # The real-web builder reads each multi-gigabyte survey catalogue once and
+      # keeps only the reduced rows (tools/universe/builders/webreal/cache.py).
+      # Its entry is keyed on the hash of the CACHE-KEY file the builder writes
+      # (one line per product, named by a digest of the remote file's URL,
+      # size, Last-Modified and ETag and of the reducing code), so a new entry
+      # is saved only when a product changed. Shared with universe-build.yml
+      # (same path and key prefix).
+      - name: Restore the real-web survey cache
+        id: webreal-cache
+        if: inputs.script == 'tools/universe/builders/web_real.py'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .universe-cache/webreal
+          key: universe-webreal-${{ github.run_id }}
+          restore-keys: universe-webreal-
       - name: Install pinned requirements
         run: |
           set -euo pipefail
@@ -86,6 +104,24 @@ jobs:
           python "$SCRIPT" "${argv[@]}"
           echo "--- out/ ---"
           find "$UNIVERSE_OUT" -type f -printf '%s\t%P\n' | sort -k2 | head -200
+      # Saved even when a later stage of the build failed, so the surveys are
+      # not read again for the next attempt.
+      - name: Key of the real-web survey cache
+        id: webreal-key
+        if: ${{ !cancelled() && steps.webreal-cache.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          f=.universe-cache/webreal/CACHE-KEY
+          if [[ -s "$f" ]]; then
+            echo "key=universe-webreal-$(sha256sum "$f" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+            cat "$f"; du -sh .universe-cache/webreal
+          fi
+      - name: Save the real-web survey cache
+        if: ${{ !cancelled() && steps.webreal-key.outputs.key != '' && steps.webreal-key.outputs.key != steps.webreal-cache.outputs.cache-matched-key }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .universe-cache/webreal
+          key: ${{ steps.webreal-key.outputs.key }}
       - name: Keep output
         if: ${{ inputs.keep_output }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

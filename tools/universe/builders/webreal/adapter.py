@@ -78,9 +78,24 @@ def tier_uniform(uid: np.ndarray) -> np.ndarray:
 
 # -------------------------------------------------------------- point files
 
-def pack_cls(kind: np.ndarray, source: np.ndarray) -> np.ndarray:
-    """cls words of real points, environment not classified (bit 7 clear)."""
-    return upc.make_cls(np.asarray(kind, dtype=np.int64), source=np.asarray(source, dtype=np.int64))
+def pack_cls(kind: np.ndarray, source: np.ndarray, env_bits: np.ndarray | None = None,
+             group_compressed: np.ndarray | bool = False,
+             distance_independent: np.ndarray | bool = False) -> np.ndarray:
+    """cls words of real points (A4, U3).
+
+    `env_bits` are the environment bits from the shared
+    environment.cls_environment_bits (bits 3-4 and 7; zero where not
+    classified); None leaves every point unclassified (bit 7 clear).
+    """
+    c = upc.make_cls(np.asarray(kind, dtype=np.int64), source=np.asarray(source, dtype=np.int64),
+                     group_compressed=group_compressed, distance_independent=distance_independent)
+    if env_bits is not None:
+        env_bits = np.asarray(env_bits, dtype=np.uint16)
+        if np.any(env_bits & ~np.uint16(0x98)):
+            raise ValueError('environment bits outside bits 3, 4 and 7')
+        c = c | env_bits
+        upc.check_cls(c)
+    return c
 
 
 def lattice(center: tuple[float, float, float], step: float):

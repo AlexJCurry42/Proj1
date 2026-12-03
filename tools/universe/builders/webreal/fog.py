@@ -139,6 +139,48 @@ def compress(unit: np.ndarray, distance: np.ndarray, label: np.ndarray) -> tuple
     return new, moved
 
 
+# Clusters placed at their measured (redshift-independent) distance, from
+# DATA-DESIGN.md 7.2: Virgo (M87; surface-brightness fluctuations, Mei et al.
+# 2007, ApJ 655, 144) and Fornax (NGC 1399; Blakeslee et al. 2009, ApJ 694,
+# 556). Members: the friends-of-friends group with the most galaxies within
+# ANCHOR_RADIUS_DEG of the centre and redshift distance below ANCHOR_MAX_MPC.
+ANCHORS = (('Virgo', 187.706, 12.391, 16.5), ('Fornax', 54.62, -35.45, 20.0))
+ANCHOR_RADIUS_DEG = 2.0
+ANCHOR_MAX_MPC = 40.0
+
+
+def anchor_named_clusters(unit: np.ndarray, distance: np.ndarray,
+                          label: np.ndarray) -> tuple[np.ndarray, list[dict]]:
+    """Move the ANCHORS' groups to their measured distances, in place.
+
+    Returns (anchored flag per point, report). A cluster whose group is not
+    found (outside the catalogue's sky) is reported and left alone.
+    """
+    anchored = np.zeros(len(distance), dtype=bool)
+    report = []
+    for name, ra, dec, target in ANCHORS:
+        r, d = np.radians(ra), np.radians(dec)
+        centre = np.array([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])
+        near = ((unit @ centre > np.cos(np.radians(ANCHOR_RADIUS_DEG))) & (distance < ANCHOR_MAX_MPC)
+                & (label >= 0))
+        if not near.any():
+            report.append({'cluster': name, 'found': False})
+            continue
+        group = np.bincount(label[near]).argmax()
+        members = label == group
+        before = float(distance[members].mean())
+        spread_before = float(distance[members].std())
+        new = anchor_cluster(unit, distance, members, target)
+        distance[members] = new[members]
+        anchored |= members
+        report.append({'cluster': name, 'found': True, 'members': int(members.sum()),
+                       'mean_redshift_distance_mpc': round(before, 2),
+                       'radial_rms_before_mpc': round(spread_before, 2),
+                       'radial_rms_after_mpc': round(float(distance[members].std()), 2),
+                       'placed_at_mpc': target})
+    return anchored, report
+
+
 def anchor_cluster(unit: np.ndarray, distance: np.ndarray, members: np.ndarray,
                    target_mpc: float) -> np.ndarray:
     """Distances of a cluster's members placed at its measured distance.

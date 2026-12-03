@@ -51,11 +51,12 @@ def test_sdss_reduce_cuts_and_kinds():
 def _synthetic(source, n, rng, coma=0):
     ra = rng.uniform(150, 240, n)
     dec = rng.uniform(0, 50, n)
-    z = rng.uniform(0.0005, 0.1, n)
+    z = np.maximum(0.1 * rng.uniform(0, 1, n) ** (1 / 3), 0.0005)    # uniform in volume
     if coma:
-        ra[:coma] = validate.COMA_RA + rng.normal(0, 0.3, coma)
-        dec[:coma] = validate.COMA_DEC + rng.normal(0, 0.3, coma)
-        z[:coma] = validate.COMA_Z + rng.normal(0, 0.003, coma)
+        _, coma_ra, coma_dec, coma_z = validate.COMA
+        ra[:coma] = coma_ra + rng.normal(0, 0.3, coma)
+        dec[:coma] = coma_dec + rng.normal(0, 0.3, coma)
+        z[:coma] = coma_z + rng.normal(0, 0.003, coma)   # a 900 km/s finger of God
     return Catalog.build(source, ra, dec, z, rng.integers(0, 4, n), np.arange(n) + 1000)
 
 
@@ -67,8 +68,13 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     sdss.ra[0], sdss.dec[0], sdss.z[0] = desi.ra[5], desi.dec[5], desi.z[5]
     monkeypatch.setattr(src_desi, 'load', lambda sample: (desi, {'kept': len(desi)}))
     monkeypatch.setattr(src_sdss, 'load', lambda sample: (sdss, {'kept': len(sdss)}))
-    summary = pipeline.run(tmp_path, sample=False, max_fraction=0.10)
+    monkeypatch.setattr(validate, 'SGW_MIN_CONTRAST', 0.0)   # no wall in a uniform field
+    summary = pipeline.run(tmp_path, pipeline.Options(max_fraction=0.10))
     assert summary['duplicates']['dropped'] >= 1
+    # The Coma finger is compressed (validate also enforces this).
+    coma = [line for line in summary['checks'] if 'fingers of God on Coma' in line][0]
+    assert coma.startswith('PASS')
+    assert summary['groups']['compressed'] > 10_000
     assert [e['fraction'] for e in summary['files']] == [[0.0, 0.05], [0.05, 0.1]]
     assert summary['distance_mpc'][0] >= 3.0
     total = 0
@@ -77,7 +83,10 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
         assert header['layer'] == 'web_real' and header['tier'] == entry['tier']
         assert header['credit_ids'] == ['desi_dr1', 'sdss_dr17'] and not header['simulated']
         assert header['lattice'] == {'center': [0.0, 0.0, 0.0], 'step': 0.5}
-        assert ((cls >> 7) & 1).sum() == 0           # no environment classification yet
+        classified = ((cls >> 7) & 1) == 1
+        assert 0 < classified.sum() < len(cls)
+        assert ((cls[~classified] >> 3) & 3).sum() == 0   # unclassified is never "void" (U3)
+        assert ((cls >> 5) & 1).sum() > 0                  # group-compressed points
         assert set(((cls >> 8) & 0xF).tolist()) <= {0, 1}
         assert np.linalg.norm(xyz, axis=1).min() >= 3.0 - 0.5
         total += header['count']
@@ -85,6 +94,20 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     fragment = json.loads((tmp_path / 'manifest-webreal.json').read_text())
     assert set(fragment['credits']) == {'desi_dr1', 'sdss_dr17'}
     assert set(fragment['accuracy']) == {'web_real'}
+    nr = fragment['nr']['web_real']
+    with np.load(tmp_path / 'web' / 'completeness.npz') as npz:
+        k = len(npz['n_target'])
+        assert npz['shell_edges_mpc'][0] == 0 and len(npz['shell_edges_mpc']) == k + 1
+        assert npz['completeness'].shape == (k, 12 * 64 * 64) == npz['observed_ratio'].shape
+        assert np.isfinite(npz['completeness']).all() and npz['completeness'].max() <= 1
+        assert npz['kind_fractions'].shape == (k, 4)
+        assert np.allclose(npz['kind_fractions'].sum(axis=1), 1)
+        assert npz['env_point_fractions'].shape == (k, 4)
+        assert np.isfinite(npz['env_point_fractions']).any()
+        assert 6 <= len(npz['cic_sigma2']) <= 12 and npz['cic_n_cells'].dtype == np.int64
+        assert float(npz['cic_fraction']) == 1.0
+        assert [row[2] for row in nr] == npz['n_target'].tolist()
+        assert 'shared_modules_missing": []' in str(npz['metadata'])
 
 
 def test_assemble_accepts_the_output(tmp_path, monkeypatch):
@@ -96,6 +119,8 @@ def test_assemble_accepts_the_output(tmp_path, monkeypatch):
     monkeypatch.setattr(src_desi, 'load', lambda sample: (desi, {'kept': len(desi)}))
     monkeypatch.setattr(src_sdss, 'load', lambda sample: (sdss, {'kept': len(sdss)}))
     monkeypatch.setenv('UNIVERSE_BUILD', 'u-20261203-abcdef0')
-    pipeline.run(tmp_path / 'u-20261203-abcdef0', sample=False, max_fraction=0.10)
+    monkeypatch.setattr(validate, 'SGW_MIN_CONTRAST', 0.0)
+    pipeline.run(tmp_path / 'u-20261203-abcdef0',
+                 pipeline.Options(max_fraction=0.10, fog=False, environment=False))
     assemble.assemble(tmp_path, 'u-20261203-abcdef0')
     assert (tmp_path / 'u-20261203-abcdef0' / 'meta.json').exists() or (tmp_path / 'meta.json').exists()

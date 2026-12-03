@@ -1,35 +1,50 @@
-"""The build, step by step, with a printed summary of every stage.
+"""The build, stage by stage, with a printed summary of every stage.
 
-Demo path (the owner's current priority, see the running note): DESI DR1 and
-SDSS DR17, merged without cross-survey duplicates, CMB-frame comoving
-positions, the Local Volume hand-over radius applied, and the lowest tiers
-(sampling fraction up to `max_fraction`) written. Environment tags, group
-compression, the completeness model and the other surveys are deferred.
+  1. sources      each survey reduced to the common catalogue (cached, cache.py)
+  2. merge        cross-survey duplicates removed (merge.py)
+  3. positions    CMB-frame redshift -> comoving distance (corrections.py)
+  4. hand-over    objects of the Local Volume layer dropped (handover.py)
+  5. groups       fingers-of-God compression and the Virgo/Fornax anchors (fog.py)
+  6. coverage     the survey coverage model on the final positions (density.py)
+  7. environment  tags from the shared classifier (envtags.py)
+  8. clustering   counts-in-cells arrays from the shared module (clustering.py)
+  9. checks       validate.py; nothing is written if one fails
+ 10. outputs      completeness.npz, tier files, manifest fragment, report
+
+Every stage after 4 works on the whole catalogue at sampling fraction 1; the
+tiers are cut only when the files are written.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 import resource
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from . import adapter, corrections, merge, outputs, src_desi, src_sdss, validate
-from .catalog import SOURCES, Catalog
+from . import adapter, corrections, density, handover, merge, outputs, validate
+from .catalog import KIND_QUASAR, SOURCES, Catalog
 
-# Web objects closer than this belong to the Local Volume layer (agreed
-# hand-over, project manager's message 4).
-HANDOVER_MPC = 3.0
-DISTANCE_MODEL = 'cmb'   # the design as written; 'lg'/'mould' await verification
+DISTANCE_MODEL = 'cmb'   # see corrections.py and the running note: flow models unverified
 LAYER = outputs.LAYER
-# Public sentence for meta.json `accuracy.web_real`; true of this build.
-ACCURACY = ('Positions from measured redshifts (DESI, SDSS) with the Planck 2018 cosmology, in the '
-            'cosmic-microwave-background frame. Each distance is uncertain by a few million '
-            'light-years because galaxies also move through space; in this preview galaxy clusters '
-            'still appear stretched along the line of sight toward Earth.')
 CREDITS_PATH = Path(__file__).resolve().parents[2] / 'curated' / 'webreal_credits.json'
+SOURCE_MODULES = {'desi_dr1': 'src_desi', 'sdss_dr17': 'src_sdss', '6dfgs': 'src_6dfgs',
+                  '2mrs': 'src_2mrs', 'milliquas': 'src_milliquas'}
+
+
+@dataclass
+class Options:
+    sample: bool = False
+    max_fraction: float = 1.0
+    sources: tuple = ('desi_dr1', 'sdss_dr17')
+    fog: bool = True
+    environment: bool = True
+    expected: str = 'smooth'          # expected density for the classifier: smooth | step
+    min_completeness: float | None = None   # None: envtags.MIN_COMPLETENESS
 
 
 def _log(text: str) -> None:
@@ -37,61 +52,160 @@ def _log(text: str) -> None:
     print(f'[{time.strftime("%H:%M:%S")} peak {peak_gb:.1f} GB] {text}', flush=True)
 
 
-def run(out_dir: Path, sample: bool, max_fraction: float) -> dict:
-    started = time.time()
-    parts, source_reports = [], {}
-    for name, module in (('desi_dr1', src_desi), ('sdss_dr17', src_sdss)):
+def accuracy_sentence(opts: Options, names: list[str]) -> str:
+    """Public sentence for meta.json `accuracy.web_real`; true of this build."""
+    text = (f'Positions from measured redshifts ({", ".join(names)}) with the Planck 2018 '
+            'cosmology, in the cosmic-microwave-background frame. Each distance is uncertain by '
+            'a few million light-years because galaxies also move through space.')
+    if opts.fog:
+        text += (' Galaxy groups and clusters are compressed along the line of sight so they no '
+                 'longer appear as spikes pointing at Earth; the milder flattening of walls is '
+                 'not corrected.')
+    else:
+        text += ' Galaxy clusters still appear stretched along the line of sight toward Earth.'
+    if opts.environment:
+        text += (' Filament and void shading: classified from the local galaxy density (smoothed '
+                 'over a few million light-years) where the surveys sample densely enough; thin '
+                 'filaments are uncertain.')
+    return text
+
+
+def load_sources(opts: Options) -> tuple[Catalog, dict]:
+    parts, reports = [], {}
+    for name in opts.sources:
+        module = importlib.import_module(f'{__package__}.{SOURCE_MODULES[name]}')
         t0 = time.time()
-        cat, report = module.load(sample)
+        cat, report = module.load(opts.sample)
         report['seconds'] = round(time.time() - t0, 1)
-        source_reports[name] = report
+        reports[name] = report
         _log(f'{name}: {report}')
         parts.append(cat)
-    cat = Catalog.concat(parts)
+    return Catalog.concat(parts), reports
+
+
+def group_stage(cat: Catalog, unit: np.ndarray, distance: np.ndarray, coverage: density.Coverage):
+    """Fingers-of-God compression; returns (new distance, compressed flag, anchored flag, report)."""
+    from . import fog
+    eligible = np.flatnonzero((cat.z < fog.Z_MAX) & (cat.kind != KIND_QUASAR))
+    pix = density.pixels(unit[eligible])
+    shell = density.shells(distance[eligible], coverage.edges)
+    n_exp = coverage.at(pix, shell)
+    separation = np.where(n_exp > 0, np.maximum(n_exp, 1e-30) ** (-1.0 / 3.0), 1e6)
+    t0 = time.time()
+    xyz = unit[eligible] * distance[eligible, None]
+    groups = fog.find_groups(xyz, distance[eligible], separation)
+    new_e, moved_e = fog.compress(unit[eligible], distance[eligible], groups.label)
+    new = distance.copy()
+    new[eligible] = new_e
+    moved = np.zeros(len(distance), dtype=bool)
+    moved[eligible] = moved_e
+    label = np.full(len(distance), -1, dtype=np.int64)
+    label[eligible] = groups.label
+    anchored, anchor_report = fog.anchor_named_clusters(unit, new, label)
+    moved |= anchored
+    report = {'eligible': int(len(eligible)), 'groups': groups.n_groups, 'members': groups.n_members,
+              'largest': groups.largest, 'compressed': int(moved.sum()),
+              'mean_shift_mpc': float(np.abs(new - distance)[moved].mean()) if moved.any() else 0.0,
+              'anchors': anchor_report, 'seconds': round(time.time() - t0, 1)}
+    return new, moved, anchored, report
+
+
+def run(out_dir: Path, opts: Options) -> dict:
+    started = time.time()
+    cat, source_reports = load_sources(opts)
     cat, dup = merge.remove_duplicates(cat)
     _log(f'cross-survey duplicates: {dup}; {len(cat)} unique objects')
 
     unit = adapter.unit_vectors(cat.ra, cat.dec)
     distance = corrections.distances(cat.z, unit, DISTANCE_MODEL)
-    near = distance < HANDOVER_MPC
-    _log(f'dropped {int(near.sum())} objects closer than {HANDOVER_MPC} Mpc (Local Volume layer)')
-    keep = ~near
-    u = adapter.tier_uniform(cat.uid)
-    keep &= u < max_fraction
-    cat, unit, distance, u = cat.select(keep), unit[keep], distance[keep], u[keep]
-    xyz = unit * distance[:, None]
-    _log(f'{len(cat)} objects with u < {max_fraction}: by source {cat.counts_by_source()}, '
-         f'by kind {cat.counts_by_kind()}; distance {distance.min():.2f} to {distance.max():.1f} Mpc')
+    drop, hand = handover.excluded(unit, distance)
+    _log(f'Local Volume hand-over: {hand}')
+    keep = ~drop
+    cat, unit, distance = cat.select(keep), unit[keep], distance[keep]
+    edges = density.shell_edges(float(distance.max()))
+    population = cat.src.astype(np.int64) * 4 + cat.kind
+    pop_names = {s * 4 + k: (SOURCES[s], name) for s in range(len(SOURCES))
+                 for k, name in enumerate(('galaxy', 'red', 'blue', 'quasar'))}
 
-    checks = validate.run_checks(cat, xyz, distance, sample)
+    group_report, compressed, anchored = None, np.zeros(len(cat), bool), np.zeros(len(cat), bool)
+    redshift_distance = distance
+    if opts.fog:
+        coverage0 = density.build(unit, distance, population, cat.kind, edges, pop_names)
+        distance, compressed, anchored, group_report = group_stage(cat, unit, distance, coverage0)
+        del coverage0
+        _log(f'groups: {group_report}')
+    xyz = unit * distance[:, None]
+
+    t0 = time.time()
+    coverage = density.build(unit, distance, population, cat.kind, edges, pop_names)
+    _log(f'coverage model: {len(edges) - 1} shells to {edges[-1]:.0f} Mpc, populations '
+         f'{coverage.populations} ({time.time() - t0:.0f} s)')
+
+    env = None
+    if opts.environment:
+        from . import envtags
+        t0 = time.time()
+        env = envtags.classify(xyz, coverage, expected=opts.expected,
+                               min_completeness=(envtags.MIN_COMPLETENESS if opts.min_completeness is None
+                                                 else opts.min_completeness), log=_log)
+        _log(f'environment ({time.time() - t0:.0f} s): ' + json.dumps(
+            {k: v for k, v in env['report'].items()
+             if k not in ('smoothing_mpc', 'threshold', 'volume_fractions')}))
+
+    from . import clustering
+    cic = None
+    try:
+        cic = clustering.cic_arrays(xyz, coverage, log=_log)
+    except ValueError as err:
+        _log(f'counts in cells not computed: {err}')
+
+    checks = validate.run_checks(cat, xyz, distance, opts.sample, redshift_distance=redshift_distance,
+                                 compressed=compressed)
     for line in checks['lines']:
         _log(line)
     if checks['failed']:
         raise SystemExit('validation failed: ' + '; '.join(checks['failed']))
 
-    cls = adapter.pack_cls(cat.kind, cat.src)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    meta = {'distance_model': DISTANCE_MODEL, 'sources': list(opts.sources),
+            'fingers_of_god': 'compressed (fog.py)' if opts.fog else 'not compressed',
+            'sample': opts.sample, 'build': adapter.build_id()}
+    npz = outputs.write_completeness(out_dir / 'web' / 'completeness.npz', coverage, cic,
+                                     None if env is None else env['env_point_fractions'], meta)
+    _log(f'wrote {npz}')
+
+    cls = adapter.pack_cls(cat.kind, cat.src, None if env is None else env['bits'],
+                           group_compressed=compressed, distance_independent=anchored)
+    u = adapter.tier_uniform(cat.uid)
     credits = json.loads(CREDITS_PATH.read_text())
     present = [SOURCES[s] for s in np.unique(cat.src)]
     source = 'measured spectroscopic redshifts: ' + ', '.join(credits[k]['short'] for k in present)
     license_text = '; '.join(f"{credits[k]['short']}: {credits[k]['license']}" for k in present)
     extra = {'distance_model': DISTANCE_MODEL,
-             'environment': 'not classified (cls bit 7 clear on every point)'}
-    out_dir.mkdir(parents=True, exist_ok=True)
-    points = outputs.Points(xyz, cls, u, cat.src)
-    entries = outputs.write_tiers(points, out_dir, source, license_text, extra, max_fraction=max_fraction)
+             'environment': ('cls bit 7 marks classified points (shared classifier, '
+                             'tools/universe/builders/environment.py)' if env is not None
+                             else 'not classified (cls bit 7 clear on every point)')}
+    sel = u < opts.max_fraction
+    points = outputs.Points(xyz[sel], cls[sel], u[sel], cat.src[sel])
+    entries = outputs.write_tiers(points, out_dir, source, license_text, extra,
+                                  max_fraction=opts.max_fraction)
     total = sum(e['bytes'] for e in entries)
     for e in entries:
         _log(f"wrote {e['path']}: {e['count']} points, {e['bytes']} bytes, fraction {e['fraction']}")
-    # The fragment the assemble step reads for meta.json (credits, accuracy).
+    names = [credits[k]['short'] for k in present]
     fragment = {'credits': {k: {f: credits[k][f] for f in ('short', 'text', 'url', 'license')}
                             for k in present},
-                'accuracy': {LAYER: ACCURACY}}
+                'accuracy': {LAYER: accuracy_sentence(opts, names)},
+                'nr': {LAYER: outputs.nr_table(coverage)}}
     (out_dir / 'manifest-webreal.json').write_text(json.dumps(fragment, indent=1))
-    summary = {'sources': source_reports, 'duplicates': dup, 'files': entries,
-               'total_bytes': total, 'count': len(cat), 'by_kind': cat.counts_by_kind(),
+    summary = {'options': opts.__dict__, 'sources': source_reports, 'duplicates': dup,
+               'handover': hand, 'groups': group_report, 'files': entries, 'total_bytes': total,
+               'count_f1': len(cat), 'by_source_f1': cat.counts_by_source(),
+               'by_kind_f1': cat.counts_by_kind(),
                'distance_mpc': [float(distance.min()), float(distance.max())],
-               'checks': checks['lines'], 'seconds': round(time.time() - started, 1)}
-    (out_dir / 'webreal-build-report.json').write_text(json.dumps(summary, indent=1))
+               'completeness': npz, 'environment': None if env is None else env['report'],
+               'populations': coverage.populations, 'checks': checks['lines'],
+               'seconds': round(time.time() - started, 1)}
+    (out_dir / 'webreal-build-report.json').write_text(json.dumps(summary, indent=1, default=str))
     _log(f'done: {len(entries)} files, {total} bytes, {summary["seconds"]} s')
     return summary
-

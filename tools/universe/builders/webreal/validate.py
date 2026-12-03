@@ -1,44 +1,102 @@
 """Checks that must pass before anything is written.
 
-Demo set: finite positions inside the lattice, every point beyond the Local
-Volume hand-over radius, and a known structure where it should be: the Coma
-cluster (Abell 1656, RA 194.95, Dec +27.98, z = 0.0231; DATA-DESIGN.md 7.2)
-must stand out as a strong overdensity at its redshift distance. Coma's
-members span about +-12 Mpc in redshift distance (its fingers of God are not
-yet compressed), so the check counts points within 1 degree of the centre and
-15 Mpc of the expected distance and compares their sky density with the same
-distance range in a 3-8 degree annulus.
+On the whole catalogue (sampling fraction 1, final positions):
+  * finite positions inside the int16 lattice, none inside the 3 Mpc
+    Local Volume hand-over radius;
+  * no cross-survey duplicate left within the merge tolerance;
+  * named structures where they should be (DATA-DESIGN.md 7.2):
+      - Coma (Abell 1656, RA 194.95, Dec +27.98, z = 0.0231): a strong
+        overdensity in a 1 deg circle against a 3-8 deg annulus at its distance;
+      - Shapley (Abell 3558, RA 201.98, Dec -31.50, z = 0.048): an
+        overdensity in a 2 deg circle against a 4-10 deg annulus, enforced only
+        where the catalogue covers that sky (southern surveys);
+      - Sloan Great Wall (z ~ 0.073, RA ~ 9h-15h, Dec ~ 0): more of the
+        equatorial strip's galaxies at 300-345 Mpc than the same survey shows
+        in the same RA range further north;
+  * the fingers-of-God effect on Coma: the radial spread of its members
+    before and after compression (reported; the compressed spread must not
+    exceed the redshift-space spread).
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-from . import adapter, corrections
+from . import adapter, corrections, merge
 
-COMA_RA, COMA_DEC, COMA_Z = 194.95, 27.98, 0.0231
+COMA = ('Coma', 194.95, 27.98, 0.0231)
+SHAPLEY = ('Shapley (A3558)', 201.98, -31.50, 0.048)
 COMA_MIN_CONTRAST = 5.0
+SHAPLEY_MIN_CONTRAST = 3.0
+SGW_MIN_CONTRAST = 1.3
 LATTICE_MAX_MPC = 32767 * 0.5
 
 
-def coma_contrast(unit: np.ndarray, distance: np.ndarray) -> tuple[float, float, int]:
-    """(expected distance, sky-density contrast, points in the core) for Coma."""
-    centre = adapter.unit_vectors(np.array([COMA_RA]), np.array([COMA_DEC]))
-    expected = float(corrections.distances(np.array([COMA_Z]), centre, corrections.MODELS[0])[0])
-    sep = np.degrees(np.arccos(np.clip(unit @ centre[0], -1, 1)))
-    shell = np.abs(distance - expected) < 15.0
-    core = int(np.count_nonzero(shell & (sep < 1.0)))
-    ring = int(np.count_nonzero(shell & (sep > 3.0) & (sep < 8.0)))
-    area_core = 2 * np.pi * (1 - np.cos(np.radians(1.0)))
-    area_ring = 2 * np.pi * (np.cos(np.radians(3.0)) - np.cos(np.radians(8.0)))
+def _centre(ra: float, dec: float) -> np.ndarray:
+    return adapter.unit_vectors(np.array([ra]), np.array([dec]))[0]
+
+
+def expected_distance(ra: float, dec: float, z: float) -> float:
+    return float(corrections.distances(np.array([z]), _centre(ra, dec)[None, :],
+                                       corrections.MODELS[0])[0])
+
+
+def overdensity(unit: np.ndarray, distance: np.ndarray, ra: float, dec: float, z: float,
+                core_deg: float, ring_deg: tuple[float, float], depth_mpc: float):
+    """(expected distance, sky-density contrast core/ring, core count, ring count)."""
+    expected = expected_distance(ra, dec, z)
+    cos_sep = unit @ _centre(ra, dec)
+    shell = np.abs(distance - expected) < depth_mpc
+    core = int(np.count_nonzero(shell & (cos_sep > np.cos(np.radians(core_deg)))))
+    ring = int(np.count_nonzero(shell & (cos_sep < np.cos(np.radians(ring_deg[0])))
+                                & (cos_sep > np.cos(np.radians(ring_deg[1])))))
+    area_core = 1 - np.cos(np.radians(core_deg))
+    area_ring = np.cos(np.radians(ring_deg[0])) - np.cos(np.radians(ring_deg[1]))
     contrast = (core / area_core) / max(ring / area_ring, 1e-9)
-    return expected, float(contrast), core
+    return expected, float(contrast), core, ring
 
 
-def run_checks(cat, xyz: np.ndarray, distance: np.ndarray, sample: bool) -> dict:
-    lines, failed = [], []
+def coma_contrast(unit: np.ndarray, distance: np.ndarray) -> tuple[float, float, int]:
+    expected, contrast, core, _ = overdensity(unit, distance, *COMA[1:], 1.0, (3.0, 8.0), 15.0)
+    return expected, contrast, core
 
-    def check(ok: bool, text: str) -> None:
+
+def sloan_great_wall(ra: np.ndarray, dec: np.ndarray, distance: np.ndarray) -> tuple[float, int]:
+    """Share of 250-400 Mpc galaxies at 300-345 Mpc in the equatorial strip
+    (RA 135-225, |Dec| < 6) divided by the same share at Dec 15-45, same RA."""
+    in_ra = (ra > 135) & (ra < 225) & (distance > 250) & (distance < 400)
+    wall = (distance > 300) & (distance < 345)
+    strip = in_ra & (np.abs(dec) < 6)
+    north = in_ra & (dec > 15) & (dec < 45)
+    share = lambda sel: np.count_nonzero(sel & wall) / max(np.count_nonzero(sel), 1)  # noqa: E731
+    return share(strip) / max(share(north), 1e-9), int(np.count_nonzero(strip))
+
+
+def fog_effect(unit: np.ndarray, before: np.ndarray, after: np.ndarray, compressed: np.ndarray,
+               ra: float, dec: float, z: float) -> dict:
+    """Radial and transverse spread of a cluster's compressed members."""
+    expected = expected_distance(ra, dec, z)
+    centre = _centre(ra, dec)
+    cos_sep = unit @ centre
+    members = (cos_sep > np.cos(np.radians(1.5))) & (np.abs(before - expected) < 20) & compressed
+    if not members.any():
+        return {'members': 0}
+    sep = np.arccos(np.clip(cos_sep[members], -1, 1))
+    return {'members': int(members.sum()), 'expected_mpc': round(expected, 2),
+            'radial_rms_redshift_space_mpc': round(float(before[members].std()), 2),
+            'radial_rms_compressed_mpc': round(float(after[members].std()), 2),
+            'transverse_rms_mpc': round(float(np.sqrt(np.mean((sep * expected) ** 2) / 2)), 2)}
+
+
+def run_checks(cat, xyz: np.ndarray, distance: np.ndarray, sample: bool,
+               redshift_distance: np.ndarray | None = None,
+               compressed: np.ndarray | None = None) -> dict:
+    lines, failed, info = [], [], {}
+
+    def check(ok: bool, text: str, enforce: bool = True) -> None:
+        if not enforce:
+            lines.append('INFO (not enforced) ' + text)
+            return
         lines.append(('PASS ' if ok else 'FAIL ') + text)
         if not ok:
             failed.append(text)
@@ -47,11 +105,31 @@ def run_checks(cat, xyz: np.ndarray, distance: np.ndarray, sample: bool) -> dict
     check(float(np.abs(xyz).max(initial=0)) < LATTICE_MAX_MPC,
           f'all coordinates inside the int16 lattice (max |x| {np.abs(xyz).max(initial=0):.0f} Mpc)')
     check(float(distance.min(initial=np.inf)) >= 3.0, 'no point inside the 3 Mpc hand-over radius')
-    expected, contrast, core = coma_contrast(xyz / distance[:, None], distance)
-    text = (f'Coma cluster: {core} points within 1 deg and 15 Mpc of {expected:.1f} Mpc, '
-            f'sky-density contrast {contrast:.1f} against a 3-8 deg annulus (need > {COMA_MIN_CONTRAST})')
-    if sample:
-        lines.append('INFO (sample run, not enforced) ' + text)
-    else:
-        check(contrast > COMA_MIN_CONTRAST and core >= 20, text)
-    return {'lines': lines, 'failed': failed}
+    unit = xyz / distance[:, None]
+    left = len(merge.duplicate_pairs(cat, adapter.unit_vectors(cat.ra, cat.dec)))
+    check(left == 0, f'no cross-survey duplicate within {merge.MATCH_ARCSEC}" and '
+                     f'dz < {merge.DZ_TOLERANCE}(1+z) ({left} left)')
+
+    expected, contrast, core = coma_contrast(unit, distance)
+    check(contrast > COMA_MIN_CONTRAST and core >= 20,
+          f'Coma cluster: {core} points within 1 deg and 15 Mpc of {expected:.1f} Mpc, sky-density '
+          f'contrast {contrast:.1f} against a 3-8 deg annulus (need > {COMA_MIN_CONTRAST})',
+          enforce=not sample)
+    expected, contrast, core, ring = overdensity(unit, distance, *SHAPLEY[1:], 2.0, (4.0, 10.0), 20.0)
+    covered = ring >= 50
+    check(contrast > SHAPLEY_MIN_CONTRAST,
+          f'Shapley concentration: {core} points within 2 deg and 20 Mpc of {expected:.1f} Mpc, '
+          f'contrast {contrast:.1f} against a 4-10 deg annulus ({ring} in the annulus; need > '
+          f'{SHAPLEY_MIN_CONTRAST} where covered)', enforce=covered and not sample)
+    ratio, strip = sloan_great_wall(cat.ra, cat.dec, distance)
+    check(ratio > SGW_MIN_CONTRAST,
+          f'Sloan Great Wall: share of 250-400 Mpc galaxies at 300-345 Mpc in RA 135-225, '
+          f'|Dec| < 6 is {ratio:.2f} x that at Dec 15-45 ({strip} galaxies in the strip; need > '
+          f'{SGW_MIN_CONTRAST})', enforce=not sample)
+    if redshift_distance is not None and compressed is not None and compressed.any():
+        effect = fog_effect(unit, redshift_distance, distance, compressed, *COMA[1:])
+        info['coma_fog'] = effect
+        if effect['members']:
+            check(effect['radial_rms_compressed_mpc'] <= effect['radial_rms_redshift_space_mpc'],
+                  f'fingers of God on Coma: {effect}', enforce=not sample)
+    return {'lines': lines, 'failed': failed, 'info': info}
