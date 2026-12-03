@@ -1,9 +1,13 @@
 # "Map of the universe" (v119): the build pipeline.
 #
 # Dispatch: runs the given builder scripts on the ref it was dispatched on,
-# assembles universe/meta.json with tools/universe (python -m
-# tools.universe.assemble), checks every count and hash in Python and with the
-# app's own JavaScript decoders, and uploads the build as an artifact. With
+# gathers the build from (in rising precedence) the build already published
+# in universe/, the kept output of earlier runs, and this run's builders
+# (python -m tools.universe.gather: a layer comes whole from one place, with
+# its credits; every file is restamped to one new content-derived build id),
+# assembles universe/meta.json (python -m tools.universe.assemble), checks
+# every count and hash in Python and with the app's own JavaScript decoders,
+# and uploads the build as an artifact. With
 # publish = true, a second job commits universe/<build>/ and universe/meta.json
 # to that same branch in ONE commit, removing any previous build directory;
 # it never runs if any check failed. Development builds never touch history.
@@ -18,14 +22,15 @@ on:
   workflow_dispatch:
     inputs:
       scripts:
-        description: 'Builders to run, separated by ";", each "path [args]" (e.g. tools/universe/builders/web_real.py --sample; tools/universe/builders/clusters.py)'
-        required: true
+        description: 'Builders to run, separated by ";", each "path [args]" (e.g. tools/universe/builders/web_real.py --sample; tools/universe/builders/clusters.py); may be empty'
+        required: false
+        default: ''
       publish:
         description: 'Commit the finished build to this branch'
         type: boolean
         default: false
-      reuse_run:
-        description: 'Optional run id of "Universe dev" whose kept output is copied in first (to avoid a second multi-gigabyte survey download)'
+      reuse_runs:
+        description: 'Run ids whose kept output (universe-dev-out) is reused, space-separated, later over earlier; RUNID:layer,layer takes only those layers (e.g. 47208503555:web_fill)'
         required: false
         default: ''
   push:
@@ -91,6 +96,7 @@ jobs:
       - name: Validate the script list
         env:
           SCRIPTS: ${{ inputs.scripts }}
+          REUSE_RUNS: ${{ inputs.reuse_runs }}
         run: |
           set -euo pipefail
           IFS=';' read -r -a entries <<< "$SCRIPTS"
@@ -103,32 +109,22 @@ jobs:
             [[ "${args:-}" =~ ^[A-Za-z0-9\ =.,_/:-]*$ ]] || { echo "::error::arguments of $script contain characters outside the allowed set"; exit 2; }
             printf '%s\t%s\n' "$script" "${args:-}" >> "$RUNNER_TEMP/scripts.txt"
           done
-          [[ -s "$RUNNER_TEMP/scripts.txt" ]] || { echo "::error::no scripts given"; exit 2; }
-      - name: Fetch the kept output of an earlier development run
-        if: inputs.reuse_run != ''
+          [[ -s "$RUNNER_TEMP/scripts.txt" || -n "$REUSE_RUNS" ]] || { echo "::error::no scripts and no runs to reuse"; exit 2; }
+      - name: Fetch the kept output of earlier runs
+        if: inputs.reuse_runs != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          REUSE_RUN: ${{ inputs.reuse_run }}
+          REUSE_RUNS: ${{ inputs.reuse_runs }}
         run: |
           set -euo pipefail
-          [[ "$REUSE_RUN" =~ ^[0-9]+$ ]] || { echo "::error::reuse_run must be a run id"; exit 2; }
-          gh run download "$REUSE_RUN" --repo "$GITHUB_REPOSITORY" --name universe-dev-out --dir "$RUNNER_TEMP/reuse"
-          ls -la "$RUNNER_TEMP/reuse"
-      - name: Build id (date and commit, or the one the reused files carry)
-        id: id
-        run: |
-          set -euo pipefail
-          build="u-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          if [[ -d "$RUNNER_TEMP/reuse" ]]; then
-            # Every header names its build, so the reused files decide it.
-            # The kept output may hold its files at the top or in one folder.
-            first="$(find "$RUNNER_TEMP/reuse" -name '*.upc' | sort | head -n 1)"
-            [[ -n "$first" ]] || { echo "::error::the reused run kept no point files"; exit 2; }
-            echo "reuse_dir=$(dirname "$first")" >> "$GITHUB_OUTPUT"
-            build="$(python3 -c 'import sys,json,struct; d=open(sys.argv[1],"rb").read(65536); n=struct.unpack("<I",d[4:8])[0]; print(json.loads(d[8:8+n])["build"])' "$first")"
-          fi
-          [[ "$build" =~ ^u-[0-9]{8}-[0-9a-f]{7}$ ]] || { echo "::error::bad build id '$build'"; exit 2; }
-          echo "build=$build" >> "$GITHUB_OUTPUT"
+          : > "$RUNNER_TEMP/sources.txt"
+          for token in $REUSE_RUNS; do
+            [[ "$token" =~ ^([0-9]+)(:[a-z_]+(,[a-z_]+)*)?$ ]] || { echo "::error::bad reuse_runs entry '$token'"; exit 2; }
+            run="${BASH_REMATCH[1]}"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name universe-dev-out --dir "$RUNNER_TEMP/reuse/$run"
+            find "$RUNNER_TEMP/reuse/$run" -type f -printf '%s\t%P\n' | sort -k2
+            echo "$RUNNER_TEMP/reuse/$run${BASH_REMATCH[2]}" >> "$RUNNER_TEMP/sources.txt"
+          done
       - name: Install pinned requirements
         run: |
           set -euo pipefail
@@ -147,17 +143,15 @@ jobs:
           path: .universe-cache/webreal
           key: universe-webreal-${{ github.run_id }}
           restore-keys: universe-webreal-
+      # Builders write under a provisional id; gather gives the build its own.
       - name: Run the builders
         env:
-          BUILD: ${{ steps.id.outputs.build }}
-          REUSE_DIR: ${{ steps.id.outputs.reuse_dir }}
           PYTHONPATH: ${{ github.workspace }}
           PYTHONUNBUFFERED: '1'
         run: |
           set -euo pipefail
-          export UNIVERSE_BUILD="$BUILD" UNIVERSE_OUT="$RUNNER_TEMP/out/$BUILD" UNIVERSE_CACHE="$GITHUB_WORKSPACE/.universe-cache"
+          export UNIVERSE_BUILD=u-00000000-0000000 UNIVERSE_OUT="$RUNNER_TEMP/fresh" UNIVERSE_CACHE="$GITHUB_WORKSPACE/.universe-cache"
           mkdir -p "$UNIVERSE_OUT" "$UNIVERSE_CACHE"
-          if [[ -n "${REUSE_DIR:-}" ]]; then cp -R "$REUSE_DIR/." "$UNIVERSE_OUT/"; fi
           while IFS=$'\t' read -r script args; do
             echo "::group::$script $args"
             read -r -a argv <<< "$args"
@@ -179,6 +173,18 @@ jobs:
         with:
           path: .universe-cache/webreal
           key: ${{ steps.webreal-key.outputs.key }}
+      - name: Gather the build and give it its id
+        id: id
+        run: |
+          set -euo pipefail
+          args=(--published universe --fresh "$RUNNER_TEMP/fresh" --id-file "$RUNNER_TEMP/build-id")
+          if [[ -f "$RUNNER_TEMP/sources.txt" ]]; then
+            while read -r source; do args+=(--source "$source"); done < "$RUNNER_TEMP/sources.txt"
+          fi
+          python -m tools.universe.gather "$RUNNER_TEMP/out" "${args[@]}"
+          build="$(cat "$RUNNER_TEMP/build-id")"
+          [[ "$build" =~ ^u-[0-9]{8}-[0-9a-f]{7}$ ]] || { echo "::error::bad build id '$build'"; exit 2; }
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Assemble meta.json and validate (Python)
         env:
           BUILD: ${{ steps.id.outputs.build }}

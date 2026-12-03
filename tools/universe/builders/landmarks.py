@@ -8,19 +8,36 @@ Run from the repository root (needs the network, so on the dev runner):
 Every position and redshift is checked on the run: positions and redshifts
 come from NASA/IPAC NED's answer for the object's name, or a position from
 the object's designation; a literature redshift or distance is used only when
-the cited paper's arXiv abstract states it. An entry whose checks fail is left
-out and listed. Output goes to $UNIVERSE_OUT (default out).
+the cited paper's arXiv abstract states it. Each check has three outcomes:
+
+  verified      the item is written with today's date in `verified`;
+  contradicted  a service answered and disagrees (NED has no such object or
+                puts it elsewhere, the abstract does not state the value): the
+                entry is LEFT OUT and listed in `left_out`;
+  unavailable   a service refused or failed (HTTP 429 or 503, a timeout): the
+                item is kept as it was last verified (the published build's
+                landmarks.json, --previous), with that date in `verified`, and
+                listed in `not_reverified`; an entry never verified before is
+                left out.
+
+Nothing is entered that was never verified. arXiv is asked once for every
+abstract in a single request (its terms: at most one request every 3 s), one
+attempt; after a refusal it is not asked again in this run. Output goes to
+$UNIVERSE_OUT (default out).
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -31,6 +48,8 @@ from tools.universe.builders import clusters_sources as net  # noqa: E402
 from tools.universe.builders import landmarks_adapter as adapter  # noqa: E402
 
 CURATED = Path(__file__).resolve().parents[1] / "curated" / "landmarks.json"
+PUBLISHED_META = Path(__file__).resolve().parents[3] / "universe" / "meta.json"
+ARXIV_TIMEOUT_S = 60
 NED_LOOKUP = "https://ned.ipac.caltech.edu/srs/ObjectLookup"
 ARXIV_API = "https://export.arxiv.org/api/query?id_list="
 ARXIV_HTML = "https://arxiv.org/html/"
@@ -70,24 +89,76 @@ def ned_lookup(name: str, cache: Path) -> dict | None:
             "z_record": preferred.get("Redshift")}
 
 
-def arxiv_abstract(identifier: str, cache: Path) -> dict | None:
-    """Title, first author, journal reference and abstract text from arXiv."""
-    cache_name = "arxiv_" + identifier.replace("/", "_") + ".xml"
-    fresh = not (cache / cache_name).exists()
-    path = net.download(ARXIV_API + identifier, cache, cache_name=cache_name)
-    if fresh:
-        time.sleep(ARXIV_PAUSE_S)
-    entry = ET.fromstring(path.read_bytes()).find("a:entry", ATOM)
-    if entry is None or entry.find("a:summary", ATOM) is None:
-        return None
+class Unavailable(Exception):
+    """A service refused or failed to answer: the check could not be made."""
 
-    def text(tag):
-        node = entry.find(tag, ATOM)
-        return " ".join(node.text.split()) if node is not None and node.text else ""
-    journal = entry.find("{http://arxiv.org/schemas/atom}journal_ref")
-    return {"title": text("a:title"), "author": text("a:author/a:name"),
-            "journal": journal.text.strip() if journal is not None and journal.text else "",
-            "abstract": text("a:summary")}
+
+def _atom_text(node, tag: str) -> str:
+    found = node.find(tag, ATOM)
+    return " ".join(found.text.split()) if found is not None and found.text else ""
+
+
+class Arxiv:
+    """arXiv abstracts, fetched in ONE request for every id the run needs, one
+    attempt only; after a refusal arXiv is not asked again in this run."""
+
+    def __init__(self, cache: Path):
+        self.cache = cache
+        self.papers = None          # {id: paper} once the batch has been read
+        self.refused = None         # the refusal, once there has been one
+
+    def _get(self, url: str) -> bytes:
+        if self.refused:
+            raise Unavailable(f"arXiv refused earlier in this run ({self.refused}); not asked again")
+        request = urllib.request.Request(url, headers={"User-Agent": net.USER_AGENT})
+        try:
+            with urllib.request.urlopen(request, timeout=ARXIV_TIMEOUT_S) as response:
+                return response.read()
+        except OSError as error:            # URLError, HTTPError and timeouts
+            self.refused = str(error)
+            raise Unavailable(f"arXiv: {error}") from None
+        finally:
+            time.sleep(ARXIV_PAUSE_S)
+
+    def prefetch(self, identifiers) -> None:
+        ids = sorted(set(identifiers))
+        path = self.cache / ("arxiv_batch_" + "_".join(i.replace("/", "_") for i in ids) + ".xml")
+        try:
+            if path.exists() and path.stat().st_size:
+                body = path.read_bytes()
+            else:
+                body = self._get(f"{ARXIV_API}{','.join(ids)}&max_results={len(ids)}")
+                self.cache.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+        except Unavailable as error:
+            print(f"    {error}")
+            return
+        self.papers = {}
+        for entry in ET.fromstring(body).findall("a:entry", ATOM):
+            identifier = re.sub(r"v\d+$", "", _atom_text(entry, "a:id").rsplit("/abs/", 1)[-1])
+            journal = entry.find("{http://arxiv.org/schemas/atom}journal_ref")
+            if _atom_text(entry, "a:summary"):
+                self.papers[identifier] = {
+                    "title": _atom_text(entry, "a:title"), "author": _atom_text(entry, "a:author/a:name"),
+                    "journal": journal.text.strip() if journal is not None and journal.text else "",
+                    "abstract": _atom_text(entry, "a:summary")}
+        print(f"    arXiv: {len(self.papers)} of {len(ids)} abstracts, in one request")
+
+    def abstract(self, identifier: str):
+        """The paper, or None when arXiv answered without it. Raises
+        Unavailable when arXiv could not be asked."""
+        if self.papers is None:
+            raise Unavailable(f"arXiv could not be asked in this run ({self.refused})")
+        return self.papers.get(identifier)
+
+    def fulltext(self, identifier: str) -> str:
+        path = self.cache / ("arxiv_html_" + identifier.replace("/", "_") + ".html")
+        if path.exists() and path.stat().st_size:
+            return path.read_text(errors="replace")
+        body = self._get(ARXIV_HTML + identifier)
+        self.cache.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        return body.decode("utf-8", "replace")
 
 
 def from_designation(designation: str) -> tuple:
@@ -106,8 +177,8 @@ def from_designation(designation: str) -> tuple:
     return ra, -dec if sign == "-" else dec
 
 
-def abstract_states(identifier: str, expect: list, cache: Path) -> bool:
-    paper = arxiv_abstract(identifier, cache)
+def abstract_states(identifier: str, expect: list, arxiv: Arxiv) -> bool:
+    paper = arxiv.abstract(identifier)
     if paper is None:
         print(f"    arXiv {identifier}: not found")
         return False
@@ -117,15 +188,10 @@ def abstract_states(identifier: str, expect: list, cache: Path) -> bool:
     return not missing
 
 
-def fulltext_states(identifier: str, patterns: list, cache: Path) -> bool:
+def fulltext_states(identifier: str, patterns: list, arxiv: Arxiv) -> bool:
     """Whether the paper's arXiv HTML full text matches every regex in
     `patterns` (used for a published position that NED does not hold yet)."""
-    cache_name = "arxiv_html_" + identifier.replace("/", "_") + ".html"
-    fresh = not (cache / cache_name).exists()
-    path = net.download(ARXIV_HTML + identifier, cache, cache_name=cache_name)
-    if fresh:
-        time.sleep(ARXIV_PAUSE_S)
-    text = re.sub(r"<[^>]+>", " ", path.read_text(errors="replace")).replace("−", "-")
+    text = re.sub(r"<[^>]+>", " ", arxiv.fulltext(identifier)).replace("−", "-")
     text = " ".join(text.split())
     found = True
     for pattern in patterns:
@@ -136,10 +202,14 @@ def fulltext_states(identifier: str, patterns: list, cache: Path) -> bool:
     return found
 
 
-def resolve(entry: dict, cache: Path, clusters: dict) -> dict | None:
-    """The shipped item for one curated entry, or None when a check fails.
+def resolve(entry: dict, cache: Path, clusters: dict, arxiv: Arxiv) -> dict | None:
+    """The shipped item for one curated entry, or None when a check is
+    contradicted. Raises Unavailable when a service could not be asked.
     `clusters` maps a common name to its clusters.json item."""
-    ned = ned_lookup(entry["ned"], cache) if "ned" in entry else None
+    try:
+        ned = ned_lookup(entry["ned"], cache) if "ned" in entry else None
+    except RuntimeError as error:       # net.download gave up: NED did not answer
+        raise Unavailable(f"NED: {error}") from None
     if ned:
         print(f"    NED: {ned['name']} ({ned['type']}) ra={ned['ra']:.5f} dec={ned['dec']:.5f}"
               f" z={ned['z']} {ned['z_record']}")
@@ -165,7 +235,7 @@ def resolve(entry: dict, cache: Path, clusters: dict) -> dict | None:
         ra, dec, pos_quality, pos_source = ned["ra"], ned["dec"], "published", "NED"
     elif "fulltext" in entry["position"]:
         position = entry["position"]
-        if not fulltext_states(position["fulltext"], position["patterns"], cache):
+        if not fulltext_states(position["fulltext"], position["patterns"], arxiv):
             return None
         ra, dec = position["ra"], position["dec"]
         pos_quality, pos_source = "published", f"arXiv:{position['fulltext']}"
@@ -176,7 +246,7 @@ def resolve(entry: dict, cache: Path, clusters: dict) -> dict | None:
         if not ned or ned["z"] is None:
             return None
         return _item(entry, ra, dec, pos_quality, pos_source, ned["z"], entry["z_kind"], "NED")
-    if not abstract_states(entry["arxiv"], entry["expect"], cache):
+    if not abstract_states(entry["arxiv"], entry["expect"], arxiv):
         return None
     return _item(entry, ra, dec, pos_quality, pos_source, entry["z"], entry["z_kind"],
                  f"arXiv:{entry['arxiv']}")
@@ -210,25 +280,66 @@ def load_clusters(out: Path, cache_root: Path) -> dict:
     return {item["name"]: item for item in json.loads(path.read_text())["items"]}
 
 
+def load_previous(meta_path: Path):
+    """({id: item} of the published landmarks.json, the date its items were
+    verified when an item does not say: the published build's date)."""
+    if not meta_path.is_file():
+        return {}, None
+    published = json.loads(meta_path.read_text())
+    entry = next((f for f in published["files"] if f["layer"] == "landmarks"), None)
+    if entry is None:
+        return {}, None
+    doc = json.loads((meta_path.parent / published["base"] / entry["path"]).read_text())
+    day = published["build"].split("-")[1]
+    return {item["id"]: item for item in doc["items"]}, f"{day[:4]}-{day[4:6]}-{day[6:]}"
+
+
+def carried_over(entry: dict, previous: dict, default_date):
+    """The last verified item for `entry`, if its facts still answer the
+    curated entry (the same literal redshift where the entry gives one)."""
+    item = previous.get(entry["id"])
+    if item is None or ("z" in entry and item.get("z_published") != entry["z"]):
+        return None
+    item = dict(item)
+    item.setdefault("verified", default_date)
+    return item if item["verified"] else None
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--cache", default=os.environ.get("UNIVERSE_CACHE", ".universe-cache"))
     parser.add_argument("--out", default=os.environ.get("UNIVERSE_OUT", "out"))
+    parser.add_argument("--previous", default=str(PUBLISHED_META),
+                        help="meta.json of the published build, whose landmarks were verified earlier")
     args = parser.parse_args(argv)
     started = time.time()
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     cache = Path(args.cache) / "landmarks"
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     clusters = load_clusters(out, Path(args.cache))
     curated = json.loads(CURATED.read_text())
-    items, left_out = [], []
+    previous, previous_date = load_previous(Path(args.previous))
+    print(f"--- {len(previous)} items verified on an earlier run ({args.previous})")
+    arxiv = Arxiv(cache)
+    arxiv.prefetch(e["arxiv"] for e in curated["entries"]
+                   if "arxiv" in e and "cluster" not in e and e.get("z_from") != "ned")
+    items, left_out, not_reverified = [], [], []
     for entry in curated["entries"]:
         print(f"--- {entry['id']}")
         if len(entry["blurb"]) > BLURB_MAX:
             raise SystemExit(f"{entry['id']}: blurb is {len(entry['blurb'])} characters")
         try:
-            item = resolve(entry, cache, clusters)
-        except (RuntimeError, ValueError, ET.ParseError) as error:
+            item = resolve(entry, cache, clusters, arxiv)
+            if item is not None:
+                item["verified"] = today
+        except Unavailable as error:
+            item = carried_over(entry, previous, previous_date)
+            print(f"    NOT RE-VERIFIED THIS BUILD: {error}; "
+                  + (f"kept as verified on {item['verified']}" if item else "never verified, left out"))
+            if item is not None:
+                not_reverified.append(entry["id"])
+        except (ValueError, ET.ParseError) as error:
             print(f"    check failed: {error}")
             item = None
         if item is None:
@@ -243,13 +354,15 @@ def main(argv=None) -> int:
     adapter.write_layer(path, "landmarks", items,
                         source="curated list tools/universe/curated/landmarks.json; NED; arXiv",
                         license=LICENSE, credit_ids=["ned"], build=BUILD_ID,
-                        extra={"as_of": curated["as_of"], "left_out": left_out})
+                        extra={"as_of": curated["as_of"], "left_out": left_out,
+                               "not_reverified": not_reverified})
     manifest = {"credits": {"ned": {"short": "NED", "text": NED_ACK,
                                     "url": "https://ned.ipac.caltech.edu/"}},
-                "accuracy": {"landmarks": ACCURACY}}
+                "accuracy": {"landmarks": ACCURACY},
+                "left_out": left_out, "not_reverified": not_reverified}
     (out / "manifest-landmarks.json").write_text(json.dumps(manifest, indent=1))
-    print(f"--- wrote {path} {path.stat().st_size:,} B: {len(items)} items, "
-          f"left out {left_out}, {time.time() - started:.1f} s")
+    print(f"--- wrote {path} {path.stat().st_size:,} B: {len(items)} items, left out {left_out}, "
+          f"not re-verified this build {not_reverified}, {time.time() - started:.1f} s")
     return 0
 
 

@@ -1,0 +1,270 @@
+"""Gather one build from several places, then name it.
+
+    python -m tools.universe.gather OUT --published universe \\
+        --source reuse/47208503555:web_fill --fresh fresh --id-file id.txt
+
+A build may start from more than one earlier result. In increasing precedence:
+
+    1. the build already published in the repository (--published, the
+       directory holding meta.json), whose credits, accuracy sentences and
+       nr tables come from that meta.json;
+    2. kept outputs of earlier runs (--source DIR[:layer,layer], in the order
+       given, a later one over an earlier one), with the manifest fragments
+       (manifest-*.json, *.manifest.json) their builders wrote;
+    3. what the builders wrote in this run (--fresh DIR), with its fragments.
+
+A LAYER is taken whole from the highest-precedence place that has it (all its
+tiers from one place, never tiers of two runs mixed); `:layers` limits what a
+source may give. Its credits, accuracy sentence and nr table travel with it:
+looked up first in the place the files came from, then in the others from
+the highest precedence down. A file whose credit no place gives stops the
+build: nothing is published without its credit, and no credit is made up.
+
+Naming: every chosen file is restamped to ONE new build id,
+u-<UTC date>-<7 hex of a hash over every chosen file's content with its
+build field blanked>, so a different build always gets a different directory
+(and different URLs); a file carried over from an earlier build records that
+build in a `reused_from` header field. Restamping rewrites only the header's
+`build` (and `reused_from`): the points, records and items are byte-for-byte
+those that were checked when they were written, and every restamped file is
+decoded again here. OUT ends up with OUT/<build>/ (layer files and one
+fragment, manifest-gathered.json, for assemble) and OUT/extras/ (this run's
+builder side files: logs, reports; never published).
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import shutil
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import jsonlayer, meta, sbf, upc
+from ._container import FormatError, pack_header, unpack_header
+from .assemble import _is_fragment, _is_layer_file
+from .contract import BUILD_RE, LAYERS
+
+# What builders put in headers while the real id is not known yet.
+PROVISIONAL_BUILD = 'u-00000000-0000000'
+MAGIC = {'upc1': upc.MAGIC, 'sbf1': sbf.MAGIC}
+
+
+# ------------------------------------------------------------ restamp ------
+
+def restamp(data: bytes, fmt: str, build: str) -> bytes:
+    """`data` with its header (or JSON envelope) naming `build`. A file first
+    written for another real build gets reused_from = that build."""
+    if fmt in MAGIC:
+        header, body = unpack_header(data, MAGIC[fmt])
+        old = header['build']
+        header['build'] = build
+        _note_reuse(header, old, build)
+        out = pack_header(MAGIC[fmt], header) + data[body:]
+        (upc.decode if fmt == 'upc1' else sbf.decode)(out)      # still a valid file
+        return out
+    if fmt == 'json':
+        doc = jsonlayer.loads(data)
+        old = doc['build']
+        items = doc.pop('items')
+        doc['build'] = build
+        _note_reuse(doc, old, build)
+        doc['items'] = items                                    # items stay last
+        out = jsonlayer.dumps(doc)
+        jsonlayer.loads(out)
+        return out
+    if fmt == 'image':
+        return data             # an image names no build
+    raise FormatError(f'cannot restamp a {fmt} file')
+
+
+def _image_info(entry: dict):
+    """What an image cannot say itself, from its manifest entry."""
+    if entry['format'] != 'image':
+        return None
+    return {k: entry[k] for k in ('layer', 'license', 'credit_ids')}
+
+
+def _note_reuse(header: dict, old: str, new: str) -> None:
+    if new == PROVISIONAL_BUILD:            # the blanked form the build id hashes
+        header.pop('reused_from', None)
+    elif old not in (PROVISIONAL_BUILD, new):
+        header['reused_from'] = old
+
+
+# ------------------------------------------------------------ sources ------
+
+@dataclass
+class Source:
+    name: str
+    rank: int
+    directory: Path
+    layers: dict = field(default_factory=dict)     # layer -> [(path, fmt, image info or None)]
+    credits: dict = field(default_factory=dict)
+    accuracy: dict = field(default_factory=dict)
+    nr: dict = field(default_factory=dict)
+    side_files: list = field(default_factory=list)
+
+
+def _files_root(directory: Path) -> Path:
+    """A kept artifact may hold its files in one folder of their own."""
+    while True:
+        entries = [p for p in directory.iterdir() if not p.name.startswith('.')]
+        if len(entries) == 1 and entries[0].is_dir():
+            directory = entries[0]
+        else:
+            return directory
+
+
+def _scan(source: Source, allowed) -> Source:
+    for path in sorted(source.directory.iterdir()):
+        if path.is_dir():
+            continue
+        if _is_fragment(path):
+            frag = json.loads(path.read_text(encoding='utf-8'))
+            for key in ('credits', 'accuracy', 'nr'):
+                getattr(source, key).update(frag.get(key) or {})
+        elif _is_layer_file(path) and path.suffix != '.jpg' and path.suffix != '.png':
+            entry, _, _ = meta.describe_file(path)
+            if allowed is None or entry['layer'] in allowed:
+                source.layers.setdefault(entry['layer'], []).append((path, entry['format'], None))
+        else:
+            source.side_files.append(path)
+    return source
+
+
+def published_source(universe_dir) -> Source | None:
+    """The build in the repository, credited by its own meta.json."""
+    universe_dir = Path(universe_dir)
+    if not (universe_dir / meta.META_NAME).is_file():
+        return None
+    m = json.loads((universe_dir / meta.META_NAME).read_text(encoding='utf-8'))
+    s = Source(f'published {m["build"]}', 0, universe_dir / m['base'],
+               credits=dict(m.get('credits') or {}), accuracy=dict(m.get('accuracy') or {}),
+               nr=dict(m.get('nr') or {}))
+    for e in m['files']:
+        s.layers.setdefault(e['layer'], []).append((s.directory / e['path'], e['format'], _image_info(e)))
+    return s
+
+
+def parse_source_arg(text: str):
+    """'DIR' or 'DIR:layer,layer' -> (Path, set of layers or None)."""
+    directory, _, layers = text.partition(':')
+    if not layers:
+        return Path(directory), None
+    allowed = set(layers.split(','))
+    unknown = allowed - set(LAYERS)
+    if unknown:
+        raise FormatError(f'unknown layer(s) {", ".join(sorted(unknown))} in --source {text}')
+    return Path(directory), allowed
+
+
+# ------------------------------------------------------------- gather ------
+
+def _lookup(key: str, what: str, own: Source, sources: list):
+    """(value, source) for `key` in `what`: own source first, then by precedence."""
+    for s in [own] + sorted((s for s in sources if s is not own), key=lambda s: -s.rank):
+        if key in getattr(s, what):
+            return getattr(s, what)[key], s
+    return None, None
+
+
+def gather(out, sources: list, *, date: str = None) -> str:
+    """Write OUT/<build>/ from `sources` (Source objects, any order). Returns
+    the build id."""
+    out = Path(out)
+    if out.exists() and any(out.iterdir()):
+        raise FormatError(f'{out} is not empty')
+    chosen = {}                                               # layer -> source
+    for s in sorted(sources, key=lambda s: s.rank):
+        for layer in s.layers:
+            chosen[layer] = s                                 # higher rank overwrites
+    if not chosen:
+        raise FormatError('no layer files in any source')
+
+    files, credits, accuracy, nr, images = {}, {}, {}, {}, {}
+    print('layer          source')
+    for layer in sorted(chosen, key=list(LAYERS).index):
+        s = chosen[layer]
+        print(f'  {layer:<14} {s.name}')
+        for path, fmt, info in s.layers[layer]:
+            if path.name in files:
+                raise FormatError(f'{path.name} is given twice by {s.name}')
+            data = path.read_bytes()
+            entry, _, _ = meta.describe_file(path, info)
+            files[path.name] = (data, fmt)
+            if info:
+                images[path.name] = info
+            for cid in entry['credit_ids']:
+                value, by = _lookup(cid, 'credits', s, sources)
+                if value is None:
+                    raise FormatError(f'{path.name} (from {s.name}) cites the credit "{cid}", '
+                                      'which no source gives')
+                if cid not in credits:
+                    credits[cid] = value
+                    if by is not s:
+                        print(f'    credit {cid} for {path.name} taken from {by.name}')
+        for what, store in (('accuracy', accuracy), ('nr', nr)):
+            value, by = _lookup(layer, what, s, sources)
+            if value is not None:
+                store[layer] = value
+                if by is not s:
+                    print(f'    {what} of {layer} taken from {by.name}')
+
+    blank = hashlib.sha256()
+    for name in sorted(files):
+        data, fmt = files[name]
+        blank.update(f'{name}\0{hashlib.sha256(restamp(data, fmt, PROVISIONAL_BUILD)).hexdigest()}\n'.encode())
+    date = date or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
+    build = f'u-{date}-{blank.hexdigest()[:7]}'
+    assert BUILD_RE.fullmatch(build)
+
+    directory = out / build
+    directory.mkdir(parents=True)
+    for name, (data, fmt) in sorted(files.items()):
+        (directory / name).write_bytes(restamp(data, fmt, build))
+    (directory / 'manifest-gathered.json').write_text(json.dumps(
+        {'credits': credits, 'accuracy': accuracy, 'nr': nr, 'images': images,
+         'provenance': {layer: s.name for layer, s in chosen.items()}}, indent=1, ensure_ascii=False))
+    fresh = [s for s in sources if s.name == 'this run']
+    if fresh and fresh[0].side_files:
+        (out / 'extras').mkdir()
+        for path in fresh[0].side_files:
+            shutil.copy(path, out / 'extras' / path.name)
+    print(f'build {build}: {len(files)} files')
+    return build
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description='Gather a build from the published build, earlier runs '
+                                                 'and this run, and give it its id.')
+    parser.add_argument('out')
+    parser.add_argument('--published', help='directory holding the published meta.json (e.g. universe)')
+    parser.add_argument('--source', action='append', default=[],
+                        help='DIR[:layer,layer] of an earlier run; later ones take precedence')
+    parser.add_argument('--fresh', help="this run's builder output (highest precedence)")
+    parser.add_argument('--id-file', help='write the build id here')
+    args = parser.parse_args(argv)
+    try:
+        sources = []
+        if args.published:
+            p = published_source(args.published)
+            if p:
+                sources.append(p)
+        for i, text in enumerate(args.source, start=1):
+            directory, allowed = parse_source_arg(text)
+            sources.append(_scan(Source(f'run {directory.name}', i, _files_root(directory)), allowed))
+        if args.fresh and Path(args.fresh).is_dir():
+            sources.append(_scan(Source('this run', len(args.source) + 1, Path(args.fresh)), None))
+        build = gather(args.out, sources)
+    except (FormatError, OSError, KeyError, json.JSONDecodeError) as err:
+        print(f'GATHER FAILED: {err}', file=sys.stderr)
+        return 1
+    if args.id_file:
+        Path(args.id_file).write_text(build + '\n')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
