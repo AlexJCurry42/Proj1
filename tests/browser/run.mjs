@@ -3079,6 +3079,17 @@ await scenario('sound: no audio context while muted; the context sleeps when idl
   await flipRow(page, 'Coordinate grid');
   await page.waitForTimeout(300);
   assert((await page.evaluate(() => window.__acs.length)) === 0, 'no AudioContext may exist while sound effects are off');
+  // Switching sound on by hand creates the context inside THAT tap. Left to
+  // the next gesture, a sound played before one (the crosshair's touch)
+  // would start the context outside a gesture, and stay silent on iOS.
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(700);
+  await page.locator('#layer-dock-list li', { hasText: 'Sound effects' }).locator('input').click();
+  const enabled = await page.evaluate(() => ({ n: window.__acs.length, state: window.__acs[0]?.state }));
+  assert((await rowState(page, 'Sound effects')).checked === true, 'premise: the tap switched sound effects on');
+  assert(enabled.n === 1 && enabled.state === 'running',
+    `switching sound effects on must create the audio context in that same tap: ${JSON.stringify(enabled)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
   // On: a tick, then sleep, then wake.
   ({ ctx, page } = await newPage(browser, baseURL, { beforeGoto: spyAudio }));

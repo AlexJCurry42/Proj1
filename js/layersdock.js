@@ -442,7 +442,8 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   // toggles and panels (js/sound.js). All on-device, nothing fetched.
   const sfxToggle = addToggle(catalogList, {
     label: 'Sound effects', color: '#64d2ff', checked: true, sub: true,
-    onToggle: (v) => setSfxEnabled(v)
+    // `how` says whether a tap flipped it: see setSfxEnabled.
+    onToggle: (v, how) => setSfxEnabled(v, how)
   });
   setSfxEnabled(sfxToggle.isChecked()); // saved OFF never boot-fires: sync explicitly
 
