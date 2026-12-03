@@ -1,0 +1,195 @@
+// Project Planetarium — the map engine's contracts (docs/universe/ENGINE-CONTRACTS.md).
+//
+// Types only: this file holds JSDoc typedefs and no code. Modules refer to
+// them as `import('../types/map-engine.js').Layer` inside comments, so the
+// browser never loads it and it is not in the service worker's shell; the
+// type check (npm run typecheck) proves each implementation and consumer
+// against them.
+//
+//   camera.js      implements Camera and builds FrameState
+//   gl.js          implements Renderer
+//   layer.js       implements LayerRegistry; every layer implements Layer
+//   scene.js       implements Scene
+//   (navigation)   implements Navigator and AttachInput
+
+/** A position or direction in the world frame, metres (float64). @typedef {readonly number[]} Vec3 */
+
+/**
+ * A camera pose: where it looks, from how far, and from which side.
+ * @typedef {Object} View
+ * @property {Vec3} focus   world metres
+ * @property {number} logD  log10 of the eye-to-focus distance in metres
+ * @property {number} yaw   radians
+ * @property {number} pitch radians, within PITCH_LIMIT_RAD
+ */
+
+/**
+ * The drawing surface in CSS pixels, as the renderer measured it.
+ * @typedef {Object} Viewport
+ * @property {number} cssW
+ * @property {number} cssH
+ * @property {number} [dpr]       device pixels per CSS pixel (capped at 2)
+ * @property {number} [hdrScale]  light-target pixels per device pixel
+ */
+
+/**
+ * The immutable state of one frame (the FS contract). Frozen, with frozen
+ * arrays. A layer never computes these values itself.
+ * @typedef {Object} FrameState
+ * @property {Vec3} eye      eye position, world metres (float64)
+ * @property {Vec3} focus    what the camera looks at, world metres
+ * @property {number} d      eye-to-focus distance, metres
+ * @property {number} logD   log10(d)
+ * @property {number} yaw
+ * @property {number} pitch
+ * @property {Vec3} right    camera axes as unit vectors in the world frame.
+ * @property {Vec3} up       The rotation R of the design has these as its
+ * @property {Vec3} forward  rows: right, up, -forward.
+ * @property {readonly number[]} rot  R as a column-major mat3 for GLSL (uRot)
+ * @property {number} fx     projection scales: clip.x = cam.x * fx,
+ * @property {number} fy     clip.y = cam.y * fy, clip.w = -cam.z
+ * @property {number} cssW   viewport in CSS pixels
+ * @property {number} cssH
+ * @property {number} dpr    device pixels per CSS pixel (capped by the renderer)
+ * @property {number} hdrScale  light-target pixels per device pixel
+ * @property {number} time   the app clock, ms since the epoch
+ * @property {Readonly<{geocentre: Vec3, heliocentre: Vec3, SSB: Vec3}>} origins
+ *           where each data-file origin sits in the world frame at `time`
+ * @property {(originM: Vec3, unitM: number) => {t: number[], s: number}} ts
+ *           for a unit mesh or any body-local shape: eye-relative translation
+ *           (origin - eye)/d and scale unit/d
+ * @property {(centreM: Vec3, stepM: number) => {cell: number[], frac: number[], stepOverD: number}} latticeEye
+ *           for an integer lattice: the lattice node nearest the eye (int32),
+ *           the eye's offset from that node in lattice steps (each component
+ *           within +-0.5 unless the eye is beyond the int32 range), and step/d
+ */
+
+/**
+ * The camera: a pose and the limits it is held to.
+ * @typedef {Object} Camera
+ * @property {() => View} view   the current pose, frozen
+ * @property {(view: Partial<View>) => void} set  jump; omitted fields keep their value; clamped
+ * @property {(limits: {minLogD?: number, maxLogD?: number, maxFocusM?: number}) => void} setLimits
+ * @property {(dYaw: number, dPitch: number) => void} orbit  radians
+ * @property {(xCss: number, yCss: number, factor: number, viewport: Viewport) => void} zoomAt
+ *           zoom by `factor` (new d / old d) about a screen point
+ * @property {(viewport: Viewport, at?: {time?: number, sunM?: Vec3}) => FrameState} frameState
+ */
+
+/**
+ * Flights and momentum. Owns nothing but motion: it reads and writes the
+ * camera it was given through view()/set()/orbit()/zoomAt().
+ * @typedef {Object} Navigator
+ * @property {(view: Partial<View>, opts?: {instant?: boolean}) => {done: Promise<boolean>, cancel: () => void}} flyTo
+ *           Fly to a pose along the van Wijk-Nuij path; `done` resolves true
+ *           on arrival, false if cancelled. With `instant` it jumps.
+ * @property {(nowMs: number) => boolean} step
+ *           Advance flights and momentum to `nowMs` (a requestAnimationFrame
+ *           time). True while the camera is still moving: the mode's loop
+ *           keeps drawing exactly as long as this says so.
+ * @property {() => void} stop  Cancel any flight and momentum (a touch does this).
+ */
+
+/**
+ * Pointer, touch, wheel and key input turned into camera intents.
+ * @callback AttachInput
+ * @param {HTMLCanvasElement} canvas
+ * @param {Camera} camera
+ * @param {{navigator: Navigator, viewport: () => Viewport,
+ *          wake: () => void, onExplore: () => void,
+ *          onTap?: (x: number, y: number) => void, onDoubleTap?: (x: number, y: number) => void}} hooks
+ *        `wake` restarts the sleeping render loop after any change;
+ *        `onExplore` tells the mode the person has started moving the map.
+ * @returns {{detach: () => void, key: (e: KeyboardEvent) => boolean}}
+ *          `key` handles a forwarded keydown and returns true if it used it.
+ */
+
+/**
+ * A linked program with its locations looked up once.
+ * @typedef {{handle: WebGLProgram, uniforms: Record<string, WebGLUniformLocation | null>, attributes: Record<string, number>}} Program
+ */
+
+/**
+ * What a layer is told about the pass it is drawing in.
+ * @typedef {Object} Pass
+ * @property {'opaque'|'lines'|'light'} kind
+ * @property {number} pxScale     target pixels per CSS pixel
+ * @property {number} pointScale  0..1: the share of its wanted points each layer may draw this frame
+ */
+
+/** The point budget of one frame (the governor's, tiers.js). @typedef {{points: number}} FrameBudget */
+
+/**
+ * What a frame cost, summed over the layers.
+ * @typedef {{want: number, bytes: number, pointScale: number, animating: boolean}} FramePlan
+ */
+
+/**
+ * The renderer: one WebGL2 context, the programs built from the shared GLSL,
+ * the passes of a frame, and the ledger of every GPU object.
+ * @typedef {Object} Renderer
+ * @property {WebGL2RenderingContext} gl
+ * @property {(vertexSource: string, fragmentSource: string, opts?: {feedback?: string[] | null}) => Program} program
+ * @property {(target: number, data: ArrayBufferView, usage?: number) => WebGLBuffer} buffer
+ * @property {() => WebGLVertexArrayObject} vertexArray
+ * @property {() => WebGLTexture} texture
+ * @property {(object: Program | WebGLBuffer | WebGLVertexArrayObject | WebGLTexture | null | undefined) => void} free
+ * @property {(program: Program, fs: FrameState) => void} bindFrame
+ * @property {(program: Program, fs: FrameState, centreM: Vec3, stepM: number) => void} bindLattice
+ * @property {(program: Program, fs: FrameState, originM: Vec3, unitM: number) => void} bindLocal
+ * @property {() => Required<Viewport>} resize
+ * @property {() => Required<Viewport>} viewport
+ * @property {(fs: FrameState, layers: LayerRegistry, budget: FrameBudget) => FramePlan} frame
+ * @property {() => {buffers: number, vertexArrays: number, textures: number, programs: number, bufferBytes: number}} live
+ * @property {() => void} release
+ */
+
+/**
+ * @typedef {Object} LayerStats
+ * @property {'empty'|'loading'|'ready'|'unavailable'|'failed'} state
+ *           empty: nothing to draw yet. failed: it threw and the registry switched it off.
+ * @property {number} resident  points (or items) held on the GPU
+ * @property {number} drawn     points (or items) drawn in the last frame
+ * @property {number} bytes     GPU bytes held
+ */
+
+/**
+ * Everything the map draws is a layer. The rules every layer keeps are at
+ * the top of js/universe/layer.js.
+ * @typedef {Object} Layer
+ * @property {string} id
+ *           Unique. A layer fed by data files uses the file list's layer id, so files route to it by name.
+ * @property {(renderer: Renderer) => void} init
+ *           Build programs and static buffers. Called once, when added.
+ * @property {(fs: FrameState, budget: FrameBudget) => {want: number, bytes: number, animating?: boolean}} prepare
+ *           Called once per frame before any pass. Returns the points it
+ *           wants to draw, the GPU bytes it holds, and `animating: true`
+ *           while something of its own is still changing.
+ * @property {(fs: FrameState, pass: Pass) => void} [opaque]  solid bodies; depth is written here only
+ * @property {(fs: FrameState, pass: Pass) => void} [lines]   alpha blended
+ * @property {(fs: FrameState, pass: Pass) => void} [light]
+ *           Linear light, added. At most want x pass.pointScale points, each
+ *           point's light raised so the total does not change.
+ * @property {(fs: FrameState) => Readonly<import('../universe/labels.js').LabelRecord>[]} [labels]
+ * @property {(fs: FrameState, xCss: number, yCss: number) => (object | null)} [pick]
+ * @property {() => void} dispose  Free every GPU object. The layer is not used again.
+ * @property {() => LayerStats} stats
+ */
+
+/**
+ * The layers of one map session. A layer that throws is switched off and
+ * reported as failed; the others continue.
+ * @typedef {Object} LayerRegistry
+ * @property {(layer: Layer) => Layer} add
+ * @property {(id: string) => Layer | undefined} get
+ * @property {(fs: FrameState, budget: FrameBudget) => FramePlan} prepare
+ * @property {(kind: Pass['kind'], fs: FrameState, pass: Pass) => void} draw
+ * @property {(fs: FrameState) => Readonly<import('../universe/labels.js').LabelRecord>[]} labels
+ * @property {(fs: FrameState, xCss: number, yCss: number) => object | null} pick
+ * @property {() => Record<string, LayerStats>} stats
+ * @property {() => void} dispose
+ */
+
+/** What is in the map: its layers. @typedef {{layers: LayerRegistry, dispose: () => void}} Scene */
+
+export {};

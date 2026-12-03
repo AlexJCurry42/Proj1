@@ -19,44 +19,14 @@
 
 import { unitMetres } from './units.js';
 
-/**
- * @typedef {Object} LayerStats
- * @property {'empty'|'loading'|'ready'|'unavailable'|'failed'} state
- *           empty: nothing to draw yet. failed: it threw and the registry switched it off.
- * @property {number} resident  points (or items) held on the GPU
- * @property {number} drawn     points (or items) drawn in the last frame
- * @property {number} bytes     GPU bytes held
- */
+/** @typedef {import('../types/map-engine.js').Layer} Layer */
+/** @typedef {import('../types/map-engine.js').LayerRegistry} LayerRegistry */
+/** @typedef {import('../types/map-engine.js').Renderer} Renderer */
+// The Layer contract itself (members, passes, stats) is in js/types/map-engine.js.
 
-/**
- * @typedef {Object} Layer
- * @property {string} id
- *           Unique. A layer fed by data files uses the file list's layer id, so files route to it by name.
- * @property {(renderer:ReturnType<import('./gl.js').createRenderer>) => void} init
- *           Build programs and static buffers. Called once, when added.
- * @property {(fs:import('./camera.js').FrameState, budget:{points:number}) => {want:number, bytes:number, animating?:boolean}} prepare
- *           Called once per frame before any pass: cull, choose detail, work out fades. Returns the
- *           points it wants to draw (0 for a layer that draws none), the GPU bytes it holds, and
- *           `animating: true` while something of its own is still changing (a fade in progress),
- *           which keeps the render loop awake for another frame.
- * @property {(fs:import('./camera.js').FrameState, pass:import('./gl.js').Pass) => void} [opaque]
- *           Solid bodies. Depth is written here and nowhere else.
- * @property {(fs:import('./camera.js').FrameState, pass:import('./gl.js').Pass) => void} [lines]
- *           Orbits, rings, outlines: alpha blended, premultiplied by nothing (SRC_ALPHA, ONE_MINUS_SRC_ALPHA).
- * @property {(fs:import('./camera.js').FrameState, pass:import('./gl.js').Pass) => void} [light]
- *           Points and glows: LINEAR light, added (ONE, ONE). Draw at most want x pass.pointScale points,
- *           with each point's light raised so the total does not change.
- * @property {(fs:import('./camera.js').FrameState) => Readonly<import('./labels.js').LabelRecord>[]} [labels]
- *           The records it offers for labelling this frame (built with labelRecord()).
- * @property {(fs:import('./camera.js').FrameState, xCss:number, yCss:number) => (Object|null)} [pick]
- *           What is under a screen point, or null.
- * @property {() => void} dispose  Free every GPU object. The layer is not used again.
- * @property {() => LayerStats} stats
- */
-
-const REQUIRED = ['init', 'prepare', 'dispose', 'stats'];
-const OPTIONAL = ['opaque', 'lines', 'light', 'labels', 'pick'];
-const PASSES = ['opaque', 'lines', 'light'];
+const REQUIRED = /** @type {const} */ (['init', 'prepare', 'dispose', 'stats']);
+const OPTIONAL = /** @type {const} */ (['opaque', 'lines', 'light', 'labels', 'pick']);
+const PASSES = /** @type {const} */ (['opaque', 'lines', 'light']);
 
 /**
  * A point file's lattice in metres, from its header (DATA-DESIGN A3): the
@@ -67,22 +37,27 @@ const PASSES = ['opaque', 'lines', 'light'];
  */
 export function latticeOf(header) {
   const m = unitMetres(header.unit);
-  if (!['geocentre', 'heliocentre', 'SSB'].includes(header.origin)) throw new Error(`unknown origin "${header.origin}"`);
+  const origin = /** @type {const} */ (['geocentre', 'heliocentre', 'SSB']).find((o) => o === header.origin);
+  if (!origin) throw new Error(`unknown origin "${header.origin}"`);
   const { center, step } = header.lattice;
   if (!(step > 0) || center?.length !== 3 || !center.every(Number.isFinite)) throw new Error('bad lattice in header');
-  return { origin: header.origin, centreM: center.map((c) => c * m), stepM: step * m };
+  return { origin, centreM: center.map((c) => c * m), stepM: step * m };
 }
 
 /**
  * The set of layers of one map session.
- * @param {ReturnType<import('./gl.js').createRenderer>} renderer
+ * @param {Renderer} renderer
+ * @returns {LayerRegistry}
  */
 export function createLayerRegistry(renderer) {
+  /** @type {Layer[]} */
   const layers = [];          // in the order added: the draw order within a pass
+  /** @type {Map<Layer, unknown>} */
   const failed = new Map();   // layer -> the error that switched it off
 
   // One layer's fault must not take the map down: it is switched off,
   // reported in stats, and every other layer continues.
+  /** @template T @param {Layer} layer @param {() => T} fn @param {T} [fallback] @returns {T | undefined} */
   function guard(layer, fn, fallback) {
     if (failed.has(layer)) return fallback;
     try {
@@ -117,7 +92,7 @@ export function createLayerRegistry(renderer) {
     prepare(fs, budget) {
       let want = 0, bytes = 0, animating = false;
       for (const layer of layers) {
-        const r = guard(layer, () => layer.prepare(fs, budget), { want: 0, bytes: 0 });
+        const r = /** @type {{want: number, bytes: number, animating?: boolean}} */ (guard(layer, () => layer.prepare(fs, budget), { want: 0, bytes: 0 }));
         want += r.want;
         bytes += r.bytes;
         animating ||= !!r.animating;
@@ -127,23 +102,30 @@ export function createLayerRegistry(renderer) {
     /** Run one pass over every layer that takes part in it. */
     draw(kind, fs, pass) {
       if (!PASSES.includes(kind)) throw new Error(`unknown pass "${kind}"`);
-      for (const layer of layers) if (layer[kind]) guard(layer, () => layer[kind](fs, pass));
+      for (const layer of layers) {
+        const draw = layer[kind];
+        if (draw) guard(layer, () => draw.call(layer, fs, pass));
+      }
     },
     /** Every layer's label records for this frame, for placement (labels.js). */
     labels(fs) {
-      return layers.flatMap((layer) => (layer.labels ? guard(layer, () => layer.labels(fs), []) : []));
+      return layers.flatMap((layer) => {
+        const labels = layer.labels;
+        return labels ? /** @type {ReturnType<typeof labels>} */ (guard(layer, () => labels.call(layer, fs), [])) : [];
+      });
     },
     /** What is under a screen point: the first answer, asking the layers drawn last (on top) first. */
     pick(fs, xCss, yCss) {
       for (let i = layers.length - 1; i >= 0; i--) {
-        const hit = layers[i].pick ? guard(layers[i], () => layers[i].pick(fs, xCss, yCss), null) : null;
+        const pick = layers[i].pick;
+        const hit = pick ? guard(layers[i], () => pick.call(layers[i], fs, xCss, yCss), null) : null;
         if (hit) return hit;
       }
       return null;
     },
     /** Per-layer stats by id; a layer that was switched off reports state "failed". */
     stats() {
-      return Object.fromEntries(layers.map((l) => [l.id, failed.has(l) ? { state: 'failed', resident: 0, drawn: 0, bytes: 0 } : l.stats()]));
+      return Object.fromEntries(layers.map((l) => [l.id, failed.has(l) ? { state: /** @type {const} */ ('failed'), resident: 0, drawn: 0, bytes: 0 } : l.stats()]));
     },
     /** Dispose every layer and empty the registry. */
     dispose() {

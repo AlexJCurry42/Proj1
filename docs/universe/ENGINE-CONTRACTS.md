@@ -61,7 +61,7 @@ Pure helpers: `frameState(view, viewport, at)`, `project(fs, pointM)` (CSS px an
 
 The FS and its arrays are frozen. A layer never computes these values itself.
 
-### 2.3 Interfaces the navigation stream fills (typedefs in `camera.js`)
+### 2.3 Interfaces the navigation stream fills (typedefs in `js/types/map-engine.js`, with every other engine contract)
 
 `Navigator`: `flyTo(view, { instant? }) -> { done: Promise<boolean>, cancel() }`, `step(nowMs) -> boolean` (true while still moving: the loop draws exactly that long), `stop()`.
 

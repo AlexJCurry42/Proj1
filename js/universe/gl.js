@@ -19,40 +19,38 @@
 
 import { VERTEX_HEAD } from './shaders/chunks.js';
 
+/** @typedef {import('../types/map-engine.js').Renderer} Renderer */
+/** @typedef {import('../types/map-engine.js').Program} Program */
+
 /** Device pixels per CSS pixel are capped here: beyond 2 the eye gains nothing and the fill cost is squared. */
 const DPR_CAP = 2;
 /** The space behind the map: near black with a little blue, as the sky view's own background. */
+/** @type {[number, number, number, number]} */
 const CLEAR_COLOUR = [0.012, 0.02, 0.063, 1];
 
-/**
- * A linked program with its locations looked up once.
- * @typedef {{handle:WebGLProgram, uniforms:Object<string, WebGLUniformLocation>, attributes:Object<string, number>}} Program
- */
-
-/**
- * What a layer is told about the pass it is drawing in.
- * @typedef {Object} Pass
- * @property {'opaque'|'lines'|'light'} kind
- * @property {number} pxScale     target pixels per CSS pixel (sprite and line sizes are in CSS px times this)
- * @property {number} pointScale  0..1: the share of its wanted points each layer may draw this frame (LayerRegistry.prepare)
- */
+// Program, Pass and Renderer, the contract a layer sees, are in
+// js/types/map-engine.js.
 
 /**
  * Create the renderer on a canvas. Throws if the device offers no WebGL2
  * context (the mode then shows a toast and stays off).
  * @param {HTMLCanvasElement} canvas
+ * @returns {Renderer}
  */
 export function createRenderer(canvas) {
-  const gl = canvas.getContext('webgl2', { antialias: false, depth: true, alpha: false, stencil: false });
-  if (!gl) throw new Error('WebGL2 unavailable');
+  const context = canvas.getContext('webgl2', { antialias: false, depth: true, alpha: false, stencil: false });
+  if (!context) throw new Error('WebGL2 unavailable');
+  const gl = context;
 
   // The ledger: everything created through this renderer, until freed.
   const live = { buffer: new Map(), vertexArray: new Set(), texture: new Set(), program: new Set() };
   let viewport = { cssW: 1, cssH: 1, dpr: 1, hdrScale: 1 };
   let released = false;
 
+  /** @param {number} type @param {string} source */
   function compile(type, source) {
     const shader = gl.createShader(type);
+    if (!shader) throw new Error('no shader object: the context is lost');
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
     if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
@@ -63,19 +61,20 @@ export function createRenderer(canvas) {
     return shader;
   }
 
+  /** @type {Renderer} */
   const renderer = {
     gl,
 
     /**
      * Compile and link. `feedback` names vertex outputs to capture with
      * transform feedback (the precision probe captures gl_Position itself).
-     * @returns {Program}
      */
     program(vertexSource, fragmentSource, { feedback = null } = {}) {
       if (!vertexSource.startsWith(VERTEX_HEAD)) throw new Error('a vertex shader must be built from shaders/chunks.js');
       const vs = compile(gl.VERTEX_SHADER, vertexSource);
       const fs = compile(gl.FRAGMENT_SHADER, fragmentSource);
       const handle = gl.createProgram();
+      if (!handle) throw new Error('no program object: the context is lost');
       gl.attachShader(handle, vs);
       gl.attachShader(handle, fs);
       if (feedback) gl.transformFeedbackVaryings(handle, feedback, gl.SEPARATE_ATTRIBS);
@@ -88,13 +87,17 @@ export function createRenderer(canvas) {
         gl.deleteProgram(handle);
         throw new Error(log);
       }
-      const uniforms = {}, attributes = {};
+      /** @type {Program['uniforms']} */
+      const uniforms = {};
+      /** @type {Program['attributes']} */
+      const attributes = {};
+      // (An active index always has its info while the context lives.)
       for (let i = 0; i < gl.getProgramParameter(handle, gl.ACTIVE_UNIFORMS); i++) {
-        const { name } = gl.getActiveUniform(handle, i);
+        const { name } = /** @type {WebGLActiveInfo} */ (gl.getActiveUniform(handle, i));
         uniforms[name] = gl.getUniformLocation(handle, name);
       }
       for (let i = 0; i < gl.getProgramParameter(handle, gl.ACTIVE_ATTRIBUTES); i++) {
-        const { name } = gl.getActiveAttrib(handle, i);
+        const { name } = /** @type {WebGLActiveInfo} */ (gl.getActiveAttrib(handle, i));
         attributes[name] = gl.getAttribLocation(handle, name);
       }
       live.program.add(handle);
@@ -121,7 +124,7 @@ export function createRenderer(canvas) {
     },
     /** Give back anything made by buffer(), vertexArray(), texture() or program(). */
     free(object) {
-      const handle = object?.handle || object;
+      const handle = /** @type {Program} */ (object)?.handle || object;
       if (live.buffer.delete(handle)) gl.deleteBuffer(handle);
       else if (live.vertexArray.delete(handle)) gl.deleteVertexArray(handle);
       else if (live.texture.delete(handle)) gl.deleteTexture(handle);
@@ -165,14 +168,12 @@ export function createRenderer(canvas) {
     viewport: () => viewport,
 
     /**
-     * Draw one frame of the registered layers.
-     * @param {import('./camera.js').FrameState} fs
-     * @param {ReturnType<import('./layer.js').createLayerRegistry>} layers
-     * @param {{points:number}} budget  from the governor (tiers.js)
-     * @returns {{want:number, bytes:number, pointScale:number, animating:boolean}} LayerRegistry.prepare's result for this frame
+     * Draw one frame of the registered layers: LayerRegistry.prepare's
+     * result for this frame. `budget` comes from the governor (tiers.js).
      */
     frame(fs, layers, budget) {
       const plan = layers.prepare(fs, budget);
+      /** @param {import('../types/map-engine.js').Pass['kind']} kind */
       const pass = (kind) => ({ kind, pxScale: fs.dpr, pointScale: plan.pointScale });
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, canvas.width, canvas.height);

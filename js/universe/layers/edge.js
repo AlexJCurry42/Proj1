@@ -15,6 +15,11 @@ import { regionFade, smoothstep } from '../handover.js';
 import { labelRecord } from '../labels.js';
 import { EDGE_RADIUS_M, AFTERGLOW_RADIUS_M } from '../units.js';
 
+/** @typedef {import('../../types/map-engine.js').Layer} Layer */
+/** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
+/** @typedef {import('../../types/map-engine.js').Program} Program */
+/** @typedef {import('../../types/map-engine.js').FrameState} FrameState */
+
 const EARTH = [0, 0, 0];
 const WARM = [1.0, 0.62, 0.45];
 // A shell seen from outside is the whole observable universe as one glowing
@@ -30,12 +35,13 @@ const CROSS_FROM = 0.8, CROSS_TO = 1.6;
 // eye's distance scale grows from 10^-2.2 to 10^-1 of its radius.
 const APPEAR_FROM_DECADES = -2.2, APPEAR_TO_DECADES = -1;
 
+/** @param {number} radiusM @param {number} decDeg */
 const onSphere = (radiusM, decDeg) => {
   const dec = decDeg * Math.PI / 180;
   return [radiusM * Math.cos(dec), 0, radiusM * Math.sin(dec)];
 };
 
-/** @returns {import('../layer.js').Layer} */
+/** @returns {Layer} */
 export function createEdgeLayer() {
   const shells = [
     { radiusM: EDGE_RADIUS_M, light: 1, id: 'edge:horizon', name: 'Edge of the observable universe', labelDec: -55 },
@@ -48,8 +54,17 @@ export function createEdgeLayer() {
       extentM: s.radiusM
     })
   }));
-  let renderer = null, gl = null, program = null, vao = null, positions = null, indices = null, indexCount = 0;
-  let prepared = null, drawn = 0, bytes = 0;
+  // Set by init(), which the registry calls before anything else.
+  /** @type {Renderer} */ let renderer;
+  /** @type {WebGL2RenderingContext} */ let gl;
+  /** @type {Program} */ let program;
+  /** @type {WebGLVertexArrayObject} */ let vao;
+  /** @type {WebGLBuffer} */ let positions;
+  /** @type {WebGLBuffer} */ let indices;
+  let indexCount = 0;
+  /** @type {{fs: FrameState, shells: {s: typeof shells[number], light: number}[]} | null} */
+  let prepared = null;
+  let drawn = 0, bytes = 0;
 
   return {
     id: 'edge',

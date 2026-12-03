@@ -15,6 +15,7 @@
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK } from './chunks.js';
 import { CLS_KIND_MASK, CLS_SOURCE_SHIFT, CLS_SOURCE_MASK, SOURCE_SIMULATED, KIND_RED_GALAXY, KIND_QUASAR } from '../data.js';
 
+/** @param {string} hex */
 const rgb = (hex) => `vec3(${[1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255).toFixed(4)).join(', ')})`;
 
 /** The palette (ENGINE-DESIGN 5.3). The legend's colour key must use these same values. */
@@ -33,7 +34,7 @@ export const MAX_POINT_ATTRIBUTES = 4;
  * How a layer's measured points look.
  *
  * @typedef {Object} PointAppearance
- * @property {string[]} attributes
+ * @property {readonly string[]} attributes
  *           Names of the `u8` attribute blocks the rule reads (parseUPC's `attrs`), at most four.
  *           The n-th name arrives as the n-th component of `value`.
  * @property {string} glsl

@@ -37,17 +37,18 @@ export const LABEL_STATUS = Object.freeze({
  * @typedef {Object} LabelRecord
  * @property {string} id          unique and stable across frames ("planet:saturn", "lvdb:andromeda_1")
  * @property {string} name        the text shown, without any status suffix
- * @property {number[]} worldPos  float64 metres, world frame
+ * @property {readonly number[]} worldPos  float64 metres, world frame
  * @property {number} rank        0 is the most important; lower ranks win a collision
  * @property {string} kind        one of LABEL_KINDS
- * @property {string} status      a key of LABEL_STATUS
+ * @property {keyof typeof LABEL_STATUS} status
  * @property {number} extentM     the thing's physical size or distance scale, metres: its label shows while this is 14 px to 6,000 px on screen
- * @property {number[]} [parentPos]  world position of the thing it collapses into (rule H3)
+ * @property {readonly number[]} [parentPos]  world position of the thing it collapses into (rule H3)
  * @property {number} [minLogD]   camera distances (log10 m) outside which the label is not offered
  * @property {number} [maxLogD]
  * @property {Object} [card]      what a tap shows; the interface stream defines its fields
  */
 
+/** @param {unknown} p @returns {p is number[]} */
 const isPoint = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
 
 /**
@@ -59,6 +60,7 @@ const isPoint = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFi
  */
 export function labelRecord(record) {
   const { id, name, worldPos, rank, kind, status, extentM, parentPos, minLogD, maxLogD } = record;
+  /** @param {string} what @returns {never} */
   const fail = (what) => { throw new TypeError(`label ${JSON.stringify(id)}: ${what}`); };
   if (typeof id !== 'string' || !id) fail('id must be a non-empty string');
   if (typeof name !== 'string' || !name) fail('name must be a non-empty string');
@@ -74,7 +76,10 @@ export function labelRecord(record) {
   return Object.freeze({ ...record, worldPos: Object.freeze([...worldPos]), parentPos: parentPos && Object.freeze([...parentPos]) });
 }
 
-/** The text a label shows: its name plus what its status adds ("Oort cloud · schematic"). */
+/**
+ * The text a label shows: its name plus what its status adds ("Oort cloud · schematic").
+ * @param {Readonly<LabelRecord>} record
+ */
 export function labelText(record) {
   return record.name + LABEL_STATUS[record.status].suffix;
 }
@@ -98,7 +103,7 @@ export function labelText(record) {
  * so the label test can assert no two rectangles overlap.
  *
  * @callback PlaceLabels
- * @param {import('./camera.js').FrameState} fs
+ * @param {import('../types/map-engine.js').FrameState} fs
  * @param {Readonly<LabelRecord>[]} records  every layer's records for this frame (LayerRegistry.labels)
  * @param {{maxLabels:number}} options       maxLabels from the device tier (tiers.js)
  * @returns {PlacedLabel[]}

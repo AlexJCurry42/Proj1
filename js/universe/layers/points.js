@@ -15,6 +15,21 @@
 import { pointsVertex, POINTS_FRAGMENT, WEB_APPEARANCE } from '../shaders/points.js';
 import { arrivalFade } from '../handover.js';
 
+/** @typedef {import('../../types/map-engine.js').Layer} Layer */
+/** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
+/** @typedef {import('../../types/map-engine.js').Program} Program */
+/** @typedef {import('../../types/map-engine.js').FrameState} FrameState */
+/** @typedef {import('../upc.js').AttrScale} AttrScale */
+/**
+ * Points to draw (createPointLayer's addPoints).
+ * @typedef {Object} PointSet
+ * @property {Int16Array|Int32Array} points  x, y, z, cls per point, lattice integers
+ * @property {{origin:'geocentre'|'heliocentre'|'SSB', centreM:number[], stepM:number}} lattice  from latticeOf(header)
+ * @property {boolean} simulated  the file list's flag (FileJob.simulated), already verified against the points
+ * @property {Record<string, Uint8Array> | null} [attrs]  parseUPC's attribute blocks; must hold every one the appearance declares
+ * @property {Record<string, AttrScale> | null} [attrScales]  header.attr_scales
+ */
+
 /** Sprite diameter in CSS pixels (the design's base kernel). */
 const POINT_PX = 1.6;
 /** WebGL caps an attribute's stride at 255 bytes. */
@@ -24,6 +39,10 @@ const BIN_SCALE = Object.freeze({ min: 0, max: 255, max_bin: 255 });
 
 // The declared attribute blocks of one file, interleaved point by point,
 // with the uniforms that turn a bin back into its physical value.
+/**
+ * @param {readonly string[]} names @param {Record<string, Uint8Array> | null} attrs
+ * @param {Record<string, AttrScale> | null} scales @param {number} count
+ */
 function packAttributes(names, attrs, scales, count) {
   const n = names.length;
   const bytes = new Uint8Array(count * n);
@@ -32,6 +51,7 @@ function packAttributes(names, attrs, scales, count) {
     const block = attrs?.[name];
     if (!(block instanceof Uint8Array) || block.length !== count) throw new Error(`the file has no "${name}" attribute for its ${count} points`);
     for (let i = 0; i < count; i++) bytes[i * n + k] = block[i];
+    /** @type {AttrScale} */
     const s = scales?.[name] || BIN_SCALE;
     min[k] = s.min;
     scale[k] = (s.max - s.min) / s.max_bin;
@@ -43,18 +63,28 @@ function packAttributes(names, attrs, scales, count) {
 /**
  * @param {object} options
  * @param {string} options.id     the data layer id whose files this layer draws
- * @param {(fs:import('../camera.js').FrameState) => number} [options.fade]
+ * @param {(fs:FrameState) => number} [options.fade]
  *        the layer's visibility, built from handover.js (for a region layer: regionFade)
  * @param {number} [options.light]  light per point before fades (the renderer stream replaces this with measured exposure)
  * @param {import('../shaders/points.js').PointAppearance} [options.appearance]
  *        how its measured points look, and which byte attributes that needs (default: the galaxy web's)
- * @returns {import('../layer.js').Layer & {addPoints:Function, setRealOnly:Function}}
+ * @returns {Layer & {addPoints:(set: PointSet) => void, setRealOnly:(on: boolean) => void}}
  */
 export function createPointLayer({ id, fade = () => 1, light = 1, appearance = WEB_APPEARANCE }) {
   const attributeCount = appearance.attributes.length;
-  let renderer = null, gl = null, program = null;
+  // Set by init(), which the registry calls before anything else.
+  /** @type {Renderer} */ let renderer;
+  /** @type {WebGL2RenderingContext} */ let gl;
+  /** @type {Program} */ let program;
+  /**
+   * @typedef {{vao: WebGLVertexArrayObject, count: number, lattice: PointSet['lattice'], simulated: boolean,
+   *   arrivedMs: number, buffer: WebGLBuffer, type: number, bytesPerPoint: number,
+   *   attributes: (ReturnType<typeof packAttributes> & {buffer: WebGLBuffer}) | null, bytes: number}} HeldSet
+   */
+  /** @type {HeldSet[]} */
   const sets = [];            // one per file or buffer added
   let realOnly = false;
+  /** @type {{fs: FrameState, alpha: number, now: number, visible: HeldSet[]} | null} */
   let prepared = null;        // { fs, alpha, now, visible: sets to draw }
   let drawn = 0;
 
@@ -67,15 +97,7 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
       program = r.program(pointsVertex(appearance), POINTS_FRAGMENT);
     },
 
-    /**
-     * Add points to draw. They fade in over ARRIVAL_FADE_MS.
-     * @param {object} set
-     * @param {Int16Array|Int32Array} set.points  x, y, z, cls per point, lattice integers
-     * @param {{origin:string, centreM:number[], stepM:number}} set.lattice  from latticeOf(header)
-     * @param {boolean} set.simulated  the file list's flag (FileJob.simulated), already verified against the points
-     * @param {Object<string, Uint8Array>} [set.attrs]  parseUPC's attribute blocks; must hold every one the appearance declares
-     * @param {Object<string, {min:number, max:number, max_bin:number, missing?:number}>} [set.attrScales]  header.attr_scales
-     */
+    /** Add points to draw (a PointSet). They fade in over ARRIVAL_FADE_MS. */
     addPoints({ points, lattice, simulated, attrs = null, attrScales = null }) {
       if (!(points instanceof Int16Array || points instanceof Int32Array)) throw new TypeError('points must be an Int16Array or Int32Array lattice');
       const count = points.length / 4;
@@ -149,7 +171,7 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
     },
 
     stats: () => ({
-      state: sets.length ? 'ready' : 'empty',
+      state: sets.length ? /** @type {const} */ ('ready') : /** @type {const} */ ('empty'),
       resident: sets.reduce((n, s) => n + s.count, 0),
       drawn,
       bytes: sets.reduce((n, s) => n + s.bytes, 0)

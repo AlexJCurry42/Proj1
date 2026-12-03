@@ -20,6 +20,12 @@
 
 import { EARTH_RADIUS_M, EDGE_RADIUS_M } from './units.js';
 
+/** @typedef {import('../types/map-engine.js').Vec3} Vec3 */
+/** @typedef {import('../types/map-engine.js').View} View */
+/** @typedef {import('../types/map-engine.js').Viewport} Viewport */
+/** @typedef {import('../types/map-engine.js').FrameState} FrameState */
+/** @typedef {import('../types/map-engine.js').Camera} Camera */
+
 /** Field of view across the SHORT side of the viewport. Every pixel threshold in the design was measured at this value. */
 export const FOV_SHORT_SIDE_DEG = 40;
 /** Pitch stops short of the poles: at +-90 degrees "right" is undefined and the view would spin. */
@@ -46,7 +52,10 @@ const DEFAULT_YAW = 0.6, DEFAULT_PITCH = 0.3;
 const EARTH = Object.freeze([0, 0, 0]);
 const INT32_MIN = -2147483648, INT32_MAX = 2147483647;
 
-/** A camera pose: where it looks, from how far, and from which side. */
+/**
+ * A camera pose: where it looks, from how far, and from which side.
+ * @param {Vec3} focus @param {number} logD @param {number} [yaw] @param {number} [pitch] @returns {View}
+ */
 const pose = (focus, logD, yaw = DEFAULT_YAW, pitch = DEFAULT_PITCH) => Object.freeze({ focus: Object.freeze([...focus]), logD, yaw, pitch });
 
 /**
@@ -60,54 +69,26 @@ export const VIEWS = Object.freeze({
 });
 
 // ---- small vector helpers (float64) ----
+/** @param {Vec3} a @param {Vec3} b @returns {number[]} */
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+/** @param {Vec3} a @param {Vec3} b */
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+/** @param {Vec3} a @param {Vec3} b @param {number} k @returns {number[]} */
 const along = (a, b, k) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+/** @param {number} x @param {number} lo @param {number} hi */
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
-/** Unit vector from the focus back to the eye. */
+/** Unit vector from the focus back to the eye. @param {number} yaw @param {number} pitch */
 function backOf(yaw, pitch) {
   const cp = Math.cos(pitch);
   return [cp * Math.cos(yaw), cp * Math.sin(yaw), Math.sin(pitch)];
 }
 
 /**
- * The immutable state of one frame (the FS contract).
- *
- * @typedef {Object} FrameState
- * @property {number[]} eye      eye position, world metres (float64)
- * @property {number[]} focus    what the camera looks at, world metres
- * @property {number} d          eye-to-focus distance, metres
- * @property {number} logD       log10(d)
- * @property {number} yaw
- * @property {number} pitch
- * @property {number[]} right    camera axes as unit vectors in the world frame.
- * @property {number[]} up       The rotation R of the design has these as its
- * @property {number[]} forward  rows: right, up, -forward.
- * @property {number[]} rot      R as a column-major mat3 for GLSL (uRot)
- * @property {number} fx         projection scales: clip.x = cam.x * fx,
- * @property {number} fy         clip.y = cam.y * fy, clip.w = -cam.z
- * @property {number} cssW       viewport in CSS pixels
- * @property {number} cssH
- * @property {number} dpr        device pixels per CSS pixel (capped by the renderer)
- * @property {number} hdrScale   light-target pixels per device pixel
- * @property {number} time       the app clock, ms since the epoch
- * @property {{geocentre:number[], heliocentre:number[], SSB:number[]}} origins
- *           where each data-file origin sits in the world frame at `time`
- * @property {(originM:number[], unitM:number) => {t:number[], s:number}} ts
- *           for a unit mesh or any body-local shape: eye-relative translation
- *           (origin - eye)/d and scale unit/d
- * @property {(centreM:number[], stepM:number) => {cell:number[], frac:number[], stepOverD:number}} latticeEye
- *           for an integer lattice: the lattice node nearest the eye (int32),
- *           the eye's offset from that node in lattice steps (each component
- *           within +-0.5 unless the eye is beyond the int32 range), and step/d
- */
-
-/**
  * Build the frame state for a pose.
- * @param {{focus:number[], logD:number, yaw:number, pitch:number}} view
- * @param {{cssW:number, cssH:number, dpr?:number, hdrScale?:number}} viewport
- * @param {{time?:number, sunM?:number[]}} [at]  the app clock and the Sun's
+ * @param {View} view
+ * @param {Viewport} viewport
+ * @param {{time?:number, sunM?:Vec3}} [at]  the app clock and the Sun's
  *        geocentric position then, in metres (js/planets.js). Heliocentric and
  *        barycentric files are placed at the Sun, always: one float64
  *        translation per file, no distance-dependent switch that could pop.
@@ -137,7 +118,8 @@ export function frameState(view, viewport, { time = 0, sunM = EARTH } = {}) {
   const fy = aspect >= 1 ? 1 / tanHalf : aspect / tanHalf;
 
   const sun = Object.freeze([...sunM]);
-  return Object.freeze({
+  /** @type {FrameState} */
+  const fs = {
     eye: Object.freeze(eye), focus: Object.freeze(focus), d, logD, yaw, pitch,
     right: Object.freeze(right), up: Object.freeze(up), forward: Object.freeze(forward),
     rot: Object.freeze([right[0], up[0], back[0], right[1], up[1], back[1], right[2], up[2], back[2]]),
@@ -165,7 +147,8 @@ export function frameState(view, viewport, { time = 0, sunM = EARTH } = {}) {
       }
       return { cell, frac, stepOverD: stepM / d };
     }
-  });
+  };
+  return Object.freeze(fs);
 }
 
 /**
@@ -173,6 +156,7 @@ export function frameState(view, viewport, { time = 0, sunM = EARTH } = {}) {
  * reference the GPU is tested against.
  * @returns {{x:number, y:number, w:number}|null} CSS pixels from the top
  *          left and depth in units of d; null in front of the near plane.
+ * @param {FrameState} fs @param {Vec3} pointM
  */
 export function project(fs, pointM) {
   return projectRelative(fs, sub(pointM, fs.eye));
@@ -183,6 +167,8 @@ export function project(fs, pointM) {
  * from Earth the subtraction point - eye is where float64 loses precision,
  * so a caller that holds the offset more exactly than the two positions
  * (the precision probe's exact reference) passes it here.
+ * @param {FrameState} fs @param {Vec3} relM
+ * @returns {{x:number, y:number, w:number}|null}
  */
 export function projectRelative(fs, relM) {
   const w = dot(fs.forward, relM) / fs.d;
@@ -194,18 +180,24 @@ export function projectRelative(fs, relM) {
   };
 }
 
-/** The world direction (not normalised: forward component 1) through a screen point in CSS pixels. */
+/**
+ * The world direction (not normalised: forward component 1) through a screen point in CSS pixels.
+ * @param {FrameState} fs @param {number} xCss @param {number} yCss @returns {number[]}
+ */
 export function screenRay(fs, xCss, yCss) {
   const nx = (xCss / fs.cssW * 2 - 1) / fs.fx, ny = (1 - yCss / fs.cssH * 2) / fs.fy;
   return along(along(fs.forward, fs.right, nx), fs.up, ny);
 }
 
-/** Metres spanned by one CSS pixel at the focus. */
+/** Metres spanned by one CSS pixel at the focus. @param {FrameState} fs */
 export function metresPerPx(fs) {
   return fs.d * 2 / (fs.fy * fs.cssH);
 }
 
-/** On-screen size in CSS pixels of a length `sizeM` seen at depth `w` (units of d, as project() returns). */
+/**
+ * On-screen size in CSS pixels of a length `sizeM` seen at depth `w` (units of d, as project() returns).
+ * @param {FrameState} fs @param {number} sizeM @param {number} w
+ */
 export function sizePx(fs, sizeM, w) {
   return sizeM / (w * fs.d) * fs.fy * fs.cssH / 2;
 }
@@ -213,10 +205,13 @@ export function sizePx(fs, sizeM, w) {
 /**
  * The camera: a pose plus the limits it is held to. One instance per mode
  * session (mode.js keeps it across visits, so a return resumes the view).
- * @param {{focus:number[], logD:number, yaw:number, pitch:number}} [view]
+ * @param {View} [view]
+ * @returns {Camera}
  */
 export function createCamera(view = VIEWS.whole) {
-  let focus = [0, 0, 0], logD = 0, yaw = 0, pitch = 0;
+  /** @type {Vec3} */
+  let focus = [0, 0, 0];
+  let logD = 0, yaw = 0, pitch = 0;
   // minLogD follows what is focused (BODY_CLEARANCE of a body's radius, or a
   // galaxy's 15 kpc): the navigation stream sets it when the focus changes.
   const limits = { minLogD: LOG_D_MIN_EARTH, maxLogD: LOG_D_MAX, maxFocusM: EDGE_RADIUS_M };
@@ -225,6 +220,7 @@ export function createCamera(view = VIEWS.whole) {
   // or float64's (FOCUS_PRECISION_FLOOR), whichever is farther.
   const minLogD = () => Math.max(limits.minLogD, Math.log10(FOCUS_PRECISION_FLOOR * Math.hypot(focus[0], focus[1], focus[2])));
 
+  /** @param {Partial<View>} v */
   function set(v) {
     if (v.focus) focus = [...v.focus];
     if (v.logD !== undefined) logD = v.logD;
@@ -266,38 +262,5 @@ export function createCamera(view = VIEWS.whole) {
   };
 }
 
-// ---- interfaces the navigation stream fills (ENGINE-DESIGN 3.2, 3.3) ----
-
-/**
- * Flights and momentum. Owns nothing but motion: it reads and writes the
- * camera it was given through view()/set()/orbit()/zoomAt().
- *
- * @typedef {Object} Navigator
- * @property {(view:{focus?:number[], logD?:number, yaw?:number, pitch?:number},
- *             opts?:{instant?:boolean}) => {done:Promise<boolean>, cancel:() => void}} flyTo
- *           Fly to a pose along the van Wijk-Nuij path; `done` resolves true
- *           on arrival, false if cancelled. With `instant` (the app's
- *           Animations switch off) it jumps.
- * @property {(nowMs:number) => boolean} step
- *           Advance flights and momentum to `nowMs` (a requestAnimationFrame
- *           time). Returns true while the camera is still moving: the mode's
- *           loop keeps drawing exactly as long as this says so.
- * @property {() => void} stop  Cancel any flight and momentum (a touch does this).
- */
-
-/**
- * Pointer, touch, wheel and key input turned into camera intents.
- *
- * @callback AttachInput
- * @param {HTMLCanvasElement} canvas
- * @param {ReturnType<typeof createCamera>} camera
- * @param {{navigator:Navigator, viewport:() => {cssW:number, cssH:number},
- *          wake:() => void, onExplore:() => void,
- *          onTap?:(x:number, y:number) => void, onDoubleTap?:(x:number, y:number) => void}} hooks
- *        `wake` restarts the sleeping render loop after any change;
- *        `onExplore` tells the mode the person has started moving the map
- *        (it puts an unpinned legend away).
- * @returns {{detach:() => void, key:(e:KeyboardEvent) => boolean}}
- *          `key` handles a keydown the mode forwards and returns true if it
- *          used it (the mode then stops the event reaching the hidden sky).
- */
+// The navigation stream's interfaces (Navigator, AttachInput) are in
+// js/types/map-engine.js with the rest of the engine's contracts.

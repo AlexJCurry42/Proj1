@@ -2,7 +2,7 @@
 // moves. The demo's minimum (ENGINE-DESIGN.md 3.2): one finger or the left
 // mouse button orbits about the focus, a pinch or the wheel zooms about the
 // point under the fingers or cursor. Momentum, pan, double-tap and fly-to
-// are the navigation stream's (camera.js: Navigator, AttachInput).
+// are the navigation stream's (js/types/map-engine.js: Navigator, AttachInput).
 
 /** Radians of orbit per CSS pixel of drag. */
 const ORBIT_RAD_PER_PX = 0.005;
@@ -13,23 +13,26 @@ const WHEEL_LINE_PX = 16;
 
 /**
  * @param {HTMLCanvasElement} canvas
- * @param {ReturnType<import('./camera.js').createCamera>} camera
- * @param {{viewport:() => {cssW:number, cssH:number}, wake:() => void, onExplore:() => void}} hooks
+ * @param {import('../types/map-engine.js').Camera} camera
+ * @param {{viewport:() => import('../types/map-engine.js').Viewport, wake:() => void, onExplore:() => void}} hooks
  * @returns {{detach:() => void}}
  */
 export function attachInput(canvas, camera, { viewport, wake, onExplore }) {
   const pointers = new Map();   // pointerId -> {x, y} in canvas CSS px
+  /** @param {MouseEvent} e */
   const local = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   const pair = () => {
     const [a, b] = [...pointers.values()];
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, span: Math.hypot(a.x - b.x, a.y - b.y) };
   };
 
+  /** @param {PointerEvent} e */
   const down = (e) => {
     canvas.setPointerCapture?.(e.pointerId);
     pointers.set(e.pointerId, local(e));
     onExplore();
   };
+  /** @param {PointerEvent} e */
   const move = (e) => {
     const was = pointers.get(e.pointerId);
     if (!was) return;
@@ -47,7 +50,9 @@ export function attachInput(canvas, camera, { viewport, wake, onExplore }) {
     }
     wake();
   };
+  /** @param {PointerEvent} e */
   const up = (e) => { pointers.delete(e.pointerId); };
+  /** @param {WheelEvent} e */
   const wheel = (e) => {
     e.preventDefault();
     const px = e.deltaY * (e.deltaMode === 1 ? WHEEL_LINE_PX : 1);

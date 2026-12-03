@@ -935,6 +935,8 @@ await test('service worker: every SHELL entry exists and every module the page l
     for (const m of src.matchAll(IMPORT)) {
       const spec = m[1] || m[2] || m[3];
       if (!spec.startsWith('.')) continue; // bare or absolute URL: not ours
+      // A JSDoc type reference, `import('./x.js').Name`, loads nothing (js/types/ is only ever named this way).
+      if (m[2] && /^\.(?!then\b|catch\b|finally\b)[A-Za-z_$]/.test(src.slice(m.index + m[0].length))) continue;
       const dir = f.includes('/') ? f.slice(0, f.lastIndexOf('/') + 1) : '';
       queue.push(new URL(spec, `file:///${dir}`).pathname.slice(1));
     }
@@ -947,6 +949,8 @@ await test('service worker: every SHELL entry exists and every module the page l
   }
   const notInShell = [...seen, ...linked].filter((f) => !shell.includes(f));
   assert.deepEqual(notInShell, [], `loaded by the page but missing from sw.js SHELL (offline start would break): ${notInShell.join(', ')}`);
+  // The type contracts (js/types/) ship nothing: never loaded, never cached.
+  assert.deepEqual([...seen, ...shell].filter((f) => f.startsWith('js/types/')), [], 'js/types/ holds typedefs only: nothing may import it at run time or cache it');
 });
 
 await test('service worker: shell code never changes under an unchanged VERSION', () => {

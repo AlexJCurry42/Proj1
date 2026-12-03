@@ -25,6 +25,7 @@ import { NEAR_D } from '../camera.js';
 import { BACKGROUND_FROM_D } from '../handover.js';
 
 // GLSL ES has no implicit int-to-float conversion: a float literal needs its point.
+/** @param {number} x */
 const float = (x) => (Number.isInteger(x) ? `${x}.0` : String(x));
 
 export const VERTEX_HEAD = `#version 300 es

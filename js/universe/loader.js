@@ -6,8 +6,10 @@
 // worker pool and the service worker's build-keyed cache are the data
 // stream's (ENGINE-DESIGN.md 8.1, 8.4) and slot in behind this interface.
 
+/** @param {ArrayBuffer} buffer */
 const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
+/** @param {Response} response @param {(bytes: number) => void} onProgress @returns {Promise<ArrayBuffer>} */
 async function readAll(response, onProgress) {
   if (!response.body) return response.arrayBuffer();
   const reader = response.body.getReader();

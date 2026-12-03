@@ -10,6 +10,10 @@ import { regionFade } from './handover.js';
 import { WEB_REAL, WEB_FILL } from './data.js';
 import { KPC_M } from './units.js';
 
+/** @typedef {import('../types/map-engine.js').Renderer} Renderer */
+/** @typedef {import('../types/map-engine.js').Scene} Scene */
+/** @typedef {import('../types/map-engine.js').FrameState} FrameState */
+
 // Rule H4 for the galaxy web: it fades in as the EYE leaves the Milky Way,
 // 10^21.15 to 10^21.75 m from the Galactic centre (ENGINE-DESIGN 2.4), so a
 // view of the Galaxy is not painted over by the universe behind it. The
@@ -37,10 +41,11 @@ const WEB_LIGHT = 0.45;
  */
 const WEB_EXPOSURE_FULL_M = 1e25;
 const WEB_EXPOSURE_FLOOR = 0.008;
+/** @param {number} d */
 export const webExposure = (d) => Math.max(WEB_EXPOSURE_FLOOR, Math.min(1, (WEB_EXPOSURE_FULL_M / d) ** 1.5));
 const webFade = (() => {
   const region = regionFade(WEB_FADE);
-  return (fs) => region(fs) * webExposure(fs.d);
+  return (/** @type {FrameState} */ fs) => region(fs) * webExposure(fs.d);
 })();
 
 /** The data layers this scene draws points for: file jobs for any other point layer are not fetched. */
@@ -48,8 +53,8 @@ export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL]);
 
 /**
  * Build the layers of one map session on a renderer.
- * @param {ReturnType<import('./gl.js').createRenderer>} renderer
- * @returns {{layers:ReturnType<typeof createLayerRegistry>, dispose:() => void}}
+ * @param {Renderer} renderer
+ * @returns {Scene}
  */
 export function createScene(renderer) {
   const layers = createLayerRegistry(renderer);
