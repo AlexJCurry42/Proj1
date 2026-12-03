@@ -178,12 +178,15 @@ export function initSearchUI(aladin) {
 
   searchForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const query = searchInput.value;
+    // An empty box searches for nothing, so it supersedes nothing: a search
+    // still in flight stays the current one (and stays "Searching…").
+    if (!query.trim()) { searchInput.blur(); return; }
     const token = ++submitSeq;
     setBusy(false); // a search still in flight is no longer the current one
     suggList.hidden = true;
     syncExpanded();
     const epoch = currentDetailEpoch();
-    const query = searchInput.value;
     // A name the app already knows ("Andromeda", "Ring Nebula", "M31")
     // resolves locally — instantly, and even while the name service is down.
     const coords = parseCoordinates(query);
@@ -192,7 +195,7 @@ export function initSearchUI(aladin) {
       if (token !== submitSeq) return;
       if (local && suggestionCoords(local)) { pickSuggestion(local); return; }
     }
-    setBusy(!coords && !!query.trim()); // coordinates need no network
+    setBusy(!coords); // coordinates need no network
     let result;
     try {
       result = await runSearch(aladin, query);
@@ -211,8 +214,8 @@ export function initSearchUI(aladin) {
         typeLabel,
         ra: result.ra,
         dec: result.dec,
-        // The catalogue layers' credit helper, naming the mirror that answered.
-        source: `${serviceCredit('sesame', result.mirror)}: SIMBAD, NED and VizieR`
+        // The shared credit helper, naming the mirror that answered.
+        source: `${serviceCredit('sesame', result.mirror)}, searching SIMBAD, NED and VizieR`
       });
     }
   });

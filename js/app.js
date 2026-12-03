@@ -39,9 +39,19 @@ const SGR_A_STAR = { ra: 266.41683, dec: -29.007811 };
 // after a bright neighbour.
 const PRECISE_TAP_RADIUS_DEG = 5 / 3600;
 
+// What the tap handler tells the user when the SIMBAD lookup does not give
+// a match. Fixed wording: an error's own message ("HTTP 400") is for the
+// console, never for the screen. A source with its own record shows that
+// record, and its credit line ends with which of the two it was; a tap with
+// no record of its own gets the one sentence.
+const NO_SIMBAD_MATCH = 'no SIMBAD object within 5″ of this position';
+const SIMBAD_NOT_CHECKED = 'SIMBAD could not be checked for a match just now';
+const TAP_NO_DETAILS_MSG = 'No details are available for that object right now.';
+
 /** The tapped source's own record, for a hit on a catalogue that carries a
  *  precise position (the Gaia DR3 progressive catalogue, under VizieR's or
- *  the Gaia archive's column names); null for anything else. */
+ *  the Gaia archive's column names); null for anything else. The tap handler
+ *  completes its `source` line (NO_SIMBAD_MATCH or SIMBAD_NOT_CHECKED). */
 function tappedSourceRecord(object) {
   const d = object?.data || {};
   const pick = (...keys) => keys.map((k) => d[k]).find((v) => v != null && v !== '');
@@ -67,7 +77,7 @@ function tappedSourceRecord(object) {
     mag: g != null ? `${g.toFixed(2)} (Gaia G)` : null,
     distanceText: goodPlx ? `${(1000 / plx).toFixed(1)} pc (from parallax)` : null,
     extraRows: rows,
-    source: `${catName} catalogue (ESA/Gaia/DPAC, via CDS); no SIMBAD object within 5″ of this position`
+    source: `${catName} catalogue (ESA/Gaia/DPAC, via CDS)`
   };
 }
 
@@ -449,10 +459,15 @@ async function main() {
       });
     } catch (err) {
       if (stale()) return;
-      // Nothing in SIMBAD at the source's own position: the source's own
-      // catalogue record is the honest answer, not an error.
-      if (err?.noMatch && own) { renderDetailPanel(own); return; }
-      showToast(`Could not resolve object details: ${err.message}`, 'error');
+      // Whatever went wrong (nothing in SIMBAD at that position, SIMBAD
+      // unreachable or refusing the query, the device offline), the tapped
+      // source's own catalogue record is the honest answer, not an error.
+      if (own) {
+        renderDetailPanel({ ...own, source: `${own.source}; ${err?.noMatch ? NO_SIMBAD_MATCH : SIMBAD_NOT_CHECKED}` });
+        return;
+      }
+      console.warn('Object lookup failed:', err);
+      showToast(TAP_NO_DETAILS_MSG, 'error');
       closeDetailPanel();
     }
   });
@@ -496,7 +511,6 @@ function initDebugConsole() {
   window.addEventListener('error', e => log('error', e.message + (e.filename ? ` @ ${e.filename}:${e.lineno}` : '')));
   window.addEventListener('unhandledrejection', e => log('rejection', String(e.reason?.message || e.reason)));
   log('info', `debug console active — aladin.js ${typeof window.A === 'undefined' ? 'NOT LOADED' : 'loaded'}, UA: ${navigator.userAgent}`);
-  window.__dsaDebugLog = log;
 }
 
 // Persistent (non-toast) failure banner: if the sky engine can't start there

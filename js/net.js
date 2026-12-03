@@ -89,7 +89,8 @@ const movesOn = (err) => err.status !== 400;
  *   pin             → a mirror url: ask only that mirror (a follow-up query
  *                     that must hit the server that answered the first one)
  * Returns { data, mirror, host, empty }. When no mirror answers, throws
- * kind 'unreachable' (or 'offline'); a 400 throws kind 'rejected' at once.
+ * kind 'unreachable' (or 'offline'); a 400 throws kind 'rejected' at once
+ * (unless an earlier mirror already gave an empty answer, which stands).
  */
 export async function fetchFromMirrors(key, buildUrl, {
   parse = (t) => t, isEmpty = null, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null
@@ -111,9 +112,9 @@ export async function fetchFromMirrors(key, buildUrl, {
       try { data = parse(text); } catch (e) {
         throw netError('unreachable', `unexpected response (${e.message})`);
       }
-      const answer = { data, mirror, host: new URL(mirror.url).host, empty: false };
-      if (isEmpty?.(data)) {
-        emptyAnswer ??= { ...answer, empty: true };
+      const answer = { data, mirror, host: new URL(mirror.url).host, empty: !!isEmpty?.(data) };
+      if (answer.empty) {
+        emptyAnswer ??= answer;
         continue;
       }
       if (!pin) stickyMirror.set(key, mirror.url);
@@ -122,7 +123,8 @@ export async function fetchFromMirrors(key, buildUrl, {
       // (A DOMException's message is read-only: wrap rather than rewrite.)
       const err = e.kind ? e
         : netError('unreachable', controller.signal.aborted ? `timed out after ${timeoutMs / 1000} s` : String(e?.message || e), { cause: e });
-      if (!movesOn(err)) throw err;
+      // A mirror that did answer (with nothing) outranks a later refusal.
+      if (!movesOn(err) && !emptyAnswer) throw err;
       lastErr = err;
     } finally {
       clearTimeout(timer);

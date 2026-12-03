@@ -51,7 +51,7 @@ export function initTimeControl() {
     const mult = v <= 0.5
       ? MIN_MULT * Math.pow(MID_MULT / MIN_MULT, v / 0.5)
       : MID_MULT * Math.pow(MAX_MULT / MID_MULT, (v - 0.5) / 0.5);
-    window.__speedMult = mult; // test hook: the slider→speed mapping
+    window.__speedMult = mult; // test-only hook, written and never read here: the slider→speed mapping
     return mult;
   };
   const atInfinity = () => speedSlider && Number(speedSlider.value) >= 1000;

@@ -1415,6 +1415,7 @@ await test('fetchFromMirrors: an empty answer asks the next mirror; unreachable 
       const who = url.startsWith(cfa.url) ? 'cfa' : 'cds';
       calls.push(who);
       if (script[who] === 'down') throw new TypeError('Failed to fetch');
+      if (script[who] === 'refuses') return { ok: false, status: 400, text: async () => '' };
       return { ok: true, status: 200, text: async () => script[who] };
     };
     try {
@@ -1428,6 +1429,10 @@ await test('fetchFromMirrors: an empty answer asks the next mirror; unreachable 
   assert.ok(r.empty && r.calls.length === 2 && r.mirror === cfa.name, `every mirror empty: one empty answer, not an outage: ${JSON.stringify(r)}`);
   r = await run({ cfa: 'nothing', cds: 'down' });
   assert.ok(r.empty && !r.kind, `an empty answer plus a dead mirror is still an answer: ${JSON.stringify(r)}`);
+  r = await run({ cfa: 'nothing', cds: 'refuses' });
+  assert.ok(r.empty && !r.kind && r.calls.length === 2, `an empty answer outranks a later mirror's refusal: ${JSON.stringify(r)}`);
+  r = await run({ cfa: 'refuses', cds: 'hit' });
+  assert.deepEqual(r, { calls: ['cfa'], kind: 'rejected' }, 'a refusal with no answer before it still stops the walk');
   r = await run({ cfa: 'down', cds: 'down' });
   assert.equal(r.kind, 'unreachable', 'no answer at all is an outage');
   r = await run({ cfa: 'hit', cds: 'hit' });
@@ -1534,6 +1539,18 @@ await test('3-D mode: the sky-only controls are listed once, in the markup', () 
   for (const id of ['view-toggle', 'share-btn', 'cool-btn', 'bottom-bar', 'spectrum-rail', 'spectrum-chip', 'zoom-stack',
     'coords-hud', 'time-panel', 'time-chip', 'crosshair', 'center-card', 'detail-panel', 'loc-card']) {
     assert.ok(marked.includes(id), `#${id} must carry data-sky-only`);
+  }
+});
+
+await test('test-only hooks: the unused one is gone, the others are marked test-only', () => {
+  for (const f of appSources()) {
+    assert.ok(!/__dsaDebugLog/.test(repoFile(f)), `${f}: __dsaDebugLog is set and never used: remove it`);
+  }
+  // Globals the app writes for the browser suite and never acts on.
+  for (const [f, hook] of [['js/sound.js', '__sfx'], ['js/timeui.js', '__speedMult']]) {
+    const writes = repoFile(f).split('\n').filter((l) => new RegExp(`window\\.${hook}\\s*=`).test(l));
+    assert.ok(writes.length > 0, `premise: ${f} writes window.${hook}`);
+    for (const l of writes) assert.ok(/test-only/.test(l), `${f}: mark window.${hook} "test-only" where it is written: ${l.trim()}`);
   }
 });
 
