@@ -70,11 +70,27 @@ def write_tiers(out_dir, xyz, t, cls, f_max: float, build: str, extra: dict) -> 
     return entries
 
 
-def write_manifest(out_dir, entries, nr_rows, report: dict) -> Path:
+MLY_PER_MPC = 3.261563777      # million light-years per Mpc (meta.json constants)
+
+
+def accuracy_sentence(cap_note: dict | None) -> str:
+    """The public accuracy sentence; when the nearest shells could not be
+    filled to the target density (the simulation's particles are too sparse
+    there), it says so instead of hiding it."""
+    if not cap_note:
+        return ACCURACY
+    mly = cap_note['within_mpc'] * MLY_PER_MPC
+    reach = f'{mly:,.0f}' if mly >= 10 else f'{mly:.1f}'
+    return (ACCURACY + f' Within about {reach} million light-years of Earth it is drawn thinner than the '
+            f'galaxies measured there (up to {cap_note["max_shortfall_percent"]:.0f}% fewer), because the '
+            'simulation is not fine enough to be that dense.')
+
+
+def write_manifest(out_dir, entries, nr_rows, report: dict, accuracy: str = ACCURACY) -> Path:
     """manifest-fill.json: the fragment assemble merges into meta.json
     (credits, accuracy, nr), the file entries, and the build's evidence."""
     doc = {'layer': LAYER, 'simulated': True, 'public_text': PUBLIC_TEXT,
-           'credits': {CREDIT: CREDIT_ENTRY}, 'accuracy': {LAYER: ACCURACY},
+           'credits': {CREDIT: CREDIT_ENTRY}, 'accuracy': {LAYER: accuracy},
            'nr': {LAYER: nr_rows}, 'files': entries, 'report': report}
     path = Path(out_dir) / 'manifest-fill.json'
     path.write_text(json.dumps(doc, indent=1, sort_keys=True, default=_jsonable) + '\n', encoding='utf-8')

@@ -190,7 +190,7 @@ def test_every_fill_point_is_marked_simulated(small_build):
         assert pf.header['lattice'] == {'center': [0.0, 0.0, 0.0], 'step': 0.5}
     doc = json.loads((out / 'manifest-fill.json').read_text())
     assert doc['simulated'] is True and all(e['simulated'] is True for e in doc['files'])
-    assert doc['accuracy']['web_fill'] == fill_output.PUBLIC_TEXT
+    assert doc['accuracy']['web_fill'].startswith(fill_output.PUBLIC_TEXT)
 
 
 def test_tiers_are_uniform_in_fraction(small_build):
@@ -263,6 +263,23 @@ def test_assembled_with_real_files_keeps_layers_apart(small_build, tmp_path):
         assert e['simulated'] == (e['layer'] == 'web_fill')
         assert upc.cls_is_simulated(pf.cls).all() == (e['layer'] == 'web_fill')
         assert not upc.cls_is_simulated(pf.cls).any() or e['layer'] == 'web_fill'
-    assert m['accuracy']['web_fill'] == fill_output.PUBLIC_TEXT
+    assert m['accuracy']['web_fill'].startswith(fill_output.PUBLIC_TEXT)
     assert m['credits']['simulated']['short'] == 'Simulated'
     assert Path(tmp_path / 'extras' / 'manifest-fill.json').exists()
+
+
+def test_capped_near_shells_are_stated_not_hidden(synthetic):
+    target, _ = synthetic
+    k = len(target.ic.n_target)
+    expected = np.zeros(k + 1)
+    lost = np.zeros(k + 1)
+    expected[:3] = 100.0
+    lost[0], lost[1] = 40.0, 1.0                      # shell 0 is 40% short, shell 1 only 1%
+    stats = [{'expected_by_shell': expected, 'cap_lost_by_shell': lost}]
+    note = fill.capped_shells(stats, target.ic)
+    assert note['shells'] == [[0.0, 25.0, 40.0]] and note['within_mpc'] == 25.0
+    sentence = fill_output.accuracy_sentence(note)
+    assert sentence.startswith(fill_output.PUBLIC_TEXT) and '82 million light-years' in sentence
+    assert '40% fewer' in sentence
+    assert fill.capped_shells([{'expected_by_shell': expected, 'cap_lost_by_shell': lost * 0}], target.ic) is None
+    assert fill_output.accuracy_sentence(None) == fill_output.PUBLIC_TEXT

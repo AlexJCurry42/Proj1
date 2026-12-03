@@ -211,8 +211,13 @@ def build_fill(interchange_path, out_dir, report_dir, work, *, seed=DEFAULT_SEED
               'validation': results, 'diagnostics': diagnostics,
               'wall_s': round(time.time() - t0, 1)}
     nr_rows = target.profile()
+    cap_note = capped_shells(level_stats, ic)
+    report['capped_near_shells'] = cap_note
+    report['parent_peak_rss_gb'] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, 3)
     fill_output.write_manifest(out_dir, entries, nr_rows, {'validation': results, 'seed': seed,
-                                                           'interchange_sha256': ic.sha256})
+                                                           'interchange_sha256': ic.sha256,
+                                                           'capped_near_shells': cap_note},
+                               accuracy=fill_output.accuracy_sentence(cap_note))
     (report_dir / 'fill-report.json').write_text(json.dumps(report, indent=1, default=fill_output._jsonable) + '\n')
     for res in results:
         log(f'  check {res["check"]}: {"pass" if res["passed"] else "FAIL"}{"" if res["gating"] else " (not gating)"}')
@@ -221,6 +226,24 @@ def build_fill(interchange_path, out_dir, report_dir, work, *, seed=DEFAULT_SEED
     log(f'fill: {int(emit.sum())} points in {len(entries)} files, {sum(e["bytes"] for e in entries)} bytes, '
         f'{report["wall_s"]} s')
     return report
+
+
+CAP_REPORT_FRACTION = 0.02      # a shell more than 2% short of its target is stated publicly
+
+
+def capped_shells(level_stats, ic):
+    """Where the selection probability hit its cap (p <= 1 / f_max): the
+    shells whose fill falls more than CAP_REPORT_FRACTION short of the target.
+    Not forced: a small-number density near Earth is not worth faking."""
+    expected = sum(np.asarray(s['expected_by_shell']) for s in level_stats)
+    lost = sum(np.asarray(s['cap_lost_by_shell']) for s in level_stats)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        short = np.where(expected > 0, lost / expected, 0.0)
+    rows = [k for k in range(len(ic.n_target)) if short[k] > CAP_REPORT_FRACTION]
+    if not rows:
+        return None
+    return {'within_mpc': float(ic.edges[max(rows) + 1]), 'max_shortfall_percent': round(100 * float(short.max()), 1),
+            'shells': [[float(ic.edges[k]), float(ic.edges[k + 1]), round(100 * float(short[k]), 1)] for k in rows]}
 
 
 # --------------------------------------------- with the real files: assemble

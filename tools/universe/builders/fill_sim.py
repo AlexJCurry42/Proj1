@@ -256,12 +256,10 @@ def make_displacement(level: Level, seed: int, table, growth: Growth, workers=-1
     # 3. Displacements: psi2 first (then S(k) is freed), then psi1.
     q = lagrangian_axis(level)
     qyz2 = (q[:, None] ** 2 + q[None, :] ** 2)
-    d1_slab = [None] * n
 
     def growth_slab(ix):
-        if d1_slab[ix] is None:
-            d1_slab[ix] = growth(np.sqrt(q[ix] ** 2 + qyz2)).astype(np.float32)
-        return d1_slab[ix]
+        # Recomputed per use: a cache of every slab would be one more full grid.
+        return growth(np.sqrt(q[ix] ** 2 + qyz2)).astype(np.float32)
 
     disp = np.empty((3, n, n, n), dtype=np.float16)
     for a in range(3):

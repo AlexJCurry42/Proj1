@@ -72,7 +72,9 @@ class EnvironmentParams:
     # Empty margin, in units of R_s, between the outermost classified shell and
     # the faces of the periodic FFT box, so nothing wraps round into it.
     pad_smoothings: float = 4.0
-    max_grid: int = 384                     # largest grid side a band may use
+    # Largest grid side a band may use. 512 (not 384): with the real target
+    # densities, a shell near 1,100 Mpc (R_s 12.4 Mpc) alone needs 400^3.
+    max_grid: int = 512
     # A cell is "unsurveyed" (contrast forced to 0) when its expected density is
     # below this fraction of the shell's target density.
     min_expected_ratio: float = 0.05

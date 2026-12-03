@@ -140,16 +140,20 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
     for s0, s1 in fill_sim.chunks(level):
         index, xyz = fill_sim.positions(field, s0, s1)
         r = np.sqrt(np.einsum('ij,ij->i', xyz, xyz))
-        ln_d = np.log(bias.at(xyz)).astype(np.float64)
         b = np.floor((r - r0) / width).astype(np.int64)
         ok = (b >= 0) & (b < nbins)
+        near = np.zeros(len(r), dtype=bool)
+        for _, lo, hi, _ in shells:
+            near |= (r >= lo) & (r < hi)
+        if near.any():
+            near[near] = tiers.uniform(index[near], namespace(seed, level, 'calibration')) < thin
+        # The density only where it is used (about half the box).
+        need = ok | near
+        ln_d = np.zeros(len(r))
+        ln_d[need] = np.log(bias.at(xyz[need]))
         j = np.clip(np.searchsorted(LN_D_EDGES, ln_d[ok]) - 1, 0, len(LN_D_EDGES) - 2)
         hist += np.bincount(b[ok] * hist.shape[1] + j, minlength=hist.size).reshape(hist.shape)
-        if shells:
-            near = np.zeros(len(r), dtype=bool)
-            for _, lo, hi, _ in shells:
-                near |= (r >= lo) & (r < hi)
-            near &= tiers.uniform(index, namespace(seed, level, 'calibration')) < thin
+        if near.any():
             cal['xyz'].append(xyz[near])
             cal['ln_d'].append(ln_d[near])
             cal['n'].append(target.density(r[near]))
@@ -158,7 +162,7 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
 
     # Calibration.
     fits = []
-    if shells:
+    if shells and cal['n']:
         cal = {k: np.concatenate(v) for k, v in cal.items()}
         stats['calibration_particles'] = int(len(cal['n']))
         for shell in shells:
@@ -188,6 +192,9 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
     p_cap = 1.0 / f_max
     out = {'xyz': [], 'index': [], 'emit': [], 't': [], 'env_sample': [], 'blend': []}
     expected = lost_cap = lost_env = 0.0
+    k_shells = len(target.ic.n_target)
+    expected_by_shell = np.zeros(k_shells + 1)       # last slot: beyond the real shells
+    lost_by_shell = np.zeros(k_shells + 1)
     for s0, s1 in fill_sim.chunks(level):
         index, xyz = fill_sim.positions(field, s0, s1)
         r = np.sqrt(np.einsum('ij,ij->i', xyz, xyz))
@@ -198,7 +205,13 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
         b = np.clip(np.floor((r - r0) / width).astype(np.int64), 0, nbins - 1)
         p = blend * target.density(r) * np.exp(alpha(r) * np.log(d)) / norm[b] / nbar
         expected += p.sum()
-        lost_cap += np.maximum(p - p_cap, 0.0).sum()
+        over = np.maximum(p - p_cap, 0.0)
+        lost_cap += over.sum()
+        shell = target.shell_of(r)
+        shell[shell < 0] = k_shells
+        expected_by_shell += np.bincount(shell, weights=p, minlength=k_shells + 1)
+        if over.any():
+            lost_by_shell += np.bincount(shell, weights=over, minlength=k_shells + 1)
         in_env = r < r_env
         lost_env += np.maximum(p[in_env] - 1.0, 0.0).sum()
         p = np.minimum(p, p_cap)
@@ -224,6 +237,10 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
     stats['expected_points_fraction_1_all_sky'] = round(float(expected), 1)
     stats['cap_loss_fraction'] = float(lost_cap / max(expected, 1e-300))
     stats['env_sample_cap_loss'] = float(lost_env)
+    # Per real shell (last entry: beyond them), for the honest statement of where
+    # the simulation cannot be as dense as the target (the nearest shells).
+    stats['expected_by_shell'] = expected_by_shell.tolist()
+    stats['cap_lost_by_shell'] = lost_by_shell.tolist()
     stats['shipped_points'] = int(arrays['emit'].sum())
     stats['env_sample_points'] = int(arrays['env_sample'].sum())
     stats['bias_smoothing_mpc'] = round(bias.smoothing_mpc, 3)
