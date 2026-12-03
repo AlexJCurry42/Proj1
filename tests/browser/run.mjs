@@ -127,9 +127,15 @@ const MAX_CRASH_RETRIES = 2;
 // SCENARIOS=<regex> runs only the scenarios whose name matches (local
 // iteration; CI runs everything).
 const ONLY = process.env.SCENARIOS ? new RegExp(process.env.SCENARIOS, 'i') : null;
-let skipped = 0;
+let filteredOut = 0;
+// A scenario whose prerequisite is missing (say, data/desi_web.bin) calls
+// skip(why): it is reported as SKIP with the reason and counted as skipped,
+// never as passed, and the run exits non-zero unless ALLOW_SKIPS=1.
+const skips = [];
+class Skip extends Error {}
+const skip = (why) => { throw new Skip(why); };
 async function scenario(name, fn) {
-  if (ONLY && !ONLY.test(name)) { skipped++; return; }
+  if (ONLY && !ONLY.test(name)) { filteredOut++; return; }
   for (let attempt = 1; ; attempt++) {
     try {
       await fn();
@@ -137,6 +143,11 @@ async function scenario(name, fn) {
       console.log(`  ok  ${name}${attempt > 1 ? ` (after ${attempt - 1} renderer-crash retr${attempt > 2 ? 'ies' : 'y'})` : ''}`);
       return;
     } catch (err) {
+      if (err instanceof Skip) {
+        skips.push(name);
+        console.warn(`SKIP  ${name}\n      ${err.message}`);
+        return;
+      }
       if (attempt <= MAX_CRASH_RETRIES && CRASH_RE.test(err.message)) {
         console.warn(`  retry ${name} (${attempt}/${MAX_CRASH_RETRIES}) — renderer crashed: ${err.message.slice(0, 100)}`);
         continue;
@@ -1644,7 +1655,7 @@ await scenario('Gaia stars: every catalogue host down — the message shows and 
       : route.abort('timedout');
   });
   await flipRow(page, 'Gaia stars');
-  await waitFor(page, () => window.__toasts.some((t) => /Gaia star catalogue is offline \(CDS outage\)/.test(t.text)), null, 20000, 'the Gaia outage message');
+  await waitFor(page, () => window.__toasts.some((t) => /Gaia star catalogue isn't answering right now/.test(t.text) && !/CDS/.test(t.text)), null, 20000, 'the Gaia outage message');
   const row = await rowState(page, 'Gaia stars');
   assert(row.checked === false, 'the Gaia switch must return to off');
   assert(!row.loading, 'the shimmer must clear');
@@ -1738,8 +1749,9 @@ await scenario('onboarding: guided tour steps through, persists; ? and / work', 
   assert(await page.evaluate(() => document.getElementById('spectrum-rail').classList.contains('collapsed')),
     'spectrum rail must start collapsed');
   // The click-through tour: welcome first, then Next walks the targets with
-  // the highlight ring; the Sky Now step says what it needs and where the
-  // location stays (it is not "optional": Sky Now can't work without it).
+  // the highlight ring; the Sky Now step says what it needs and, truthfully,
+  // what happens to the location (it is not "optional": Sky Now can't work
+  // without it).
   await page.waitForSelector('#ui-guide', { timeout: 10000 });
   const welcome = await page.textContent('#ui-guide .guide-text');
   assert(/welcome/i.test(welcome), `first step should welcome, got: ${welcome}`);
@@ -1749,13 +1761,13 @@ await scenario('onboarding: guided tour steps through, persists; ? and / work', 
     await page.click('#ui-guide .guide-next');
     await page.waitForTimeout(250);
     const t = await page.textContent('#ui-guide .guide-text');
-    if (/needs your location/i.test(t) && /stays on this device/i.test(t) && /11 km/.test(t)) sawLocationPromise = true;
+    if (/needs your location/i.test(t) && /11 km/.test(t) && /shared links reveal roughly where you are/.test(t)) sawLocationPromise = true;
     if (await page.evaluate(() => {
       const r = document.getElementById('guide-ring');
       return r && r.style.opacity === '1' && parseFloat(r.style.width) > 10;
     })) ringShown = true;
   }
-  assert(sawLocationPromise, 'the Sky Now step must say it needs location, kept on-device and rounded');
+  assert(sawLocationPromise, 'the Sky Now step must say it needs location, how it is rounded, and what the view reveals');
   assert(ringShown, 'the highlight ring must mark targets');
   await page.click('#ui-guide .guide-next'); // "Done" on the last step
   await page.waitForTimeout(300);
@@ -1813,124 +1825,124 @@ await scenario('onboarding: guided tour steps through, persists; ? and / work', 
   await ctx.close();
 });
 
-await scenario('cosmic web: 3-D mode enters and exits, or degrades gracefully without data', async () => {
+const hasDesi = (page) => page.evaluate(async () => {
+  try { return (await fetch('data/desi_web.bin', { method: 'HEAD' })).ok; } catch (e) { return false; }
+});
+// Every 3-D scenario needs the real dataset: without it they would prove
+// nothing, so they skip VISIBLY (counted, and failing the run) instead.
+async function requireDesi(page, ctx) {
+  if (await hasDesi(page)) return;
+  await ctx.close();
+  skip('data/desi_web.bin is missing: the 3-D mode cannot be exercised (the data pipeline publishes it)');
+}
+
+await scenario('cosmic web: 3-D mode enters and exits', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
+  await requireDesi(page, ctx);
   await page.click('#dock-collapse');
   await page.waitForTimeout(700);
-  // The dataset is Action-generated: this scenario proves BOTH sides of
-  // that fact — full mode when the file is deployed, honest degradation
-  // (toast + reverted switch, no errors) when it isn't.
-  const hasData = await page.evaluate(async () => {
-    try { return (await fetch('data/desi_web.bin')).ok; } catch (e) { return false; }
-  });
+  // A missing, unreachable or damaged dataset is its own scenario below.
   await flipRow(page, 'Cosmic web 3-D');
   await page.waitForTimeout(3000);
-  if (hasData) {
-    assert(await page.evaluate(() => document.getElementById('cosmos-canvas')?.style.display === 'block'),
-      '3-D canvas must take the viewport');
-    assert(await page.evaluate(() => /DESI DR1/.test(document.getElementById('cosmos-legend')?.textContent || '')),
-      'legend must name and credit DESI');
-    // The exit control is a TEXT button: it must be wide enough for its
-    // label (the .glass-btn base is a 40px icon circle) and sit centered.
-    const exit = await page.locator('#cosmos-exit').boundingBox();
-    assert(exit && exit.width > 90, `exit button must fit its label, width ${exit?.width}`);
-    assert(Math.abs(exit.x + exit.width / 2 - page.viewportSize().width / 2) < 3,
-      'exit button must be horizontally centered');
-    // The legend obeys the app-wide notification contract: an ✕ dismisses
-    // it while the 3-D mode itself stays up.
-    await page.click('#cosmos-legend .legend-close');
-    await page.waitForTimeout(250);
-    assert(await page.evaluate(() => document.getElementById('cosmos-legend').style.display === 'none'),
-      'the legend ✕ must dismiss it');
-    assert(await page.evaluate(() => document.getElementById('cosmos-canvas').style.display === 'block'),
-      'dismissing the legend must not exit the mode');
+  assert(await page.evaluate(() => document.getElementById('cosmos-canvas')?.style.display === 'block'),
+    '3-D canvas must take the viewport');
+  assert(await page.evaluate(() => /DESI DR1/.test(document.getElementById('cosmos-legend')?.textContent || '')),
+    'legend must name and credit DESI');
+  // The exit control is a TEXT button: it must be wide enough for its
+  // label (the .glass-btn base is a 40px icon circle) and sit centered.
+  const exit = await page.locator('#cosmos-exit').boundingBox();
+  assert(exit && exit.width > 90, `exit button must fit its label, width ${exit?.width}`);
+  assert(Math.abs(exit.x + exit.width / 2 - page.viewportSize().width / 2) < 3,
+    'exit button must be horizontally centered');
+  // The legend obeys the app-wide notification contract: an ✕ dismisses
+  // it while the 3-D mode itself stays up.
+  await page.click('#cosmos-legend .legend-close');
+  await page.waitForTimeout(250);
+  assert(await page.evaluate(() => document.getElementById('cosmos-legend').style.display === 'none'),
+    'the legend ✕ must dismiss it');
+  assert(await page.evaluate(() => document.getElementById('cosmos-canvas').style.display === 'block'),
+    'dismissing the legend must not exit the mode');
 
-    // Earth is the view's anchor: three million points with nothing among
-    // them give the eye no centre, no sense of facing, no near and far.
-    // Assert the globe is actually submitted as geometry every frame (its
-    // sphere is the only indexed draw in this view) and that the legend is
-    // honest about the one thing that cannot be true of it — the scale.
-    const globe = await page.evaluate(async () => {
-      const gl = document.getElementById('cosmos-canvas').getContext('webgl');
-      const proto = Object.getPrototypeOf(gl);
-      const orig = proto.drawElements;
-      let calls = 0, verts = 0;
-      proto.drawElements = function (m, c, t, o) { calls++; verts = c; return orig.call(this, m, c, t, o); };
-      // Nudge the camera so fresh frames are drawn, then stop hooking.
-      const c = document.getElementById('cosmos-canvas');
-      const r = c.getBoundingClientRect();
-      c.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 300, clientY: r.top + 350, pointerId: 1, bubbles: true }));
-      for (let i = 0; i < 6; i++) {
-        c.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 300 + i * 5, clientY: r.top + 350 + i * 2, pointerId: 1, bubbles: true }));
-        await new Promise((z) => requestAnimationFrame(z));
-      }
-      c.dispatchEvent(new PointerEvent('pointerup', { clientX: r.left + 330, clientY: r.top + 362, pointerId: 1, bubbles: true }));
-      await new Promise((z) => setTimeout(z, 400));
-      proto.drawElements = orig;
-      return { calls, verts, depth: !!gl.getContextAttributes().depth };
-    });
-    assert(globe.calls > 0, 'Earth never drew: the 3-D view has no anchor at its centre');
-    assert(globe.verts > 1000, `Earth should be a real sphere mesh, got ${globe.verts} indices`);
-    // Without a depth buffer every point draws over the globe and the map
-    // stays a flat sheet instead of a volume with a near and a far side.
-    assert(globe.depth, 'the 3-D context must have a depth buffer so Earth can occlude what is behind it');
-    const legendText = await page.evaluate(() => document.getElementById('cosmos-legend')?.textContent || '');
-    assert(/not to scale/i.test(legendText), 'the legend must say the globe is not to scale');
-    assert(/north celestial pole/.test(legendText), 'the legend should say what IS true: the axis is real');
+  // Earth is the view's anchor: three million points with nothing among
+  // them give the eye no centre, no sense of facing, no near and far.
+  // Assert the globe is actually submitted as geometry every frame (its
+  // sphere is the only indexed draw in this view) and that the legend is
+  // honest about the one thing that cannot be true of it — the scale.
+  const globe = await page.evaluate(async () => {
+    const gl = document.getElementById('cosmos-canvas').getContext('webgl');
+    const proto = Object.getPrototypeOf(gl);
+    const orig = proto.drawElements;
+    let calls = 0, verts = 0;
+    proto.drawElements = function (m, c, t, o) { calls++; verts = c; return orig.call(this, m, c, t, o); };
+    // Nudge the camera so fresh frames are drawn, then stop hooking.
+    const c = document.getElementById('cosmos-canvas');
+    const r = c.getBoundingClientRect();
+    c.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 300, clientY: r.top + 350, pointerId: 1, bubbles: true }));
+    for (let i = 0; i < 6; i++) {
+      c.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 300 + i * 5, clientY: r.top + 350 + i * 2, pointerId: 1, bubbles: true }));
+      await new Promise((z) => requestAnimationFrame(z));
+    }
+    c.dispatchEvent(new PointerEvent('pointerup', { clientX: r.left + 330, clientY: r.top + 362, pointerId: 1, bubbles: true }));
+    await new Promise((z) => setTimeout(z, 400));
+    proto.drawElements = orig;
+    return { calls, verts, depth: !!gl.getContextAttributes().depth };
+  });
+  assert(globe.calls > 0, 'Earth never drew: the 3-D view has no anchor at its centre');
+  assert(globe.verts > 1000, `Earth should be a real sphere mesh, got ${globe.verts} indices`);
+  // Without a depth buffer every point draws over the globe and the map
+  // stays a flat sheet instead of a volume with a near and a far side.
+  assert(globe.depth, 'the 3-D context must have a depth buffer so Earth can occlude what is behind it');
+  const legendText = await page.evaluate(() => document.getElementById('cosmos-legend')?.textContent || '');
+  assert(/not to scale/i.test(legendText), 'the legend must say the globe is not to scale');
+  assert(/north celestial pole/.test(legendText), 'the legend should say what IS true: the axis is real');
 
-    // Detail budget. The map is meant to be the full DESI catalog, which is
-    // far too many points to redraw every frame of a drag — so it thins
-    // while moving and must come back to FULL resolution once still. An
-    // earlier build keyed that off "camera moved at all", and because the
-    // idle drift never stops, the full-detail frame never landed and the
-    // map sat permanently at a quarter of what it had downloaded.
-    const draws = await page.evaluate(async () => {
-      const gl = document.getElementById('cosmos-canvas').getContext('webgl');
-      const proto = Object.getPrototypeOf(gl);
-      const orig = proto.drawArrays;
-      const seen = [];
-      proto.drawArrays = function (m, f, c) { seen.push(c); return orig.call(this, m, f, c); };
-      const c = document.getElementById('cosmos-canvas');
-      const r = c.getBoundingClientRect();
-      c.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 300, clientY: r.top + 350, pointerId: 1, bubbles: true }));
-      for (let i = 0; i < 20; i++) {
-        c.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 300 + i * 7, clientY: r.top + 350 + i * 3, pointerId: 1, bubbles: true }));
-        await new Promise((z) => requestAnimationFrame(z));
-      }
-      c.dispatchEvent(new PointerEvent('pointerup', { clientX: r.left + 440, clientY: r.top + 410, pointerId: 1, bubbles: true }));
-      const moving = seen.slice();
-      const movingMax = moving.length ? Math.max(...moving) : 0;
-      seen.length = 0;
-      // Wait for the full-detail frame rather than guessing how long inertia
-      // takes. A fixed pause raced the frame rate: once Earth was added each
-      // frame costs more, so the same 3.5 s covered fewer frames and caught
-      // the map still thinned out. The invariant is that full detail ARRIVES.
-      const deadline = Date.now() + 20000;
-      let settledMax = 0;
-      while (Date.now() < deadline) {
-        settledMax = seen.length ? Math.max(...seen) : 0;
-        if (settledMax >= movingMax && settledMax > 0) break;
-        await new Promise((z) => setTimeout(z, 250));
-      }
-      proto.drawArrays = orig;
-      return { movingMax, settledMax };
-    });
-    assert(draws.settledMax > 0, 'no frame was drawn after the camera settled');
-    assert(draws.movingMax === 0 || draws.settledMax >= draws.movingMax,
-      `full detail must come back once the camera settles: settled ${draws.settledMax} vs moving ${draws.movingMax}`);
-    // Escape leaves the mode AND flips the dock switch back off.
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(400);
-    assert(await page.evaluate(() => document.getElementById('cosmos-canvas').style.display === 'none'),
-      'Escape must return to the sky');
-    const st = await rowState(page, 'Cosmic web 3-D');
-    assert(st.checked === false, 'the dock switch must follow the exit');
-  } else {
-    const st = await rowState(page, 'Cosmic web 3-D');
-    assert(st.checked === false, 'the switch must revert when the dataset is absent');
-    assert(await page.evaluate(() => [...document.querySelectorAll('.toast')].some((t) => /DESI 3-D/.test(t.textContent || ''))),
-      'a toast must explain the missing dataset');
-  }
+  // Detail budget. The map is meant to be the full DESI catalog, which is
+  // far too many points to redraw every frame of a drag — so it thins
+  // while moving and must come back to FULL resolution once still. An
+  // earlier build keyed that off "camera moved at all", and because the
+  // idle drift never stops, the full-detail frame never landed and the
+  // map sat permanently at a quarter of what it had downloaded.
+  const draws = await page.evaluate(async () => {
+    const gl = document.getElementById('cosmos-canvas').getContext('webgl');
+    const proto = Object.getPrototypeOf(gl);
+    const orig = proto.drawArrays;
+    const seen = [];
+    proto.drawArrays = function (m, f, c) { seen.push(c); return orig.call(this, m, f, c); };
+    const c = document.getElementById('cosmos-canvas');
+    const r = c.getBoundingClientRect();
+    c.dispatchEvent(new PointerEvent('pointerdown', { clientX: r.left + 300, clientY: r.top + 350, pointerId: 1, bubbles: true }));
+    for (let i = 0; i < 20; i++) {
+      c.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + 300 + i * 7, clientY: r.top + 350 + i * 3, pointerId: 1, bubbles: true }));
+      await new Promise((z) => requestAnimationFrame(z));
+    }
+    c.dispatchEvent(new PointerEvent('pointerup', { clientX: r.left + 440, clientY: r.top + 410, pointerId: 1, bubbles: true }));
+    const moving = seen.slice();
+    const movingMax = moving.length ? Math.max(...moving) : 0;
+    seen.length = 0;
+    // Wait for the full-detail frame rather than guessing how long inertia
+    // takes. A fixed pause raced the frame rate: once Earth was added each
+    // frame costs more, so the same 3.5 s covered fewer frames and caught
+    // the map still thinned out. The invariant is that full detail ARRIVES.
+    const deadline = Date.now() + 20000;
+    let settledMax = 0;
+    while (Date.now() < deadline) {
+      settledMax = seen.length ? Math.max(...seen) : 0;
+      if (settledMax >= movingMax && settledMax > 0) break;
+      await new Promise((z) => setTimeout(z, 250));
+    }
+    proto.drawArrays = orig;
+    return { movingMax, settledMax };
+  });
+  assert(draws.settledMax > 0, 'no frame was drawn after the camera settled');
+  assert(draws.movingMax === 0 || draws.settledMax >= draws.movingMax,
+    `full detail must come back once the camera settles: settled ${draws.settledMax} vs moving ${draws.movingMax}`);
+  // Escape leaves the mode AND flips the dock switch back off.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  assert(await page.evaluate(() => document.getElementById('cosmos-canvas').style.display === 'none'),
+    'Escape must return to the sky');
+  const st = await rowState(page, 'Cosmic web 3-D');
+  assert(st.checked === false, 'the dock switch must follow the exit');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
@@ -1939,9 +1951,6 @@ await scenario('cosmic web: 3-D mode enters and exits, or degrades gracefully wi
 const cosmosDebug = (page) => page.evaluate(async () => (await import('./js/cosmos3d.js')).cosmosDebug());
 const cosmosOn = (page) => page.waitForFunction(
   () => document.getElementById('cosmos-canvas')?.style.display === 'block', null, { timeout: 60000 });
-const hasDesi = (page) => page.evaluate(async () => {
-  try { return (await fetch('data/desi_web.bin', { method: 'HEAD' })).ok; } catch (e) { return false; }
-});
 const visible = (page, sel) => page.evaluate((s) => {
   const el = document.querySelector(s);
   if (!el) return false;
@@ -1960,7 +1969,7 @@ const dragCanvas = async (page, x, y, dx) => {
 
 await scenario('cosmic web: on a phone the legend stays clear of Earth, closes, and comes back', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { viewport: { width: 390, height: 844 } });
-  if (!(await hasDesi(page))) { await ctx.close(); return; } // the scenario above covers a missing dataset
+  await requireDesi(page, ctx);
   // Open the dock before entry: on a phone the mode must fold it, then give it back.
   await page.click('#dock-collapse');
   await page.waitForTimeout(700);
@@ -1983,7 +1992,7 @@ await scenario('cosmic web: on a phone the legend stays clear of Earth, closes, 
   assert(leg.height < 844 * 0.3, `legend must be compact, got ${leg.height}px tall`);
   const text = await page.evaluate(() => document.getElementById('cosmos-legend').textContent);
   assert(/Galaxies/.test(text) && /Quasars/.test(text), 'the legend needs a colour key');
-  assert(/real galaxy/.test(text) && /Earth at the centre/.test(text), 'the legend must say what a point is and where Earth is');
+  assert(/real galaxy or quasar/.test(text) && /Earth at the centre/.test(text), 'the legend must say what a point is (galaxies AND quasars) and where Earth is');
   assert(!/center/.test(text), 'one spelling: centre');
   // The key's colours are the shader's: warm galaxies, blue quasars.
   const dots = await page.evaluate(() => ['galaxy', 'quasar'].map((k) =>
@@ -1994,6 +2003,17 @@ await scenario('cosmic web: on a phone the legend stays clear of Earth, closes, 
   assert(!overlaps(exit, await page.locator('#layer-dock').boundingBox()), 'Back to the sky must not overlap the dock');
   assert(await visible(page, '#cosmos-info'), 'the legend control must be visible');
   assert(!overlaps(leg, await page.locator('#cosmos-info').boundingBox()), 'the legend must not cover its own control');
+  // A message during the visit (a long one, wrapping to three lines) must
+  // not sit on the legend, nor on Back to the sky.
+  await page.evaluate(async () => (await import('./js/ui.js')).showToast(
+    'A long message that wraps onto three lines on a phone screen, the way a real failure message does here.', 'error', 30000));
+  await page.waitForTimeout(500);
+  const toastBox = await page.locator('.toast').boundingBox();
+  assert(toastBox && !overlaps(toastBox, leg), `a toast must not cover the legend: toast ${JSON.stringify(toastBox)}, legend ${JSON.stringify(leg)}`);
+  assert(!overlaps(toastBox, exit), `a toast must not cover Back to the sky: ${JSON.stringify(toastBox)}`);
+  assert(!overlaps(toastBox, await page.locator('#cosmos-info').boundingBox()), 'a toast must not cover the legend control');
+  await page.click('.toast .toast-close');
+  await page.waitForTimeout(400);
   // No timer: still up after the old 12 s auto-hide would have fired.
   await page.waitForTimeout(12500);
   assert(await visible(page, '#cosmos-legend'), 'the legend must stay until dismissed, not time out');
@@ -2025,7 +2045,7 @@ await scenario('cosmic web: on a phone the legend stays clear of Earth, closes, 
 
 await scenario('cosmic web: sky-only controls are hidden and unfocusable in 3-D, and restored after', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
-  if (!(await hasDesi(page))) { await ctx.close(); return; }
+  await requireDesi(page, ctx);
   const SKY = ['#cool-btn', '#skynow-btn', '#gyro-toggle', '#time-btn', '#search-input', '#spectrum-track',
     '#view-toggle', '#share-btn', '#zoom-in', '#coords-hud'];
   const shown = async () => { const out = {}; for (const s of SKY) out[s] = await visible(page, s); return out; };
@@ -2085,7 +2105,7 @@ await scenario('cosmic web: sky-only controls are hidden and unfocusable in 3-D,
 
 await scenario('cosmic web: three visits leak no canvas, context or buffer, and the sky returns at the same view', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
-  if (!(await hasDesi(page))) { await ctx.close(); return; }
+  await requireDesi(page, ctx);
   // Count the 3-D mode's GPU objects: it is the app's only WebGL1 user (the
   // sky engine is WebGL2), so these counters see this mode alone.
   await page.evaluate(async () => {
@@ -2166,7 +2186,7 @@ await scenario('cosmic web: three visits leak no canvas, context or buffer, and 
 
 await scenario('cosmic web: red-light mode covers the 3-D view', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
-  if (!(await hasDesi(page))) { await ctx.close(); return; }
+  await requireDesi(page, ctx);
   await flipRow(page, 'Cosmic web 3-D');
   await cosmosOn(page);
   await page.click('#cosmos-legend .legend-close');
@@ -2189,7 +2209,91 @@ await scenario('cosmic web: red-light mode covers the 3-D view', async () => {
     'red-light mode must filter the 3-D canvas');
   const red = await earthColour();
   assert(red.R > 2 * red.B && red.R > 2 * red.G, `the 3-D view must turn red in night-vision mode: ${JSON.stringify(red)}`);
+  // The sky's own chain (--red-filter), so the two views match.
+  const filters = await page.evaluate(() => ({
+    sky: getComputedStyle(document.body).getPropertyValue('--red-filter').trim(),
+    canvas: getComputedStyle(document.getElementById('cosmos-canvas')).filter,
+    dot: getComputedStyle(document.querySelector('#cosmos-legend .cosmos-dot')).filter
+  }));
+  assert(filters.sky && filters.canvas.startsWith(filters.sky) && filters.dot.startsWith(filters.sky),
+    `the 3-D view must use the sky's red filter: ${JSON.stringify(filters)}`);
+  // Dark adaptation: green and blue at most 15 % of red over the WHOLE
+  // canvas (every lit pixel, the brightest included), measured with the
+  // chrome hidden so only the canvas is on screen.
+  const offRed = (img, x0 = 0, y0 = 0, w = img.w, h = img.h) => {
+    let lit = 0, bad = 0, worst = null;
+    for (let y = y0; y < y0 + h; y++) {
+      for (let x = x0; x < x0 + w; x++) {
+        const i = (y * img.w + x) * img.ch;
+        const [r, g, b] = [img.data[i], img.data[i + 1], img.data[i + 2]];
+        if (Math.max(r, g, b) <= 16) continue;   // black: no light to judge
+        lit++;
+        if (g > 0.15 * r + 2 || b > 0.15 * r + 2) { bad++; if (!worst || g + b > worst[1] + worst[2]) worst = [r, g, b]; }
+      }
+    }
+    return { lit, bad, worst };
+  };
+  await page.addStyleTag({ content: 'body > :not(#cosmos-canvas){ visibility: hidden !important; }' });
+  await page.waitForTimeout(300);
+  const whole = offRed(decodePng(await page.screenshot()));
+  assert(whole.lit > 500, `premise: the 3-D canvas shows light to measure (${whole.lit} lit pixels)`);
+  assert(whole.bad === 0, `red mode: ${whole.bad} of ${whole.lit} lit canvas pixels carry green or blue above 15 % of red, e.g. rgb(${whole.worst})`);
+  // The legend's colour-key dots, the only colour its chrome carries.
+  await page.evaluate(() => document.querySelector('style:last-of-type').remove());
+  await page.click('#cosmos-info');
+  await page.waitForTimeout(400);
+  const shot = decodePng(await page.screenshot());
+  for (const k of ['galaxy', 'quasar']) {
+    const r = await page.locator(`#cosmos-legend .cosmos-dot-${k}`).boundingBox();
+    const box = offRed(shot, Math.floor(r.x) - 2, Math.floor(r.y) - 2, Math.ceil(r.width) + 4, Math.ceil(r.height) + 4);
+    assert(box.lit > 4 && box.bad === 0, `red mode: the ${k} key dot shows green or blue light: ${JSON.stringify(box)}`);
+  }
   await page.click('#redlight-toggle');
+  await page.keyboard.press('Escape');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('cosmic web: a hung decoder, a missing file, no network or a damaged file each say so, and the next flip retries', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await requireDesi(page, ctx);
+  await watchToasts(page);
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(500);
+  const failsWith = async (what, re) => {
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    await flipRow(page, 'Cosmic web 3-D');
+    await waitFor(page, () => window.__toasts.some((t) => /error/.test(t.kind)), null, 30000, `the ${what} message`);
+    const errs = (await toasts(page)).filter((t) => /error/.test(t.kind)).map((t) => t.text);
+    assert(errs.length === 1 && re.test(errs[0]), `${what}: one plain message expected, got ${JSON.stringify(errs)}`);
+    assert(!/pipeline|HTTP|\d{3}|Error|undefined/.test(errs[0]), `${what}: no jargon or raw error text: "${errs[0]}"`);
+    await waitFor(page, () => {
+      const li = [...document.querySelectorAll('#layer-dock-list li')].find((el) => el.querySelector('.toggle-text')?.textContent === 'Cosmic web 3-D');
+      return li && !li.querySelector('input').checked && !li.classList.contains('loading');
+    }, null, 5000, `${what}: the switch returning to off`);
+  };
+  // The file is not on the server.
+  await ctx.route('**/data/desi_web.bin', (r) => r.fulfill({ status: 404, body: 'not found' }));
+  await failsWith('missing file', /isn.t on the server/);
+  await ctx.unroute('**/data/desi_web.bin');
+  // No network at all.
+  await ctx.setOffline(true);
+  await failsWith('offline', /offline/);
+  await ctx.setOffline(false);
+  // A file that arrives but cannot be read.
+  await ctx.route('**/data/desi_web.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from('this is not a cosmic-web file at all') }));
+  await failsWith('damaged file', /damaged/);
+  await ctx.unroute('**/data/desi_web.bin');
+  // A decoder Worker that never answers: abandoned after a timeout, the map
+  // is decoded on the main thread instead, and the mode opens.
+  await ctx.route('**/js/desiworker.js', (r) => r.fulfill({ status: 200, contentType: 'text/javascript', body: 'self.onmessage = () => {};' }));
+  await page.evaluate(() => { window.__toasts.length = 0; });
+  await flipRow(page, 'Cosmic web 3-D');
+  await waitFor(page, () => document.getElementById('cosmos-canvas')?.style.display === 'block', null, 40000,
+    'the 3-D mode opening after the hung worker is abandoned');
+  const d = await cosmosDebug(page);
+  assert(d.live && !d.decodedInWorker, `the map must come from the main-thread fallback: ${JSON.stringify(d)}`);
+  assert(!(await toasts(page)).some((t) => /error/.test(t.kind)), 'a fallback that works is silent');
   await page.keyboard.press('Escape');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
@@ -3004,5 +3108,6 @@ await browser.close();
 server.close();
 await rm(path.join(CACHE, 'engine-test.html'), { force: true });
 
-console.log(`\n${passed} passed, ${failures.length} failed${skipped ? `, ${skipped} skipped` : ''}${failures.length ? ` — ${failures.join('; ')}` : ''}`);
-if (failures.length) process.exitCode = 1;
+console.log(`\n${passed} passed, ${failures.length} failed, ${skips.length} skipped${filteredOut ? ` (${filteredOut} not selected by SCENARIOS)` : ''}` +
+  `${failures.length ? ` — failed: ${failures.join('; ')}` : ''}${skips.length ? ` — skipped: ${skips.join('; ')}` : ''}`);
+if (failures.length || (skips.length && process.env.ALLOW_SKIPS !== '1')) process.exitCode = 1;
