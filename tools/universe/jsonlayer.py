@@ -36,7 +36,7 @@ DIGITS_RE = re.compile(r'[0-9]{1,20}')
 
 LOCALVOLUME_KINDS = ('spiral', 'elliptical', 'irregular', 'dwarf_spheroidal', 'dwarf_irregular',
                      'ultra_faint', 'globular_cluster', 'host')
-Z_KINDS = ('spectroscopic', 'photometric')
+Z_KINDS = ('spectroscopic', 'photometric', 'unrecorded')  # unrecorded: a literature z, method not stated
 LANDMARK_Z_KINDS = Z_KINDS + ('candidate',)
 STRUCTURE_TYPES = ('group', 'cluster', 'supercluster', 'wall', 'filament', 'void', 'basin',
                    'proto-supercluster', 'ring', 'shell')

@@ -59,7 +59,7 @@ def test_merge_matches_by_position_and_redshift(tmp_path):
     assert 95 < item["dc_Mpc"] < 110
     assert math.isclose(np.linalg.norm(item["xyz_Mpc"]), item["dc_Mpc"], rel_tol=1e-3)
     far = [it for it in items if it["z_source"] == "MCXC"][0]
-    assert far["z_kind"] == "photometric" and far["z_method_recorded"] is False
+    assert far["z_kind"] == "unrecorded"             # literature z: method not stated
     assert assemble.validate(items, named, (1, 10)) == ["Perseus Cluster not found"]
     # The foundation's schema accepts the items (it raises otherwise).
     from tools.universe.builders import landmarks_adapter as adapter

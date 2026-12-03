@@ -1,5 +1,5 @@
 {
- "about": "Record holders and famous objects for landmarks.json (DATA-DESIGN.md 7.1), reviewed like code. No position or redshift is typed here from memory: landmarks.py takes positions and redshifts from NASA/IPAC NED's answer on the dev runner, or derives a position from the object's designation, and accepts a literature redshift or distance only when the cited paper's arXiv abstract states it (`expect`). An entry whose checks fail is left out of the shipped file and reported. Statuses: established, debated, single-study, model-derived. `z_kind` for a NED redshift is curated: each object here is a long-studied cluster or quasar whose redshift is spectroscopic. Virgo and Fornax are not here because the layer's distance must follow from z; clusters.json carries them at their measured distances. The edge shells come from meta.json's cosmology.",
+ "about": "Record holders and famous objects for landmarks.json (DATA-DESIGN.md 7.1), reviewed like code. No position or redshift is typed here from memory: landmarks.py takes positions and redshifts from NASA/IPAC NED's answer on the dev runner, or derives a position from the object's designation, and accepts a literature redshift or distance only when the cited paper's arXiv abstract states it (`expect`). An entry whose checks fail is left out of the shipped file and reported. Statuses: established, debated, single-study, model-derived. An entry with `cluster` labels that clusters.json cluster: it takes the cluster's position, redshift and redshift kind, and NED must agree within 15 arcmin and 0.003 in z. Every `z` is converted to the microwave-background frame as for clusters; the published value is kept as `z_published`. Virgo and Fornax are not here because the layer's distance must follow from z; clusters.json carries them at their measured distances. The edge shells come from meta.json's cosmology.",
  "as_of": "2026-12-03",
  "entries": [
   {
@@ -9,13 +9,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "ABELL 1656",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Gregory & Thompson 1978, ApJ 222, 784"
    ],
    "blurb": "A giant cluster of thousands of galaxies. Fritz Zwicky's study of its galaxies' speeds in 1933 gave the first hint of dark matter.",
-   "z_kind": "spectroscopic"
+   "cluster": "Coma Cluster"
   },
   {
    "id": "perseus-cluster",
@@ -24,13 +22,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "ABELL 0426",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Haynes & Giovanelli 1986, ApJL 306, L55"
    ],
    "blurb": "The brightest galaxy cluster in X-rays, part of the long Perseus-Pisces chain of galaxies.",
-   "z_kind": "spectroscopic"
+   "cluster": "Perseus Cluster"
   },
   {
    "id": "norma-cluster",
@@ -39,13 +35,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "ABELL 3627",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Kraan-Korteweg et al. 1996, Nature 379, 519"
    ],
    "blurb": "A massive cluster hidden behind the Milky Way's dust, near the centre of the Great Attractor that pulls our part of the universe.",
-   "z_kind": "spectroscopic"
+   "cluster": "Norma Cluster"
   },
   {
    "id": "centaurus-cluster",
@@ -54,13 +48,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "ABELL 3526",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Abell, Corwin & Olowin 1989, ApJS 70, 1"
    ],
    "blurb": "A large nearby cluster in the southern sky, in the Hydra-Centaurus region of galaxies.",
-   "z_kind": "spectroscopic"
+   "cluster": "Centaurus Cluster"
   },
   {
    "id": "shapley-core",
@@ -69,13 +61,11 @@
    "kind": "supercluster",
    "status": "established",
    "ned": "ABELL 3558",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Raychaudhury 1989, Nature 342, 251"
    ],
    "blurb": "The heart of the Shapley Supercluster, the most massive concentration of galaxies in our cosmic neighbourhood. Marked at its central cluster, Abell 3558.",
-   "z_kind": "spectroscopic"
+   "cluster": "Shapley Supercluster core"
   },
   {
    "id": "bullet-cluster",
@@ -84,13 +74,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "1E 0657-56",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Clowe et al. 2006, ApJL 648, L109"
    ],
    "blurb": "Two clusters that collided. Their hot gas was slowed while most of the mass passed through: strong evidence that dark matter exists.",
-   "z_kind": "spectroscopic"
+   "cluster": "Bullet Cluster"
   },
   {
    "id": "el-gordo",
@@ -99,13 +87,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "ACT-CL J0102-4915",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Menanteau et al. 2012, ApJ 748, 7"
    ],
    "blurb": "\"The Fat One\": one of the most massive galaxy clusters known at its distance, formed by two clusters colliding.",
-   "z_kind": "spectroscopic"
+   "cluster": "El Gordo"
   },
   {
    "id": "phoenix-cluster",
@@ -114,13 +100,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "SPT-CL J2344-4243",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "McDonald et al. 2012, Nature 488, 349"
    ],
    "blurb": "A massive cluster whose central galaxy forms stars at an unusually high rate, fed by gas cooling in the cluster's core.",
-   "z_kind": "spectroscopic"
+   "cluster": "Phoenix Cluster"
   },
   {
    "id": "pandora-cluster",
@@ -129,13 +113,11 @@
    "kind": "cluster",
    "status": "established",
    "ned": "ABELL 2744",
-   "position": "ned",
-   "z_from": "ned",
    "refs": [
     "Abell, Corwin & Olowin 1989, ApJS 70, 1"
    ],
    "blurb": "A pile-up of several clusters whose gravity magnifies galaxies far behind it; a favourite target of Hubble and Webb.",
-   "z_kind": "spectroscopic"
+   "cluster": "Pandora's Cluster"
   },
   {
    "id": "xlssc-122",

@@ -13,12 +13,9 @@ import numpy as np
 
 from tools.universe.builders import landmarks_adapter as adapter
 from tools.universe.builders.clusters_merge import Cluster
-from tools.universe.builders.clusters_sources import PHOTOMETRIC, SPECTROSCOPIC
+from tools.universe.builders.clusters_sources import SPECTROSCOPIC
 
 CURATED_NAMES = Path(__file__).resolve().parents[1] / "curated" / "cluster_names.json"
-# Shipped z_kind: the two words of U6. A literature redshift whose method the
-# catalogue does not record ships as null, never as "spectroscopic".
-SHIPPED_KIND = {SPECTROSCOPIC: SPECTROSCOPIC, PHOTOMETRIC: PHOTOMETRIC}
 MOST_DISTANT_LISTED = 10
 
 # Known objects (DATA-DESIGN.md section 9: "Coma among clusters at z
@@ -82,17 +79,14 @@ def build_items(clusters: list, alt_names: dict, curated: list, sources: dict) -
         # `z` is in the microwave-background frame, as the galaxy web uses, so
         # dc_Mpc = D_C(z) exactly; the catalogue's heliocentric value is kept.
         z_cmb = round(float(adapter.z_cmb_from_heliocentric(anchor.ra, anchor.dec, zm.z)), 5)
-        recorded = zm.z_kind in SHIPPED_KIND
         item = {"id": "cl-" + slug(names[0]),
                 "name": common["name"] if common else names[0],
                 "names": names,
                 "ra": round(anchor.ra, 5), "dec": round(anchor.dec, 5),
                 "z": z_cmb, "z_helio": round(zm.z, 5),
-                # The contract has two kinds; a literature redshift whose method
-                # the catalogue does not record is given the weaker one and
-                # flagged, never called spectroscopic.
-                "z_kind": SHIPPED_KIND[zm.z_kind] if recorded else PHOTOMETRIC,
-                "z_method_recorded": recorded,
+                # spectroscopic | photometric as the catalogue says, or
+                # "unrecorded": a literature redshift whose method it does not state.
+                "z_kind": zm.z_kind,
                 "z_source": zm.catalog}
         if common and "distance" in common:
             distance = common["distance"]
