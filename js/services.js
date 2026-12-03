@@ -21,12 +21,10 @@
 // tests/health-check.mjs imports this table, so the daily check probes
 // exactly the hosts the app uses. Kept DOM-free so Node can import it.
 
-/**
- * @typedef {{ url: string, name: string }} Mirror
- *   One host of a service: its base URL and the name a credit line shows.
- * @typedef {{ label: string, mirrors: Mirror[] }} Service
- * @typedef {'simbadTap' | 'vizierTap' | 'sesame' | 'gaiaHips'} ServiceKey
- */
+/** @typedef {import('./types/providers.js').ServiceKey} ServiceKey */
+/** @typedef {import('./types/providers.js').TapJson} TapJson */
+/** @typedef {import('./types/providers.js').Mirror} Mirror */
+/** @typedef {import('./types/providers.js').Service} Service */
 
 /** @type {Record<ServiceKey, Service>} */
 export const SERVICES = {
@@ -80,11 +78,6 @@ export const tapQueryUrl = (base, adql) =>
  */
 export const serviceCredit = (key, mirror) =>
   `${SERVICES[key]?.label || key}${mirror?.name ? ` (${mirror.name})` : ''}`;
-
-/**
- * @typedef {{ metadata: { name: string }[], data: unknown[][] }} TapJson
- *   The TAP-JSON shape: column descriptions and rows of values.
- */
 
 /**
  * Parse TAP-JSON, or throw: a 200 maintenance page is not an answer.

@@ -471,6 +471,9 @@ function exit(reason) {
   announce('off', reason);
 }
 
+// setUniverseMap, universeState, showView and UNIVERSE_STATE_EVENT are the
+// switch contract, UniverseModeSwitch in js/types/controllers.js.
+
 /**
  * Enter or leave the map.
  * @param {boolean} on

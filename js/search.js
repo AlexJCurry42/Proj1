@@ -82,6 +82,9 @@ const sesameHit = (doc) => [...doc.querySelectorAll('Resolver')]
  * Two distinct failures: err.notFound (every mirror that answered found
  * nothing) and err.kind 'unreachable'/'offline' (none answered: js/net.js).
  * The result names the mirror that answered (result.mirror), for the credit.
+ * This is the app's NameResolver (js/types/providers.js).
+ * @param {string} name
+ * @returns {Promise<import('./types/providers.js').NameResolution>}
  */
 export async function resolveName(name) {
   const key = name.trim().toLowerCase();

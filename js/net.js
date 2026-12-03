@@ -5,12 +5,11 @@
 
 import { SERVICES } from './services.js';
 
-/** @typedef {import('./services.js').Mirror} Mirror */
-/** @typedef {import('./services.js').ServiceKey} ServiceKey */
-/**
- * @typedef {'offline' | 'unreachable' | 'missing' | 'rejected' | 'unknown-service'} NetErrorKind
- * @typedef {Error & { kind: NetErrorKind, status?: number }} NetError
- */
+/** @typedef {import('./types/providers.js').Mirror} Mirror */
+/** @typedef {import('./types/providers.js').ServiceKey} ServiceKey */
+/** @typedef {import('./types/providers.js').NetErrorKind} NetErrorKind */
+/** @typedef {import('./types/providers.js').NetError} NetError */
+/** @template [T=string] @typedef {import('./types/providers.js').MirrorAnswer<T>} MirrorAnswer */
 
 const DEFAULT_TIMEOUT_MS = 10000;
 
@@ -69,10 +68,6 @@ export async function fetchText(url, { timeoutMs = DEFAULT_TIMEOUT_MS, retries =
 
 const MIRROR_TIMEOUT_MS = 8000;
 
-/**
- * @template [T=string]
- * @typedef {{ data: T, mirror: Mirror, host: string, empty: boolean }} MirrorAnswer
- */
 // Which mirror of each service answered last this session. The next call
 // starts there, so a dead primary costs one timeout per session, not one
 // per query.

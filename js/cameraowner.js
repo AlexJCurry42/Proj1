@@ -10,6 +10,7 @@
 //
 // Deliberately DOM-free and engine-free so the invariant is unit-testable.
 
+/** @type {{ name: string, onEvict?: () => void } | null} */
 let owner = null;      // { name, onEvict } or null
 let evicting = false;  // re-entrancy guard: an onEvict that re-acquires must not recurse
 
@@ -19,6 +20,7 @@ let evicting = false;  // re-entrancy guard: an onEvict that re-acquires must no
  * acquire for the CURRENT owner is a no-op that just refreshes its evictor.
  * onEvict must be idempotent and must NOT itself call acquire for a third
  * party (it may call release()).
+ * @param {string} name @param {() => void} [onEvict]
  */
 export function acquireView(name, onEvict) {
   if (owner && owner.name === name) { owner.onEvict = onEvict; return; }
@@ -33,6 +35,7 @@ export function acquireView(name, onEvict) {
 }
 
 /** Release the view if `name` currently holds it (idempotent; a stale
+ * @param {string} name
  *  release from an already-evicted owner is ignored). */
 export function releaseView(name) {
   if (owner && owner.name === name) owner = null;

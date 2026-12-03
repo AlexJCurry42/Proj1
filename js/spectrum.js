@@ -35,6 +35,11 @@ export const DEFAULT_VALUE = SURVEYS.findIndex(s => s.name === '2MASS') * STOP;
 const PAD = 15; // px of thumb-travel inset at each end of the track
 const smoothstep = (t) => t * t * (3 - 2 * t);
 
+/**
+ * The image rail: one band at a time over the engine's base layer.
+ * @param {import('./types/sky-engine.js').SkyEngine} aladin
+ * @returns {import('./types/controllers.js').Rail}
+ */
 export function initSpectrumBar(aladin, {
   onSettle, onShown, collapsed = false, onCollapse, baseSurveyId, onUnavailable, patienceMs
 } = {}) {

@@ -310,17 +310,51 @@ check clean; an error is fixed, never silenced with `@ts-ignore` or
 `@ts-nocheck`. A cast (`/** @type {T} */ (x)`) is used only where an
 invariant the compiler cannot see guarantees it, and the line says which.
 
-Checked today: `js/version.js`, `js/nightboot.js`, `js/swboot.js`,
-`js/prefs.js`, `js/clock.js`, `js/surveys.js`, `js/bootband.js`,
-`js/services.js`, `js/net.js`, `js/tilesignal.js`, and in `js/universe/`
-`units.js`, `tiers.js`, `geometry.js`, `data.js`, `upc.js`, `sbf.js`.
+Checked today (48 files, the list in `jsconfig.json`):
+
+- `js/`: `version`, `nightboot`, `swboot`, `prefs`, `motion`, `clock`,
+  `cameraowner`, `surveys`, `bootband`, `services`, `net`, `tilesignal`,
+  `astro`, `observer`, `planets`, `markers`, `overlay`, `grid`,
+  `starbloom`, `planetslayer`, `markerfade`, `timesky`, `horizon`;
+- `js/universe/`: `units`, `tiers`, `geometry`, `data`, `upc`, `sbf`,
+  `camera`, `gl`, `layer`, `handover`, `labels`, `input`, `loader`,
+  `scene`, `layers/points`, `layers/edge`, `shaders/chunks`,
+  `shaders/points`, `shaders/shell`;
+- `js/types/`: every contract file (below) and `conformance.js`.
 
 Not yet (errors under the same settings, December 2026): the rest of `js/`
-about 1,390, the rest of `js/universe/` about 370, `js/universe/layers/` 94,
-`js/universe/shaders/` 3, and `sw.js` 34 (a worker: it needs the
-`webworker` library in a configuration of its own). Most are parameters
-without a type. `js/vendor/satellite/` (122) is vendored and hash-checked,
-so it is never edited: `js/iss.js` joins with a declaration file for it.
+about 1,170 (largest: `spectrum.js` 171, `cosmos3d.js` 169, `ui.js` 111,
+`layersdock.js` 86), the rest of `js/universe/` about 230 (`mode.js` 112,
+`probe.js` 52, `scale.js` 36, `markers.js` 27), and `sw.js` 34 (a worker: it
+needs the `webworker` library in a configuration of its own). Most are
+parameters without a type. `js/vendor/satellite/` (122) is vendored and
+hash-checked, so it is never edited: `js/iss.js` joins with a declaration
+file for it. `js/ui.js` is imported by most interface modules, so it is the
+gate for them (search, catalogues, the dock, the mode).
+
+### Interfaces
+
+The contracts between the rendering engines, the controllers and the data
+providers are JSDoc typedefs in `js/types/`, one file per side. They hold no
+code: modules name them inside comments (`import('./types/…').Name`), so the
+browser never loads them and they are not in the service worker's shell (a
+unit test checks both).
+
+| File | Contracts | Implemented by |
+|---|---|---|
+| `map-engine.js` | `FrameState`, `View`, `Viewport`, `Camera`, `Navigator`, `AttachInput`, `Renderer`, `Program`, `Pass`, `Layer`, `LayerRegistry`, `Scene` | `universe/camera.js`, `gl.js`, `layer.js`, `scene.js`, `layers/*.js` |
+| `sky-engine.js` | `SkyEngine`, `SkyFactory` (the engine's `A`), `SkyCatalog`, `SkySource`, `SkyImageLayer`, `SkyEngineView`; the overlay's `SkyOverlay`, `OverlayLayerSpec`, `OverlayView` | Aladin Lite (vendored); `overlay.js` |
+| `controllers.js` | `ViewOwnership`, `AppClock`, `UniverseModeSwitch`, `Rail` | `cameraowner.js`, `clock.js`, `universe/mode.js`, `spectrum.js` |
+| `providers.js` | `ServiceKey`, `Mirror`, `Service`, `NetError`, `MirrorAnswer`, `CatalogueFetch`, `NameResolution`, `NameResolver`, `Meta`, `MetaFile`, `FileJob`, `Loader`, `LoadSession` | `services.js`, `net.js`, `search.js`, `universe/data.js`, `universe/loader.js` |
+
+`sky-engine.js` is the whole surface of Aladin Lite the app relies on,
+including the engine internals the rail reaches into: what an engine
+upgrade must keep. `globals.d.ts` declares the engine's global `A` for the
+checker. A factory proves its contract where it is written (`@returns
+{Renderer}`); `conformance.js` proves the modules whose exports are the
+contract (the clock, view ownership, mirror failover). Still unproven,
+because the modules are not checked yet: `UniverseModeSwitch`, `Rail` and
+`NameResolver`.
 
 Manual tools, each with an on-demand workflow because development sandboxes
 cannot reach most astronomy hosts: `tools/probe-hips.mjs` (which hosts
