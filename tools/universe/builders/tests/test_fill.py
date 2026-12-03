@@ -283,3 +283,12 @@ def test_capped_near_shells_are_stated_not_hidden(synthetic):
     assert '40% fewer' in sentence
     assert fill.capped_shells([{'expected_by_shell': expected, 'cap_lost_by_shell': lost * 0}], target.ic) is None
     assert fill_output.accuracy_sentence(None) == fill_output.PUBLIC_TEXT
+
+
+def test_a_shell_straddling_two_levels_calibrates_both():
+    cic = {'cic_r_lo_mpc': [100.0, 1500.0], 'cic_r_hi_mpc': [200.0, 2500.0], 'cic_cell_mpc': [10.0, 60.0]}
+    l1, l2, l3, _ = fill_sim.design_levels()
+    assert [s[0] for s in fill_sample.calibration_shells(cic, l1)] == [0]
+    inner = fill_sample.calibration_shells(cic, l2)
+    assert [s[0] for s in inner] == [1] and inner[0][2] < 1800.0          # cut at L2's box
+    assert fill_sample.calibration_shells(cic, l3) == [(1, 1500.0, 2500.0, 60.0)]

@@ -66,14 +66,19 @@ def _radial_bins(level: fill_sim.Level):
 
 
 def calibration_shells(cic: dict | None, level: fill_sim.Level):
-    """Real cic shells this level is calibrated on: those overlapping the
-    level's range and lying inside its box."""
+    """Real cic shells this level is calibrated on: every shell overlapping
+    the level's range, cut at the edge of the level's box when it reaches
+    beyond (a shell that straddles two levels must calibrate both, or the
+    inner level's part keeps an exponent fitted closer in). Entries are
+    (index, r_lo, r_hi, cell) with r_hi possibly below the real shell's."""
     if not cic:
         return []
+    reach = 0.5 * level.box_mpc - 2 * level.cell
     out = []
     for i, (lo, hi, cell) in enumerate(zip(cic['cic_r_lo_mpc'], cic['cic_r_hi_mpc'], cic['cic_cell_mpc'])):
-        if hi > level.r_lo and lo < level.r_hi and hi <= 0.5 * level.box_mpc - 2 * level.cell:
-            out.append((i, float(lo), float(hi), float(cell)))
+        top = min(float(hi), reach)
+        if hi > level.r_lo and lo < level.r_hi and top - lo >= 4 * cell:
+            out.append((i, float(lo), top, float(cell)))
     return out
 
 
