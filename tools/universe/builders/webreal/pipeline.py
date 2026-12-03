@@ -23,6 +23,12 @@ from .catalog import SOURCES, Catalog
 # hand-over, project manager's message 4).
 HANDOVER_MPC = 3.0
 DISTANCE_MODEL = 'cmb'   # the design as written; 'lg'/'mould' await verification
+LAYER = outputs.LAYER
+# Public sentence for meta.json `accuracy.web_real`; true of this build.
+ACCURACY = ('Positions from measured redshifts (DESI, SDSS) with the Planck 2018 cosmology, in the '
+            'cosmic-microwave-background frame. Each distance is uncertain by a few million '
+            'light-years because galaxies also move through space; in this preview galaxy clusters '
+            'still appear stretched along the line of sight toward Earth.')
 CREDITS_PATH = Path(__file__).resolve().parents[2] / 'curated' / 'webreal_credits.json'
 
 
@@ -63,29 +69,29 @@ def run(out_dir: Path, sample: bool, max_fraction: float) -> dict:
     if checks['failed']:
         raise SystemExit('validation failed: ' + '; '.join(checks['failed']))
 
-    zeros = np.zeros(len(cat), dtype=bool)
-    cls = adapter.pack_cls(cat.kind, np.zeros(len(cat), dtype=np.uint8), zeros, zeros, zeros, cat.src)
+    cls = adapter.pack_cls(cat.kind, cat.src)
     credits = json.loads(CREDITS_PATH.read_text())
     present = [SOURCES[s] for s in np.unique(cat.src)]
-    header = {'unit': 'Mpc', 'frame': 'ICRS', 'origin': 'SSB', 'simulated': False,
-              'source': 'measured spectroscopic redshifts: ' + ', '.join(
-                  credits[k]['short'] for k in present),
-              'license': '; '.join(f"{credits[k]['short']}: {credits[k]['license']}" for k in present),
-              'build': 'dev', 'distance_model': DISTANCE_MODEL,
-              'environment': 'not classified (cls bit 7 clear on every point)'}
-    web_dir = out_dir / 'web'
-    web_dir.mkdir(parents=True, exist_ok=True)
+    source = 'measured spectroscopic redshifts: ' + ', '.join(credits[k]['short'] for k in present)
+    license_text = '; '.join(f"{credits[k]['short']}: {credits[k]['license']}" for k in present)
+    extra = {'distance_model': DISTANCE_MODEL,
+             'environment': 'not classified (cls bit 7 clear on every point)'}
+    out_dir.mkdir(parents=True, exist_ok=True)
     points = outputs.Points(xyz, cls, u, cat.src)
-    entries = outputs.write_tiers(points, web_dir, header, max_fraction=max_fraction)
+    entries = outputs.write_tiers(points, out_dir, source, license_text, extra, max_fraction=max_fraction)
     total = sum(e['bytes'] for e in entries)
     for e in entries:
         _log(f"wrote {e['path']}: {e['count']} points, {e['bytes']} bytes, fraction {e['fraction']}")
+    # The fragment the assemble step reads for meta.json (credits, accuracy).
+    fragment = {'credits': {k: {f: credits[k][f] for f in ('short', 'text', 'url', 'license')}
+                            for k in present},
+                'accuracy': {LAYER: ACCURACY}}
+    (out_dir / 'manifest-webreal.json').write_text(json.dumps(fragment, indent=1))
     summary = {'sources': source_reports, 'duplicates': dup, 'files': entries,
-               'credits': {k: credits[k] for k in present}, 'total_bytes': total,
-               'count': len(cat), 'by_kind': cat.counts_by_kind(),
+               'total_bytes': total, 'count': len(cat), 'by_kind': cat.counts_by_kind(),
                'distance_mpc': [float(distance.min()), float(distance.max())],
                'checks': checks['lines'], 'seconds': round(time.time() - started, 1)}
-    (web_dir / 'web_real_manifest.json').write_text(json.dumps(summary, indent=1))
+    (out_dir / 'webreal-build-report.json').write_text(json.dumps(summary, indent=1))
     _log(f'done: {len(entries)} files, {total} bytes, {summary["seconds"]} s')
     return summary
 
