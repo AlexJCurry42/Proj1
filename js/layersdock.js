@@ -380,9 +380,9 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   // -------------------------------------------------------------- Universe ---
   addDockSection(catalogList, 'Universe');
   // The DESI cosmic web: a full 3-D MODE, not a sky overlay — flipping it
-  // hands the viewport to js/cosmos3d.js (lazy: module + ~3 MB dataset load
-  // on first flip only). persist:false on purpose: a takeover view must
-  // never auto-start a session.
+  // hands the viewport to js/cosmos3d.js (lazy: module + the 3,000,000-point,
+  // ~10 MB dataset load on first flip only, decoded off the main thread).
+  // persist:false on purpose: a takeover view must never auto-start a session.
   const cosmosToggle = addToggle(catalogList, {
     label: 'Cosmic web 3-D', color: '#5e5ce6', checked: false, persist: false,
     onToggle: async (v) => {

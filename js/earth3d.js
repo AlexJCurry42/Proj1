@@ -112,8 +112,11 @@ function sphereMesh(lonSeg, latSeg) {
 
 /**
  * Build the Earth renderer on an existing WebGL context.
- * Returns { draw(mvp, eye, nowMs), radius } or null if it cannot be built —
- * the caller must treat Earth as optional chrome, never a hard dependency.
+ * Returns { draw(mvp, eye), dispose(), radius } or throws if it cannot be
+ * built — the caller must treat Earth as optional chrome, never a hard
+ * dependency. dispose() frees the mesh, the program and the 4096x2048 land
+ * mask with its mipmaps (about 11 MB of GPU memory); js/cosmos3d.js calls it
+ * when the 3-D mode is released.
  */
 export function initEarth(gl, { assetUrl = 'assets/earth_land.png' } = {}) {
   const sh = (type, src) => {
@@ -128,6 +131,9 @@ export function initEarth(gl, { assetUrl = 'assets/earth_land.png' } = {}) {
   gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG));
   gl.linkProgram(prog);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
+  // Linked: the shader objects can go now (the program keeps what it needs),
+  // so dispose() below has one object fewer per stage to remember.
+  for (const s of gl.getAttachedShaders(prog) || []) { gl.detachShader(prog, s); gl.deleteShader(s); }
 
   const m = sphereMesh(128, 64);
   const posBuf = gl.createBuffer();
@@ -155,9 +161,11 @@ export function initEarth(gl, { assetUrl = 'assets/earth_land.png' } = {}) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   let hasTex = 0, onTextureReady = null;
 
+  let disposed = false;
   const img = new Image();
   img.decoding = 'async';
   img.onload = () => {
+    if (disposed) return; // released before the mask arrived
     try {
       const max = gl.getParameter(gl.MAX_TEXTURE_SIZE);
       if (img.width > max) throw new Error(`mask ${img.width}px exceeds MAX_TEXTURE_SIZE ${max}`);
@@ -173,13 +181,24 @@ export function initEarth(gl, { assetUrl = 'assets/earth_land.png' } = {}) {
       onTextureReady?.();
     }
   };
-  img.onerror = () => { hasTex = 0; onTextureReady?.(); };
+  img.onerror = () => { if (!disposed) { hasTex = 0; onTextureReady?.(); } };
   img.src = assetUrl;
 
   return {
     radius: EARTH_RADIUS_MPC,
     get textured() { return hasTex === 1; },
     set onReady(fn) { onTextureReady = fn; },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      onTextureReady = null;
+      img.onload = img.onerror = null;
+      gl.deleteBuffer(posBuf);
+      gl.deleteBuffer(uvBuf);
+      gl.deleteBuffer(idxBuf);
+      gl.deleteTexture(tex);
+      gl.deleteProgram(prog);
+    },
     draw(mvp, eye) {
       gl.useProgram(prog);
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);

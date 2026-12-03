@@ -7,18 +7,31 @@
 // orbit, dolly and fly-through controls. No libraries; the little matrix
 // math it needs is written here, in the same spirit as render3d.js.
 //
-// The dataset (data/desi_web.bin, ~3 MB) is Action-generated and LAZY:
-// nothing loads until the first flip of the dock switch.
+// The dataset (data/desi_web.bin: 3,000,000 points in about 10 MB) is
+// Action-generated and LAZY: nothing loads until the first flip of the dock
+// switch, and it is decoded in a Worker (js/desiworker.js) so the page never
+// freezes while nine million varints unpack.
+//
+// Lifecycle, because this mode runs NEXT TO the sky engine's own WebGL
+// context on phones where memory is tight:
+//   enter  → fetch (service-worker cached) → decode off-thread → one GL
+//            context, one interleaved point buffer, Earth
+//   exit   → the canvas shrinks to 1x1 at once (its full-resolution colour
+//            and depth buffers go immediately); after RELEASE_GRACE_MS every
+//            buffer, program and texture is deleted and the context itself
+//            is released, so a quick return is instant and a finished visit
+//            leaves nothing behind
+//   return → rebuilt from scratch, identical to a first entry
 
-import { parseDesiWeb } from './desidata.js';
+import { parseDesiWebPacked } from './desidata.js';
 import { initEarth } from './earth3d.js';
 import { showToast, makeDismissable } from './ui.js';
 import { motionOK } from './motion.js';
 import { acquireView, releaseView } from './cameraowner.js';
+import { setDockCollapsed } from './dock.js';
 
 const VERT = `
-attribute vec3 aPos;    // LATTICE coordinates, not Mpc — see js/desidata.js
-attribute float aType;
+attribute vec4 aPoint;  // x, y, z on the LATTICE (not Mpc) + type — see js/desidata.js
 uniform mat4 uMvp;
 uniform vec3 uOrigin;   // lattice corner in Mpc
 uniform float uStep;    // Mpc per lattice unit
@@ -27,11 +40,11 @@ uniform float uDpr;     // device-pixel ratio: keeps sprite size in CSS px
 varying float vType;
 varying float vFade;
 void main() {
-  // Positions arrive quantized and are rebuilt here. That keeps a
-  // multi-million-point catalog at 6 bytes per point on the GPU instead of
-  // 12, and spares the main thread ever building a float array the size of
-  // the whole map.
-  vec3 world = uOrigin + aPos * uStep;
+  // Positions arrive quantized and are rebuilt here. One interleaved
+  // 4 x SHORT attribute (8 bytes, 4-byte aligned) per point instead of 16
+  // bytes of floats, and the main thread never builds a float array the
+  // size of the whole map.
+  vec3 world = uOrigin + aPoint.xyz * uStep;
   gl_Position = uMvp * vec4(world, 1.0);
   float w = max(gl_Position.w, 1.0);
   // Clamp bounds scale with DPR so a phone shows the same CSS-px sprites
@@ -39,7 +52,7 @@ void main() {
   gl_PointSize = clamp(uPx * 900.0 / w, uDpr, 4.5 * uDpr);
   // Distant points thin out gently instead of shimmering as 1px noise.
   vFade = clamp(2200.0 * (uPx / uDpr) / w, 0.25, 1.0);
-  vType = aType;
+  vType = aPoint.w;
 }`;
 
 const FRAG = `
@@ -53,6 +66,8 @@ void main() {
   float r = dot(d, d);
   if (r > 0.25) discard;
   float core = smoothstep(0.25, 0.02, r);
+  // Keep these two in step with the legend's colour key (.cosmos-dot-* in
+  // css/style.css): galaxies warm, quasars blue.
   vec3 galaxy = vec3(0.98, 0.88, 0.70);   // warm starlight
   vec3 quasar = vec3(0.45, 0.75, 1.00);   // hot accretion blue
   vec3 col = mix(galaxy, quasar, step(0.5, vType));
@@ -63,6 +78,7 @@ void main() {
 }`;
 
 // ---- minimal mat4 (column-major, WebGL order) ----
+const FOVY = 1.05;
 function perspective(fovyRad, aspect, near, far) {
   const f = 1 / Math.tan(fovyRad / 2);
   const nf = 1 / (near - far);
@@ -99,82 +115,180 @@ function mul4(a, b) { // a * b
   return o;
 }
 
+// ---- tuning ----
+// How long the GL resources outlive an exit. Long enough that "back to the
+// sky, oh wait, one more look" is instant; short enough that a finished
+// visit does not keep ~35 MB of GPU memory next to the sky engine's context
+// (on iOS that pressure is what makes a browser evict a context, and losing
+// the SKY's context is a fatal path in this app).
+let releaseGraceMs = 15000;
+// Idle drift: after DRIFT_DELAY_MS without input the camera swings slowly
+// around Earth for DRIFT_SPAN_MS, then stops and the loop sleeps until the
+// next touch. TIME-based, in fixed 15 Hz steps of DRIFT_STEP_RAD: exactly
+// the speed and step the drift always had on a 60 Hz screen (a step every
+// 4th frame), but now the same on a 120 Hz iPhone or iPad instead of twice
+// as fast and twice as costly there.
+const DRIFT_DELAY_MS = 5000;
+const DRIFT_SPAN_MS = 60000;
+const DRIFT_STEP_MS = 1000 / 15;
+const DRIFT_STEP_RAD = 0.0024;
+// WebGL 1 caps a vertex attribute stride at 255 bytes; points are 8 bytes.
+const MAX_STRIDE = 31;
+// Phone-sized screens fold the layer dock on entry (it would cover half the
+// map) and get it back on exit.
+const SMALL_SCREEN = '(max-width: 640px), (max-height: 500px)';
+// Controls that only act on the (hidden) sky. In the 3-D mode they are
+// hidden by CSS (body.cosmos-on) AND made inert here, so they are out of
+// the tab order and the accessibility tree too, and fully restored on exit.
+const SKY_ONLY = ['view-toggle', 'share-btn', 'cool-btn', 'bottom-bar', 'spectrum-rail',
+  'spectrum-chip', 'zoom-stack', 'coords-hud', 'time-panel', 'time-chip', 'crosshair',
+  'center-card', 'detail-panel', 'loc-card'];
+
 // ---- module state (one instance ever) ----
-let built = false;        // DOM + GL created
 let active = false;       // mode currently on screen
 let reqSeq = 0;           // newest setCosmicWeb call wins across its awaits
+let wantOn = false;       // what the newest call asked for
 let loading = null;       // in-flight dataset promise
-let gl = null, prog = null, canvas = null, legend = null, exitBtn = null;
-let pointCount = 0;
+let onUserExit = null;    // flips the dock switch back off
+// Chrome (built once, tiny, kept): legend, exit button, info control.
+let legend = null, exitBtn = null, infoBtn = null;
+// GL session (built per visit, released after the grace period).
+let canvas = null, gl = null, prog = null, pointBuf = null, earth = null;
 let uMvp = null, uPx = null, uDpr = null, uOrigin = null, uStep = null, uAlpha = null;
-let posBuf = null, typeBuf = null;
+let pointCount = 0;
 let dataOrigin = [0, 0, 0], dataStep = 1, pointAlpha = 0.55;
-let earth = null;
+let releaseTimer = null;
+const releasedCanvases = new WeakSet(); // deliberate releases: not a failure
 // While the camera is moving, draw every Nth point. The file is stored in
 // Morton (spatial) order, so a strided read is a SPATIALLY EVEN subsample,
 // not a corner of the volume — which is what makes this free: one stride
 // argument, no second buffer, no reordering.
-let lodStride = 1, lastDrawnStride = 0, lastCamSig = '';
-let prevYaw = 0, prevPitch = 0, prevDist = 0, driftTick = 0;
-let raf = null;
-let onUserExit = null;    // flips the dock switch back off
+let lodStride = 1, driftStride = 1, lastDrawnStride = 0, lastCamSig = '';
+let prevYaw = 0, prevPitch = 0, prevDist = 0;
+let raf = null, sleepTimer = null, lastFrameT = 0, driftAcc = 0, lastMvp = null;
+// Inert attributes we set on entry (so exit removes exactly those) and the
+// dock state we borrowed on a phone.
+let madeInert = [];
+let dockWasOpen = false;
+// For the test suite and for anyone measuring on a device.
+const stats = { decodeMs: 0, decodedInWorker: false, uploads: 0, releases: 0, frames: 0, pointsDrawn: 0 };
 
 // Camera: spherical orbit around the origin (Earth). Distances in Mpc.
 const cam = { yaw: 0.6, pitch: 0.35, dist: 4200 };
 const vel = { yaw: 0, pitch: 0 };
 let lastInteract = 0;
 
-// The legend behaves like every notification in the app: an ✕, a swipe,
-// and an auto-hide — never a permanent squatter over the view. A manual
-// dismissal is remembered for the session; re-entries stay quiet.
-let legendTimer = null;
-let legendDismissed = false;
-
-function hideLegend(manual) {
-  clearTimeout(legendTimer);
-  legendTimer = null;
-  if (legend) legend.style.display = 'none';
-  if (manual) legendDismissed = true;
+// ---- legend ----
+// Opens on entry and stays until the person closes it (✕, swipe, the info
+// control) or first drags the map — reading it must never race a timer.
+// Once they have put it away it stays away on later entries this session;
+// the info control in the corner brings it back at any time, and a legend
+// brought back that way stays until it is closed again.
+let legendSeen = false;
+let legendPinned = false;
+const legendOpen = () => !!legend && legend.style.display === 'block';
+function setLegend(open, pinned = false) {
+  if (!legend) return;
+  legend.style.display = open ? 'block' : 'none';
+  legendPinned = open && pinned;
+  infoBtn?.setAttribute('aria-expanded', String(open));
 }
-function showLegend() {
-  if (legendDismissed) return;
-  legend.style.display = 'block';
-  clearTimeout(legendTimer);
-  legendTimer = setTimeout(() => hideLegend(false), 12000);
+function hideLegend(byUser) {
+  setLegend(false);
+  if (byUser) legendSeen = true;
 }
 
-function buildDom() {
-  canvas = document.createElement('canvas');
-  canvas.id = 'cosmos-canvas';
-  canvas.setAttribute('aria-label', '3-D map of DESI galaxies and quasars — drag to orbit, pinch or scroll to fly');
+const ICON_X = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="7" y1="7" x2="17" y2="17"/><line x1="17" y1="7" x2="7" y2="17"/></svg>';
+// A map-legend glyph (two keyed rows), not an (i): the top bar's (i) is About.
+const ICON_LEGEND = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="8" r="1.6" fill="currentColor"/><line x1="10.5" y1="8" x2="19" y2="8"/><circle cx="6.5" cy="16" r="1.6" fill="currentColor"/><line x1="10.5" y1="16" x2="19" y2="16"/></svg>';
+
+function buildChrome() {
+  if (legend) return;
   legend = document.createElement('div');
   legend.id = 'cosmos-legend';
   legend.className = 'glass-panel';
+  legend.setAttribute('role', 'region');
+  legend.setAttribute('aria-label', 'About this 3-D map');
   exitBtn = document.createElement('button');
   exitBtn.id = 'cosmos-exit';
   exitBtn.className = 'glass-btn';
   exitBtn.textContent = 'Back to the sky';
   exitBtn.addEventListener('click', () => exitMode(true));
-  document.body.append(canvas, legend, exitBtn);
+  infoBtn = document.createElement('button');
+  infoBtn.id = 'cosmos-info';
+  infoBtn.className = 'glass-btn';
+  infoBtn.setAttribute('aria-label', 'Map legend: what am I looking at?');
+  infoBtn.setAttribute('aria-controls', 'cosmos-legend');
+  infoBtn.setAttribute('aria-expanded', 'false');
+  infoBtn.title = 'About this map';
+  infoBtn.innerHTML = ICON_LEGEND;
+  infoBtn.addEventListener('click', () => {
+    if (legendOpen()) hideLegend(true); else setLegend(true, true);
+  });
+
+  const title = document.createElement('strong');
+  title.textContent = 'DESI DR1: the cosmic web in 3-D';
+  const what = document.createElement('p');
+  what.textContent = 'Every point is a real galaxy at its measured distance, with Earth at the centre '
+    + '(globe not to scale; up is the north celestial pole).';
+  const key = document.createElement('p');
+  key.className = 'cosmos-key';
+  key.innerHTML = '<span class="cosmos-dot cosmos-dot-galaxy" aria-hidden="true"></span>Galaxies '
+    + '<span class="cosmos-dot cosmos-dot-quasar" aria-hidden="true"></span>Quasars '
+    + '<span class="cosmos-hint">· drag to orbit, pinch or scroll to fly</span>';
+  const credit = document.createElement('p');
+  credit.className = 'cosmos-credit';
+  const close = document.createElement('button');
+  close.className = 'legend-close';
+  close.setAttribute('aria-label', 'Close the map legend');
+  close.innerHTML = ICON_X;
+  close.addEventListener('click', () => hideLegend(true));
+  legend.append(title, what, key, credit, close);
+  // Centered by left/right + auto margins, not a transform, so the swipe
+  // needs no base transform to compose with.
+  makeDismissable(legend, () => hideLegend(true));
+  document.body.append(legend, infoBtn, exitBtn);
+}
+function setCreditCount(n) {
+  const credit = legend?.querySelector('.cosmos-credit');
+  if (credit) {
+    credit.textContent = `${n.toLocaleString()} points. Data: DESI DR1 via NOIRLab Astro Data Lab. `
+      + 'Coastlines: Natural Earth.';
+  }
+}
+
+// ---- GL session ----
+function makeCanvas() {
+  const c = document.createElement('canvas');
+  c.id = 'cosmos-canvas';
+  c.setAttribute('aria-label', '3-D map of DESI galaxies and quasars — drag to orbit, pinch or scroll to fly');
   // A browser can evict the GL context (backgrounded mobile tab). Without
   // this, the loop kept drawing into a dead context and the takeover view
   // stayed permanently black. Recovery = full teardown; the next flip
-  // rebuilds from the SW-cached dataset in well under a second.
-  canvas.addEventListener('webglcontextlost', (e) => {
+  // rebuilds from the SW-cached dataset. A release WE asked for (the grace
+  // period after exit ran out) is not a failure and is ignored here.
+  c.addEventListener('webglcontextlost', (e) => {
+    if (releasedCanvases.has(c) || c !== canvas) return;
     e.preventDefault();
     const wasActive = active;
     exitMode(false);
-    canvas.remove(); legend.remove(); exitBtn.remove();
-    built = false; gl = null; loading = null; lastCamSig = ''; lastDrawnStride = 0;
+    clearTimeout(releaseTimer);
+    releaseTimer = null;
+    dropGL();
     if (wasActive) {
       onUserExit?.();
       showToast('The 3-D view lost its graphics context — flip the switch to re-enter.', 'info', 7000);
     }
   });
-  attachControls();
+  attachControls(c);
+  // Before the chrome, so the legend and buttons stack above it in the DOM
+  // as well as by z-index.
+  document.body.insertBefore(c, legend || null);
+  return c;
 }
 
 function initGL(data) {
+  canvas = makeCanvas();
   // depth:true so Earth can OCCLUDE the galaxies behind it. Without a depth
   // buffer every point draws over the globe and the map stays a flat sheet;
   // with one, the far half of the catalog goes behind Earth and the view
@@ -188,25 +302,21 @@ function initGL(data) {
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader');
     return s;
   };
-  const link = (vsrc, fsrc) => {
-    const p = gl.createProgram();
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, vsrc));
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fsrc));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'link');
-    return p;
-  };
+  const vs = sh(gl.VERTEX_SHADER, VERT), fs = sh(gl.FRAGMENT_SHADER, FRAG);
+  prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'link');
+  gl.detachShader(prog, vs); gl.detachShader(prog, fs);
+  gl.deleteShader(vs); gl.deleteShader(fs);
 
-  prog = link(VERT, FRAG);
-  // Upload the quantized lattice and the type flags in their native widths:
-  // SHORT positions and a single BYTE per type. Expanding either to float
-  // here would triple the GPU cost of the map for no visual gain.
-  posBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, data.q, gl.STATIC_DRAW);
-  typeBuf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, typeBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, data.type, gl.STATIC_DRAW);
+  // ONE interleaved buffer, x/y/z/type as four SHORTs: an 8-byte stride and
+  // a single attribute at offset 0, aligned the way Metal wants it.
+  pointBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, pointBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, data.v, gl.STATIC_DRAW);
+  stats.uploads++;
   uMvp = gl.getUniformLocation(prog, 'uMvp');
   uPx = gl.getUniformLocation(prog, 'uPx');
   uDpr = gl.getUniformLocation(prog, 'uDpr');
@@ -217,12 +327,15 @@ function initGL(data) {
   dataOrigin = [data.origin[0], data.origin[1], data.origin[2]];
   dataStep = data.step;
   // Keep a moving frame near ~800k points however big the catalog gets.
-  lodStride = Math.max(1, Math.ceil(pointCount / 800000));
+  lodStride = Math.min(MAX_STRIDE, Math.max(1, Math.ceil(pointCount / 800000)));
+  // Idle drift is slow and unattended: half the points (with the same
+  // brightness compensation) is indistinguishable at that pace and halves
+  // the cost of every drift frame. Full detail lands when the drift stops.
+  driftStride = Math.max(1, Math.ceil(lodStride / 2));
   // Brightness per point falls as the count rises. Square-root rather than
   // linear: linear makes a dense map dimmer than a sparse one overall, and
   // the eye reads the cosmic web by contrast, not absolute level.
   pointAlpha = Math.min(0.55, Math.max(0.07, 0.55 * Math.sqrt(400000 / Math.max(1, pointCount))));
-
 
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE); // additive: dense filaments glow
@@ -231,21 +344,38 @@ function initGL(data) {
   // a failure here must never take the 3-D mode down with it.
   try {
     earth = initEarth(gl);
-    earth.onReady = () => { lastCamSig = ''; lastDrawnStride = 0; };
+    earth.onReady = () => { lastCamSig = ''; lastDrawnStride = 0; wake(); };
   } catch (err) {
     earth = null;
   }
 }
 
-// Bind one program's vertex attributes. Two programs share the context, so
-// the pointers must be re-established per pass — set-once-in-initGL state
-// belongs to whichever program happened to be bound last.
-function bindAttrib(program, buffer, name, size, glType, stride) {
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-  const loc = gl.getAttribLocation(program, name);
-  if (loc < 0) return;
-  gl.enableVertexAttribArray(loc);
-  gl.vertexAttribPointer(loc, size, glType, false, stride, 0);
+// Forget the GL session and take its canvas out of the page. Callers have
+// already deleted what they could (a lost context cannot delete anything).
+function dropGL() {
+  stopLoop();
+  canvas?.remove();
+  canvas = gl = prog = pointBuf = earth = null;
+  uMvp = uPx = uDpr = uOrigin = uStep = uAlpha = null;
+  lastCamSig = ''; lastDrawnStride = 0; lastMvp = null;
+}
+
+// The grace period ran out: give every GPU object back, then the context.
+function releaseGL() {
+  releaseTimer = null;
+  if (active || !gl) return;
+  const g = gl, c = canvas;
+  try {
+    earth?.dispose();
+    g.bindBuffer(g.ARRAY_BUFFER, null);
+    g.useProgram(null);
+    g.deleteBuffer(pointBuf);
+    g.deleteProgram(prog);
+  } catch (err) { /* a context lost meanwhile has nothing left to free */ }
+  releasedCanvases.add(c);
+  dropGL();
+  try { g.getExtension('WEBGL_lose_context')?.loseContext(); } catch (err) { /* best effort */ }
+  stats.releases++;
 }
 
 function resize() {
@@ -258,48 +388,96 @@ function resize() {
   lastCamSig = ''; lastDrawnStride = 0;
 }
 
-function frame() {
+// ---- render loop ----
+// The loop runs only while something can change: a finger down, inertia
+// coasting, drift pending or running, or a full-detail frame still owed.
+// Otherwise it sleeps, and input wakes it.
+function wake() {
+  if (!active || !gl || raf != null) return;
+  clearTimeout(sleepTimer);
+  sleepTimer = null;
+  lastFrameT = 0;
   raf = requestAnimationFrame(frame);
-  // Inertia + idle drift (drift only when animations are allowed).
+}
+function stopLoop() {
+  if (raf != null) cancelAnimationFrame(raf);
+  raf = null;
+  clearTimeout(sleepTimer);
+  sleepTimer = null;
+}
+
+function frame(now) {
+  raf = null;
+  if (!active || !gl) return;
+  const dt = lastFrameT ? Math.min(now - lastFrameT, 250) : 0;
+  lastFrameT = now;
+  // Inertia: unchanged from the original feel (per frame).
   cam.yaw += vel.yaw;
   cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch + vel.pitch));
   vel.yaw *= 0.92;
   vel.pitch *= 0.92;
-  // Idle drift, advanced in steps rather than every frame. The rate is the
-  // same to the eye; what changes is that three frames in four leave the
-  // camera bit-identical, so the rest-detection below skips them. At 400k
-  // points redrawing the drift every frame was merely wasteful — at three
-  // million it would be the single biggest battery cost in the app.
-  driftTick++;
-  if (motionOK() && performance.now() - lastInteract > 5000 && driftTick % 4 === 0) {
-    cam.yaw += 0.0024;
+  if (Math.abs(vel.yaw) < 1e-6) vel.yaw = 0;
+  if (Math.abs(vel.pitch) < 1e-6) vel.pitch = 0;
+
+  // Idle drift (only when Animations are on), time-based: see DRIFT_*.
+  const idle = performance.now() - lastInteract;
+  const driftWindow = motionOK() && pointers.size === 0 && idle < DRIFT_DELAY_MS + DRIFT_SPAN_MS;
+  const drifting = driftWindow && idle >= DRIFT_DELAY_MS;
+  let drift = 0;
+  if (drifting) {
+    driftAcc += dt;
+    const n = Math.floor(driftAcc / DRIFT_STEP_MS);
+    if (n > 0) {
+      driftAcc -= n * DRIFT_STEP_MS;
+      drift = Math.min(n, 4) * DRIFT_STEP_RAD; // a stalled tab must not lurch
+      cam.yaw += drift;
+    }
+  } else {
+    driftAcc = 0;
   }
 
-  // At rest (Animations off, inertia decayed) the camera is bit-identical
-  // frame to frame — redrawing the catalog anyway was the app's largest
-  // steady battery drain. Skip until something actually moves. When motion
-  // DOES stop, one full-detail frame still has to land: the last moving
-  // frame was drawn strided, so returning early there would leave the
-  // thinned-out version on screen for as long as the user sits still.
+  // At rest the camera is bit-identical frame to frame — redrawing the
+  // catalog anyway was the app's largest steady battery drain. Skip until
+  // something actually moves. When motion DOES stop, one full-detail frame
+  // still has to land: the last moving frame was drawn strided, so returning
+  // early there would leave the thinned-out version on screen.
   const sig = `${cam.yaw.toFixed(5)},${cam.pitch.toFixed(5)},${cam.dist.toFixed(2)},${canvas.width}x${canvas.height}`;
   const changed = sig !== lastCamSig;
   lastCamSig = sig;
   // Thin the map only while it is moving FAST — a drag or a dolly, where the
-  // eye cannot resolve individual points anyway. Keying this off "moved at
-  // all" instead looked right and was not: the idle drift never stops, so
-  // the full-detail frame never landed and the map sat permanently at a
-  // quarter of the resolution it had just downloaded.
-  const speed = Math.abs(cam.yaw - prevYaw) + Math.abs(cam.pitch - prevPitch)
+  // eye cannot resolve individual points anyway — and during the unattended
+  // drift (at driftStride, a lighter thinning). The drift's own step is
+  // taken out of the speed so it can never trip the drag-level thinning.
+  const speed = Math.abs(cam.yaw - prevYaw - drift) + Math.abs(cam.pitch - prevPitch)
     + Math.abs(cam.dist - prevDist) / Math.max(1, cam.dist);
   prevYaw = cam.yaw; prevPitch = cam.pitch; prevDist = cam.dist;
-  const stride = (changed && speed > 0.004) ? lodStride : 1;
-  if (!changed && lastDrawnStride === 1) return;
-  lastDrawnStride = stride;
+  let stride = 1;
+  if (changed && speed > 0.004) stride = lodStride;
+  else if (changed && drift > 0) stride = driftStride;
+  // Nothing new to show: between drift steps the drift-detail frame stays
+  // up (no full-detail flash every 66 ms); otherwise only a still-owed
+  // full-detail frame is drawn.
+  const draw = changed || (lastDrawnStride !== 1 && !drifting);
+  if (draw) {
+    lastDrawnStride = stride;
+    drawScene(stride);
+  }
 
+  const moving = vel.yaw !== 0 || vel.pitch !== 0 || pointers.size > 0;
+  if (moving || drifting || lastDrawnStride !== 1) {
+    raf = requestAnimationFrame(frame);
+  } else if (driftWindow) {
+    // Waiting out the drift delay: sleep instead of spinning empty frames.
+    sleepTimer = setTimeout(() => { sleepTimer = null; wake(); }, Math.max(16, DRIFT_DELAY_MS - idle));
+  }
+}
+
+function drawScene(stride) {
   const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
   const eye = [cam.dist * cp * Math.cos(cam.yaw), cam.dist * cp * Math.sin(cam.yaw), cam.dist * sp];
   const aspect = canvas.width / Math.max(1, canvas.height);
-  const mvp = mul4(perspective(1.05, aspect, 2, 40000), lookAt(eye, [0, 0, 0]));
+  const mvp = mul4(perspective(FOVY, aspect, 2, 40000), lookAt(eye, [0, 0, 0]));
+  lastMvp = mvp;
   const px = canvas.height / 900;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   gl.clearColor(0.01, 0.014, 0.03, 1);
@@ -314,8 +492,12 @@ function frame() {
 
   gl.useProgram(prog);
   if (earth) { gl.enable(gl.DEPTH_TEST); gl.depthMask(false); }
-  bindAttrib(prog, posBuf, 'aPos', 3, gl.SHORT, stride * 6);
-  bindAttrib(prog, typeBuf, 'aType', 1, gl.UNSIGNED_BYTE, stride);
+  // Attribute pointers are re-established per pass: two programs share the
+  // context, and set-once state belongs to whichever was bound last.
+  gl.bindBuffer(gl.ARRAY_BUFFER, pointBuf);
+  const loc = gl.getAttribLocation(prog, 'aPoint');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 4, gl.SHORT, false, stride * 8, 0);
   gl.uniformMatrix4fv(uMvp, false, mvp);
   gl.uniform1f(uPx, px);
   gl.uniform1f(uDpr, dpr);
@@ -324,28 +506,41 @@ function frame() {
   // A strided frame draws 1/stride of the light, so lift each point to keep
   // the map's brightness steady while the camera moves.
   gl.uniform1f(uAlpha, pointAlpha * (stride > 1 ? Math.sqrt(stride) : 1));
-  gl.drawArrays(gl.POINTS, 0, Math.floor(pointCount / stride));
+  const n = Math.floor(pointCount / stride);
+  gl.drawArrays(gl.POINTS, 0, n);
+  gl.disableVertexAttribArray(loc);
   if (earth) { gl.disable(gl.DEPTH_TEST); gl.depthMask(true); }
+  stats.frames++;
+  stats.pointsDrawn += n;
 }
 
-// ---- input: one-finger orbit, wheel / two-finger pinch dolly ----
+// ---- input: one-finger orbit, wheel / two-finger pinch dolly, keys ----
 const pointers = new Map();
 let pinchDist = 0;
+function touched() {
+  lastInteract = performance.now();
+  wake();
+}
+// The first real drag puts an automatically opened legend away: the person
+// has started exploring. One opened from the info control stays.
+function dragged() {
+  if (legendOpen() && !legendPinned) hideLegend(true);
+}
 function dolly(factor) {
   cam.dist = Math.max(60, Math.min(12000, cam.dist * factor));
-  lastInteract = performance.now();
+  touched();
 }
-function attachControls() {
-  canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture?.(e.pointerId);
+function attachControls(c) {
+  c.addEventListener('pointerdown', (e) => {
+    c.setPointerCapture?.(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
     }
-    lastInteract = performance.now();
+    touched();
   });
-  canvas.addEventListener('pointermove', (e) => {
+  c.addEventListener('pointermove', (e) => {
     const p = pointers.get(e.pointerId);
     if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
@@ -353,55 +548,107 @@ function attachControls() {
     if (pointers.size === 1) {
       vel.yaw = -dx * 0.0016;
       vel.pitch = dy * 0.0016;
-      lastInteract = performance.now();
+      if (dx || dy) dragged();
+      touched();
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       if (pinchDist > 0 && d > 0) dolly(pinchDist / d);
       pinchDist = d;
+      dragged();
     }
   });
-  const up = (e) => { pointers.delete(e.pointerId); pinchDist = 0; };
-  canvas.addEventListener('pointerup', up);
-  canvas.addEventListener('pointercancel', up);
-  canvas.addEventListener('wheel', (e) => {
+  const up = (e) => { pointers.delete(e.pointerId); pinchDist = 0; touched(); };
+  c.addEventListener('pointerup', up);
+  c.addEventListener('pointercancel', up);
+  c.addEventListener('wheel', (e) => {
     e.preventDefault();
+    dragged();
     dolly(Math.exp(e.deltaY * 0.0012));
   }, { passive: false });
 }
 
-// Capture phase + higher-surface guard (like the guided tour): defer to an
-// open modal/sheet/lightbox so their Escape wins; otherwise exit the mode
-// and stop the event so the central handler doesn't also act on one press.
+// Capture phase on document, so this runs BEFORE the app's central shortcut
+// handler (js/ui.js, bubble phase). Escape: defer to an open modal/sheet/
+// lightbox so their Escape wins; otherwise exit the mode. The sky shortcuts
+// must not act invisibly on the hidden sky: "/" (focus the hidden search)
+// is swallowed, and +/− and the arrow keys drive the 3-D camera instead.
 const onKey = (e) => {
-  if (e.key !== 'Escape' || !active) return;
-  const higherOpen = document.getElementById('lightbox') ||
+  if (!active) return;
+  const higherOpen = () => document.getElementById('lightbox') ||
     !document.getElementById('shortcuts-sheet')?.hidden ||
     !document.getElementById('about-modal')?.hidden;
-  if (higherOpen) return;
-  e.stopImmediatePropagation();
-  exitMode(true);
+  if (e.key === 'Escape') {
+    if (higherOpen()) return;
+    e.stopImmediatePropagation();
+    exitMode(true);
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''))) return;
+  if (higherOpen()) return;
+  const stop = () => { e.preventDefault(); e.stopImmediatePropagation(); };
+  switch (e.key) {
+    case '/': stop(); return;
+    case '+': case '=': stop(); dolly(1 / 1.2); return;
+    case '-': case '_': stop(); dolly(1.2); return;
+    default: break;
+  }
+  // Arrows orbit, unless focus is somewhere that scrolls with them.
+  if (t?.closest?.('#layer-dock, [role="dialog"]')) return;
+  const nudge = { ArrowLeft: [0.012, 0], ArrowRight: [-0.012, 0], ArrowUp: [0, 0.012], ArrowDown: [0, -0.012] }[e.key];
+  if (nudge) {
+    stop();
+    vel.yaw = nudge[0];
+    vel.pitch = nudge[1];
+    touched();
+  }
 };
-const onResize = () => { if (active) resize(); };
+const onResize = () => { if (active && gl) { resize(); wake(); } };
+
+function setSkyControlsInert(on) {
+  if (on) {
+    madeInert = [];
+    for (const id of SKY_ONLY) {
+      const el = document.getElementById(id);
+      if (el && !el.inert) { el.inert = true; madeInert.push(el); }
+    }
+  } else {
+    for (const el of madeInert) el.inert = false;
+    madeInert = [];
+  }
+}
 
 function enterMode() {
   if (active) return; // a double-enter would orphan a second rAF loop
   // Claim the view: taking it over while time playback or Sky Now gyro is
   // running would leave their per-frame loops driving the hidden 2-D camera
   // (and the clock ticking invisibly). Acquiring evicts them first. If WE
-  // are later evicted (the user starts playback from the chrome that stays
-  // above the 3-D view), exit AND revert the dock switch — exitMode(true).
+  // are later evicted, exit AND revert the dock switch — exitMode(true).
   acquireView('cosmos', () => exitMode(true));
+  clearTimeout(releaseTimer);
+  releaseTimer = null;
   active = true;
   document.body.classList.add('cosmos-on');
+  setSkyControlsInert(true);
+  // On a phone the open dock covers half the map: fold it for the visit.
+  const dock = document.getElementById('layer-dock');
+  dockWasOpen = false;
+  if (dock && !dock.classList.contains('collapsed') && window.matchMedia?.(SMALL_SCREEN).matches) {
+    dockWasOpen = true;
+    setDockCollapsed(true);
+  }
   canvas.style.display = 'block';
-  showLegend();
+  setLegend(!legendSeen);
   exitBtn.style.display = 'flex';
+  infoBtn.style.display = 'flex';
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onResize);
   resize();
+  prevYaw = cam.yaw; prevPitch = cam.pitch; prevDist = cam.dist;
   lastInteract = performance.now();
-  raf = requestAnimationFrame(frame);
+  wake();
   exitBtn.focus({ preventScroll: true });
 }
 
@@ -409,14 +656,72 @@ function exitMode(byUser) {
   if (!active) return;
   active = false;
   releaseView('cosmos');
-  cancelAnimationFrame(raf);
+  stopLoop();
+  pointers.clear();
+  vel.yaw = vel.pitch = 0;
   document.removeEventListener('keydown', onKey, true);
   window.removeEventListener('resize', onResize);
+  // Focus must not be stranded on a control that is about to disappear.
+  const hadFocus = [exitBtn, infoBtn, legend].some((el) => el?.contains(document.activeElement));
   document.body.classList.remove('cosmos-on');
-  canvas.style.display = 'none';
-  hideLegend(false);
+  setSkyControlsInert(false);
+  if (dockWasOpen) setDockCollapsed(false);
+  dockWasOpen = false;
+  if (canvas) {
+    canvas.style.display = 'none';
+    // The full-resolution colour + depth buffers go NOW; the rest of the
+    // GL state survives the grace period for an instant return.
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+  setLegend(false);
   exitBtn.style.display = 'none';
+  infoBtn.style.display = 'none';
+  if (hadFocus) document.getElementById('aladin-lite-div')?.focus({ preventScroll: true });
+  clearTimeout(releaseTimer);
+  releaseTimer = gl ? setTimeout(releaseGL, releaseGraceMs) : null;
   if (byUser) onUserExit?.();
+}
+
+// ---- dataset ----
+// Decode in a module Worker and get the interleaved array back transferred.
+// If a Worker cannot run (very old engine, blocked by policy), decode here
+// on the main thread from a fresh read of the same cached file.
+function decodeInWorker(buf) {
+  return new Promise((resolve, reject) => {
+    let w;
+    try {
+      w = new Worker(new URL('./desiworker.js', import.meta.url), { type: 'module' });
+    } catch (err) { reject(err); return; }
+    w.onmessage = (e) => {
+      w.terminate();
+      if (e.data?.error) reject(Object.assign(new Error(e.data.error), { corrupt: true }));
+      else resolve(e.data);
+    };
+    w.onerror = (e) => { e.preventDefault?.(); w.terminate(); reject(new Error('worker failed')); };
+    w.postMessage(buf, [buf]);
+  });
+}
+async function fetchData() {
+  const res = await fetch('data/desi_web.bin');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.arrayBuffer();
+}
+async function loadData() {
+  const buf = await fetchData();
+  try {
+    const d = await decodeInWorker(buf);
+    stats.decodeMs = d.decodeMs || 0;
+    stats.decodedInWorker = true;
+    return d;
+  } catch (err) {
+    if (err.corrupt) throw err; // the file itself is bad: same answer here
+    const t0 = performance.now();
+    const d = parseDesiWebPacked(buf.byteLength ? buf : await fetchData());
+    stats.decodeMs = performance.now() - t0;
+    stats.decodedInWorker = false;
+    return d;
+  }
 }
 
 /**
@@ -426,18 +731,15 @@ function exitMode(byUser) {
  */
 export async function setCosmicWeb(on, { onExit } = {}) {
   onUserExit = onExit || onUserExit;
-  // The dataset load takes seconds; the user can flip the switch again in
+  // The dataset load takes a moment; the user can flip the switch again in
   // that window. Only the NEWEST request may act after an await — without
   // this, on→off during the load still took over the viewport, and
   // on→off→on could stack a second entry.
   const token = ++reqSeq;
+  wantOn = on;
   if (!on) { exitMode(false); return true; }
-  if (!built) {
-    loading ??= (async () => {
-      const res = await fetch('data/desi_web.bin');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return parseDesiWeb(await res.arrayBuffer());
-    })();
+  if (!gl) {
+    loading ??= loadData();
     let data;
     try {
       data = await loading;
@@ -447,44 +749,55 @@ export async function setCosmicWeb(on, { onExit } = {}) {
       showToast('The DESI 3-D dataset isn\'t available yet — it is published by the data pipeline shortly after each release.', 'error', 8000);
       return false;
     }
-    if (token !== reqSeq) return true; // superseded while loading
-    buildDom();
-    try {
-      initGL(data);
-    } catch (err) {
-      showToast('3-D view unavailable: this device declined a WebGL context.', 'error', 7000);
-      canvas.remove(); legend.remove(); exitBtn.remove();
-      built = false; gl = null;
-      return false;
+    if (token !== reqSeq) {
+      // Superseded while loading. A newer "on" is awaiting the same promise
+      // and will use it; after an "off", nobody will, so let the ~24 MB go.
+      if (!wantOn) loading = null;
+      return true;
     }
-    legend.innerHTML = '';
-    const strong = document.createElement('strong');
-    strong.textContent = 'DESI DR1 — the cosmic web in 3-D';
-    const p = document.createElement('p');
-    p.textContent = `${pointCount.toLocaleString()} real galaxies & quasars from DESI Data Release 1 — the largest 3-D map of the universe ever made. Every point is a measured spectroscopic redshift, not a simulation. Earth sits at the center; distance follows from redshift (Planck ΛCDM). Drag to orbit · pinch or scroll to fly.`;
-    // Earth is the anchor, so say what is true about it and what is not.
-    const anchor = document.createElement('p');
-    anchor.textContent = 'Earth sits at the centre because every one of these distances was measured from here. '
-      + 'The globe is NOT to scale — at this span a true-size Earth would be far smaller than one pixel — but its '
-      + 'axis is real: the map\u2019s vertical is the north celestial pole, the way Earth\u2019s own axis points.';
-    const credit = document.createElement('p');
-    credit.className = 'cosmos-credit';
-    credit.textContent = 'Data: DESI Collaboration DR1, via NOIRLab Astro Data Lab. '
-      + 'Coastlines: Natural Earth (public domain).';
-    const close = document.createElement('button');
-    close.className = 'legend-close';
-    close.setAttribute('aria-label', 'Dismiss the legend');
-    close.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="7" y1="7" x2="17" y2="17"/><line x1="17" y1="7" x2="7" y2="17"/></svg>';
-    close.addEventListener('click', () => hideLegend(true));
-    legend.append(strong, p, anchor, credit, close);
-    makeDismissable(legend, () => hideLegend(true), 'translateX(-50%)');
-    built = true;
-    // The parsed arrays now live in GPU buffers; dropping the resolved
-    // promise frees ~5 MB of heap. (Context loss rebuilds via a fresh
-    // fetch — instant from the service worker's cache.)
+    if (!gl) {
+      buildChrome();
+      try {
+        initGL(data);
+      } catch (err) {
+        loading = null;
+        dropGL();
+        showToast('3-D view unavailable: this device declined a WebGL context.', 'error', 7000);
+        return false;
+      }
+      setCreditCount(pointCount);
+    }
+    // The array now lives in a GPU buffer; dropping the resolved promise
+    // frees it from the heap. (Re-entry after a release fetches again —
+    // instant from the service worker's cache — and decodes off-thread.)
     loading = null;
   }
   if (token !== reqSeq) return true; // superseded during GL setup
   enterMode();
   return true;
 }
+
+// ---- test and measurement hooks (no effect on the app) ----
+/** A snapshot of the mode's state: resources, loop, and where Earth is on screen. */
+export function cosmosDebug() {
+  let earthScreen = null;
+  if (canvas && lastMvp && active) {
+    const m = lastMvp, w = m[15]; // the origin's clip coordinates are the 4th column
+    const W = canvas.clientWidth, H = canvas.clientHeight;
+    const r = (earth?.radius || 0) / Math.tan(FOVY / 2) / Math.max(1e-6, w) * (H / 2);
+    const rect = canvas.getBoundingClientRect();
+    earthScreen = { x: rect.left + (m[12] / w * 0.5 + 0.5) * W, y: rect.top + (0.5 - m[13] / w * 0.5) * H, r };
+  }
+  return {
+    active,
+    live: !!gl,
+    canvas: canvas ? { width: canvas.width, height: canvas.height } : null,
+    pointCount, lodStride, driftStride,
+    looping: raf != null,
+    releasePending: releaseTimer != null,
+    earth: earthScreen,
+    ...stats
+  };
+}
+/** Shorten (or restore) the release grace period: the test suite's lever. */
+export function setReleaseGrace(ms) { releaseGraceMs = ms; }
