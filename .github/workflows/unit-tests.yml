@@ -3,36 +3,19 @@
 # choice, mirror failover, health-check verdicts, data sanity, vendored-code
 # hashes, the service-worker shell guards (including the version-bump lock)
 # and the modulepreload list. Dependency-free Node, seconds to run, zero
-# network — so it runs on every push that touches shipped files and can
-# never be reddened by a provider outage (live checks are separate:
-# health-check.yml, on a schedule). data-refresh.yml runs it too, as the
-# gate before each data commit.
+# network — so it can never be reddened by a provider outage (live checks
+# are separate: health-check.yml, on a schedule). Part of the release gate:
+# checks.yml calls it on every push. data-refresh.yml runs it too, before
+# each data commit.
 
 name: Unit tests
 
 on:
-  push:
-    paths:
-      - 'js/**'
-      - 'sw.js'
-      - 'data/**'
-      - 'tests/**'
-      # The service-worker guards (SHELL completeness, version-bump lock)
-      # cover every cache-first shell file, not only js/.
-      - 'index.html'
-      - 'css/**'
-      - 'assets/**'
-      - 'manifest.webmanifest'
-      - 'tools/shell-lock.mjs'
-      - '.github/workflows/unit-tests.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: unit-tests-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   unit:

@@ -1821,6 +1821,34 @@ await test('workflows: every action is pinned to a full commit SHA with a versio
   assert.deepEqual(bad, [], `actions must be pinned as owner/repo@<40-hex SHA> # vX.Y.Z:\n  ${bad.join('\n  ')}`);
 });
 
+await test('release gate: every push runs the required checks, and only a commit that passed them all is published', () => {
+  const wf = (f) => repoFile(`.github/workflows/${f}`);
+  // The job block of `id` in a workflow: from "  id:" to the next job.
+  const job = (text, id) => (new RegExp(`\\n  ${id}:\\n([\\s\\S]*?)(?=\\n  [\\w-]+:\\n|$)`).exec(text) || [])[1] || '';
+  const gate = wf('checks.yml');
+  assert.match(gate, /\non:\n  push:\n    branches: \['\*\*'\]\n/, 'every push to every branch, no path filter: a required check must exist on every commit');
+  assert.match(job(gate, 'unit'), /uses: \.\/\.github\/workflows\/unit-tests\.yml/);
+  assert.match(job(gate, 'static'), /uses: \.\/\.github\/workflows\/lint\.yml/);
+  assert.match(job(gate, 'browser'), /uses: \.\/\.github\/workflows\/browser-tests\.yml/);
+  // The checks run in the gate only, never a second time from their own push trigger.
+  for (const f of ['unit-tests.yml', 'lint.yml', 'browser-tests.yml']) {
+    assert.match(wf(f), /\non:\n  workflow_call:/, `${f} is called by the gate`);
+    assert.doesNotMatch(wf(f), /\n  push:/, `${f} must not run on push by itself`);
+  }
+  assert.match(wf('browser-tests.yml'), /engine: \[chromium, webkit\]/, 'both engines');
+  assert.match(wf('lint.yml'), /npm run typecheck/, 'the type check');
+  // Publishing needs every check, on the live branch, and only once Pages publishes from Actions.
+  const build = job(gate, 'build');
+  assert.match(build, /needs: \[unit, static, browser, pages-source\]/);
+  assert.match(build, /if: needs\.pages-source\.outputs\.build_type == 'workflow'\n/, 'no status function in the condition: every need must have succeeded');
+  assert.match(job(gate, 'pages-source'), /if: github\.ref == 'refs\/heads\/claude\/deep-sky-atlas-81s2ak'/);
+  assert.match(job(gate, 'deploy'), /needs: build\n/);
+  assert.match(job(gate, 'promote'), /needs: \[unit, static, browser\]/);
+  // Workflow commits start no workflow: both bots ask for the gate.
+  assert.match(wf('data-refresh.yml'), /HEAD:refs\/heads\/\$CANDIDATE"\n\s+gh api -X POST "repos\/\$GITHUB_REPOSITORY\/actions\/workflows\/checks\.yml\/dispatches"/);
+  assert.match(wf('universe-build.yml'), /actions\/workflows\/checks\.yml\/dispatches/);
+});
+
 await test('data refresh: whole-token dataset selection, no partial downloads parsed, shrink guards', async () => {
   const wf = repoFile('.github/workflows/data-refresh.yml');
   // contains() on a STRING matches substrings: 'desi' would match a future

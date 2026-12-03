@@ -13,17 +13,17 @@
 
 name: Browser tests
 
+# Part of the release gate: checks.yml calls it on every push (a newer push
+# supersedes an in-flight run there). Run it by hand (Actions, Run workflow)
+# for a subset of scenarios.
+
 on:
-  push:
-    paths:
-      - 'js/**'
-      - 'css/**'
-      - 'index.html'
-      - 'sw.js'                  # the shell list and caching strategy the app boots through
-      - 'manifest.webmanifest'
-      - 'data/**'                # bundled datasets the scenarios render (refresh-bot commits carry [skip ci])
-      - 'tests/browser/**'
-      - '.github/workflows/browser-tests.yml'
+  workflow_call:
+    inputs:
+      scenarios:
+        required: false
+        default: ''
+        type: string
   workflow_dispatch:
     inputs:
       scenarios:
@@ -35,13 +35,9 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes an in-flight run of the same branch.
-concurrency:
-  group: browser-tests-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   test:
+    name: Browser suite (${{ matrix.engine }})
     strategy:
       fail-fast: false   # a WebKit-only failure is exactly the signal we want to see whole
       matrix:

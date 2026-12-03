@@ -1,0 +1,42 @@
+# Project Planetarium — CodeQL's JavaScript security queries, on pushes that
+# touch code and weekly even without one. (Moved out of lint.yml when that
+# became part of the release gate, checks.yml: CodeQL needs to write
+# security events, which the gate never grants.)
+
+name: CodeQL
+
+on:
+  push:
+    paths:
+      - 'js/**'
+      - 'sw.js'
+      - 'tests/**'
+      - 'tools/**'
+      - '.github/workflows/codeql.yml'
+  schedule:
+    - cron: '30 6 * * 1' # weekly CodeQL pass even without pushes
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  codeql:
+    name: CodeQL security queries
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: javascript
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

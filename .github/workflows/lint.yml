@@ -1,30 +1,16 @@
 # Project Planetarium — static analysis: ESLint (security-invariant rules,
-# see eslint.config.mjs), the JSDoc type check (jsconfig.json; see
-# docs/ARCHITECTURE.md, Type checking) and CodeQL's JavaScript security queries.
+# see eslint.config.mjs) and the JSDoc type check (jsconfig.json; see
+# docs/ARCHITECTURE.md, Type checking). Part of the release gate: checks.yml
+# calls it on every push. CodeQL runs separately (codeql.yml).
 
 name: Static analysis
 
 on:
-  push:
-    paths:
-      - 'js/**'
-      - 'sw.js'
-      - 'tests/**'
-      - 'tools/**'
-      - 'eslint.config.mjs'
-      - 'jsconfig.json'
-      - 'package.json'
-      - '.github/workflows/lint.yml'
-  schedule:
-    - cron: '30 6 * * 1' # weekly CodeQL pass even without pushes
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: lint-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   eslint:
@@ -58,19 +44,3 @@ jobs:
       # for this run only and nothing it reads is changed or shipped.
       - name: Type check
         run: npm run typecheck
-
-  codeql:
-    name: CodeQL security queries
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        with:
-          languages: javascript
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

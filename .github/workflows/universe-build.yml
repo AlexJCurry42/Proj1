@@ -193,6 +193,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write   # the only job that writes: one commit of the finished build
+      actions: write    # to run the release gate (checks.yml) on that commit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -202,6 +203,7 @@ jobs:
       - name: Commit universe/<build>/ and universe/meta.json in one commit
         env:
           BUILD: ${{ needs.build.outputs.build }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$BUILD" =~ ^u-[0-9]{8}-[0-9a-f]{7}$ ]] || { echo "::error::bad build id"; exit 2; }
@@ -214,3 +216,7 @@ jobs:
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "Universe build $BUILD"
           git push origin "HEAD:${GITHUB_REF_NAME}"
+          # A push made with this token starts no workflow: run the release
+          # gate on the commit, so it carries the required checks like any
+          # other (and is published, if this is the live branch, only after).
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/dispatches" -f ref="$GITHUB_REF_NAME"

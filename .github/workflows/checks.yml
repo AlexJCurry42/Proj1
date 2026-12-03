@@ -1,0 +1,162 @@
+# Project Planetarium — the release gate. Every push to every branch runs the
+# required checks on that commit: the unit suite, ESLint, the JSDoc type
+# check and the browser suite in Chromium and WebKit. The live branch's
+# branch protection requires them (README.md, Releasing), so a commit reaches
+# that branch only once they have passed on it.
+#
+# On the live branch a final job publishes the site, needing every check, so
+# a red commit is never published. It runs only once Pages publishes from
+# GitHub Actions (Settings, Pages, Source). Until the owner switches that
+# setting, Pages keeps publishing the branch on its own, exactly as before,
+# and the deploy job is skipped.
+#
+# Commits pushed by a workflow (the data refresh, a universe build) start no
+# workflow of their own, so those workflows ask for this one explicitly:
+#   · data-refresh.yml pushes its commit to a branch data-refresh/<run id>
+#     and runs this workflow there; the promote job below fast-forwards the
+#     live branch to it once the checks pass (and asks for the deploy).
+#   · universe-build.yml's publish job runs this workflow on the branch it
+#     committed to.
+
+name: Checks
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIVE_BRANCH: claude/deep-sky-atlas-81s2ak
+
+# A newer push supersedes an in-flight run of the same branch, except on the
+# live branch, where every run finishes (the deploy job must not be cut off).
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/claude/deep-sky-atlas-81s2ak' }}
+
+jobs:
+  unit:
+    uses: ./.github/workflows/unit-tests.yml
+
+  static:
+    uses: ./.github/workflows/lint.yml
+
+  browser:
+    uses: ./.github/workflows/browser-tests.yml
+
+  # Where Pages publishes from: 'workflow' (GitHub Actions) or 'legacy' (a
+  # branch). Asked on the live branch only; a failed answer fails the run
+  # loudly rather than skipping the deploy in silence.
+  pages-source:
+    name: Pages source
+    if: github.ref == 'refs/heads/claude/deep-sky-atlas-81s2ak'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pages: read
+    outputs:
+      build_type: ${{ steps.ask.outputs.build_type }}
+    steps:
+      - id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
+          echo "build_type=$build_type" >> "$GITHUB_OUTPUT"
+          if [ "$build_type" != workflow ]; then
+            echo "Pages publishes from a branch ($build_type): it published this commit itself; the deploy job is skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # The same Jekyll build the branch source runs (actions/jekyll-build-pages
+  # is what GitHub's own branch build uses), so the published files do not
+  # change when the source setting does.
+  build:
+    name: Build the site
+    needs: [unit, static, browser, pages-source]
+    if: needs.pages-source.outputs.build_type == 'workflow'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
+        with:
+          source: ./
+          destination: ./_site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write      # to deploy to Pages
+      id-token: write   # to prove the deployment comes from this run
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # A data refresh, tested on its own branch: move the live branch to it.
+  promote:
+    name: Promote the data refresh
+    needs: [unit, static, browser]
+    if: startsWith(github.ref, 'refs/heads/data-refresh/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write   # to move the live branch and delete this one
+      actions: write    # to run this workflow on the live branch (its deploy)
+      pages: read
+    steps:
+      # persist-credentials stays at its default (true): the step pushes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Fast-forward the live branch, or retest on top of it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch -q origin "$LIVE_BRANCH"
+          live="origin/$LIVE_BRANCH"
+          # The refresh is one commit on top of a commit of the live branch.
+          git merge-base --is-ancestor HEAD~1 "$live" || { echo "::error::$GITHUB_REF_NAME is not one commit on top of $LIVE_BRANCH"; exit 1; }
+          dispatch() { gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/dispatches" -f ref="$1"; }
+          if [ "$(git rev-parse HEAD~1)" = "$(git rev-parse "$live")" ]; then
+            # A fast-forward, never forced. Under branch protection it is
+            # accepted because the required checks passed on this commit.
+            git push origin "HEAD:refs/heads/$LIVE_BRANCH"
+            git push -q origin --delete "$GITHUB_REF_NAME"
+            # A push made with this token starts no workflow: ask for the
+            # deploy when Pages publishes from Actions. (From a branch, Pages
+            # has already started publishing this push.)
+            build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)
+            if [ "$build_type" = workflow ]; then dispatch "$LIVE_BRANCH"; fi
+            echo "Promoted $(git rev-parse --short HEAD) to $LIVE_BRANCH (Pages source: $build_type)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            # The live branch moved while this was tested: put the data commit
+            # on top of it (as the refresh did before, the fresh data wins a
+            # conflict) and test that commit instead.
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git rebase -X theirs --onto "$live" HEAD~1
+            next="data-refresh/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            git push -q origin "HEAD:refs/heads/$next"
+            git push -q origin --delete "$GITHUB_REF_NAME"
+            dispatch "$next"
+            echo "$LIVE_BRANCH moved: the refresh is retested as $next." >> "$GITHUB_STEP_SUMMARY"
+          fi

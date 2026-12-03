@@ -23,6 +23,10 @@
 # (node tests/unit.mjs), which includes data sanity checks written for
 # exactly this gate: the refreshed tree is tested BEFORE the commit step,
 # because the commit carries [skip ci] and no other workflow will test it.
+# Then the release gate: on the live branch the commit is pushed to a branch
+# data-refresh/<run id> and checks.yml runs the required checks there; only
+# when they pass does it move the live branch to the commit (README.md,
+# Releasing).
 
 name: Refresh data snapshots
 
@@ -65,10 +69,11 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The only job in this repository that writes: it pushes the refresh
-    # commit. Everything else in the workflow stays read-only.
+    # It writes: it pushes the refresh commit, and runs the release gate
+    # (checks.yml) on it. Everything else in the workflow stays read-only.
     permissions:
       contents: write
+      actions: write
     steps:
       # persist-credentials stays at its default (true): the commit step
       # pushes with this token.
@@ -544,6 +549,8 @@ jobs:
 
       # ------------------------------------------------------------ Commit ---
       - name: Commit everything that changed, once
+        env:
+          GH_TOKEN: ${{ github.token }}   # to run checks.yml on the commit
         run: |
           FAILED=$(sort -u "$RUNNER_TEMP/failed-datasets" 2>/dev/null | tr '\n' ' ')
           REFRESHED=''
@@ -565,8 +572,21 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
           git add data/
-          git diff --cached --quiet || git commit -m "Refresh data snapshots ($REFRESHED) [skip ci]"
-          # A human push can land while this ran — or between our rebase and
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git commit -m "Refresh data snapshots ($REFRESHED) [skip ci]"
+          # On the live branch the commit goes through the release gate like
+          # any other: it is pushed to a branch of its own and checks.yml runs
+          # there; once every required check passes, its promote job moves
+          # the live branch to it (and the site is published from that).
+          if [ "$GITHUB_REF_NAME" = 'claude/deep-sky-atlas-81s2ak' ]; then
+            CANDIDATE="data-refresh/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            git push origin "HEAD:refs/heads/$CANDIDATE"
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/dispatches" -f ref="$CANDIDATE"
+            echo "Pushed to $CANDIDATE; checks.yml tests it and promotes it to the live branch." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Any other branch (a dispatch for testing): straight onto it. A
+          # human push can land while this ran — or between our rebase and
           # push. Retry the pair; -X theirs auto-resolves content conflicts
           # in favor of the fresh data (delete/rename conflicts abort loudly).
           for i in 1 2 3; do
