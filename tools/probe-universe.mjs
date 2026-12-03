@@ -9,7 +9,7 @@
 //
 //   ONLY=datalab,heasarc TIMEOUT_MS=60000 node tools/probe-universe.mjs
 //
-// Groups: datalab heasarc gaia irsa vizier desi surveys local clusters followup
+// Groups: datalab heasarc gaia irsa vizier desi surveys local clusters followup round3
 //         quasars solar earth sims zenodo
 
 const UA = 'ProjectPlanetarium-universeprobe/1 (+https://github.com/AlexJCurry42/Proj1)';
@@ -61,14 +61,15 @@ async function tap(label, base, query, { show = SHOW, fmt = 'csv' } = {}) {
     // Some services (HEASARC) refuse CSV: retry as VOTable and flatten
     // its TABLEDATA into CSV-like lines so the rest reads the same.
     if (err && fmt === 'csv' && /unsupported format/i.test(err[1])) {
-      return tap(label, base, query, { show, fmt: 'votable' });
+      return tap(label, base, query, { show, fmt: 'json' });
     }
     let body = text;
-    if (fmt === 'votable' && !err) {
-      const names = [...text.matchAll(/<FIELD[^>]*name="([^"]+)"/g)].map((m) => m[1]);
-      const rows = [...text.matchAll(/<TR>([\s\S]*?)<\/TR>/g)]
-        .map((m) => [...m[1].matchAll(/<TD[^>]*>([\s\S]*?)<\/TD>|<TD\/>/g)].map((c) => (c[1] || '').trim()).join(','));
-      body = [names.join(','), ...rows].join('\n');
+    if (fmt === 'json' && !err) {
+      // TAP-JSON: { metadata: [{name}], data: [[...]] }
+      try {
+        const j = JSON.parse(text);
+        body = [(j.metadata || []).map((m) => m.name).join(','), ...(j.data || []).map((r) => r.map((v) => String(v).replace(/,/g, ';')).join(','))].join('\n');
+      } catch { body = `unparsed: ${text.slice(0, 600)}`; }
     }
     const lines = body.split('\n').filter(Boolean).length;
     console.log(`[${label}] HTTP ${res.status} ${ms()}ms lines=${lines}${err ? ' TAP-ERROR' : ''}${fmt !== 'csv' ? ` (${fmt})` : ''}\n    Q: ${query.slice(0, 220)}\n    ${clean(err ? err[1] : body, show)}`);
@@ -366,6 +367,44 @@ const groups = {
     await tap('IRSA Gaia DR3 parallax<10%, d<3kpc in 1/1000 random_index slice', IRSA,
       'SELECT COUNT(*) AS n FROM gaia_dr3_source WHERE random_index < 1811709 AND parallax_over_error > 10 AND parallax > 0.3333');
     await listing('Zenodo 6244866 (SDSS-IV cosmic web catalog)', 'https://zenodo.org/records/6244866', /arxiv|doi|\.fits|\.csv/i, 20);
+  },
+
+  // Third round: what rounds one and two left open.
+  async round3() {
+    section('Round 3: IRSA Gaia (the ESA archive queue was full), NED');
+    await tap('IRSA Gaia DR3 within 100 pc, parallax/error>10 (GCNS-like)', IRSA,
+      'SELECT COUNT(*) AS n FROM gaia_dr3_source WHERE parallax > 10 AND parallax_over_error > 10');
+    await tap('IRSA Gaia DR3 within 100 pc, any quality', IRSA, 'SELECT COUNT(*) AS n FROM gaia_dr3_source WHERE parallax > 10');
+    await tap('IRSA table discovery (hipparcos/tycho/gcns)', IRSA,
+      "SELECT table_name, description FROM TAP_SCHEMA.tables WHERE table_name LIKE '%hip%' OR table_name LIKE '%tycho%' OR table_name LIKE '%nearby%'", { show: 2500 });
+    await tap('NED TAP tables', 'https://ned.ipac.caltech.edu/tap/sync', 'SELECT table_name, description FROM TAP_SCHEMA.tables', { show: 2500 });
+    section('Round 3: HEASARC with TAP-JSON');
+    const pats = ['abell', 'mcxc', 'psz', 'planck', 'act', 'spt', 'erass', 'erosita', 'redmap', '2mrs', 'zcat', '6df', 'milliquas', 'hip', 'whl', 'rosgal', 'cluster'];
+    const text = await tap('heasarc discovery', HEASARC,
+      `SELECT table_name, description FROM TAP_SCHEMA.tables WHERE ${pats.map((p) => `LOWER(table_name) LIKE '%${p}%'`).join(' OR ')}`, { show: 7000 });
+    const names = csvRows(text).map((l) => l.split(',')[0].trim()).filter((n) => /^[a-z0-9_.]+$/i.test(n));
+    for (const n of names.filter((x) => /abell|mcxc|plancksz|psz2|act|spt|erass|redmap|2mrs|zcat|sixdf|6df|milliquas|hipnewc|whl/i.test(x)).slice(0, 24)) {
+      await tap(`heasarc COUNT ${n}`, HEASARC, `SELECT COUNT(*) AS n FROM ${n}`);
+      await tap(`heasarc TOP1 ${n}`, HEASARC, `SELECT TOP 1 * FROM ${n}`, { show: 1500 });
+    }
+    section('Round 3: listings');
+    await listing('ACT DR6 get page (all links)', 'https://lambda.gsfc.nasa.gov/product/act/actadv_dr6_szcluster_catalog_get.html', /data|fits|download/i, 40);
+    await listing('DESI cosmosim AbacusSummit', 'https://data.desi.lbl.gov/public/cosmosim/AbacusSummit/', null, 60);
+    await listing('DESI DR1 bgs-groups v1.0', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/bgs-groups/v1.0/', null, 40);
+    await listing('DESI DR1 desivast v1.0', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/desivast/v1.0/', null, 40);
+    await listing('DESI DR1 gfinder v1.0', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/gfinder/v1.0/', null, 40);
+    await listing('DESI DR1 LSS hpmaps', 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/LSS/iron/LSScats/v1.5/hpmaps/', null, 40);
+    await listing('DESI DR1 AbacusSummit dark mocks', 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/mocks/AbacusSummit/dark/', null, 40);
+    await json('eROSITA DR1 acknowledgement (text)', 'https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/acknowledgement.html', (j) => j);
+    await listing('Manticore voids download', 'https://voids.cosmictwin.org/Download/', /\.csv|\.fits|\.h5|\.txt|\.zip|download/i, 30);
+    await listing('Uchuu big data portal', 'https://uchuubigdata.cesga.es/', null, 40);
+    await size('SPT-3G deep joint catalogue', 'https://pole.uchicago.edu/public/data/spt3g_deep_cluster_sample/SPT3G_pol_Deep_joint_catalog.fits');
+    await size('SPT+Planck (Salvati 2021)', 'https://pole.uchicago.edu/public/data/sptplanck_cluster/Planck_NEWcosmo_catalog_Salvati2021.fits');
+    await size('Zenodo SDSS-IV DirSCMS filaments (fits)', 'https://zenodo.org/records/6244866/files/Cosmic_filaments_2D_DirSCMS_new1.fits');
+    await size('Commons NASA whole-world 24000x12000', 'https://upload.wikimedia.org/wikipedia/commons/8/8f/Whole_world_-_land_and_oceans_12000.jpg');
+    await size('LVDB comb_all.csv v1.1.3', 'https://github.com/apace7/local_volume_database/releases/download/v1.1.3/comb_all.csv');
+    await json('LVDB comb_all.csv head', 'https://raw.githubusercontent.com/apace7/local_volume_database/main/data/dwarf_local_field.csv', (j) => j);
+    await size('EDD (TLS chain check, plain http)', 'http://edd.ifa.hawaii.edu/');
   },
 
   async zenodo() {

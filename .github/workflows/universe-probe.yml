@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 'Optional comma list: datalab,heasarc,gaia,irsa,vizier,desi,surveys,local,clusters,quasars,solar,earth,sims,zenodo,followup (blank = all)'
+        description: 'Optional comma list: datalab,heasarc,gaia,irsa,vizier,desi,surveys,local,clusters,quasars,solar,earth,sims,zenodo,followup,round3 (blank = all)'
         required: false
         default: ''
       timeout_ms:
