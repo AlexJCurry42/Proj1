@@ -8,16 +8,40 @@
 // low master gain and a limiter so nothing ever startles in a dark room.
 //
 // Rules: nothing plays before the first user gesture (which also unlocks
-// the AudioContext on iOS), nothing plays while the Sound effects checkbox
-// is off, and boot-time programmatic toggles are silent by design.
+// the AudioContext on iOS), nothing plays — and no AudioContext exists —
+// while the Sound effects checkbox is off, boot-time programmatic toggles
+// are silent by design, and the context is suspended whenever it has been
+// idle for two seconds, so the audio hardware sleeps between sounds.
 
 let ctx = null;
 let master = null;
 let noiseBuf = null;
 let enabled = true;
 
+// The audio hardware is only kept awake while something is (or was just)
+// playing. A running AudioContext holds the phone's audio output open —
+// for the whole session, if nothing ever suspends it — so the context is
+// suspended IDLE_MS after the last scheduled sound has finished, and resumed
+// by the next one. `lastEnd` is the latest stop time scheduled, in the
+// context's clock.
+const IDLE_MS = 2000;
+let lastEnd = 0;
+let idleTimer = null;
+function scheduleSuspend() {
+  if (!ctx) return;
+  clearTimeout(idleTimer);
+  const tail = Math.max(0, lastEnd - ctx.currentTime) * 1000;
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (ctx && ctx.state === 'running') quiet(ctx.suspend());
+  }, tail + IDLE_MS);
+}
+const noteEnd = (t) => { if (t > lastEnd) lastEnd = t; };
+// Older WebKit's suspend()/resume() return nothing rather than a promise.
+const quiet = (p) => { try { p?.catch?.(() => {}); } catch (err) { /* ditto */ } };
+
 function ensureCtx() {
-  if (ctx) return ctx.state === 'suspended' ? (ctx.resume(), ctx) : ctx;
+  if (ctx) return ctx;
   try {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
   } catch (err) {
@@ -38,21 +62,37 @@ function ensureCtx() {
     last = last * 0.96 + (Math.random() * 2 - 1) * 0.22;
     d[i] = last;
   }
+  scheduleSuspend();
   return ctx;
 }
 
-// iOS/autoplay: the context can only start from a user gesture — and the
+// iOS/autoplay: the context can only START inside a user gesture — and the
 // unlocked flag ALSO enforces our own rule that boot never makes a sound,
 // even in browsers whose autoplay policy would technically allow it.
 // iOS grants the unlock on touchend/click, NOT on touchstart/pointerdown,
 // so all three are listened to (the first one that works wins).
+//
+// With Sound effects OFF no context is ever created. With it on, the context
+// is created inside the first gesture (most sounds are themselves played
+// from a gesture, but a few — the crosshair's identification touch — are
+// not, and on iOS a context first started outside a gesture stays silent;
+// once started inside one, later resumes work from anywhere), and it is
+// suspended again two seconds later unless a sound is playing.
 let unlocked = false;
-const unlock = () => { unlocked = true; ensureCtx(); };
+const unlock = () => {
+  unlocked = true;
+  if (enabled && !ctx) ensureCtx();
+};
 for (const ev of ['pointerdown', 'touchend', 'click']) {
   document.addEventListener(ev, unlock, { capture: true, passive: true });
 }
 
-export function setSfxEnabled(v) { enabled = !!v; }
+export function setSfxEnabled(v) {
+  enabled = !!v;
+  if (!ctx) return;
+  // Off: let the hardware sleep now. On: the next sound resumes it.
+  if (!enabled) { clearTimeout(idleTimer); idleTimer = null; if (ctx.state === 'running') quiet(ctx.suspend()); }
+}
 
 function gate() {
   if (!enabled || !unlocked) return null;
@@ -61,8 +101,11 @@ function gate() {
   // A still-suspended context accepts scheduled nodes and plays them the
   // moment resume() lands (milliseconds later on iOS) — refusing here is
   // what used to eat the first sound of every session.
-  if (c.state === 'suspended') c.resume();
+  if (c.state === 'suspended') quiet(c.resume());
   window.__sfx = (window.__sfx || 0) + 1; // test hook: counts attempted plays
+  // Re-armed after the caller has scheduled its nodes (noteEnd), so the
+  // idle countdown starts from the end of THIS sound.
+  queueMicrotask(scheduleSuspend);
   return c;
 }
 
@@ -99,6 +142,7 @@ function airNoise(c, t0, { dur, type = 'bandpass', f0, f1 = null, q = 0.8, peak,
   flt.connect(g);
   src.start(t0);
   src.stop(t0 + dur + tau * 5);
+  noteEnd(t0 + dur + tau * 5);
   // A connection into the destination graph keeps a node ALIVE: without
   // this, every sound left its filter+gain chained to the master bus
   // forever, and the graph grew with each button tick for the whole session.
@@ -118,6 +162,7 @@ function struck(c, t0, { f, peak, tau, lp = 2600, a = 0.003 }) {
   flt.connect(g);
   o.start(t0);
   o.stop(t0 + tau * 6 + 0.05);
+  noteEnd(t0 + tau * 6 + 0.05);
   o.onended = () => { flt.disconnect(); g.disconnect(); }; // see airNoise
 }
 
@@ -142,8 +187,9 @@ export function flightStart(flightMs = 2500) {
   airNoise(c, t, { dur, type: 'lowpass', f0: 260, f1: 1250, q: 0.5, peak: 0.5, a: dur * 0.4, decayAt: t + dur * 0.55, tau: dur * 0.22 });
 }
 
-/** Wavelength change: a short, smooth glide of air — up toward gamma,
- *  down toward radio. Informative, never whooshy. */
+/** Wavelength change: a short, smooth glide of air — rising toward the
+ *  visible-light end of the rail (the top), falling toward the infrared
+ *  end. Informative, never whooshy. */
 export function spectrumShift(up = true) {
   const c = gate();
   if (!c) return;

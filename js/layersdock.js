@@ -9,7 +9,6 @@
 
 import { showToast } from './ui.js';
 import { initGaiaHips, initGalaxiesLayer, initSimbadBlackHolesLayer, loadMessierNgc, loadNgcFull, loadExoplanets } from './catalogs.js';
-import { initIssLayer } from './iss.js';
 import { loadStellarBlackHoles, loadFlagshipSupermassive, initMilliquasLayer } from './blackholes.js';
 import { initPlanetsLayer } from './planetslayer.js';
 import { loadConstellations, loadConstellationBorders } from './constellations.js';
@@ -222,6 +221,7 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
     onToggle: (v) => {
       setCatalogVisible(planetsRef.catalogs, v);
       if (planetsRef.iss) { if (v) planetsRef.iss.show(); else planetsRef.iss.hide(); }
+      if (v) startIss();
       refreshPlanetCount();
     }
   });
@@ -231,14 +231,22 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
     setCatalogVisible(catalogs, planetsToggle.isChecked());
     refreshPlanetCount();
   });
-  onObserver(async (obs) => {
-    if (planetsRef.issStarted) return;
+  // The ISS module pulls in the 16-file satellite library (~98 KB), so it
+  // is imported only once the layer is on AND the observer is known — never
+  // at boot, where Solar System starts off.
+  async function startIss() {
+    if (planetsRef.issStarted || !planetsRef.obs || !planetsToggle.isChecked()) return;
     planetsRef.issStarted = true;
     try {
-      planetsRef.iss = await initIssLayer(aladin, obs);
+      const { initIssLayer } = await import('./iss.js');
+      planetsRef.iss = await initIssLayer(aladin, planetsRef.obs);
     } catch (err) { /* no TLE yet: the marker just doesn't appear */ }
     if (planetsRef.iss && planetsToggle.isChecked()) planetsRef.iss.show();
     refreshPlanetCount();
+  }
+  onObserver((obs) => {
+    if (!planetsRef.obs) planetsRef.obs = obs;
+    startIss();
   });
 
   // Off by default, created lazily on first enable: heavy/bulk layers.

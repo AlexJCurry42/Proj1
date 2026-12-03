@@ -63,7 +63,9 @@ export function requestObserver() {
         notify();
         resolve(cache);
       },
-      (e) => reject(new Error(e.message)),
+      // Keep the GeolocationPositionError code (1 denied, 2 unavailable,
+      // 3 timeout) so callers need not guess from the message text.
+      (e) => { const err = new Error(e.message); err.code = e.code; reject(err); },
       { timeout: 10000, maximumAge: 300000 }
     );
   });
