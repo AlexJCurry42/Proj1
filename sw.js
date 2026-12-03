@@ -1,47 +1,61 @@
-// Project Planetarium — service worker: caches the app shell (HTML/CSS/JS/data/
-// icons) so revisits and the installed PWA start instantly. All sky data —
-// HiPS tiles, TAP queries, photographs — is cross-origin and passes straight
-// through to the network, always live.
+// Project Planetarium — service worker. Keeps the app shell (the page, its
+// styles, code and icons, and the data released with them) so revisits and
+// the installed PWA start instantly and offline, and keeps runtime data
+// across deploys. All sky data — HiPS tiles, TAP queries, photographs — is
+// cross-origin and never handled here: always live.
 //
-// Strategy, per resource class (this ordering is why warm loads are fast):
-//  · navigations — network-first, but RACED against a short timer: a fresh
-//    index.html whenever the network answers within NAV_TIMEOUT_MS, the
-//    cached page otherwise (an installed app on one bar of signal used to
-//    show nothing for tens of seconds, until the fetch finally failed). A
-//    late network answer still refreshes the cached page for next time;
-//  · Action-refreshed data (data/…) — kept in DATA_CACHE, which is NOT
-//    versioned, so a deploy no longer throws away the 10 MB galaxy map and
-//    every other runtime file. Small files are stale-while-revalidate:
-//    served from cache instantly, refreshed in the background for next time
-//    (they change without a VERSION bump, so cache-first would stick).
-//    Large files (LARGE_DATA) are revalidated at most once a day, with a
-//    conditional request, so entering the 3-D mode does not re-download
-//    10 MB each time — while a changed file still arrives within a day;
-//  · versioned shell (js/css/icons) — CACHE-FIRST: immutable within a
-//    VERSION, zero network round-trips on warm loads. Deploys bump VERSION,
-//    the browser re-checks sw.js on navigation, the new worker installs a
-//    fresh cache and takes over — and js/swboot.js reloads the page once
-//    per new version when that happens mid-session, so "test right after
-//    deploy" still works.
-// (Pure network-first was the previous strategy; it paid one conditional
-// request per asset per load — dozens of RTTs on mobile, felt like bloat.)
+// One strategy per class of same-origin GET request (route() decides which):
+//  · the start page (a navigation to the app's own URL) — the network's
+//    page when it is this app's and arrives within NAV_TIMEOUT_MS, else the
+//    page this VERSION installed: an installed app on one bar of signal
+//    opens in seconds, and an error, or a redirect to someone else's page
+//    (a captive Wi-Fi portal), never hides a working app. The network's
+//    answer is shown but never stored;
+//  · shell files (every path in SHELL) — CACHE-FIRST from this VERSION's
+//    cache: zero network round-trips on a warm load. That cache is written
+//    at install and never again, each file fetched under a version query,
+//    so a VERSION is one consistent set of files, bundled data included.
+//    Deploys bump VERSION, the browser re-checks sw.js on navigation, the
+//    new worker installs its own cache and takes over — and js/swboot.js
+//    reloads the page once per new version when that happens mid-session;
+//  · the large runtime file (LARGE_DATA) — the copy in DATA_CACHE,
+//    revalidated at most once per LARGE_MAX_AGE_MS with a conditional
+//    request, so entering the 3-D mode does not download 10 MB each time
+//    while a changed file still arrives within a day;
+//  · other runtime data (data/… outside SHELL: the files the refresh
+//    workflow rewrites without a VERSION bump) — stale-while-revalidate in
+//    DATA_CACHE: the cached copy at once, a fresh one fetched behind it for
+//    next time.
+// Everything else goes to the network untouched: other pages, media and
+// Range requests, URLs with a query string, files that are neither shell
+// nor data.
+//
+// DATA_CACHE is not versioned, so a deploy does not throw the 10 MB galaxy
+// map away. It never holds a SHELL path: an old copy there would shadow the
+// data a new version was released with.
+//
+// Cache storage failing (a quota, a full disk) is never the user's problem:
+// a read that fails counts as a miss and a write that fails as a copy not
+// kept, and the response goes through either way.
 
-// NOTE: never list Action-generated data files (exoplanets_snapshot,
-// constellations_lines/names/borders) here — they may not exist on a fresh
-// deploy and one 404 fails the entire install. Runtime caching covers them.
 // Bump together with js/version.js (shown in the About panel).
 const VERSION = 'dsa-shell-v117';
 // Runtime data, kept across deploys. Named under this app's own `dsa-`
 // prefix (sibling projects share the origin), and deliberately NOT under
 // `dsa-shell-`, which activation clears.
 const DATA_CACHE = 'dsa-data';
-// How long a navigation waits for the network before the cached page is
-// shown instead.
+// How long the start page waits for the network before the installed page
+// is shown instead.
 const NAV_TIMEOUT_MS = 2500;
-// Large runtime files: revalidated at most once per LARGE_MAX_AGE_MS.
-const LARGE_DATA = /\/data\/desi_web\.bin$/;
+const LARGE_DATA = ['data/desi_web.bin'];
 const LARGE_MAX_AGE_MS = 24 * 3600 * 1000;
 
+// Everything one VERSION consists of. A change to any of these files needs
+// a new VERSION to reach returning visitors (tools/shell-lock.mjs guards
+// that), so never list a data file the refresh workflow rewrites
+// (exoplanets_snapshot, constellations_lines/names/borders, …): it would
+// change under an unchanged VERSION, and it may not exist on a fresh
+// deploy, where one 404 fails the whole install. DATA_CACHE covers those.
 const SHELL = [
   './',
   'manifest.webmanifest',
@@ -130,168 +144,182 @@ const SHELL = [
   'assets/icon-512.png'
 ];
 
+// The folder the app is served from, and the request classes as pathnames.
+const APP = new URL('./', self.location.href);
+const paths = (list) => new Set(list.map((u) => new URL(u, APP).pathname));
+const SHELL_PATHS = paths(SHELL);
+const START_PATHS = paths(['./', 'index.html']);
+const LARGE_PATHS = paths(LARGE_DATA);
+const DATA_PATH = new URL('data/', APP).pathname;
+const isRuntimeData = (url) => url.pathname.startsWith(DATA_PATH) && !SHELL_PATHS.has(url.pathname);
+
+// Cache keys are pathnames throughout: no query string, no fragment, and no
+// request headers for a stored `Vary` to be compared with.
+async function cached(cacheName, path) {
+  try { return await (await caches.open(cacheName)).match(path); } catch (err) { return undefined; }
+}
+async function keep(cacheName, path, res) {
+  try { await (await caches.open(cacheName)).put(path, res); return true; } catch (err) { return false; }
+}
+// Worth keeping: the whole file, from where it was asked for. Not an error
+// page, not partial content, not a redirect's destination.
+const complete = (res) => res.status === 200 && !res.redirected;
+// A shell file as this VERSION's: no CDN edge can still hold the previous
+// deploy's copy under a URL that did not exist before this one.
+const versioned = (path) => `${path}?v=${VERSION}`;
+// The same answer without the URL it was fetched from, so that what is
+// served for a plain URL does not claim to be the versioned one (relative
+// imports and import.meta.url resolve against it).
+const detached = (res, body) => new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+
+// ---- install: the whole shell, or nothing ----
+// Every file is downloaded in full before any is stored, and one that does
+// not arrive whole fails the install: the previous version keeps running,
+// untouched, and the browser tries again on the next visit.
 self.addEventListener('install', (e) => {
-  e.waitUntil(
-    caches.open(VERSION)
-      .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'no-cache' }))))
-      .then(() => self.skipWaiting())
-  );
+  e.waitUntil((async () => {
+    const files = await Promise.all([...SHELL_PATHS].map(async (path) => {
+      const res = await fetch(versioned(path), { cache: 'no-cache', redirect: 'error' });
+      if (res.status !== 200) throw new Error(`${path} answered ${res.status}`);
+      return [path, detached(res, await res.blob())];
+    }));
+    const shell = await caches.open(VERSION);
+    await Promise.all(files.map(([path, res]) => shell.put(path, res)));
+    await self.skipWaiting();
+  })());
 });
 
+// ---- activate: only this VERSION's shell stays ----
 self.addEventListener('activate', (e) => {
-  // Delete ONLY this app's outdated SHELL caches. Project pages share one
-  // origin (alexjcurry42.github.io), so an unscoped cleanup would silently
-  // wipe any sibling project's caches on every update here. DATA_CACHE is
-  // kept: it is not tied to a version. Runtime data an older version kept
-  // in its own shell cache (before DATA_CACHE existed) is moved over first,
-  // so this deploy does not cost a re-download either.
+  // Delete ONLY this app's outdated shell caches: project pages share one
+  // origin (alexjcurry42.github.io), so an unscoped cleanup would wipe a
+  // sibling project's caches on every update here.
   e.waitUntil((async () => {
-    const keys = await caches.keys();
-    const old = keys.filter((k) => k.startsWith('dsa-shell-') && k !== VERSION);
-    try {
-      const data = await caches.open(DATA_CACHE);
-      for (const k of old) {
-        const c = await caches.open(k);
-        for (const req of await c.keys()) {
-          if (!new URL(req.url).pathname.includes('/data/') || await data.match(req)) continue;
-          const res = await c.match(req);
-          if (res && res.ok) await data.put(req, res);
-        }
-      }
-    } catch (err) { /* best effort: the data is simply fetched again */ }
-    await Promise.all(old.map((k) => caches.delete(k)));
+    const outdated = (await caches.keys()).filter((k) => k.startsWith('dsa-shell-') && k !== VERSION);
+    await tidyData(outdated).catch(() => null);   // best effort: data is simply fetched again
+    await Promise.all(outdated.map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
 });
 
-// When a large data file was last confirmed fresh, stored beside it as a
-// tiny synthetic entry (a 10 MB body is never re-written just to stamp it).
-const stampKey = (req) => new Request(new URL(req.url).pathname + '?dsa-checked');
-async function checkedAt(cache, req) {
-  const hit = await cache.match(stampKey(req));
+// DATA_CACHE holds runtime data only. A SHELL path found there is deleted
+// (a file can join SHELL in a later version, and pre-release builds of v118
+// stored bundled data there). Runtime data that versions before DATA_CACHE
+// existed kept in their own shell cache is moved over before that cache
+// goes, so updating from one does not cost a 10 MB download.
+async function tidyData(outdated) {
+  const data = await caches.open(DATA_CACHE);
+  for (const req of await data.keys()) {
+    if (SHELL_PATHS.has(new URL(req.url).pathname)) await data.delete(req);
+  }
+  for (const name of outdated) {
+    const old = await caches.open(name);
+    for (const req of await old.keys()) {
+      const url = new URL(req.url);
+      if (!isRuntimeData(url) || url.search || await data.match(url.pathname)) continue;
+      const res = await old.match(req);
+      if (res && complete(res)) await keep(DATA_CACHE, url.pathname, res);
+    }
+  }
+}
+
+// ---- the start page ----
+// Network-first, so a new deploy's page is seen at once — but only a page
+// that is this app's: a 200 HTML answer, asked for under this VERSION (a
+// CDN edge cannot answer with an older page than the code beside it), with
+// a redirect handed back unfollowed. Anything else — late, unreachable, an
+// error status, a redirect — gives way to the installed page. With no
+// installed page (its cache was lost) the network's answer is all there is,
+// whatever it says: the browser follows the redirect or shows the error
+// page, as it would without a worker.
+async function startPage(e, url) {
+  const giveUp = new AbortController();
+  // By URL: fetch() refuses init options on a navigation request itself.
+  const network = fetch(versioned(url.pathname), { cache: 'no-cache', redirect: 'manual', signal: giveUp.signal })
+    .then((res) => (res.status === 200 ? detached(res, res.body) : res), () => null);
+  let timer;
+  const inTime = await Promise.race([network, new Promise((resolve) => { timer = setTimeout(resolve, NAV_TIMEOUT_MS); })]);
+  clearTimeout(timer);
+  const isApp = (res) => res.status === 200 && (res.headers.get('content-type') || '').includes('text/html');
+  if (inTime && isApp(inTime)) return inTime;
+  const installed = await cached(VERSION, APP.pathname);
+  if (installed) { giveUp.abort(); return installed; }
+  return await network || Response.error();
+}
+
+// ---- shell files ----
+// A file missing from the cache (storage was lost) comes from the network
+// and is not stored: only install writes this VERSION's cache.
+async function shellFile(e, url) {
+  return await cached(VERSION, url.pathname) || fetch(e.request);
+}
+
+// ---- runtime data ----
+// The refresh must OUTLIVE the response: without waitUntil, returning the
+// cached copy lets the browser stop the worker mid-refresh, leaving short
+// sessions stale indefinitely.
+async function runtimeData(e, url) {
+  const fresh = fetch(e.request, { cache: 'no-cache' }).then((res) => {
+    if (complete(res)) e.waitUntil(keep(DATA_CACHE, url.pathname, res.clone()));
+    return res;
+  });
+  e.waitUntil(fresh.catch(() => null));
+  return await cached(DATA_CACHE, url.pathname) || fresh;
+}
+
+// When the large file was last confirmed fresh, stored beside it as a tiny
+// entry of its own (a 10 MB body is never re-written just to stamp it).
+const stampPath = (path) => `${path}?dsa-checked`;
+const stamp = (path) => keep(DATA_CACHE, stampPath(path), new Response(String(Date.now())));
+async function checkedAt(path) {
+  const hit = await cached(DATA_CACHE, stampPath(path));
   return hit ? Number(await hit.text()) || 0 : 0;
 }
-const stamp = (cache, req) => cache.put(stampKey(req), new Response(String(Date.now())));
 
-// A large file: cached copy first; revalidated (conditionally, using the
-// cached copy's validators) only when it was last confirmed over a day ago.
-async function largeData(e, req) {
-  const cache = await caches.open(DATA_CACHE);
-  const hit = await cache.match(req);
-  const refresh = async () => {
-    const headers = {};
-    const etag = hit?.headers.get('etag');
-    const lm = hit?.headers.get('last-modified');
-    if (etag) headers['If-None-Match'] = etag;
-    if (lm) headers['If-Modified-Since'] = lm;
-    // no-store: the conditional is ours, so a 304 reaches us as a 304.
-    const res = await fetch(req.url, { cache: 'no-store', headers });
-    if (res.status === 304) { await stamp(cache, req); return null; }
-    if (res.ok) { await cache.put(req, res.clone()); await stamp(cache, req); }
+// The cached copy, as long as it was confirmed within LARGE_MAX_AGE_MS.
+// Past that it still answers at once and is revalidated behind the
+// response, with its own validators. With no copy, the download streams to
+// the page while it is stored. Only a copy stored whole is stamped, so a
+// write that failed is tried again on the next use.
+async function largeData(e, url) {
+  const path = url.pathname;
+  const copy = await cached(DATA_CACHE, path);
+  if (copy && Date.now() - await checkedAt(path) < LARGE_MAX_AGE_MS) return copy;
+  const headers = {};
+  const etag = copy?.headers.get('etag');
+  const modified = copy?.headers.get('last-modified');
+  if (etag) headers['If-None-Match'] = etag;
+  if (modified) headers['If-Modified-Since'] = modified;
+  // no-store: the conditional is ours, so a 304 reaches us as a 304.
+  const fresh = fetch(path, { cache: 'no-store', headers }).then((res) => {
+    if (res.status === 304) e.waitUntil(stamp(path));
+    // The page reads `res` itself only when there was no copy to give it.
+    else if (complete(res)) e.waitUntil(keep(DATA_CACHE, path, copy ? res : res.clone()).then((kept) => kept && stamp(path)));
     return res;
-  };
-  if (!hit) {
-    const res = await refresh();
-    return res || Response.error();
-  }
-  if (Date.now() - await checkedAt(cache, req) > LARGE_MAX_AGE_MS) {
-    e.waitUntil(refresh().catch(() => null));
-  }
-  return hit;
+  });
+  if (!copy) return fresh;
+  e.waitUntil(fresh.catch(() => null));
+  return copy;
+}
+
+// ---- which strategy answers a request (none: the network, untouched) ----
+function route(req, url) {
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return null; // sky data: always live
+  // Media MUST bypass the worker: iOS fetches audio with Range headers and
+  // rejects the full-body 200 a cache would answer with.
+  if (req.headers.has('range') || url.pathname.endsWith('.mp3')) return null;
+  if (req.mode === 'navigate') return START_PATHS.has(url.pathname) ? startPage : null;
+  if (url.search) return null;
+  if (SHELL_PATHS.has(url.pathname)) return shellFile;
+  if (LARGE_PATHS.has(url.pathname)) return largeData;
+  if (isRuntimeData(url)) return runtimeData;
+  return null;
 }
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin) return; // sky data: always live
-
-  // Media MUST bypass the worker: iOS fetches audio with Range headers and
-  // rejects the full-body 200 a cache respondWith() would produce — the
-  // Easter egg track simply refused to play through the old handler.
-  if (e.request.headers.get('range') !== null || url.pathname.endsWith('.mp3')) return;
-
-  // Navigations: network-first so a fresh deploy's index.html is never
-  // missed — but only for NAV_TIMEOUT_MS; then the cached page. The
-  // network request carries on either way and refreshes the cache when it
-  // lands. (cache:'no-cache' forces etag revalidation past GitHub Pages'
-  // max-age=600; navigations must be re-requested by URL because fetch()
-  // rejects init options on mode:'navigate'.)
-  if (e.request.mode === 'navigate') {
-    const network = fetch(e.request.url, { cache: 'no-cache' })
-      .then(async (res) => {
-        // Cache as the offline shell ONLY a real HTML document: a
-        // top-level navigation to a non-HTML in-scope asset (…/data/
-        // tours.json, css/style.css) must not overwrite './' and make
-        // the installed PWA open to raw JSON offline.
-        if (res.ok && (res.headers.get('content-type') || '').includes('text/html')) {
-          const c = await caches.open(VERSION);
-          await c.put('./', res.clone());
-        }
-        return res;
-      });
-    // The refresh must outlive the response it lost the race to.
-    e.waitUntil(network.catch(() => null));
-    const cachedShell = () => caches.open(VERSION).then((c) => c.match('./'))
-      .then((hit) => hit || caches.match('./'));
-    e.respondWith((async () => {
-      let timer;
-      const late = new Promise((resolve) => { timer = setTimeout(() => resolve('late'), NAV_TIMEOUT_MS); });
-      const first = await Promise.race([network.then((res) => ({ res }), () => ({ failed: true })), late]);
-      clearTimeout(timer);
-      if (first !== 'late' && first.res) return first.res;
-      const hit = await cachedShell();
-      if (hit) return hit;
-      // Nothing cached (a first visit): the network is all there is.
-      return network.catch(() => Response.error());
-    })());
-    return;
-  }
-
-  // Action-refreshed data, in the unversioned DATA_CACHE.
-  if (url.pathname.includes('/data/')) {
-    if (LARGE_DATA.test(url.pathname)) {
-      e.respondWith(largeData(e, e.request).catch(() => caches.match(e.request).then((hit) => hit || Response.error())));
-      return;
-    }
-    // Small files: stale-while-revalidate — instant from cache, silently
-    // refreshed behind for the next load. The background refresh must
-    // OUTLIVE the response: without waitUntil, returning the cached hit
-    // lets the browser kill the worker mid-refresh, leaving short sessions
-    // stale indefinitely.
-    const refresh = caches.open(DATA_CACHE).then((c) =>
-      fetch(e.request, { cache: 'no-cache' })
-        .then(async (res) => {
-          if (res.ok) await c.put(e.request, res.clone());
-          return res;
-        })
-        .catch(() => null)
-    );
-    e.waitUntil(refresh);
-    e.respondWith((async () => {
-      // A file the shell precached (offline start on a fresh install) is
-      // in this version's cache until its first refresh lands here.
-      const hit = await (await caches.open(DATA_CACHE)).match(e.request)
-        || await (await caches.open(VERSION)).match(e.request);
-      return hit || refresh.then((res) => res || Response.error());
-    })());
-    return;
-  }
-
-  // Versioned shell: cache-first. Immutable within a VERSION — a warm load
-  // costs zero network round-trips.
-  // Match within THIS version's cache only: the global caches.match walks
-  // caches in creation order and could serve the OLD version's asset in
-  // the brief claim-before-activate-cleanup overlap.
-  e.respondWith(
-    caches.open(VERSION).then((c) => c.match(e.request)).then((hit) => hit ||
-      fetch(e.request, { cache: 'no-cache' }).then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(VERSION).then((c) => c.put(e.request, copy));
-        }
-        return res;
-      })
-    )
-  );
+  const strategy = route(e.request, url);
+  if (strategy) e.respondWith(strategy(e, url));
 });
 
 // js/swboot.js asks which version is running, so its reload guard is per

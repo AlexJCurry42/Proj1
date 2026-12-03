@@ -959,6 +959,366 @@ await test('service worker: shell code never changes under an unchanged VERSION'
     `Bump VERSION in sw.js and SHELL_VERSION in js/version.js to the same new value, then run \`${shellLock.LOCK_COMMAND}\` and commit tests/shell.lock.json.`);
 });
 
+// ---------------------------------------- service-worker behaviour ---
+// sw.js itself, run in a bare VM context as a worker served from a project
+// sub-folder (as on GitHub Pages), against a fake network and fake cache
+// storage. The browser suite proves the same flows end to end; these pin
+// the cases a real browser cannot be made to produce on demand.
+
+const { runInNewContext } = await import('node:vm');
+const SW_ORIGIN = 'https://sky.example';
+const SW_APP = '/app/';
+const swShell = shellLock.readShell().map((u) => new URL(u, SW_ORIGIN + SW_APP).pathname);
+const swVersion = `dsa-shell-${shellLock.readVersion()}`;
+const text = (res) => res.text();
+
+// A response as fetch() would hand it over. `redirected` and the
+// opaque-redirect form (redirect: 'manual') cannot be constructed, so they
+// are set on the object.
+function answer(body, { status = 200, type = 'application/json', headers = {}, redirected = false } = {}) {
+  const res = new Response(status === 304 ? null : body, { status, headers: { 'content-type': type, ...headers } });
+  if (redirected) Object.defineProperty(res, 'redirected', { value: true });
+  return res;
+}
+const opaqueRedirect = () => Object.defineProperties(new Response(null), { status: { value: 0 }, type: { value: 'opaqueredirect' } });
+
+function startWorker({ stores = {} } = {}) {
+  const w = {
+    stores: new Map(Object.entries(stores).map(([name, entries]) => [name, new Map(Object.entries(entries))])),
+    asked: [],                 // every network request: { path, search, init }
+    network: null,             // (url, init) -> Response | undefined; unset or undefined: the default below
+    offline: false,
+    failReads: false,
+    failWrites: null,          // a cache name, or true for every cache
+    timers: [],
+    now: Date.UTC(2026, 0, 1),
+    skippedWaiting: false,
+    claimed: false
+  };
+  const key = (k) => { const u = new URL(typeof k === 'string' ? k : k.url, SW_ORIGIN + SW_APP); return u.pathname + u.search; };
+  const cache = (name) => {
+    if (!w.stores.has(name)) w.stores.set(name, new Map());
+    const map = w.stores.get(name);
+    return {
+      async match(k) {
+        if (w.failReads) throw new Error('UnknownError');
+        const hit = map.get(key(k));
+        return hit === undefined ? undefined : (typeof hit === 'string' ? answer(hit) : hit.clone());
+      },
+      async put(k, res) {
+        if (w.failWrites === true || w.failWrites === name) throw new Error('QuotaExceededError');
+        if (res.status === 206) throw new TypeError('partial content cannot be cached');
+        map.set(key(k), new Response(await res.arrayBuffer(), { status: res.status, headers: res.headers }));
+      },
+      async delete(k) { return map.delete(key(k)); },
+      async keys() { return [...map.keys()].map((p) => ({ url: SW_ORIGIN + p })); },
+      // As the browser's: every request must answer 200 before anything is stored.
+      async addAll(reqs) {
+        const got = await Promise.all(reqs.map(async (r) => {
+          const res = await fetch(r);
+          if (!res.ok) throw new TypeError(`${r.url} answered ${res.status}`);
+          return [r, res];
+        }));
+        for (const [r, res] of got) await this.put(r, res);
+      }
+    };
+  };
+  const listeners = {};
+  const self = {
+    location: new URL('sw.js', SW_ORIGIN + SW_APP),
+    addEventListener: (type, fn) => { listeners[type] = fn; },
+    skipWaiting: async () => { w.skippedWaiting = true; },
+    clients: { claim: async () => { w.claimed = true; } }
+  };
+  // A worker resolves a relative URL against its own location; Node's Request does not.
+  class WorkerRequest extends Request {
+    constructor(input, init) { super(typeof input === 'string' ? new URL(input, self.location).href : input, init); }
+  }
+  const fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url, self.location);
+    // What was asked for, whether the options came as an init or on a Request.
+    // (Copied: sw.js runs in another realm, and its plain objects would fail a strict deepEqual.)
+    const options = { ...init, headers: init.headers && { ...init.headers } };
+    for (const k of ['cache', 'redirect']) if (options[k] === undefined && typeof input === 'object' && input[k] !== undefined) options[k] = input[k];
+    w.asked.push({ path: url.pathname, search: url.search, init: options });
+    if (w.offline) throw new TypeError('Failed to fetch');
+    const res = await (w.network && w.network(url, options));
+    if (init.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+    // By default every file exists, and says which deploy and URL it is.
+    return res || answer(`live ${url.pathname}${url.search}`, { type: /\/$|\.html$/.test(url.pathname) ? 'text/html' : 'application/json' });
+  };
+  const caches = {
+    open: async (name) => cache(name),
+    keys: async () => [...w.stores.keys()],
+    delete: async (name) => w.stores.delete(name),
+    // Every cache, oldest first, as the browser walks them.
+    async match(k) {
+      for (const name of w.stores.keys()) {
+        const hit = await cache(name).match(k);
+        if (hit) return hit;
+      }
+      return undefined;
+    }
+  };
+  runInNewContext(readData(new URL('../sw.js', import.meta.url), 'utf8'), {
+    self, location: self.location, fetch, URL, Request: WorkerRequest, Response, Headers, AbortController, caches,
+    Date: { now: () => w.now },
+    setTimeout: (fn) => w.timers.push(fn),
+    clearTimeout: (id) => { w.timers[id - 1] = null; }
+  });
+  // Lifecycle and fetch events; settled() resolves once every waitUntil has
+  // (a strategy may add one after its response is already on its way).
+  const dispatch = (type, props = {}) => {
+    const waits = [];
+    const e = { ...props, waitUntil: (p) => { waits.push(p); }, respondWith: (p) => { e.response = p; } };
+    e.settled = async () => { for (let i = 0; i < waits.length; i++) await waits[i]; };
+    listeners[type](e);
+    return e;
+  };
+  w.install = () => dispatch('install').settled();
+  w.activate = () => dispatch('activate').settled();
+  // A request from the page: { handled: false } when the worker leaves it to
+  // the network, else its response, once the work behind it has finished.
+  w.request = async (path, { mode = 'cors', method = 'GET', headers = {}, origin = SW_ORIGIN } = {}) => {
+    const e = dispatch('fetch', { request: { url: new URL(path, origin + SW_APP).href, method, mode, headers: new Headers(headers) } });
+    if (!e.response) return { handled: false };
+    const res = await e.response;
+    await e.settled();
+    return { handled: true, res };
+  };
+  w.keys = (name) => [...(w.stores.get(name)?.keys() || [])].sort();
+  w.stored = async (name, path) => { const hit = w.stores.get(name)?.get(path); return hit === undefined ? null : (typeof hit === 'string' ? hit : hit.clone().text()); };
+  return w;
+}
+// A worker that has installed and activated from the default network.
+async function runningWorker(options) {
+  const w = startWorker(options);
+  await w.install();
+  await w.activate();
+  w.asked.length = 0;
+  return w;
+}
+
+await test('service worker: install fetches every SHELL file under its version, stores it under its plain path — or installs nothing', async () => {
+  const w = startWorker();
+  await w.install();
+  assert.deepEqual(w.keys(swVersion), [...swShell].sort(), 'this version\'s cache is exactly SHELL, under plain paths');
+  assert.deepEqual(w.asked.map((r) => r.path).sort(), [...swShell].sort(), 'one request per file');
+  for (const r of w.asked) {
+    assert.equal(r.search, `?v=${swVersion}`, `${r.path} must be asked for under the version`);
+    assert.equal(r.init.cache, 'no-cache');
+    assert.equal(r.init.redirect, 'error', 'a shell file that redirects is not this app\'s');
+  }
+  assert.equal(await w.stored(swVersion, `${SW_APP}js/app.js`), `live ${SW_APP}js/app.js?v=${swVersion}`);
+  assert.ok(w.skippedWaiting);
+  // One file that is not there, or a cache that cannot be written: no install, and nothing half-stored.
+  for (const [why, breakIt] of [
+    ['a 404', (x) => { x.network = (url) => (url.pathname.endsWith('/js/astro.js') ? answer('gone', { status: 404 }) : undefined); }],
+    ['a partial answer', (x) => { x.network = (url) => (url.pathname.endsWith('/js/astro.js') ? answer('half', { status: 206 }) : undefined); }],
+    ['a network failure', (x) => { x.offline = true; }],
+    ['a full disk', (x) => { x.failWrites = true; }]
+  ]) {
+    const x = startWorker();
+    breakIt(x);
+    await assert.rejects(x.install(), `${why} must fail the install`);
+    assert.ok(!x.skippedWaiting, `${why}: the worker must not take over`);
+    assert.deepEqual(x.keys(swVersion), [], `${why}: nothing may be stored`);
+  }
+});
+
+await test('service worker: one strategy per request class, and everything else is left to the network', async () => {
+  const w = await runningWorker();
+  const handled = async (path, init) => (await w.request(path, init)).handled;
+  // Shell files: this version's cache, no network.
+  for (const f of ['js/app.js', 'css/style.css', 'data/tours.json', 'assets/icon-192.png', './']) {
+    const r = await w.request(f);
+    assert.ok(r.handled, f);
+    assert.equal(await text(r.res), `live ${new URL(f, SW_ORIGIN + SW_APP).pathname}?v=${swVersion}`, `${f} must come from the installed copy`);
+  }
+  assert.deepEqual(w.asked, [], 'a warm load of the shell costs no network request');
+  // The start page, under either name and with any query.
+  for (const f of ['./', 'index.html', './?debug=1']) assert.ok(await handled(f, { mode: 'navigate' }), `navigation to ${f}`);
+  // Runtime data.
+  assert.ok(await handled('data/brightstars.json'));
+  assert.ok(await handled('data/desi_web.bin'));
+  // Not ours.
+  for (const [what, path, init] of [
+    ['another page', 'docs/', { mode: 'navigate' }],
+    ['a shell file opened as a page', 'data/tours.json', { mode: 'navigate' }],
+    ['a query string on a shell file', 'js/app.js?x=1'],
+    ['a query string on a data file', 'data/brightstars.json?x=1'],
+    ['a file that is neither shell nor data', 'README.md'],
+    ['a look-alike folder', 'js/data/x.json'],
+    ['media', 'assets/egg-crucified.mp3'],
+    ['a Range request', 'data/desi_web.bin', { headers: { range: 'bytes=0-99' } }],
+    ['a POST', 'data/brightstars.json', { method: 'POST' }],
+    ['another origin', 'data/brightstars.json', { origin: 'https://tiles.example' }]
+  ]) assert.ok(!(await handled(path, init)), `${what} must be left to the network`);
+  assert.deepEqual(w.keys(swVersion), [...swShell].sort(), 'nothing is ever added to this version\'s cache');
+  assert.deepEqual(w.keys('dsa-data'), [`${SW_APP}data/brightstars.json`, `${SW_APP}data/desi_web.bin`, `${SW_APP}data/desi_web.bin?dsa-checked`]);
+});
+
+await test('service worker: the start page is the network\'s when it is the app\'s and in time, else the installed one — and is never stored', async () => {
+  const page = (body, init) => answer(body, { type: 'text/html; charset=utf-8', ...init });
+  const installed = `live ${SW_APP}?v=${swVersion}`;
+  const open = async (w, respond, path = './') => {
+    w.asked.length = 0;
+    w.network = respond;
+    const r = await w.request(path, { mode: 'navigate' });
+    return r.res.type === 'error' ? 'a network error' : (r.res.type === 'opaqueredirect' ? 'the redirect' : text(r.res));
+  };
+  const w = await runningWorker();
+  assert.equal(await open(w, () => page('NEW PAGE')), 'NEW PAGE', 'a good page in time is shown');
+  assert.deepEqual([w.asked[0].path, w.asked[0].search, w.asked[0].init.redirect, w.asked[0].init.cache],
+    [SW_APP, `?v=${swVersion}`, 'manual', 'no-cache'], 'asked for under the version, redirects not followed');
+  assert.equal(await open(w, () => page('NEW PAGE'), 'index.html?debug=1'), 'NEW PAGE');
+  assert.equal(w.asked[0].path + w.asked[0].search, `${SW_APP}index.html?v=${swVersion}`);
+  for (const [what, respond] of [
+    ['a redirect (a captive portal)', () => opaqueRedirect()],
+    ['a 503', () => page('<h1>503</h1>', { status: 503 })],
+    ['a 404', () => page('<h1>404</h1>', { status: 404 })],
+    ['a 200 that is not a page', () => answer('{}')],
+    ['a network failure', () => { throw new TypeError('Failed to fetch'); }]
+  ]) assert.equal(await open(w, respond), installed, `${what} must give way to the installed page`);
+  // A network slower than the timer: the installed page, and the request is dropped.
+  w.asked.length = 0;
+  w.network = () => new Promise(() => {});
+  const slow = w.request('./', { mode: 'navigate' });
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  w.timers.at(-1)();
+  assert.equal(await text((await slow).res), installed, 'a slow network gives way to the installed page');
+  assert.ok(w.asked[0].init.signal.aborted, 'the request nobody is waiting for is aborted');
+  assert.equal(await w.stored(swVersion, SW_APP), installed, 'no navigation ever rewrites the installed page');
+  // No installed page (its cache was lost): the network's answer, whatever it is.
+  w.stores.get(swVersion).delete(SW_APP);
+  assert.equal(await open(w, () => opaqueRedirect()), 'the redirect', 'the browser is left to follow it');
+  assert.equal(await open(w, () => page('<h1>503</h1>', { status: 503 })), '<h1>503</h1>');
+  assert.equal(await open(w, () => { throw new TypeError('Failed to fetch'); }), 'a network error');
+  assert.equal(await open(w, () => page('NEW PAGE')), 'NEW PAGE');
+  assert.deepEqual(w.keys(swVersion).includes(SW_APP), false, 'and still nothing is stored');
+});
+
+await test('service worker: activation keeps SHELL paths out of the data cache, adopts older runtime data, and clears only its own old caches', async () => {
+  const D = `${SW_APP}data/`;
+  const w = startWorker({ stores: {
+    // A version from before the data cache existed kept everything here.
+    'dsa-shell-v100': {
+      [SW_APP]: 'old page', [`${SW_APP}js/app.js`]: 'old code',
+      [`${D}tours.json`]: 'old tours', [`${D}brightstars.json`]: 'old stars', [`${D}desi_web.bin`]: 'old map',
+      [`${D}ngc_full.json?x=1`]: 'a query'
+    },
+    // A bundled file's old copy, and runtime data already here.
+    'dsa-data': { [`${D}tours.json`]: 'older tours', [`${D}brightstars.json`]: 'newer stars', [`${D}desi_web.bin?dsa-checked`]: '5' },
+    'sibling-project-v3': { '/other/index.html': 'theirs' }
+  } });
+  await w.install();
+  await w.activate();
+  assert.ok(w.claimed);
+  assert.deepEqual([...w.stores.keys()].sort(), ['dsa-data', swVersion, 'sibling-project-v3'].sort(), 'only this app\'s outdated shell caches go');
+  assert.deepEqual(w.keys('dsa-data'), [`${D}brightstars.json`, `${D}desi_web.bin`, `${D}desi_web.bin?dsa-checked`],
+    'bundled data is deleted, runtime data adopted, queries and code left behind');
+  assert.equal(await w.stored('dsa-data', `${D}brightstars.json`), 'newer stars', 'a copy already in the data cache wins over an older one');
+  assert.equal(await w.stored('dsa-data', `${D}desi_web.bin`), 'old map');
+  const tours = await w.request('data/tours.json');
+  assert.equal(await text(tours.res), `live ${D}tours.json?v=${swVersion}`, 'new code gets the tours.json it was released with');
+  // Storage trouble during the tidy-up must not stop the takeover.
+  const x = startWorker({ stores: { 'dsa-shell-v100': { [`${D}brightstars.json`]: 'old stars' } } });
+  await x.install();
+  x.failReads = true;
+  x.failWrites = 'dsa-data';
+  await x.activate();
+  assert.ok(x.claimed && !x.stores.has('dsa-shell-v100'), 'activation completes regardless');
+});
+
+await test('service worker: runtime data is served stale and refreshed behind, and only a whole, direct answer is kept', async () => {
+  const P = `${SW_APP}data/brightstars.json`;
+  const w = await runningWorker();
+  const get = async (respond) => { w.asked.length = 0; w.network = respond; return w.request('data/brightstars.json'); };
+  // Nothing cached: the network's answer, kept for next time.
+  assert.equal(await text((await get(() => answer('stars v1'))).res), 'stars v1');
+  assert.equal(w.asked[0].init.cache, 'no-cache');
+  assert.equal(await w.stored('dsa-data', P), 'stars v1');
+  // Cached: that copy now, the fresh one for next time.
+  assert.equal(await text((await get(() => answer('stars v2'))).res), 'stars v1');
+  assert.equal(await w.stored('dsa-data', P), 'stars v2');
+  // Never kept: an error page, partial content, a redirect's destination. The cached copy stays.
+  for (const [what, respond] of [
+    ['a 404', () => answer('<h1>404</h1>', { status: 404 })],
+    ['a 503', () => answer('<h1>503</h1>', { status: 503 })],
+    ['partial content', () => answer('sta', { status: 206 })],
+    ['a redirected answer', () => answer('<p>Wi-Fi login</p>', { redirected: true })],
+    ['a network failure', () => { throw new TypeError('Failed to fetch'); }]
+  ]) {
+    assert.equal(await text((await get(respond)).res), 'stars v2', `${what}: the cached copy still answers`);
+    assert.equal(await w.stored('dsa-data', P), 'stars v2', `${what} must not replace the cached copy`);
+  }
+  // With no copy, the page sees what the network said, and nothing is kept.
+  w.stores.get('dsa-data').delete(P);
+  assert.equal((await get(() => answer('<h1>404</h1>', { status: 404 }))).res.status, 404);
+  assert.equal((await get(() => answer('sta', { status: 206 }))).res.status, 206);
+  await assert.rejects(get(() => { throw new TypeError('Failed to fetch'); }), 'offline with no copy is a network error');
+  assert.equal(await w.stored('dsa-data', P), null);
+});
+
+await test('service worker: the large file is downloaded once, revalidated at most daily, and stamped only when stored whole', async () => {
+  const P = `${SW_APP}data/desi_web.bin`;
+  const DAY = 24 * 3600 * 1000;
+  const w = await runningWorker();
+  const get = async (respond) => { w.asked.length = 0; w.network = respond; return text((await w.request('data/desi_web.bin')).res); };
+  assert.equal(await get(() => answer('map v1', { headers: { etag: '"1"' } })), 'map v1');
+  assert.deepEqual([w.asked[0].init.cache, w.asked[0].init.headers], ['no-store', {}], 'the first download is unconditional');
+  assert.equal(await w.stored('dsa-data', `${P}?dsa-checked`), String(w.now));
+  // Within a day: the copy, and no request at all.
+  w.now += DAY - 1000;
+  assert.equal(await get(() => answer('map v2')), 'map v1');
+  assert.deepEqual(w.asked, []);
+  // A day on: the copy at once, one conditional request behind it; a 304 makes it fresh again.
+  w.now += 2000;
+  assert.equal(await get(() => answer(null, { status: 304 })), 'map v1');
+  assert.deepEqual(w.asked.map((r) => r.init.headers), [{ 'If-None-Match': '"1"' }]);
+  assert.equal(await get(() => answer('map v2')), 'map v1');
+  assert.deepEqual(w.asked, [], 'after a 304 the copy counts as fresh');
+  // A changed file replaces the copy behind the response.
+  w.now += DAY + 1;
+  assert.equal(await get(() => answer('map v2', { headers: { etag: '"2"' } })), 'map v1');
+  assert.equal(await w.stored('dsa-data', P), 'map v2');
+  // An error or a failure while revalidating keeps the copy, and is asked again next time.
+  w.now += DAY + 1;
+  for (const respond of [() => answer('<h1>503</h1>', { status: 503 }), () => { throw new TypeError('Failed to fetch'); }]) {
+    assert.equal(await get(respond), 'map v2');
+    assert.equal(w.asked.length, 1);
+    assert.equal(await w.stored('dsa-data', P), 'map v2');
+  }
+  // A full disk: the download still reaches the page; with no copy stored there is no stamp, so the next use downloads again.
+  w.stores.get('dsa-data').clear();
+  w.failWrites = 'dsa-data';
+  assert.equal(await get(() => answer('map v3')), 'map v3', 'a cache write that fails must not fail the download');
+  assert.deepEqual(w.keys('dsa-data'), []);
+  w.failWrites = null;
+  assert.equal(await get(() => answer('map v3')), 'map v3');
+  assert.deepEqual(w.keys('dsa-data'), [P, `${P}?dsa-checked`]);
+});
+
+await test('service worker: cache storage that fails never fails a response the network can give', async () => {
+  const w = await runningWorker();
+  w.failReads = true;
+  w.failWrites = true;
+  w.network = (url) => answer(`network ${url.pathname}`, { type: url.pathname.endsWith('/') ? 'text/html' : 'text/javascript' });
+  assert.equal(await text((await w.request('./', { mode: 'navigate' })).res), `network ${SW_APP}`);
+  for (const f of ['js/app.js', 'data/tours.json', 'data/brightstars.json', 'data/desi_web.bin']) {
+    assert.equal(await text((await w.request(f)).res), `network ${SW_APP}${f}`, `${f} must fall back to the network`);
+  }
+  // Even the start page when the network is too slow to beat the timer: with no readable cache, it is waited for.
+  let arrive;
+  w.network = () => new Promise((resolve) => { arrive = () => resolve(answer('LATE PAGE', { type: 'text/html' })); });
+  const slow = w.request('./', { mode: 'navigate' });
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  w.timers.at(-1)();
+  await new Promise((resolve) => { setTimeout(resolve, 0); });
+  arrive();
+  assert.equal(await text((await slow).res), 'LATE PAGE');
+});
+
 // ------------------------------------------- catalogue mirror failover ---
 
 await test('services table: every mirror is https, CDS stays as a fallback, CfA first where verified', async () => {
