@@ -5,7 +5,7 @@
 // This is the successor of js/cosmos3d.js and keeps what that mode got
 // right, by the same means: the view arbiter (js/cameraowner.js) so that
 // time playback and gyro tracking stop underneath it; sky-only controls
-// hidden by CSS and made inert; the layer dock folded on a phone and given
+// hidden by CSS and made inert; the layer dock hidden (owner decision) and given
 // back; a legend that opens on entry and stays until the person puts it
 // away; "Back to the sky" taking focus; Escape deferring to an open dialog;
 // a render loop that sleeps when nothing changes; and a release of every
@@ -31,7 +31,6 @@
 
 import { showToast, makeDismissable } from '../ui.js';
 import { acquireView, releaseView } from '../cameraowner.js';
-import { setDockCollapsed } from '../dock.js';
 import { appNow, onTimeChange } from '../clock.js';
 import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
@@ -54,9 +53,6 @@ export const UNIVERSE_STATE_EVENT = 'universe:state';
 // sky, one more look" is instant, short enough that a finished visit does
 // not hold GPU memory beside the sky engine's context.
 let releaseGraceMs = 15000;
-// Phone-sized screens fold the layer dock on entry (it would cover half the
-// map) and get it back on exit.
-const SMALL_SCREEN = '(max-width: 640px), (max-height: 500px)';
 // Controls that only act on the hidden sky. The stylesheet hides them
 // (body.cosmos-on); making them inert takes them out of the tab order and
 // the accessibility tree too. Must match that rule's list, and
@@ -92,7 +88,7 @@ const camera = createCamera(VIEWS.whole);
 let sunM = [0, 0, 0];            // the Sun from Earth at the app clock, metres
 let stopClock = null;
 let raf = null, dirty = false, lastFs = null, lastViewKey = '';
-let madeInert = [], dockWasOpen = false;
+let madeInert = [];
 const stats = { frames: 0, releases: 0, contextsLost: 0, markers: 0 };
 
 function announce(state, reason) {
@@ -421,11 +417,11 @@ function enter() {
   clearTimeout(releaseTimer);
   releaseTimer = null;
   active = true;
-  document.body.classList.add('cosmos-on');
+  document.body.classList.add('cosmos-on', 'universe-on');
   setSkyControlsInert(true);
-  const dock = document.getElementById('layer-dock');
-  dockWasOpen = !!dock && !dock.classList.contains('collapsed') && window.matchMedia(SMALL_SCREEN).matches;
-  if (dockWasOpen) setDockCollapsed(true);
+  // The owner's decision: no layer dock in the map (the stylesheet hides it).
+  const dockEl = document.getElementById('layer-dock');
+  if (dockEl && !dockEl.inert) { dockEl.inert = true; madeInert.push(dockEl); }
   canvas.style.display = 'block';
   setLegend(!legendSeen);
   exitBtn.style.display = 'flex';
@@ -457,10 +453,8 @@ function exit(reason) {
   window.removeEventListener('resize', onResize);
   // Focus must not be stranded on a control that is about to disappear.
   const hadFocus = [exitBtn, infoBtn, homeBtn, legend].some((el) => el.contains(document.activeElement));
-  document.body.classList.remove('cosmos-on');
+  document.body.classList.remove('cosmos-on', 'universe-on');
   setSkyControlsInert(false);
-  if (dockWasOpen) setDockCollapsed(false);
-  dockWasOpen = false;
   if (canvas) {
     canvas.style.display = 'none';
     // The full-resolution colour and depth buffers go NOW; the rest of the

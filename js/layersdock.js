@@ -34,6 +34,41 @@ function universeMapEnabled() {
   return readPref('universe-dev', false) === true;
 }
 
+// The owner's entry design for the map (docs/universe/ui, concept B): a
+// "Sky | Universe" switch, two peers. Shown only behind the development
+// switch; the map itself is a lazy import, and the switch keeps in step with
+// it through its 'universe:state' event (also fired when the map is left
+// from inside).
+function addWorldSwitch() {
+  const group = document.createElement('div');
+  group.id = 'world-switch';
+  group.className = 'world-switch glass-panel';
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-label', 'World');
+  const option = (text, map) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(!map));
+    b.textContent = text;
+    b.addEventListener('click', async () => {
+      try {
+        await (await import('./universe/mode.js')).setUniverseMap(map);
+      } catch (err) {
+        console.error('universe map:', err);
+      }
+    });
+    return b;
+  };
+  const sky = option('Sky', false), universe = option('Universe', true);
+  group.append(sky, universe);
+  document.body.append(group);
+  document.addEventListener('universe:state', (e) => {
+    sky.setAttribute('aria-checked', String(e.detail.state !== 'on'));
+    universe.setAttribute('aria-checked', String(e.detail.state === 'on'));
+  });
+}
+
 /**
  * Build the whole dock. `fadeCatalog(cat, visible)` is the marker
  * cross-fader from js/markerfade.js (already engine-bound by the caller).
@@ -423,7 +458,10 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   });
   // The map is also left from inside (Escape, "Back to the sky", eviction):
   // the switch follows the mode's own announcement.
-  if (universeMap) document.addEventListener('universe:state', (e) => cosmosToggle.setChecked(e.detail.state === 'on'));
+  if (universeMap) {
+    document.addEventListener('universe:state', (e) => cosmosToggle.setChecked(e.detail.state === 'on'));
+    addWorldSwitch();
+  }
   if (universeMap && universeAsked() === '1') {
     import('./universe/mode.js').then((m) => m.setUniverseMap(true)).catch((err) => console.error('universe map:', err));
   }
