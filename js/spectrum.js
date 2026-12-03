@@ -235,11 +235,14 @@ export function initSpectrumBar(aladin, {
   // Step 3's gate: the engine holds the layer AND a tile for it has arrived
   // since it was created. If nothing new arrives (all from the memory cache,
   // or a partial band with nothing to show here) acceptance plus a moment
-  // will do.
+  // will do — short for a host that has served tiles this session, longer
+  // otherwise (in-flight tiles paint black), but always inside the patience.
+  const QUIET_MS = Math.min(4000, PATIENCE_MS * 0.6);
   function ready(entry) {
     if (!inStack(entry.name)) return false;
     if (!canSeeTiles || (lastAnswer.get(entry.url) || 0) >= entry.t0Perf) return true;
-    return Date.now() - entry.t0 > 1500 && (lastAnswer.has(entry.url) || partial(entry.idx));
+    const quiet = Date.now() - entry.t0;
+    return (lastAnswer.has(entry.url) && quiet > 1500) || (partial(entry.idx) && quiet > QUIET_MS);
   }
 
   // Fast-forward any fade in flight: land it on its final opacity and run its
