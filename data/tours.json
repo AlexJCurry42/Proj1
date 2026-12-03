@@ -267,18 +267,9 @@
       "name": "Cassiopeia A",
       "ra": 350.85,
       "dec": 58.815,
-      "fov_deg": 0.8,
-      "survey": "P/NVSS",
-      "caption": "The brightest radio source in the entire sky beyond our Solar System: the blast wave of a supernova seen around 1680."
-    },
-    {
-      "id": "cyga",
-      "name": "Cygnus A",
-      "ra": 299.8682,
-      "dec": 40.7339,
-      "fov_deg": 0.7,
-      "survey": "P/NVSS",
-      "caption": "In radio light, two jets from a supermassive black hole inflate lobes half a million light-years across — the archetype radio galaxy."
+      "fov_deg": 0.3,
+      "survey": "P/allWISE/color",
+      "caption": "In mid-infrared, dust forged inside a star and heated by its own blast wave glows as a ring some 16 light-years across — the wreck of a supernova whose light reached Earth around 1680."
     },
     {
       "id": "cena",
@@ -363,12 +354,12 @@
     },
     {
       "id": "velapulsar",
-      "name": "Vela Pulsar",
+      "name": "Vela Supernova Remnant",
       "ra": 128.836,
       "dec": -45.176,
       "fov_deg": 8.0,
-      "survey": "P/Fermi/color",
-      "caption": "In gamma rays, the sky's brightest steady beacon: a city-sized neutron star sweeping its lighthouse beam 11 times a second."
+      "survey": "P/DSS2/color",
+      "caption": "Faint filaments of glowing gas from a star that exploded some 11,000 years ago, spread across sixteen full Moons of sky. At the centre of this view, too faint to see here, its collapsed core — the Vela Pulsar — still spins 11 times a second."
     },
     {
       "id": "smc",

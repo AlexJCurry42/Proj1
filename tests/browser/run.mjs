@@ -19,6 +19,7 @@ import zlib from 'node:zlib';
 import { readFile, mkdir, rm, copyFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { SURVEYS } from '../../js/surveys.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CACHE = path.join(ROOT, 'tests/browser/.cache');
@@ -104,7 +105,12 @@ const CRASH_RE = /Target (page|crashed)|context or browser has been closed|engin
 // back-to-back attempts (observed 2026-07-25). Assertion failures never
 // retry, so a real regression still fails deterministically.
 const MAX_CRASH_RETRIES = 2;
+// SCENARIOS=<regex> runs only the scenarios whose name matches (local
+// iteration; CI runs everything).
+const ONLY = process.env.SCENARIOS ? new RegExp(process.env.SCENARIOS, 'i') : null;
+let skipped = 0;
 async function scenario(name, fn) {
+  if (ONLY && !ONLY.test(name)) { skipped++; return; }
   for (let attempt = 1; ; attempt++) {
     try {
       await fn();
@@ -118,11 +124,32 @@ async function scenario(name, fn) {
       }
       failures.push(name);
       console.error(`FAIL  ${name}\n      ${err.message}`);
+      await debugDump(name);
       return;
     }
   }
 }
 const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+// DEBUG_SKY=<dir>: on a failure, print the page's console tail and the
+// engine's layer stack, and save a screenshot there. Off by default.
+let lastPage = null;
+async function debugDump(name) {
+  const dir = process.env.DEBUG_SKY;
+  if (!dir || !lastPage || lastPage.isClosed()) return;
+  try {
+    const layers = await lastPage.evaluate(() => {
+      const a = window.__aladin;
+      return (a?.getStackLayers() || []).map((n) => {
+        const l = a.view.imageLayers.get(n);
+        return [n, l?.url, l?.getOpacity?.()];
+      });
+    });
+    console.error(`      layers: ${JSON.stringify(layers)}`);
+    console.error(`      console: ${lastPage.__console.slice(-15).join('\n               ')}`);
+    await mkdir(dir, { recursive: true });
+    await lastPage.screenshot({ path: path.join(dir, name.replace(/[^a-z0-9]+/gi, '_').slice(0, 60) + '.png') });
+  } catch (err) { console.error(`      (debug dump failed: ${err.message})`); }
+}
 
 // Shared page bootstrap: engine hook + error collection.
 const INIT = () => {
@@ -151,8 +178,153 @@ const INIT = () => {
 // chromium passed, which is exactly the engine the users are on.
 const IGNORE_ERR = /HiPS|CDS ID|Failed to fetch|points to a HiPS|NetworkError|Load failed|access control checks|not allowed by Access-Control-Allow-Origin/i;
 
-async function newPage(browser, baseURL, { geolocation = true, guide = false, viewport = { width: 600, height: 700 } } = {}) {
-  const ctx = await browser.newContext({ viewport });
+// ---- a deterministic fake sky ----
+// The suite used to pass on a completely black sky: nothing asserted that
+// imagery painted, and every survey host was whatever the network allowed
+// (in the dev sandbox, nothing but MAST). Every page now gets its survey
+// hosts from Playwright request routing instead: for each mirror in
+// js/surveys.js a valid HiPS `properties` file, and a solid JPEG — one
+// distinct colour per BAND — for every `Norder*/…` tile and `Allsky`
+// request, with CORS headers, the way the real hosts serve them. So a
+// screenshot says not just "the sky is lit" but WHICH band is on screen, and
+// a scenario can make any mirror dead, hung or slow and know exactly what
+// the app had to work with. Real survey hosts are never contacted.
+const BAND_RGB = {
+  'P/SDSS9/color': [60, 90, 220],
+  'P/PanSTARRS/DR1/color-z-zg-g': [60, 200, 220],
+  'P/DESI-Legacy-Surveys/DR10/color': [230, 230, 80],
+  'P/DSS2/color': [128, 128, 128],   // mid-grey
+  'P/Gaia/color': [80, 200, 80],
+  'P/2MASS/color': [220, 120, 40],
+  'P/SPHEREx/color': [200, 60, 200],
+  'P/unWISE/color-W2-W1W2-W1': [40, 140, 100],
+  'P/allWISE/color': [200, 50, 50]
+};
+for (const sv of SURVEYS) {
+  if (!BAND_RGB[sv.id]) throw new Error(`fake sky: give ${sv.name} a colour in BAND_RGB`);
+}
+// Every host any band is served from, plus CDS's (the engine's own default).
+const SURVEY_HOST_RE = /^https:\/\/(irsa\.ipac\.caltech\.edu|casda\.csiro\.au|skies\.esac\.esa\.int|stpubdata\.s3\.us-east-1\.amazonaws\.com|hips\.china-vo\.org|alasky(bis)?\.(cds\.)?(unistra|u-strasbg)\.fr)\//;
+// url -> { sv, idx, mirror, base } for every mirror in the table
+const MIRRORS = SURVEYS.flatMap((sv, idx) => sv.urls.map((base, mirror) => ({ sv, idx, mirror, base })))
+  .sort((a, b) => b.base.length - a.base.length);
+const locate = (url) => MIRRORS.find((m) => url === m.base || url.startsWith(m.base + '/')) || null;
+const bandOfUrl = (url) => locate(String(url || ''))?.sv || null;
+const isCdsUrl = (url) => /^https:\/\/alasky/.test(url);
+
+// Solid-colour JPEGs, encoded once by the browser itself (a tile, and the
+// Allsky mosaic: 27 x 29 tiles of 64 px for an order-3, 512-px HiPS — a
+// mosaic of the wrong size makes the engine's WASM core panic).
+const SKY_IMG = {};
+async function makeSkyImages(browser) {
+  const ctx = await browser.newContext();
+  const lab = await ctx.newPage();
+  for (const [id, rgb] of Object.entries(BAND_RGB)) {
+    const [tile, allsky] = await lab.evaluate((c) => [[512, 512], [1728, 1856]].map(([w, h]) => {
+      const cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const g = cv.getContext('2d');
+      g.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+      g.fillRect(0, 0, w, h);
+      return cv.toDataURL('image/jpeg', 0.95).split(',')[1];
+    }), rgb);
+    SKY_IMG[id] = { tile: Buffer.from(tile, 'base64'), allsky: Buffer.from(allsky, 'base64') };
+  }
+  await ctx.close();
+}
+
+// policy(info) -> how this request is answered:
+//   'live'  — properties, tiles and Allsky served
+//   'empty' — properties served, every tile 404s (a band legitimately empty
+//             at the viewed spot: coverage, not a dead server)
+//   'dead'  — connection refused
+//   'hang'  — never answered at all
+//   { after: ms, then: <one of the above> } — that, after a delay
+// info: { url, sv, idx, mirror, base, cds } (sv is null for a host path
+// that is not one of the table's mirrors; those are always refused).
+const ALL_LIVE = () => 'live';
+const CORS = { 'access-control-allow-origin': '*' };
+async function routeSky(ctx, policy = ALL_LIVE) {
+  await ctx.route(SURVEY_HOST_RE, async (route) => {
+    const url = route.request().url();
+    const m = locate(url);
+    let mode = m ? policy({ url, ...m, cds: isCdsUrl(m.base) }) : 'dead';
+    try {
+      if (mode && typeof mode === 'object') {
+        await new Promise((r) => setTimeout(r, mode.after));
+        mode = mode.then;
+      }
+      if (mode === 'hang') return;   // never answered
+      if (mode === 'dead') { await route.abort('connectionrefused'); return; }
+      const rest = url.slice(m.base.length).split('?')[0];
+      if (rest === '/properties') {
+        const partial = m.sv.coverage === 'partial';
+        await route.fulfill({
+          status: 200, headers: { ...CORS, 'content-type': 'text/plain' },
+          body: [
+            `creator_did = ivo://CDS/${m.sv.id}`, `obs_title = ${m.sv.name} (test fixture)`,
+            'hips_frame = equatorial', 'hips_order = 3', 'hips_order_min = 0',
+            'hips_tile_width = 512', 'hips_tile_format = jpeg', 'dataproduct_type = image',
+            `moc_sky_fraction = ${partial ? '0.4' : '1'}`, ''
+          ].join('\n')
+        });
+        return;
+      }
+      const img = SKY_IMG[m.sv.id];
+      if (mode !== 'empty' && /^\/Norder3\/Allsky\.(jpg|png)$/.test(rest)) {
+        await route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'image/jpeg' }, body: img.allsky });
+        return;
+      }
+      if (mode !== 'empty' && /^\/Norder\d+\/Dir\d+\/Npix\d+\.(jpg|png)$/.test(rest)) {
+        await route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'image/jpeg' }, body: img.tile });
+        return;
+      }
+      await route.fulfill({ status: 404, headers: CORS, body: '' });   // Moc.fits, Metadata.xml, …
+    } catch (err) { /* the page or context closed while this was pending */ }
+  });
+}
+
+// Page instrumentation installed before the app loads: every toast ever
+// shown, the fewest image layers the engine held once it first had one, and
+// the watchdog's patience (shortened for tests; see js/app.js).
+const SKY_PROBE = (patienceMs) => {
+  if (patienceMs) window.__dsaSkyPatienceMs = patienceMs;
+  window.__toasts = [];
+  window.__layersMin = null;
+  window.__layerEvents = [];   // the recent history, reported if the stack ever empties
+  const sample = (ev) => {
+    const a = window.__aladin;
+    let n;
+    try { n = a.getStackLayers().length; } catch (e) { return; }
+    if (ev?.type) {
+      window.__layerEvents.push(`${Math.round(performance.now())} ${ev.type.slice(9)} ${ev.detail?.layer?.layer} -> ${n}`);
+      if (window.__layerEvents.length > 24) window.__layerEvents.shift();
+    }
+    if (n > 0) window.__layersEver = true;
+    if (window.__layersEver) {
+      window.__layersMin = Math.min(window.__layersMin ?? n, n);
+      if (n === 0 && !window.__layersZero) window.__layersZero = window.__layerEvents.join(' | ');
+    }
+  };
+  // Removal is where a stack can hit zero: check synchronously on every one
+  // (capture phase: the engine's layer events do not bubble), and poll too.
+  document.addEventListener('AL:Layer.removed', sample, true);
+  document.addEventListener('AL:Layer.added', sample, true);
+  setInterval(sample, 100);
+  new MutationObserver((muts) => {
+    for (const m of muts) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType === 1 && n.classList.contains('toast')) window.__toasts.push(n.textContent || '');
+      }
+    }
+  }).observe(document, { childList: true, subtree: true });
+};
+
+async function newPage(browser, baseURL, {
+  geolocation = true, guide = false, viewport = { width: 600, height: 700 },
+  sky = ALL_LIVE, hash = '', settle = 3000, patienceMs = 0, beforeGoto = null
+} = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1 });
   if (geolocation) {
     await ctx.grantPermissions(['geolocation'], { origin: baseURL });
     await ctx.setGeolocation({ latitude: 37.77, longitude: -122.42 });
@@ -164,18 +336,21 @@ async function newPage(browser, baseURL, { geolocation = true, guide = false, vi
       try { localStorage.setItem('dsa-uiguide', 'true'); } catch (e) { /* private mode */ }
     });
   }
+  await routeSky(ctx, sky);
+  if (beforeGoto) await beforeGoto(ctx);
   const page = await ctx.newPage();
+  lastPage = page;
   page.__errors = [];
   page.__console = [];
   page.on('pageerror', (e) => { if (!IGNORE_ERR.test(e.message)) page.__errors.push(e.message); });
   page.on('console', (m) => { page.__console.push(`[${m.type()}] ${m.text()}`.slice(0, 300)); });
   await page.addInitScript(INIT);
+  await page.addInitScript(SKY_PROBE, patienceMs);
   page.__dataReqs = [];
   // Only the app's own bundled data counts against the boot fetch budget —
-  // with real network the engine fetches survey metadata from CDS, and some
-  // of those URLs also contain "/data/" in their path.
+  // survey hosts are routed, but keep the filter strict regardless.
   page.on('request', (r) => { const u = r.url(); if (u.startsWith(`${baseURL}/data/`)) page.__dataReqs.push(u.split('/data/')[1]); });
-  await page.goto(`${baseURL}/engine-test.html`);
+  await page.goto(`${baseURL}/engine-test.html${hash}`);
   try {
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
   } catch (err) {
@@ -188,8 +363,89 @@ async function newPage(browser, baseURL, { geolocation = true, guide = false, vi
     })).catch(() => ({ evalFailed: true }));
     throw new Error(`engine never booted: ${JSON.stringify(diag)}; errors: ${page.__errors.join(' | ')}; console tail: ${page.__console.slice(-8).join(' | ')}`);
   }
-  await page.waitForTimeout(3000);
+  if (settle) await page.waitForTimeout(settle);
   return { ctx, page };
+}
+
+// ---- sky truth helpers ----
+// Which band is on screen: the median colour of five patches of the disc,
+// clear of the crosshair and the chrome, matched to the fake sky's colours.
+async function skyBand(page) {
+  const img = decodePng(await page.screenshot());
+  const ch = [[], [], []];
+  for (const [fx, fy] of [[0.3, 0.4], [0.7, 0.4], [0.33, 0.62], [0.67, 0.62], [0.5, 0.3]]) {
+    const cx = Math.round(img.w * fx), cy = Math.round(img.h * fy);
+    for (let y = cy - 6; y < cy + 6; y++) {
+      for (let x = cx - 6; x < cx + 6; x++) {
+        const i = (y * img.w + x) * img.ch;
+        for (let k = 0; k < 3; k++) ch[k].push(img.data[i + k]);
+      }
+    }
+  }
+  const rgb = ch.map((a) => a.sort((p, q) => p - q)[a.length >> 1]);
+  let best = null, bestD = Infinity;
+  for (const [id, c] of Object.entries(BAND_RGB)) {
+    const d = Math.hypot(c[0] - rgb[0], c[1] - rgb[1], c[2] - rgb[2]);
+    if (d < bestD) { bestD = d; best = id; }
+  }
+  const luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  return { rgb, luma, id: bestD < 40 ? best : null, name: bestD < 40 ? SURVEYS.find((s) => s.id === best).name : (luma < 12 ? 'black' : `rgb(${rgb})`) };
+}
+async function waitForBand(page, id, timeout = 15000, what = '') {
+  const t0 = Date.now();
+  let last = null;
+  while (Date.now() - t0 < timeout) {
+    last = await skyBand(page);
+    if (last.id === id) return last;
+    await page.waitForTimeout(250);
+  }
+  throw new Error(`${what}expected ${SURVEYS.find((s) => s.id === id).name} on screen, saw ${last?.name}`);
+}
+// The engine's real stack, bottom first: [layer name, URL it loads from].
+const engineLayers = (page) => page.evaluate(() => {
+  const a = window.__aladin;
+  return (a.getStackLayers() || []).map((n) => [n, String(a.view.imageLayers.get(n)?.url || '').replace(/\/+$/, '')]);
+});
+const railState = (page) => page.evaluate(() => ({
+  name: document.getElementById('spectrum-name').textContent,
+  hashSurvey: new URLSearchParams(location.hash.slice(1)).get('survey'),
+  toasts: window.__toasts.slice(),
+  layersMin: window.__layersMin,
+  layersZero: window.__layersZero || null
+}));
+const hashSurvey = (page) => page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('survey'));
+const pressRail = async (page, key, n = 1) => {
+  for (let k = 0; k < n; k++) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(120);
+  }
+};
+const openRail = async (page) => {
+  await page.click('#spectrum-collapse');
+  await page.waitForTimeout(500);
+  await page.focus('#spectrum-track');
+};
+// Walk every stop top to bottom by keyboard. At each: the rail's name, the
+// permalink's survey id, the top image layer's URL and the colour on screen
+// must all be that band's, per js/surveys.js.
+async function walkRail(page, what = 'rail walk') {
+  await pressRail(page, 'Home');
+  for (let i = 0; i < SURVEYS.length; i++) {
+    if (i) await pressRail(page, 'ArrowDown');
+    const sv = SURVEYS[i];
+    await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, sv.id, { timeout: 5000 })
+      .catch(() => { /* asserted below */ });
+    await waitForBand(page, sv.id, 15000, `${what}, stop ${i}: `);
+    // The thumb glides there (the label reads "A + B" mid-glide).
+    await page.waitForFunction((n) => document.getElementById('spectrum-name').textContent === n, sv.name, { timeout: 5000 })
+      .catch(() => { /* asserted below */ });
+    const st = await railState(page);
+    assert(st.name === sv.name, `${what}, stop ${i}: rail reads "${st.name}", expected "${sv.name}"`);
+    assert(st.hashSurvey === sv.id, `${what}, stop ${i}: hash names ${st.hashSurvey}, expected ${sv.id}`);
+    const layers = await engineLayers(page);
+    const top = layers[layers.length - 1];
+    assert(top && sv.urls.includes(top[1]), `${what}, stop ${i}: top layer ${JSON.stringify(top)} is not one of ${sv.name}'s URLs`);
+  }
 }
 
 // Dock-row helpers as real functions with arguments — no string-built code
@@ -277,6 +533,7 @@ if (ENGINE === 'webkit') {
   }
 }
 console.log(`engine: ${ENGINE}`);
+await makeSkyImages(browser);
 
 await scenario('boot: lean fetch budget, no dead chrome, zero errors (granted geo)', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
@@ -593,15 +850,12 @@ await scenario('spectrum: a multi-stop tap is one direct fade, no intermediate s
     for (const m of ['setBaseImageLayer', 'setOverlayImageLayer']) {
       const om = a[m].bind(a);
       a[m] = (...la) => {
-        // Count only calls issued by OUR spectrum logic. The engine itself
-        // re-installs its hardcoded DSS2 default whenever a survey fetch
-        // fails (an offline / sandboxed run flails that way on a loop) —
-        // that resilience noise is not what this scenario asserts about.
-        // Nor is the boot watchdog's mirror failover (forceBase), which
-        // re-homes the BASE when the boot host is unreachable.
-        const stack = new Error().stack;
-        if (stack.includes('/js/spectrum.js') && !stack.includes('forceBase')) {
-          window.__layerCalls.push(String(la[0]?.id || la[0]));
+        // Count only calls issued by OUR spectrum logic (on the fake sky
+        // nothing fails, so neither the watchdog nor the engine's own
+        // fallback has any reason to load anything), and only the outer
+        // call: given a URL, the engine re-enters this with a HiPS object.
+        if (typeof la[0] === 'string' && (new Error().stack || '').includes('/js/spectrum.js')) {
+          window.__layerCalls.push(la[0].replace(/\/+$/, ''));
         }
         return om(...la);
       };
@@ -612,34 +866,41 @@ await scenario('spectrum: a multi-stop tap is one direct fade, no intermediate s
   await page.click('#spectrum-collapse');
   await page.waitForTimeout(500);
   const track = await page.locator('#spectrum-track').boundingBox();
-  await page.mouse.click(track.x + track.width / 2, track.y + 14); // top stop: Fermi, 5 stops from the 2MASS boot survey
+  await page.mouse.click(track.x + track.width / 2, track.y + 14); // top stop: SDSS9, 5 stops from the 2MASS boot survey
   await page.waitForTimeout(1600);
   const calls = await page.evaluate(() => window.__layerCalls);
-  assert(!calls.some((c) => /SDSS|PanSTARRS|DSS|Gaia/.test(c)), `intermediate surveys touched: ${calls.join(', ')}`);
+  // Every band strictly between the boot band and the top stop, by its real URLs.
+  const from = SURVEYS.findIndex((sv) => sv.id === 'P/2MASS/color');
+  const between = SURVEYS.slice(1, from).flatMap((sv) => sv.urls);
+  const touched = calls.filter((c) => between.includes(c));
+  assert(touched.length === 0, `intermediate surveys touched: ${touched.join(', ')}`);
+  const top = SURVEYS[0];
+  assert(calls.length === 1 && top.urls.includes(calls[0]), `exactly one load, ${top.name}'s: ${calls.join(', ')}`);
   const survey = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('survey'));
-  assert(survey === 'P/Fermi/color', `should settle on Fermi, got ${survey}`);
+  assert(survey === top.id, `should settle on ${top.name}, got ${survey}`);
+  await waitForBand(page, top.id, 10000, 'after the tap: ');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
 
 // The black flash between bands had exactly one cause: swapping the BASE
 // layer tore the current imagery down, and a base with no tiles paints black.
-// The rail now cross-fades overlays ABOVE a base it never touches, so this
-// asserts the property that makes the transition seamless rather than the
-// pixels (which a sandbox with no tile CDN cannot see).
+// The rail now cross-fades overlays ABOVE a base it never touches. This
+// asserts that property, and — on the fake sky, where every band paints —
+// the pixels too: sampled through every transition, the disc is never black.
 await scenario('spectrum: a band change never tears down the base (no black flash)', async () => {
-  const { ctx, page } = await newPage(browser, baseURL);
+  // Every band but the boot band answers slowly, so each cross-fade runs
+  // while the incoming band's tiles are still in flight.
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false,
+    sky: ({ sv }) => (sv.id === 'P/2MASS/color' ? 'live' : { after: 900, then: 'live' })
+  });
   await page.evaluate(() => {
     const a = window.__aladin;
     window.__ev = [];
-    // Band changes must never re-set the base. forceBase is the one exception
-    // and is excluded deliberately: it exists ONLY for the case where nothing
-    // ever painted, where there is no picture to protect, and the sky
-    // watchdog calls it to escape a permanently black sphere.
-    const mine = () => {
-      const st = new Error().stack || '';
-      return st.includes('/js/spectrum.js') && !st.includes('forceBase');
-    };
+    // Nothing in the app may re-set the base — not the rail, and not the
+    // watchdog's rescue either (forceBase sinks a new layer underneath).
+    const mine = () => /\/js\/(spectrum|app)\.js/.test(new Error().stack || '');
     const ob = a.setBaseImageLayer.bind(a);
     a.setBaseImageLayer = (...la) => {
       if (mine()) window.__ev.push(['base', String(la[0]?.id || la[0])]);
@@ -661,11 +922,15 @@ await scenario('spectrum: a band change never tears down the base (no black flas
   await page.click('#spectrum-collapse');
   await page.waitForTimeout(500);
   const track = await page.locator('#spectrum-track').boundingBox();
-  // Walk across the spectrum: down to radio, back to gamma, then mid-band.
+  // Walk across the spectrum: down to the infrared end, back up to visible
+  // light, then mid-rail.
+  let darkest = Infinity;
   for (const f of [0.94, 0.06, 0.5]) {
     await page.mouse.click(track.x + track.width / 2, track.y + track.height * f);
-    await page.waitForTimeout(1500);
+    const t0 = Date.now();
+    while (Date.now() - t0 < 1500) darkest = Math.min(darkest, (await skyBand(page)).luma);
   }
+  assert(darkest > 30, `the disc went dark during a band change (luma ${darkest.toFixed(0)})`);
   const ev = await page.evaluate(() => window.__ev);
 
   const baseCalls = ev.filter((e) => e[0] === 'base').map((e) => e[1]);
@@ -681,6 +946,327 @@ await scenario('spectrum: a band change never tears down the base (no black flas
     else if (kind === 'remove') { live--; low = Math.min(low, live); }
   }
   assert(low >= 0, `dropped more overlays than were raised (count fell to ${low})`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// ============================================ the sky must never be black ===
+// Everything below runs on the fake sky (routeSky): each band paints its own
+// colour, so these assert what is ACTUALLY on screen, and each scenario
+// decides which mirrors are alive. The watchdog's 14 s patience is cut to a
+// few seconds through window.__dsaSkyPatienceMs.
+const SV = (id) => SURVEYS.find((s) => s.id === id);
+const TWOMASS = 'P/2MASS/color', DSS2 = 'P/DSS2/color', PANSTARRS = 'P/PanSTARRS/DR1/color-z-zg-g';
+const OUTAGE_RE = /sky imagery is not loading/i;
+const NOT_LOADING_RE = /isn't loading/i;
+const isMast = (u) => u.startsWith('https://stpubdata.s3.us-east-1.amazonaws.com/');
+
+await scenario('sky: paints at boot — the middle of the disc is lit, with the boot band', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false, settle: 0 });
+  // Lit within 15 s of the engine coming up, and lit with 2MASS, the default.
+  const got = await waitForBand(page, TWOMASS, 15000, 'boot: ');
+  assert(got.luma > 40, `the disc is barely lit (luma ${got.luma.toFixed(0)})`);
+  const st = await railState(page);
+  assert(st.name === '2MASS', `rail should read 2MASS, got ${st.name}`);
+  assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t) || OUTAGE_RE.test(t)), `no failure toast on a healthy boot: ${st.toasts.join(' | ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('watchdog: boot host dead, the band\'s later mirror alive — stays on 2MASS', async () => {
+  const twomass = SV(TWOMASS);
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, patienceMs: 3000,
+    sky: ({ base }) => (base === twomass.urls[0] ? 'dead' : 'live')
+  });
+  await waitForBand(page, TWOMASS, 25000, 'failover to the 2MASS mirror: ');
+  const layers = await engineLayers(page);
+  assert(layers.length >= 1 && layers[0][1] === twomass.urls[1], `the base should load from 2MASS's second mirror: ${JSON.stringify(layers)}`);
+  const st = await railState(page);
+  assert(st.name === '2MASS', `rail should still read 2MASS, got ${st.name}`);
+  assert(!st.toasts.some((t) => OUTAGE_RE.test(t) || NOT_LOADING_RE.test(t)), `a mirror of the same band needs no announcement: ${st.toasts.join(' | ')}`);
+  assert(st.layersMin == null || st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// Every 2MASS host HANGS (never answers, never fails). The engine holds every
+// later layer until earlier requests settle, so a hung boot survey used to
+// freeze all imagery; the watchdog must still land on DSS2, say so once, and
+// move the rail and the permalink with it.
+await scenario('watchdog: every boot-band host hangs — lands on DSS2, says so, rail and hash follow', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, patienceMs: 3000,
+    sky: ({ sv }) => (sv.id === TWOMASS ? 'hang' : 'live')
+  });
+  await waitForBand(page, DSS2, 30000, 'failover to DSS2: ');
+  await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, DSS2, { timeout: 5000 }).catch(() => {});
+  // The announcement follows on the watchdog's next tick.
+  await page.waitForFunction(() => window.__toasts.some((t) => /Showing/.test(t)), null, { timeout: 5000 }).catch(() => {});
+  const st = await railState(page);
+  assert(st.name === 'DSS2', `the rail must name what is on screen (DSS2), got ${st.name}`);
+  assert(st.hashSurvey === DSS2, `the permalink must name DSS2, got ${st.hashSurvey}`);
+  assert(st.toasts.some((t) => /2MASS isn't loading right now\. Showing DSS2 instead\./.test(t)),
+    `the swap must be announced: ${st.toasts.join(' | ')}`);
+  assert(!st.toasts.some((t) => OUTAGE_RE.test(t)), 'not an outage');
+  // A rescue is not the user's choice: it is not saved as their band.
+  const saved = await page.evaluate(() => localStorage.getItem('dsa-band'));
+  assert(saved == null, `the rescue band must not be saved as the user's preference (dsa-band=${saved})`);
+  const layers = await engineLayers(page);
+  assert(layers.length === 1 && SV(DSS2).urls.includes(layers[0][1]), `exactly one layer, DSS2: ${JSON.stringify(layers)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('watchdog: total outage — the user is told, no page errors, no CDS-only rescue', async () => {
+  const asked = new Set();
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, patienceMs: 2000,
+    sky: ({ sv }) => { asked.add(sv.id); return 'dead'; }
+  });
+  await page.waitForFunction((re) => window.__toasts.some((t) => new RegExp(re, 'i').test(t)), OUTAGE_RE.source, { timeout: 60000 })
+    .catch(() => { throw new Error('a total outage must explain itself in a toast'); });
+  const st = await railState(page);
+  assert(st.name === '2MASS', `with nothing loading the rail stays on the boot band, got ${st.name}`);
+  // The rescue walk tries only all-sky bands with non-CDS mirrors.
+  const cdsOnlyTried = SURVEYS.filter((s) => s.cdsOnly && asked.has(s.id)).map((s) => s.name);
+  assert(cdsOnlyTried.length === 0, `the watchdog must never rescue with a CDS-only band: tried ${cdsOnlyTried.join(', ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// The v117 regression. The boot survey fails while the user has already
+// picked a band on the rail; recovery used to call setBaseImageLayer, which
+// the engine applies to whatever layer is FIRST — by then the user's own
+// overlay — so the rail said one band, another was on screen, and stepping
+// to the rescue band dropped the last layer: a black sky for good.
+// Non-MAST hosts fail ~5 s after being asked (or, in the second variant,
+// hang for good); MAST (Pan-STARRS, DSS2's fourth mirror) answers.
+// Afterwards every host comes back and the whole rail must still paint.
+async function pickBeforeFailover(stepsUp, pickedId, failure) {
+  let outage = true;
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, patienceMs: 3000,
+    sky: ({ base }) => (!outage || isMast(base) ? 'live' : failure)
+  });
+  await page.evaluate(() => {
+    const a = window.__aladin;
+    window.__baseCalls = [];
+    const ob = a.setBaseImageLayer.bind(a);
+    a.setBaseImageLayer = (...la) => {
+      const st = new Error().stack || '';
+      if (/\/js\/(spectrum|app)\.js/.test(st)) window.__baseCalls.push(String(la[0]));
+      return ob(...la);
+    };
+  });
+  // The user steps up the rail before the watchdog has acted: the boot
+  // cover may still be up, so the keys go straight to the track.
+  await page.waitForFunction(() => document.getElementById('spectrum-track'));
+  const early = await engineLayers(page);
+  assert(!early.some(([n]) => /^dsa-base-/.test(n)), `premise: the watchdog must not have acted yet (${JSON.stringify(early)})`);
+  for (let k = 0; k < stepsUp; k++) {
+    await page.evaluate(() => document.getElementById('spectrum-track')
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+    await page.waitForTimeout(150);
+  }
+  const picked = SV(pickedId);
+  // Wait for the rescue: the bottom layer becomes DSS2 on MAST.
+  const mast = SV(DSS2).urls.find(isMast);
+  await page.waitForFunction((u) => {
+    const a = window.__aladin;
+    const s = a.getStackLayers();
+    return s.length && String(a.view.imageLayers.get(s[0])?.url || '').replace(/\/+$/, '') === u;
+  }, mast, { timeout: 60000 }).catch(() => { throw new Error('the watchdog never installed DSS2 (MAST) as the base'); });
+  await page.waitForTimeout(1500);
+  await waitForBand(page, pickedId, 10000, 'after failover, the user\'s band: ');
+  const st = await railState(page);
+  assert(st.name === picked.name, `the rail must still name the user's band ${picked.name}, got ${st.name}`);
+  assert(st.hashSurvey === pickedId, `the permalink must name ${pickedId}, got ${st.hashSurvey}`);
+  assert(!st.toasts.some((t) => /Showing .* instead/.test(t)), `the user's own pick is not a swap to announce: ${st.toasts.join(' | ')}`);
+  const layers = await engineLayers(page);
+  assert(SV(DSS2).urls.includes(layers[0][1]), `a working base (DSS2) must sit underneath: ${JSON.stringify(layers)}`);
+  assert(picked.urls.includes(layers[layers.length - 1][1]), `the user's band must be on top: ${JSON.stringify(layers)}`);
+  // Back to every host answering: the rescue band, another, the rescue
+  // band again (the old code's path to zero layers), then the whole rail.
+  outage = false;
+  await openRail(page);
+  const goTo = async (id) => {
+    // Where the rail is committed (the permalink), not the label, which
+    // reads "A + B" while the thumb glides.
+    const now = await hashSurvey(page);
+    const cur = SURVEYS.findIndex((s) => s.id === now);
+    const want = SURVEYS.findIndex((s) => s.id === id);
+    await pressRail(page, want > cur ? 'ArrowDown' : 'ArrowUp', Math.abs(want - cur));
+    await waitForBand(page, id, 15000, `stepping to ${SV(id).name}: `);
+  };
+  await goTo(DSS2);
+  await goTo('P/Gaia/color');
+  await goTo(DSS2);
+  await walkRail(page, 'after recovery');
+  const end = await railState(page);
+  assert(end.layersMin >= 1, `the engine was left with ${end.layersMin} image layers at some point: ${end.layersZero}`);
+  const baseCalls = await page.evaluate(() => window.__baseCalls);
+  assert(baseCalls.length === 0, `app code must never call setBaseImageLayer (it replaces the first layer, whatever it is): ${baseCalls.join(', ')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+}
+await scenario('watchdog: the user picks a band before failover — it stays on screen, rail and hash', async () => {
+  await pickBeforeFailover(4, PANSTARRS, { after: 5000, then: 'dead' });   // 2MASS → Gaia → DSS2 → DESI LS → Pan-STARRS
+});
+await scenario('watchdog: the user picks the rescue band itself (DSS2) before failover, hosts hanging', async () => {
+  // Here the dead hosts HANG: the boot survey sits in the engine's load
+  // queue, holding the user's band behind it until the watchdog retires it.
+  await pickBeforeFailover(2, DSS2, 'hang');   // 2MASS → Gaia → DSS2
+});
+
+await scenario('rail: a band whose first mirror is dead paints from its second, remembered for the session', async () => {
+  const wise = SV('P/allWISE/color');
+  const asked = [];
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, patienceMs: 3000,
+    sky: ({ base, url }) => {
+      if (url.endsWith('/properties')) asked.push(base);
+      return base === wise.urls[0] ? 'dead' : 'live';
+    }
+  });
+  await openRail(page);
+  await pressRail(page, 'End');   // 2MASS → AllWISE, the bottom stop
+  await waitForBand(page, wise.id, 20000, 'AllWISE from its second mirror: ');
+  let layers = await engineLayers(page);
+  assert(layers[layers.length - 1][1] === wise.urls[1], `AllWISE should load from ${wise.urls[1]}: ${JSON.stringify(layers)}`);
+  let st = await railState(page);
+  assert(st.name === 'AllWISE' && st.hashSurvey === wise.id, `rail/hash should name AllWISE: ${st.name} / ${st.hashSurvey}`);
+  assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t)), `a band that loaded from a mirror is not a failure: ${st.toasts.join(' | ')}`);
+  // Away (to its neighbour, unWISE) and back: the mirror that worked is
+  // used straight away.
+  const neighbour = SURVEYS[SURVEYS.indexOf(wise) - 1];
+  await pressRail(page, 'ArrowUp');
+  await waitForBand(page, neighbour.id, 10000, `away to ${neighbour.name}: `);
+  const before = asked.filter((u) => u === wise.urls[0]).length;
+  await pressRail(page, 'End');
+  await waitForBand(page, wise.id, 10000, 'AllWISE again: ');
+  layers = await engineLayers(page);
+  assert(layers[layers.length - 1][1] === wise.urls[1], 'the second visit should go straight to the mirror that worked');
+  assert(asked.filter((u) => u === wise.urls[0]).length === before, 'the dead mirror should not be asked again this session');
+  st = await railState(page);
+  assert(st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// Addendum from the UX review: a band that will not load used to leave the
+// chip, thumb and hash claiming it while the old picture stayed up, so a
+// visitor concluded one band looks exactly like another. Three bands depend
+// on CDS alone (DESI LS, SPHEREx, unWISE): a CDS outage must degrade
+// cleanly for each — one toast naming both bands, the rail and the
+// permalink gliding back, the previous picture never replaced by black.
+await scenario('rail: a CDS outage — each CDS-only band says so and the rail glides back', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, patienceMs: 3000,
+    sky: ({ cds }) => (cds ? 'hang' : 'live')
+  });
+  await openRail(page);
+  const cdsOnly = SURVEYS.filter((s) => s.cdsOnly);
+  assert(cdsOnly.length === 3, `expected three CDS-only bands, found ${cdsOnly.map((s) => s.name).join(', ')}`);
+  for (const sv of cdsOnly) {
+    const before = (await railState(page)).toasts.length;
+    const want = SURVEYS.indexOf(sv), from = SURVEYS.findIndex((s) => s.id === TWOMASS);
+    await pressRail(page, want > from ? 'ArrowDown' : 'ArrowUp', Math.abs(want - from));
+    const msg = `${sv.name} isn't loading right now. Still showing 2MASS.`;
+    await page.waitForFunction((m) => window.__toasts.some((t) => t.includes(m)), msg, { timeout: 20000 })
+      .catch(() => { throw new Error(`${sv.name}: a band that never loads must be announced`); });
+    await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, TWOMASS, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.getElementById('spectrum-name').textContent === '2MASS', null, { timeout: 5000 }).catch(() => {});
+    const st = await railState(page);
+    const fresh = st.toasts.slice(before).filter((t) => NOT_LOADING_RE.test(t));
+    assert(fresh.length === 1 && fresh[0].includes(msg), `${sv.name}: told once, naming both bands: ${fresh.join(' | ')}`);
+    assert(st.name === '2MASS', `${sv.name}: the rail must glide back to what is on screen, reads ${st.name}`);
+    assert(st.hashSurvey === TWOMASS, `${sv.name}: the permalink must glide back too, names ${st.hashSurvey}`);
+    await waitForBand(page, TWOMASS, 5000, `${sv.name}: the previous picture stays: `);
+    const layers = await engineLayers(page);
+    assert(layers.length === 1 && SV(TWOMASS).urls.includes(layers[0][1]), `${sv.name}: no stray layers: ${JSON.stringify(layers)}`);
+  }
+  const st = await railState(page);
+  assert(st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers: ${st.layersZero}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// Empty coverage is not a failed server: DESI LS loads, but has no data at
+// the galactic centre (every tile 404s). The rail must stay on it, quietly.
+// (What the engine paints where a band has no tiles is black — that is the
+// band's true look there, and why the sky never OPENS on a partial band.)
+await scenario('rail: a band that loads but is empty here is not a failure', async () => {
+  const desi = SV('P/DESI-Legacy-Surveys/DR10/color');
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, patienceMs: 2000,
+    sky: ({ sv }) => (sv.id === desi.id ? 'empty' : 'live')
+  });
+  await openRail(page);
+  await pressRail(page, 'ArrowUp', 3);   // 2MASS → Gaia → DSS2 → DESI LS
+  await page.waitForTimeout(7000);       // well past the shortened patience
+  const st = await railState(page);
+  assert(st.name === 'DESI LS', `the rail must stay on DESI LS, reads ${st.name}`);
+  assert(st.hashSurvey === desi.id, `the permalink must stay on DESI LS, names ${st.hashSurvey}`);
+  assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t)), `empty coverage must not be reported as a failure: ${st.toasts.join(' | ')}`);
+  const layers = await engineLayers(page);
+  assert(desi.urls.includes(layers[layers.length - 1][1]), `DESI LS must be the top layer: ${JSON.stringify(layers)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// A shared link is usually opened by someone who has never visited: a
+// fresh profile (not even the guided tour dismissed). It must be honoured —
+// a one-time migration used to strip the hash before it was read.
+await scenario('link: a first visit opens exactly the shared view', async () => {
+  const gaia = SV('P/Gaia/color');
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, guide: true, settle: 0,
+    hash: `#ra=83.82200&dec=-5.39100&fov=12.000&survey=${encodeURIComponent(gaia.id)}`
+  });
+  await waitForBand(page, gaia.id, 15000, 'the linked band: ');
+  await page.waitForTimeout(1500);
+  const r = await page.evaluate(() => {
+    const [ra, dec] = window.__aladin.getRaDec();
+    return { ra, dec, fov: window.__aladin.getFov()[0], hash: location.hash, name: document.getElementById('spectrum-name').textContent };
+  });
+  assert(r.name === 'Gaia', `rail should open on the linked band (Gaia), got ${r.name}`);
+  assert(Math.hypot(r.ra - 83.822, r.dec + 5.391) < 0.05, `view should open at the linked spot, got ${r.ra.toFixed(3)}, ${r.dec.toFixed(3)}`);
+  assert(Math.abs(r.fov - 12) < 1, `view should open at the linked fov, got ${r.fov.toFixed(2)}`);
+  const p = new URLSearchParams(r.hash.slice(1));
+  assert(p.get('survey') === gaia.id, `the permalink must keep the linked band, has ${p.get('survey')}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('rail: walks all 9 stops by keyboard — name, hash, layer URL and colour agree', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  await openRail(page);
+  await walkRail(page);
+  const st = await railState(page);
+  assert(SURVEYS.length === 9, `the rail has ${SURVEYS.length} stops; update this scenario's name`);
+  assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t)), `no band failed: ${st.toasts.join(' | ')}`);
+  assert(st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// On a slow link the 2.4 MB engine alone takes longer than the boot cover's
+// old 9 s ceiling, which then declared "did not finish starting" over an app
+// that was still loading fine — and nothing removed that box afterwards.
+await scenario('boot cover: a slow engine download still boots, with no startup-help box left', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0,
+    beforeGoto: (c) => c.route('**/js/vendor/aladin/aladin.js', async (route) => {
+      await new Promise((r) => setTimeout(r, 11000));
+      try { await route.continue(); } catch (err) { /* closed */ }
+    })
+  });
+  await page.waitForFunction(() => !document.getElementById('boot-screen'), null, { timeout: 30000 })
+    .catch(() => { throw new Error('the boot cover never lifted'); });
+  await waitForBand(page, TWOMASS, 15000, 'slow boot: ');
+  const help = await page.evaluate(() => document.getElementById('boot-help')?.textContent || null);
+  assert(!help, `a slow but healthy boot must not leave the startup-help box: "${help}"`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
@@ -1378,5 +1964,5 @@ await browser.close();
 server.close();
 await rm(path.join(CACHE, 'engine-test.html'), { force: true });
 
-console.log(`\n${passed} passed, ${failures.length} failed${failures.length ? ` — ${failures.join('; ')}` : ''}`);
+console.log(`\n${passed} passed, ${failures.length} failed${skipped ? `, ${skipped} skipped` : ''}${failures.length ? ` — ${failures.join('; ')}` : ''}`);
 if (failures.length) process.exitCode = 1;

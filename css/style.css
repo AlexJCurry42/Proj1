@@ -592,7 +592,7 @@ input[type="range"]::-moz-range-thumb{
 .spectrum-glyph{
   width: 5px; height: 20px; border-radius: 3px;
   background: linear-gradient(180deg,
-    #a58bff 0%, #e9eef6 38%, #ffd9a0 68%, #c96a4a 100%);
+    #cfe0ff 0%, #f1f2f4 30%, #ffd29a 62%, #b8452e 100%);
 }
 
 /* The detail panel shares the right edge on desktop: the rail and the
@@ -615,14 +615,15 @@ input[type="range"]::-moz-range-thumb{
 #spectrum-track:focus-visible #spectrum-thumb{
   box-shadow: 0 1px 5px rgba(0,0,0,0.5), 0 0 0 3px rgba(10,132,255,0.6);
 }
-/* The electromagnetic spectrum itself: violet (short λ, top) → optical white
-   → deep radio red (long λ, bottom) */
+/* The rail's slice of the spectrum: cool blue-white visible light (short λ,
+   top) → warm white → amber → deep infrared red (long λ, bottom); one stop
+   per band, evenly spaced */
 #spectrum-gradient{
   position: absolute; top: 15px; bottom: 15px; left: 50%; transform: translateX(-50%);
   width: 4px; border-radius: 2px;
   background: linear-gradient(180deg,
-    #a58bff 0%, #7fa8ff 14.3%, #e9eef6 28.6%, #f2ede2 42.9%,
-    #f8e4c2 57.1%, #ffd9a0 71.4%, #ff9d6b 85.7%, #c96a4a 100%);
+    #cfe0ff 0%, #e2ebfb 12.5%, #f1f2f4 25%, #f7efe2 37.5%, #fbe3c4 50%,
+    #ffd29a 62.5%, #ffb36e 75%, #f0834f 87.5%, #b8452e 100%);
   opacity: 0.85;
 }
 #spectrum-dots{ position: absolute; inset: 0; }

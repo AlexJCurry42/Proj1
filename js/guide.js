@@ -17,7 +17,7 @@ const STEPS = [
   { target: 'layer-dock',
     text: 'Layers: sky guides, catalogs, black holes and display options all live here.' },
   { target: 'spectrum-rail',
-    text: 'The spectrum rail re-images the sky from gamma-ray to radio — every band is real telescope data.' },
+    text: 'The spectrum rail re-images the sky from visible light to infrared — every band is real telescope data.' },
   { target: 'cool-btn',
     text: '“Show me something cool” flies you to a famous object, with the story when you land.' },
   { target: 'skynow-btn',
