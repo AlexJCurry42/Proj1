@@ -16,7 +16,6 @@ arrays and their meaning are listed in `write_completeness`.
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,23 +40,26 @@ class Points:
     src: np.ndarray       # (N,) uint8 source index (for credits per file)
 
 
-def tier_intervals(u: np.ndarray, sizes_per_point: float,
-                   max_fraction: float = 1.0) -> list[tuple[float, float]]:
-    """Fraction intervals of the tiers, splitting any that would be too large.
+# The tier boundaries of BOTH web layers, agreed with the fill builder (its
+# note, 3-4 Dec 2026): the design's F = 0, .05, .10, .20, .40, 1.0 with the two
+# tiers too large for one file split at FIXED fractions, [0.2, 0.4) at 0.3
+# (the fill's ~81 MB tier) and [0.4, 1.0) at 0.7 (the real web's ~57 MB tier),
+# so every fill boundary is a real-web boundary whatever the counts are. The
+# writer still refuses any file above MAX_FILE_BYTES.
+WEB_TIER_EDGES = (0.0, 0.05, 0.10, 0.20, 0.30, 0.40, 0.70, 1.00)
 
-    `sizes_per_point` is a conservative bytes-per-point estimate; the writer
-    still checks every real file against MAX_FILE_BYTES.
+
+def tier_intervals(u: np.ndarray | None = None, sizes_per_point: float | None = None,
+                   max_fraction: float = 1.0) -> list[tuple[float, float]]:
+    """Fraction intervals of the tiers up to `max_fraction` (WEB_TIER_EDGES).
+
+    `u` and `sizes_per_point` are no longer used (the split is fixed); they are
+    accepted so older callers keep working.
     """
-    edges = adapter.TIER_EDGES
-    out = []
-    for lo, hi in zip(edges[:-1], edges[1:]):
-        if hi > max_fraction + 1e-12:
-            break
-        count = int(np.count_nonzero((u >= lo) & (u < hi)))
-        parts = max(1, math.ceil(count * sizes_per_point / MAX_FILE_BYTES))
-        cuts = np.linspace(lo, hi, parts + 1)
-        out.extend((round(float(a), 6), round(float(b), 6)) for a, b in zip(cuts[:-1], cuts[1:]))
-    return out
+    if not all(e in WEB_TIER_EDGES for e in adapter.TIER_EDGES):
+        raise ValueError(f'design tier edges {adapter.TIER_EDGES} are not all in {WEB_TIER_EDGES}')
+    edges = WEB_TIER_EDGES
+    return [(lo, hi) for lo, hi in zip(edges[:-1], edges[1:]) if hi <= max_fraction + 1e-12]
 
 
 def write_tiers(points: Points, out_dir: Path, source: str, license_text: str,
