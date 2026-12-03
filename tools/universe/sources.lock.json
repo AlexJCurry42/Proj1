@@ -1,0 +1,4 @@
+{
+ "_comment": "Every file a build stage downloads through ctx.fetch(id), pinned by SHA-256 and size. Per stage: a list of {id, url, sha256, bytes, note}. The build id hashes this file, and the build workflow keys its download cache on it. Bump a pin deliberately, after looking at what changed upstream.",
+ "stages": {}
+}
