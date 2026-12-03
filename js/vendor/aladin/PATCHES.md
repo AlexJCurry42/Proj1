@@ -60,4 +60,5 @@ string keeps its exact length.
 
 Measured with the app in a portrait viewport, chrome hidden: void pixels
 above and below the sphere went from 172,000 of 172,000 non-black to zero
-(the only lit pixels left there are the Aladin attribution logo).
+(the only lit pixels left there were the Aladin attribution logo, which the
+app's stylesheet has since hidden; that is CSS, not a patch to the engine).

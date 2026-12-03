@@ -1,9 +1,11 @@
-// Project Planetarium — the location consent card. The horizon overlay is on
-// by default and needs geolocation, but a browser permission dialog with no
-// context is the rudest possible first impression (and browsers increasingly
-// auto-deny prompts that arrive without a user gesture). So at boot the app
-// asks IN ITS OWN WORDS first; the real browser prompt only ever fires from
-// the user's tap on "Use my location".
+// Project Planetarium — the location consent card. Sky Now and the horizon
+// overlay need geolocation, but a browser permission dialog with no context
+// is the rudest possible first impression (and browsers increasingly
+// auto-deny prompts that arrive without a user gesture). Boot never asks at
+// all; when the user taps Sky Now the app asks IN ITS OWN WORDS first, and
+// the real browser prompt fires from the tap on "Use my location". (A
+// deliberate flip of the Horizon switch asks the browser directly: the flip
+// is the context.)
 
 /**
  * navigator.permissions state for geolocation: 'granted' | 'prompt' |

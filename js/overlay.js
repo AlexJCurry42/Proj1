@@ -1,5 +1,6 @@
 // Project Planetarium — the unified sky-overlay engine. Constellations, the
-// horizon & compass, live satellites and the marker-fade transitions all
+// horizon & compass, the ISS, the star bloom, the coordinate grid, the
+// crosshair's ID bubble and the marker-fade transitions all
 // draw here, on ONE canvas driven by ONE animation loop.
 //
 // Why one: each full-viewport canvas costs the compositor a private buffer

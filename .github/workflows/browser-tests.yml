@@ -5,8 +5,11 @@
 # bug in this app's history lived while 12 green Chromium scenarios saw
 # nothing. (CI WebKit still isn't an iPhone: the pre-release on-device pass
 # is docs/DEVICE-CHECKLIST.md.)
-# Covers what the unit tests can't: boot budget, lazy layers, flights, the
-# star bloom, the horizon lock, spectrum fades, time-lapse, location consent.
+# Covers what the unit tests can't: boot and the boot cover, the sky painting
+# (survey hosts are faked by routed fixtures, so no live server is touched),
+# rail failover and the boot watchdog, catalogue failover, lazy layers,
+# flights, the 3-D mode, red-light mode, accessibility, and the service
+# worker's offline start and update flow.
 
 name: Browser tests
 

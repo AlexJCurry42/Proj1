@@ -4,8 +4,9 @@
 # other's pushes on busy days). Which datasets run depends on the trigger:
 #   · daily cron          → ISS orbital elements (SGP4 accuracy decays in days)
 #   · weekly cron         → exoplanet snapshot (the archive has no CORS)
-#   · monthly cron        → OpenNGC, bright stars, constellations, object
-#                           descriptions (near-static)
+#   · monthly cron        → OpenNGC, bright stars, constellations,
+#                           constellation zones, object descriptions and
+#                           the DESI 3-D map (near-static)
 #   · dispatch / push     → everything (or a chosen subset via the input)
 #
 # Every dataset is refreshed INDEPENDENTLY. Each one keeps its own validation
@@ -32,7 +33,7 @@ on:
   schedule:
     - cron: '41 4 * * *'  # daily → tles
     - cron: '17 6 * * 1'  # Mondays → exoplanets
-    - cron: '7 3 3 * *'   # 3rd of the month → ngc brightstars constellations
+    - cron: '7 3 3 * *'   # 3rd of the month → ngc brightstars constellations zones descriptions desi
   workflow_dispatch:
     inputs:
       datasets:

@@ -159,7 +159,8 @@ async function main() {
     // since that host serves real tiles and can't be blocked by CSP.)
     log: false,
     // A URL, not the registry ID: the engine's own ID resolution only ever
-    // reaches CDS's hosts, whose survey paths now 404 (js/surveys.js).
+    // reaches CDS's hosts, whose survey paths all 404'd in the November 2026
+    // outage (js/surveys.js).
     survey: surveyUrl(startSurvey),
     fov: viewMode === 'inside' ? 240 : 180,
     projection: viewMode === 'inside' ? 'STG' : 'SIN',

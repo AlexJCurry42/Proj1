@@ -1,8 +1,12 @@
-# Project Planetarium — scheduled LIVE health check only. The app has no
-# backend: it talks straight to CDS, VizieR, NASA, CelesTrak and Wikimedia
-# Commons from the browser, and any of them can drift (TAP column renames,
-# retired HiPS IDs, moved Commons files). This workflow replays every live
-# service call daily and fails loudly when something breaks.
+# Project Planetarium — scheduled LIVE health check only (tests/health-check.mjs).
+# The app has no backend: the browser talks straight to the survey mirrors,
+# SIMBAD, VizieR, Sesame and Wikimedia Commons, and the data-refresh Action
+# to VizieR, the NASA Exoplanet Archive and CelesTrak. Any of them can drift
+# (a TAP column renamed, a survey moved, CORS dropped, a Commons file gone).
+# This replays those calls daily, against the mirror tables the app itself
+# uses, and gives each a verdict: OK; DEGRADED or OUTAGE (an upstream
+# problem: a warning, the job stays green); DRIFT or FAIL (something this
+# repository must fix: the job fails).
 #
 # Deliberately NOT run on push: a provider outage must never redden an
 # unrelated code change. Deterministic tests live in unit-tests.yml and

@@ -1,5 +1,5 @@
 // Project Planetarium — bundled two-sentence descriptions for the most
-// notable catalog objects. The 75 tour destinations carry hand-written
+// notable catalog objects. The 74 tour destinations carry hand-written
 // captions; data/descriptions.json (English Wikipedia lead extracts,
 // refreshed by the data pipeline, CC BY-SA 4.0) covers the next ~1,000
 // objects, so tapping around the sky reads as learning, not as a table of

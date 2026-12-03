@@ -1,12 +1,22 @@
 // Project Planetarium — unit tests. Dependency-free: plain Node (≥18), no
 // test framework, no DOM. Run with `node tests/unit.mjs` (or `npm test`).
 //
-// Scope: the pure math the sky stands on — js/astro.js (sidereal time,
-// coordinate transforms, rise/set), js/planets.js (the self-contained
-// ephemeris, anchored to equinox/solstice ground truth), js/clock.js (the
-// time scrubber's backbone), and the vendored SGP4 propagator. Modules that
-// touch the DOM or the Aladin engine (ui.js, app.js, the overlay layers)
-// are exercised in a real browser via the Playwright harness instead.
+// Scope: everything that can be checked without a browser or a network —
+//  · the math the sky stands on: js/astro.js, js/planets.js (anchored to
+//    equinox/solstice ground truth), js/clock.js, the vendored SGP4
+//    propagator, precession and the IAU constellation zones;
+//  · the pure logic modules: the camera-owner arbiter, object names, the
+//    DESI binary format and its Worker, location rounding (js/observer.js),
+//    the boot-band choice (js/bootband.js, every historical install state);
+//  · the tables the app is served from: js/surveys.js and js/services.js,
+//    fetchFromMirrors() with a fake fetch, and the health check's verdict
+//    logic with canned responses;
+//  · release gates: data sanity, vendored-code hashes and patches, sw.js
+//    SHELL completeness, the version-bump lock (tools/shell-lock.mjs), the
+//    modulepreload list, and the About panel's credits against the table.
+// Modules that need the DOM or the Aladin engine (ui.js, app.js, the rail,
+// the overlay layers) are exercised in a real browser by
+// tests/browser/run.mjs instead.
 
 import { strict as assert } from 'node:assert';
 import { readFileSync, readdirSync } from 'node:fs';

@@ -1,8 +1,12 @@
-# Project Planetarium — deterministic unit suite (astro math, ephemeris,
-# clock, SGP4, coordinate parsing, version consistency). Dependency-free
-# Node, seconds to run, zero network — so it runs on EVERY code push and
-# can never be reddened by a provider outage (live checks are separate:
-# health-check.yml, on a schedule).
+# Project Planetarium — deterministic unit suite (tests/unit.mjs): astro
+# math, ephemeris, clock, SGP4, the survey and service tables, boot-band
+# choice, mirror failover, health-check verdicts, data sanity, vendored-code
+# hashes, the service-worker shell guards (including the version-bump lock)
+# and the modulepreload list. Dependency-free Node, seconds to run, zero
+# network — so it runs on every push that touches shipped files and can
+# never be reddened by a provider outage (live checks are separate:
+# health-check.yml, on a schedule). data-refresh.yml runs it too, as the
+# gate before each data commit.
 
 name: Unit tests
 

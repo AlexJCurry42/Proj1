@@ -1,9 +1,12 @@
 // Project Planetarium — browser regression suite. Runs the REAL app against
-// the REAL Aladin Lite engine in headless Chromium, covering the behavior
-// the unit tests can't see: boot budget, lazy layers, flights, the star
-// bloom, the horizon lock, spectrum transitions, time-lapse, the location
-// consent card. Every scenario here began life as a bug the unit suite
-// missed.
+// the REAL bundled Aladin Lite engine in headless Chromium or WebKit,
+// covering the behavior the unit tests can't see: boot and the boot cover,
+// the sky actually painting, rail and watchdog failover, catalogue
+// failover, lazy layers, flights, the 3-D mode, red-light mode,
+// accessibility, and the service worker. Survey and catalogue hosts are
+// answered by routed fakes (routeSky and friends), so the suite runs the
+// same offline, in CI and during a real upstream outage. Most scenarios
+// began life as a bug the unit suite missed.
 //
 // Run: `node tests/browser/run.mjs`
 //   needs: playwright (CI: `npm i --no-save playwright`) and a browser
