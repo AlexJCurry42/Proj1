@@ -1,16 +1,8 @@
-"""Row parsing of the text catalogues, on lines copied from the files (probe run 47069089789)."""
+"""Row selection of the smaller sources, on values copied from what the services return."""
 
 import numpy as np
 
-from tools.universe.builders.webreal import src_2mrs, src_6dfgs
-
-SIXDF = """# 6dFGS header comment
-g1506260-431358  15 06 25.98  -43 13 57.5  1   1 14.80   1 13.74  1  0    5280  45 126  4  327.49  13.11 0.49  8  75157         4    1508m435VRredz2 129363
-g1506262-140701  15 06 26.15  -14 07  0.8  1   1 15.29   1 13.89  1  0    7633  45 126  4  345.59  37.33 0.28  8  75159         2    1458m131VRredz2 76723
-g1338293-362340  13 38 29.26  -36 23 40.2  1   1 16.31 999 15.02  0  0    5425  55 126  3  313.41  25.52 0.19  2 179260         7     1348m35VRredz2 69842
-g0000001-000030  00 00 01.00  -00 00 30.0  1   1 16.31 999 15.02  0  0    5425  55 126  6  313.41  25.52 0.19  2 179261         7     1348m35VRredz2 69843
-g0000002+000030  00 00 02.00  -00 00 30.0  1   1 16.31 999 15.02  0  0    5425   0 126  4  313.41  25.52 0.19  2 179262         7     1348m35VRredz2 69844
-""".splitlines()
+from tools.universe.builders.webreal import src_2mrs, src_6dfgs, src_desi, src_milliquas
 
 TWOMRS = """# The 2MASS Redshift Survey
 #ID               RAdeg     DECdeg      l         b       k_c    h_c    j_c    k_tc   h_tc   j_tc  e_k   e_h   e_j   e_kt  e_ht  e_jt   e_bv r_iso r_ext  b/a  flgs  type ts      v e_v c vsrc                CAT_ID
@@ -19,19 +11,14 @@ TWOMRS = """# The 2MASS Redshift Survey
 """.splitlines()
 
 
-def test_6dfgs_parse_coordinates_and_cuts():
-    cols = src_6dfgs.parse(SIXDF)
-    # Quality 6 (Galactic) and a zero uncertainty are dropped.
-    assert cols['id'].tolist() == ['g1506260-431358', 'g1506262-140701', 'g1338293-362340']
-    assert np.isclose(cols['ra'][0], 15 * (15 + 6 / 60 + 25.98 / 3600))
-    assert np.isclose(cols['dec'][0], -(43 + 13 / 60 + 57.5 / 3600))
-    assert np.isclose(cols['z'][1], 7633 / 299792.458)
-
-
-def test_6dfgs_negative_zero_degrees():
-    line = ('g0000003-003000  00 00 03.00  -00 30 00.0  1   1 16.31 999 15.02  0  0    5425  55 126  4  '
-            '313.41  25.52 0.19  2 179263         7     1348m35VRredz2 69845')
-    assert np.isclose(src_6dfgs.parse([line])['dec'][0], -0.5)
+def test_6dfgs_cuts():
+    # Rows from the DR3 file (probe 47069089789) plus a Galactic (6) and an unsuitable (error 0) one.
+    cols = src_6dfgs.select(
+        ['g1506260-431358', 'g1338293-362340', 'gA', 'gB', 'gC'],
+        [226.608, 204.622, 1.0, 2.0, 3.0], [-43.233, -36.394, 0.0, 0.0, 0.0],
+        [5280, 5425, 5425, 5425, 100], [45, 55, 55, 0, 30], [4, 3, 6, 4, 9])
+    assert cols['id'].tolist() == ['g1506260-431358', 'g1338293-362340']
+    assert np.isclose(cols['z'][0], 5280 / 299792.458)
 
 
 def test_2mrs_parse_by_header():
@@ -40,3 +27,25 @@ def test_2mrs_parse_by_header():
     # M31 (v = -300 km/s) is below the redshift floor; M49 is kept.
     assert cols['id'].tolist() == ['12294679+0800014']
     assert np.isclose(cols['ra'][0], 187.44499) and np.isclose(cols['z'][0], 997 / 299792.458)
+
+
+def test_desi_tap_rows_and_kinds():
+    cols = {'targetid': np.array(['1', '2', '3', '4']), 'survey': np.array(['main', 'main', 'sv3', 'main']),
+            'mean_fiber_ra': np.array(['10.5', '11', '12', '13']),
+            'mean_fiber_dec': np.array(['1', '2', '3', '4']),
+            'z': np.array(['0.5', '0.9', '0.7', '1.5']),
+            'spectype': np.array(['GALAXY', 'GALAXY', 'GALAXY', 'QSO']),
+            'desi_target': np.array(['257', '655394', '0', '4']),
+            'sv1_desi_target': np.array(['0', '0', '0', '0']), 'sv3_desi_target': np.array(['0', '0', '1', '0'])}
+    out = src_desi.reduce_tap(cols)
+    assert out['kind'].tolist() == [1, 2, 1, 3] and out['id'].tolist() == [1, 2, 3, 4]
+    assert out['ra'][0] == 10.5
+    assert src_desi.bands(False)[0] == (0.0, 0.5) and len(src_desi.bands(False)) == 200
+    assert src_desi.bands(False)[-1] == (99.5, 100.0)
+
+
+def test_milliquas_types():
+    cols = src_milliquas.select(['a', 'b', 'c', 'd', 'e', 'f'], [1.0] * 6, [2.0] * 6,
+                                ['QR', 'AX', 'R', 'BRX', 'K', 'N2'], [1.2, 0.1, 0.9, 0.3, 0.5, 0.05])
+    assert [i.split('|')[0] for i in cols['id']] == ['a', 'b', 'e', 'f']
+    assert cols['kind'].tolist() == [3, 0, 3, 0]

@@ -49,16 +49,19 @@ class Attractor:
     core_kms: tuple[float, float]  # LG-frame velocity range of the core
 
 
-# UNVERIFIED: Mould et al. 2000, table A1, as recalled (positions given here as
-# approximate J2000). NED's documentation is not reachable from the sandbox and
-# these numbers have not yet been checked against it from the dev runner, so
-# the 'lg' and 'mould' models are NOT used by the build (it uses 'cmb', the
-# design as written) until they are verified and scored. Density profile
-# slope gamma = 2 for all three.
+# VERIFIED against the paper's own source (arXiv astro-ph/9909260, file
+# taba1.tex, read by probe run 47204501403): Table A1 gives B1950 positions
+# Virgo 12h28m19s +12d40', GA 13h20m00s -44d00', Shapley 13h30m00s -31d00'
+# (converted to ICRS with astropy FK4 -> ICRS: below), LG-frame velocities
+# 957, 4,380 and 13,600 km/s, V_fid 200, 400 and 85 km/s, core radii 10, 10
+# and 12 deg and core velocity ranges -600 to 2,300, 2,600 to 6,600 and
+# 10,000 to 16,000 km/s; the text sets gamma = 2 and the Local Group frame by
+# Yahil, Tammann & Sandage (eq. A1, LG_TERMS_KMS above). (NED's velocity
+# calculator help page lists only single apex vectors, not this model.)
 ATTRACTORS = (
-    Attractor('Virgo', 187.71, 12.39, 957.0, 200.0, 12.0, (600.0, 2300.0)),
-    Attractor('Great Attractor', 200.0, -44.0, 4380.0, 400.0, 10.0, (2600.0, 6600.0)),
-    Attractor('Shapley', 202.5, -31.0, 13600.0, 85.0, 12.0, (10000.0, 16000.0)),
+    Attractor('Virgo', 187.712, 12.391, 957.0, 200.0, 10.0, (-600.0, 2300.0)),
+    Attractor('Great Attractor', 200.735, -44.261, 4380.0, 400.0, 10.0, (2600.0, 6600.0)),
+    Attractor('Shapley', 203.206, -31.257, 13600.0, 85.0, 12.0, (10000.0, 16000.0)),
 )
 GAMMA = 2.0
 

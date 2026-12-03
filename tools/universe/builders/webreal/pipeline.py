@@ -26,10 +26,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import adapter, corrections, density, handover, merge, outputs, validate
+from . import adapter, corrections, density, flowscore, handover, merge, outputs, validate
 from .catalog import KIND_QUASAR, SOURCES, Catalog
 
-DISTANCE_MODEL = 'cmb'   # see corrections.py and the running note: flow models unverified
+MODEL_NAMES = {'cmb': 'CMB frame (the design as written)', 'lg': 'Local Group frame blended into the CMB frame',
+               'mould': 'Mould et al. 2000 multi-attractor flow model blended into the CMB frame'}
 LAYER = outputs.LAYER
 CREDITS_PATH = Path(__file__).resolve().parents[2] / 'curated' / 'webreal_credits.json'
 SOURCE_MODULES = {'desi_dr1': 'src_desi', 'sdss_dr17': 'src_sdss', '6dfgs': 'src_6dfgs',
@@ -45,6 +46,7 @@ class Options:
     environment: bool = True
     expected: str = 'smooth'          # expected density for the classifier: smooth | step
     min_completeness: float | None = None   # None: envtags.MIN_COMPLETENESS
+    distance_model: str | None = None       # None: the best-scoring model (flowscore.py)
 
 
 def _log(text: str) -> None:
@@ -52,11 +54,18 @@ def _log(text: str) -> None:
     print(f'[{time.strftime("%H:%M:%S")} peak {peak_gb:.1f} GB] {text}', flush=True)
 
 
-def accuracy_sentence(opts: Options, names: list[str]) -> str:
+def accuracy_sentence(opts: Options, names: list[str], model: str = 'cmb') -> str:
     """Public sentence for meta.json `accuracy.web_real`; true of this build."""
     text = (f'Positions from measured redshifts ({", ".join(names)}) with the Planck 2018 '
             'cosmology, in the cosmic-microwave-background frame. Each distance is uncertain by '
             'a few million light-years because galaxies also move through space.')
+    if model == 'mould':
+        text += (' Within about 200 million light-years the redshifts are first corrected for the '
+                 'Local Group\'s motion and the pull of the Virgo cluster, the Great Attractor and '
+                 'the Shapley concentration (Mould et al. 2000).')
+    elif model == 'lg':
+        text += (' Within about 200 million light-years the redshifts are measured relative to '
+                 'the Local Group rather than the microwave background.')
     if opts.fog:
         text += (' Galaxy groups and clusters are compressed along the line of sight so they no '
                  'longer appear as spikes pointing at Earth; the milder flattening of walls is '
@@ -127,7 +136,10 @@ def run(out_dir: Path, opts: Options) -> dict:
     _log(f'cross-survey duplicates: {dup}; {len(cat)} unique objects')
 
     unit = adapter.unit_vectors(cat.ra, cat.dec)
-    distance = corrections.distances(cat.z, unit, DISTANCE_MODEL)
+    flow = flowscore.score(cat, unit)
+    model = opts.distance_model or flow['adopted']
+    _log(f'distance models scored: {flow}; using {model}')
+    distance = corrections.distances(cat.z, unit, model)
     drop, hand = handover.excluded(unit, distance)
     _log(f'Local Volume hand-over: {hand}')
     keep = ~drop
@@ -177,7 +189,7 @@ def run(out_dir: Path, opts: Options) -> dict:
         raise SystemExit('validation failed: ' + '; '.join(checks['failed']))
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = {'distance_model': DISTANCE_MODEL, 'sources': list(opts.sources),
+    meta = {'distance_model': model, 'distance_model_scores': flow, 'sources': list(opts.sources),
             'fingers_of_god': 'compressed (fog.py)' if opts.fog else 'not compressed',
             'sample': opts.sample, 'build': adapter.build_id()}
     npz = outputs.write_completeness(out_dir / 'web' / 'completeness.npz', coverage, cic,
@@ -191,7 +203,7 @@ def run(out_dir: Path, opts: Options) -> dict:
     present = [SOURCES[s] for s in np.unique(cat.src)]
     source = 'measured spectroscopic redshifts: ' + ', '.join(credits[k]['short'] for k in present)
     license_text = '; '.join(f"{credits[k]['short']}: {credits[k]['license']}" for k in present)
-    extra = {'distance_model': DISTANCE_MODEL,
+    extra = {'distance_model': model,
              'environment': ('cls bit 7 marks classified points (shared classifier, '
                              'tools/universe/builders/environment.py)' if env is not None
                              else 'not classified (cls bit 7 clear on every point)')}
@@ -215,10 +227,11 @@ def run(out_dir: Path, opts: Options) -> dict:
     names = [credits[k]['short'] for k in present]
     fragment = {'credits': {k: {f: credits[k][f] for f in ('short', 'text', 'url', 'license')}
                             for k in present},
-                'accuracy': {LAYER: accuracy_sentence(opts, names)},
+                'accuracy': {LAYER: accuracy_sentence(opts, names, model)},
                 'nr': {LAYER: outputs.nr_table(coverage)}}
     (out_dir / 'manifest-webreal.json').write_text(json.dumps(fragment, indent=1))
     summary = {'options': opts.__dict__, 'sources': source_reports, 'duplicates': dup,
+               'distance_models': flow,
                'handover': hand, 'groups': group_report, 'files': entries, 'total_bytes': total,
                'count_f1': len(cat), 'by_source_f1': cat.counts_by_source(),
                'by_kind_f1': cat.counts_by_kind(),

@@ -38,6 +38,12 @@ def read_exclusions(path: Path = EXCLUSIONS_PATH) -> tuple[list[str], np.ndarray
             np.array([float(r['dec_deg']) for r in rows]))
 
 
+def read_exclusion_distances(path: Path = EXCLUSIONS_PATH) -> list[float]:
+    """Measured (redshift-independent) distances in Mpc, in the order of read_exclusions."""
+    lines = [line for line in path.read_text(encoding='utf-8').splitlines() if not line.startswith('#')]
+    return [float(r['dist_mpc']) for r in csv.DictReader(lines)]
+
+
 def excluded(unit: np.ndarray, distance: np.ndarray, path: Path = EXCLUSIONS_PATH) -> tuple[np.ndarray, dict]:
     """Boolean mask of web objects that belong to the Local Volume layer, and a report."""
     near = distance < HANDOVER_MPC

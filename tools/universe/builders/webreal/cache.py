@@ -78,18 +78,22 @@ def _write_key_file(root: Path) -> None:
 
 def cached_catalog(name: str, urls: list[str], code_file: str,
                    load: Callable[[], tuple[Catalog, dict]],
-                   root: Path | None = None) -> tuple[Catalog, dict]:
+                   root: Path | None = None,
+                   fixed_identity: str | None = None) -> tuple[Catalog, dict]:
     """The reduced catalogue of source `name`, from the cache when it is current.
 
     `load()` reads the remote files and returns (catalogue, report); it runs
-    only when no current product exists.
+    only when no current product exists. `fixed_identity` replaces the HEAD
+    requests for sources read by a query (TAP) of a frozen data release: the
+    product is then keyed on the query text and the code alone.
     """
     root = root or cache_root()
     root.mkdir(parents=True, exist_ok=True)
     code_text = Path(code_file).read_text()
     existing = sorted(root.glob(f'{name}-*.npz'), key=lambda p: p.stat().st_mtime)
     try:
-        identities = [net.head(url).identity() for url in urls]
+        identities = ([fixed_identity] if fixed_identity is not None
+                      else [net.head(url).identity() for url in urls])
     except net.FetchError as err:
         if not existing:
             raise

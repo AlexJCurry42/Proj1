@@ -25,6 +25,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help='expected density given to the environment classifier')
     parser.add_argument('--min-completeness', type=float, default=None,
                         help='leave galaxies below this local completeness unclassified')
+    parser.add_argument('--distance-model', choices=('cmb', 'lg', 'mould'), default=None,
+                        help='force a distance model (default: the best-scoring one)')
+    parser.add_argument('--desi-path', choices=('tap', 'file'), default='tap',
+                        help='DESI DR1 through Data Lab TAP (default) or the file server')
     parser.add_argument('--out-dir', type=Path,
                         default=Path(os.environ.get('UNIVERSE_OUT', 'out')))
     parser.add_argument('--cache-dir', type=Path,
@@ -42,7 +46,10 @@ def main(argv: list[str] | None = None) -> int:
     opts = pipeline.Options(sample=args.sample, max_fraction=args.max_fraction,
                             sources=tuple(s for s in args.sources.split(',') if s),
                             fog=not args.no_fog, environment=not args.no_environment,
-                            expected=args.expected, min_completeness=args.min_completeness)
+                            expected=args.expected, min_completeness=args.min_completeness,
+                            distance_model=args.distance_model)
+    from . import src_desi
+    src_desi.PATH = args.desi_path
     unknown = set(opts.sources) - set(pipeline.SOURCE_MODULES)
     if unknown:
         raise SystemExit(f'unknown sources {sorted(unknown)}')
