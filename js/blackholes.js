@@ -2,12 +2,11 @@
 // X-ray binaries and supermassive black holes (a curated measured set plus
 // a live VizieR Milliquas AGN/quasar cone search).
 
-import { fetchJSON } from './net.js';
+import { fetchJSON, fetchFromMirrors } from './net.js';
 import { showToast } from './ui.js';
 import { makeGlowDot, makeBlackHoleIcon } from './markers.js';
-import { makeConeLayer } from './conesearch.js';
-
-const VIZIER_TAP_URL = 'https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync';
+import { makeConeLayer, layerFailMsg } from './conesearch.js';
+import { tapQueryUrl, parseTapJson, serviceCredit } from './services.js';
 
 const STELLAR_COLOR = '#ff9f0a';
 const SUPERMASSIVE_COLOR = '#ff453a';
@@ -176,19 +175,22 @@ export async function loadFlagshipSupermassive(aladin) {
 export function initMilliquasLayer(
   aladin,
   onZoom = (fn) => aladin.on('zoomChanged', fn),
-  onPosition = (fn) => aladin.on('positionChanged', fn)
+  onPosition = (fn) => aladin.on('positionChanged', fn),
+  { onUnavailable } = {}
 ) {
   return makeConeLayer(aladin, onZoom, onPosition, {
     name: 'AGN & Quasars (Milliquas)',
     shape: makeGlowDot(SUPERMASSIVE_COLOR, 9),
     sourceSize: 9,
     maxRadiusDeg: 5,
-    failMsg: 'VizieR Milliquas AGN/quasar layer is unreachable right now.',
+    failMsg: (err) => layerFailMsg('AGN & quasars', 'quasar catalogue', err),
+    onUnavailable,
     async fetchSources(ra, dec, radius) {
       const query =
         `SELECT TOP 500 RAJ2000, DEJ2000, Name, z, Rmag, Type FROM "VII/294/catalog" ` +
         `WHERE 1=CONTAINS(POINT('ICRS',RAJ2000,DEJ2000),CIRCLE('ICRS',${ra},${dec},${radius}))`;
-      const json = await fetchJSON(`${VIZIER_TAP_URL}?request=doQuery&lang=adql&format=json&query=${encodeURIComponent(query)}`);
+      const { data: json, mirror } = await fetchFromMirrors('vizierTap', (base) => tapQueryUrl(base, query), { parse: parseTapJson });
+      const source = `Million Quasars catalog (Milliquas, VII/294) via ${serviceCredit('vizierTap', mirror)}`;
       const cols = (json.metadata || []).map(m => m.name);
       return (json.data || []).map(r => {
         const get = (name) => r[cols.indexOf(name)];
@@ -217,7 +219,7 @@ export function initMilliquasLayer(
                 dim: 1
               }
             },
-            source: 'Million Quasars catalog (Milliquas, VII/294) via VizieR TAP'
+            source
           }
         });
       });

@@ -3,13 +3,32 @@
 // submit → resolve → detail-panel flow. Resolution itself lives in
 // js/search.js; the suggestion index in js/suggest.js.
 
-import { runSearch, supersedeSearch, getHistory, addToHistory, flyTo } from './search.js';
+import { runSearch, supersedeSearch, getHistory, addToHistory, flyTo, parseCoordinates } from './search.js';
 import { querySuggestions, suggestionCoords } from './suggest.js';
 import { renderDetailPanel, currentDetailEpoch, humanObjectType } from './ui.js';
 
 function debounce(fn, ms) {
   let t = null;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+}
+
+/**
+ * The bundled object a typed query names, if any: an exact name/alias
+ * match first, else the top suggestion when it is a PREFIX match (what the
+ * dropdown shows first). "M 31" also tries "M31". Null when nothing local
+ * fits — the network resolver takes over then.
+ */
+export async function findLocalMatch(query) {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return null;
+  for (const needle of new Set([q, q.replace(/\s+/g, '')])) {
+    const suggs = await querySuggestions(needle);
+    const exact = suggs.find((s) => s.keys?.includes(needle));
+    if (exact) return exact;
+    const top = suggs[0];
+    if (top && top.keys?.some((k) => k.startsWith(needle))) return top;
+  }
+  return null;
 }
 
 export function initSearchUI(aladin) {
@@ -20,6 +39,20 @@ export function initSearchUI(aladin) {
   if (!searchForm || !searchInput) return;
   let currentSuggs = [];
   let activeIdx = -1;
+
+  // The visible "Searching…" state while a network lookup is in flight
+  // (aria-busy on the form for assistive tech).
+  const busyEl = document.createElement('span');
+  busyEl.className = 'search-busy';
+  busyEl.textContent = 'Searching…';
+  busyEl.hidden = true;
+  busyEl.style.cssText = 'flex-shrink:0;font-size:12px;color:var(--text-secondary);white-space:nowrap;';
+  searchForm.appendChild(busyEl);
+  function setBusy(on) {
+    busyEl.hidden = !on;
+    if (on) searchForm.setAttribute('aria-busy', 'true');
+    else searchForm.removeAttribute('aria-busy');
+  }
 
   // DOM nodes + textContent, never innerHTML: history labels and queries are
   // RAW USER INPUT (and suggestion names come from data files) — a query
@@ -161,7 +194,21 @@ export function initSearchUI(aladin) {
     suggList.hidden = true;
     syncExpanded();
     const epoch = currentDetailEpoch();
-    const result = await runSearch(aladin, searchInput.value);
+    const query = searchInput.value;
+    // A name the app already knows ("Andromeda", "Ring Nebula", "M31")
+    // resolves locally — instantly, and even while the name service is down.
+    if (!parseCoordinates(query)) {
+      const local = await findLocalMatch(query);
+      if (token !== submitSeq) return;
+      if (local && suggestionCoords(local)) { pickSuggestion(local); return; }
+    }
+    setBusy(true);
+    let result;
+    try {
+      result = await runSearch(aladin, query);
+    } finally {
+      if (token === submitSeq) setBusy(false);
+    }
     renderHistory();
     searchInput.blur();
     // A resolved named object opens its detail card (with media if famous).

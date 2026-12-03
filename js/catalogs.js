@@ -2,13 +2,11 @@
 // eagerly-loaded Messier/NGC/IC markers with zoom-aware density, and the
 // NASA Exoplanet Archive layer.
 
-import { fetchJSON, fetchText } from './net.js';
+import { fetchJSON, fetchText, fetchFromMirrors } from './net.js';
 import { showToast } from './ui.js';
 import { makeGlowDot, makePlanetIcon } from './markers.js';
-import { makeConeLayer } from './conesearch.js';
-
-const GAIA_HIPS_CAT_URL = 'https://axel.u-strasbg.fr/HiPSCatService/I/355/gaiadr3';
-const SIMBAD_TAP_URL = 'https://simbad.cds.unistra.fr/simbad/sim-tap/sync';
+import { makeConeLayer, layerFailMsg } from './conesearch.js';
+import { tapQueryUrl, parseTapJson, parseHipsCatalogProperties, serviceCredit } from './services.js';
 
 // Marker tint per astrophysical object type, reflected in the rail legend.
 export const TYPE_STYLE = {
@@ -39,10 +37,26 @@ function debounce(fn, ms) {
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
-/** Progressive Gaia DR3 catalog of stars. */
-export function initGaiaHips(aladin) {
+/**
+ * Progressive Gaia DR3 catalog of stars. The engine's A.catalogHiPS fails
+ * ASYNCHRONOUSLY when its host is down (a try/catch around it catches
+ * nothing), which left the switch on with no stars and no message. So the
+ * descriptor is fetched FIRST, through the mirror failover, and the engine
+ * is handed the mirror that answered. Resolves to the catalog, or null after
+ * telling the user (the dock then turns the switch back off).
+ */
+export async function initGaiaHips(aladin) {
+  let hit;
   try {
-    const cat = A.catalogHiPS(GAIA_HIPS_CAT_URL, {
+    hit = await fetchFromMirrors('gaiaHips', (base) => `${base}/properties`, { parse: parseHipsCatalogProperties });
+  } catch (err) {
+    showToast(err.offline
+      ? 'The Gaia star catalogue needs a connection — you appear to be offline. Switch the layer off and on to retry.'
+      : 'The Gaia star catalogue is offline (CDS outage). Switch the layer off and on to retry.', 'error', 9000);
+    return null;
+  }
+  try {
+    const cat = A.catalogHiPS(hit.mirror.url, {
       name: 'Gaia DR3',
       color: '#ffffff',
       sourceSize: 6,
@@ -51,7 +65,7 @@ export function initGaiaHips(aladin) {
     aladin.addCatalog(cat);
     return cat;
   } catch (err) {
-    showToast('Gaia DR3 progressive catalog failed to load.', 'error');
+    showToast('Gaia stars couldn\u2019t load. Switch the layer off and on to retry.', 'error');
     return null;
   }
 }
@@ -71,13 +85,16 @@ function makeSimbadConeLayer(aladin, onZoom, onPosition, opts) {
     sourceSize: opts.dotSize ?? 9,
     maxRadiusDeg: opts.maxRadiusDeg,
     hint: opts.hint,
-    failMsg: `The SIMBAD ${opts.fallbackName} service is unreachable right now; the layer will retry next session.`,
+    failMsg: opts.failMsg,
+    onUnavailable: opts.onUnavailable,
     async fetchSources(ra, dec, radius) {
       const query =
         `SELECT TOP ${opts.top ?? 800} main_id, otype, ra, dec FROM basic ` +
         `WHERE ${opts.where} AND ra IS NOT NULL AND dec IS NOT NULL ` +
         `AND CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', ${ra.toFixed(6)}, ${dec.toFixed(6)}, ${radius.toFixed(4)})) = 1`;
-      const json = await fetchJSON(`${SIMBAD_TAP_URL}?request=doQuery&lang=adql&format=json&query=${encodeURIComponent(query)}`);
+      const { data: json, mirror } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, query), { parse: parseTapJson });
+      // The credit names the server that actually answered.
+      const source = `${serviceCredit('simbadTap', mirror)} — ${opts.sourceNote}`;
       const cols = (json.metadata || []).map(m => m.name.toLowerCase());
       return (json.data || []).map(r => {
         const get = (name) => r[cols.indexOf(name)];
@@ -90,7 +107,7 @@ function makeSimbadConeLayer(aladin, onZoom, onPosition, opts) {
             dec: get('dec'),
             extraRows: [['SIMBAD type', get('otype')]],
             ...(opts.detailExtras ? opts.detailExtras(oname, get('otype')) : {}),
-            source: opts.sourceNote
+            source
           }
         });
       });
@@ -106,7 +123,8 @@ function makeSimbadConeLayer(aladin, onZoom, onPosition, opts) {
 export function initGalaxiesLayer(
   aladin,
   onZoom = (fn) => aladin.on('zoomChanged', fn),
-  onPosition = (fn) => aladin.on('positionChanged', fn)
+  onPosition = (fn) => aladin.on('positionChanged', fn),
+  { onUnavailable } = {}
 ) {
   return makeSimbadConeLayer(aladin, onZoom, onPosition, {
     name: 'Galaxies (SIMBAD)',
@@ -115,7 +133,9 @@ export function initGalaxiesLayer(
     typeLabel: 'Galaxy',
     fallbackName: 'galaxy',
     hint: 'Galaxies load around the view center — zoom or pan to fetch more of the sky.',
-    sourceNote: 'SIMBAD (CDS) via TAP — union of the major galaxy catalogs'
+    failMsg: (err) => layerFailMsg('Galaxies', 'galaxy database', err),
+    onUnavailable,
+    sourceNote: 'union of the major galaxy catalogs'
   });
 }
 
@@ -127,7 +147,8 @@ export function initGalaxiesLayer(
 export function initSimbadBlackHolesLayer(
   aladin,
   onZoom = (fn) => aladin.on('zoomChanged', fn),
-  onPosition = (fn) => aladin.on('positionChanged', fn)
+  onPosition = (fn) => aladin.on('positionChanged', fn),
+  { onUnavailable } = {}
 ) {
   return makeSimbadConeLayer(aladin, onZoom, onPosition, {
     name: 'Black holes (SIMBAD)',
@@ -138,7 +159,12 @@ export function initSimbadBlackHolesLayer(
     typeLabel: 'Black hole (catalogued)',
     fallbackName: 'black hole',
     hint: 'Catalogued black holes load around the view center — zoom or pan to fetch more of the sky.',
-    sourceNote: 'SIMBAD (CDS) via TAP — objects classified as (candidate) black holes',
+    // The switch also carries the bundled black holes, which still draw:
+    // say exactly what is missing.
+    failMsg: (err) => layerFailMsg('The full black-hole catalogue', 'astronomy database', err,
+      'The highlighted black holes still show; switch the layer off and on to retry.'),
+    onUnavailable,
+    sourceNote: 'objects classified as (candidate) black holes',
     detailExtras: (name) => {
       const seed = String(name).split('').reduce((a, c) => a + c.charCodeAt(0), 0);
       return {

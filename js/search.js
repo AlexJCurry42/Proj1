@@ -1,10 +1,24 @@
-// Project Planetarium — search box: CDS Sesame name resolution + coordinate parsing.
+// Project Planetarium — search box: Sesame name resolution (through its
+// mirrors, js/services.js) + coordinate parsing.
 
 import { showToast } from './ui.js';
-import { fetchText } from './net.js';
+import { fetchFromMirrors } from './net.js';
 import { motionOK } from './motion.js';
 
-const SESAME_URL = 'https://cds.unistra.fr/cgi-bin/nph-sesame/-oxp/SNVA?';
+/** Parse a Sesame XML answer, or throw: a mirror's maintenance page (HTML,
+ *  or XML of another shape) is not an answer and must fail over. */
+function parseSesameXml(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/xml');
+  if (doc.querySelector('parsererror') ||
+      !(doc.documentElement?.nodeName === 'Sesame' || doc.querySelector('Target'))) {
+    throw new Error('not a Sesame response');
+  }
+  return doc;
+}
+
+// The plain-language search messages (exactly one per search).
+export const SEARCH_UNREACHABLE_MSG = "Search can't reach the name service right now. Try a suggestion or coordinates.";
+export const searchNotFoundMsg = (q) => `No results found for "${q}".`;
 
 const sesameCache = new Map(); // name (lowercased) -> resolved result
 let searchHistory = []; // in-memory only, most-recent-first, max 10
@@ -56,21 +70,25 @@ export function parseCoordinates(raw) {
   return null;
 }
 
-/** Resolve an object name via the CDS Sesame resolver (SIMBAD/NED/VizieR). */
+/**
+ * Resolve an object name via the Sesame resolver (SIMBAD/NED/VizieR).
+ * Two distinct failures: err.notFound (the service answered: no such
+ * object) and err.unreachable (no mirror answered).
+ */
 export async function resolveName(name) {
   const key = name.trim().toLowerCase();
   if (sesameCache.has(key)) return sesameCache.get(key);
 
-  const xmlText = await fetchText(SESAME_URL + encodeURIComponent(name.trim()));
-  const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
-  if (doc.querySelector('parsererror')) throw new Error('Sesame returned malformed XML');
+  const { data: doc } = await fetchFromMirrors('sesame', (base) => base + encodeURIComponent(name.trim()),
+    { parse: parseSesameXml });
 
+  const notFound = () => Object.assign(new Error(`"${name}" was not found`), { notFound: true });
   const resolver = doc.querySelector('Resolver');
-  if (!resolver) throw new Error(`"${name}" not found by Sesame`);
+  if (!resolver) throw notFound();
 
   const jradeg = resolver.querySelector('jradeg')?.textContent;
   const jdedeg = resolver.querySelector('jdedeg')?.textContent;
-  if (!jradeg || !jdedeg) throw new Error(`No coordinates returned for "${name}"`);
+  if (!jradeg || !jdedeg) throw notFound();
 
   const otype = resolver.querySelector('otype')?.textContent || null;
   const oname = resolver.querySelector('oname')?.textContent || name.trim();
@@ -128,15 +146,12 @@ export async function runSearch(aladin, rawQuery) {
     return result;
   } catch (err) {
     if (token !== searchSeq) return null;
-    showToast(`Couldn't resolve "${query}": ${err.message}`, 'error');
-    // Fall back to Aladin's own bundled resolver, which uses Sesame server-side
-    // and may succeed even if our direct client-side Sesame call failed (CORS, etc).
-    if (typeof aladin.gotoObject === 'function') {
-      aladin.gotoObject(query, {
-        success: () => addToHistory({ query, ra: null, dec: null, label: query }),
-        error: () => showToast(`No results found for "${query}"`, 'error')
-      });
-    }
+    // Exactly ONE message, and never a raw error string. (The engine's
+    // aladin.gotoObject used to run as a fallback here: it calls the same
+    // Sesame service, so it could only fail again — with a second toast.)
+    if (err.notFound) showToast(searchNotFoundMsg(query), 'error');
+    else if (err.offline) showToast("Search can't reach the name service — you appear to be offline. Try a suggestion or coordinates.", 'error');
+    else showToast(SEARCH_UNREACHABLE_MSG, 'error', 8000);
     return null;
   }
 }
