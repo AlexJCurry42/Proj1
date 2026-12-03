@@ -1,0 +1,16 @@
+{
+ "desi_dr1": {
+  "short": "DESI DR1",
+  "license": "CC BY 4.0",
+  "text": "Galaxy and quasar redshifts from the Dark Energy Spectroscopic Instrument (DESI) Data Release 1: DESI Collaboration et al. 2025, arXiv:2503.14745. Licence CC BY 4.0 (dr1/LICENSE.md).",
+  "url": "https://data.desi.lbl.gov/doc/releases/dr1/",
+  "acknowledgement_pending": "DESI's required acknowledgement text is to be copied verbatim from the DESI data release documentation before publication."
+ },
+ "sdss_dr17": {
+  "short": "SDSS DR17",
+  "license": "public data, acknowledgement required",
+  "text": "Galaxy and quasar redshifts from the Sloan Digital Sky Survey Data Release 17 (legacy, BOSS and eBOSS spectra): Abdurro'uf et al. 2022, ApJS 259, 35.",
+  "url": "https://data.sdss.org/sas/dr17/",
+  "acknowledgement_pending": "The SDSS-IV acknowledgement text is to be copied verbatim from the SDSS website before publication."
+ }
+}

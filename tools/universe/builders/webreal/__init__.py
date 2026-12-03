@@ -6,23 +6,26 @@ A4 to A6, with the contract updates U3 to U5.
 
 Module map (one responsibility each):
 
-  net            HTTP access: polite client, retries, ranged streaming, file cache
-  fitsstream     column-wise streaming of a remote FITS binary table
-  votable        the BINARY-serialised VOTable that HEASARC's TAP service returns
-  catalog        the common in-memory catalogue every source is reduced to
-  src_desi       DESI DR1 (file-server stream, or Data Lab TAP)
-  src_sdss       SDSS DR17 specObj (main, BOSS, eBOSS)
-  src_sixdf      6dF Galaxy Survey DR3
-  src_twomrs     2MASS Redshift Survey v2.4
-  src_milliquas  Milliquas v8
-  src_lvdb       Local Volume Database positions (hand-over to the Local Volume layer)
-  merge          duplicate removal within and across surveys
-  corrections    CMB-frame redshift, comoving position, Local Volume hand-over
-  fog            friends-of-friends groups and fingers-of-God compression
-  density        survey-coverage model: completeness, target density, kind mix
-  environment    void / wall / filament / node tags from the density Hessian
-  outputs        tiered point files, completeness.npz, manifest and credit records
-  validate       the checks that must pass before anything is written
-  diagnostic     the slab image that shows whether tagged filaments look like filaments
-  adapter        the ONLY module that touches the shared foundation (tools/universe)
+  net          HTTP access: polite client, retries, ranged streaming, file cache
+  fitsstream   column-wise streaming of a remote FITS binary table
+  tap          TAP queries (Data Lab CSV, HEASARC binary VOTable)
+  catalog      the common in-memory catalogue every source is reduced to
+  src_desi     DESI DR1 (file-server stream)
+  src_sdss     SDSS DR17 specObj (main, BOSS, eBOSS)
+  merge        duplicate removal across surveys
+  corrections  CMB-frame redshift and comoving distance (plus the flow models
+               still awaiting verification)
+  fog          friends-of-friends groups and fingers-of-God compression
+  density      survey-coverage model: completeness, target density, kind mix
+  outputs      tiered point files, completeness.npz, manifest entries
+  validate     the checks that must pass before anything is written
+  pipeline     the build, stage by stage
+  probe        `--probe`: what each source serves
+  adapter      the ONLY module that touches the shared foundation (tools/universe)
+
+The demo build (pipeline) uses DESI and SDSS only; fog, density and
+completeness.npz are implemented and unit-tested but not yet wired in (see the
+running note's "Deferred" list).
+
+Tests: python -m pytest tools/universe/builders/webreal/tests
 """
