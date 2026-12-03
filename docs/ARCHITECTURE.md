@@ -200,7 +200,8 @@ Two kinds of data, deliberately separated:
    (`tools/keep-previous-snapshot.sh`) and the others still commit. The two
    upstream git sources (OpenNGC, d3-celestial) are pinned to reviewed
    commits. The whole unit suite runs on the refreshed tree before the
-   commit, because the commit carries `[skip ci]`. Provenance (sha256,
+   commit, because the commit carries `[skip ci]`; the commit then reaches
+   the live branch through the release gate like any other. Provenance (sha256,
    source, time, run id) goes to `data/PROVENANCE.json`.
 2. **Live queries** (never persisted): the catalogue services above. Other
    fetches go through `fetchText()` in `js/net.js` (10 s timeout, one retry
@@ -284,12 +285,16 @@ bumped together by hand; a unit test fails if they differ.
 
 | Suite | What | When |
 |---|---|---|
-| `tests/unit.mjs` | 52 tests: the maths, the pure logic modules, the survey and service tables, mirror failover, health-check verdicts, data sanity, vendored-code hashes, the shell and version-bump guards, the modulepreload list | every push touching shipped files; also the gate in `data-refresh.yml` |
-| `tests/browser/run.mjs` | 56 scenarios of the real app and bundled engine; survey and catalogue hosts are routed fakes, so it runs the same during a real outage | every code push, in headless Chromium and WebKit |
+| `tests/unit.mjs` | 52 tests: the maths, the pure logic modules, the survey and service tables, mirror failover, health-check verdicts, data sanity, vendored-code hashes, the shell and version-bump guards, the modulepreload list | every push (the release gate, `checks.yml`); also before each commit of `data-refresh.yml` |
+| `tests/browser/run.mjs` | 56 scenarios of the real app and bundled engine; survey and catalogue hosts are routed fakes, so it runs the same during a real outage | every push (the release gate), in headless Chromium and WebKit |
 | `tests/health-check.mjs` | replays every live call against the real hosts; verdicts OK, DEGRADED or OUTAGE (warnings, green) and DRIFT or FAIL (the job fails) | daily and on demand, never on push |
 | `tests/live-sky.mjs` | boots the real app on each band against the live servers and checks the sky disc is lit | on demand (`live-sky.yml`) |
-| ESLint, CodeQL | security invariants | pushes; CodeQL also weekly |
-| `npm run typecheck` | static types from JSDoc (below) | pushes |
+| ESLint, CodeQL | security invariants | ESLint: every push (the release gate); CodeQL: code pushes and weekly |
+| `npm run typecheck` | static types from JSDoc (below) | every push (the release gate) |
+
+The release gate (`checks.yml`, README.md "Releasing") is what publishes
+the site: only a live-branch commit that passed every check above it is
+deployed, and branch protection refuses a live-branch commit without them.
 
 ### Type checking
 

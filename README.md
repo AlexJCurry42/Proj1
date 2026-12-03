@@ -273,6 +273,7 @@ node tests/unit.mjs                            # 52 tests, plain Node, no networ
 BROWSER_ENGINE=chromium node tests/browser/run.mjs   # 56 scenarios
 SCENARIOS='rail|watchdog' node tests/browser/run.mjs  # a subset, by regex
 node tests/health-check.mjs                    # live: needs the real network
+npm run typecheck                              # JSDoc types (fetches the pinned compiler)
 ```
 
 The unit suite needs only Node (≥ 18; CI uses 22). It covers the maths,
@@ -286,9 +287,10 @@ The browser suite needs Playwright and a browser
 the bundled engine; survey and catalogue servers are routed fakes, so it
 does not need the network. The full run takes over ten minutes.
 
-In CI, `unit-tests.yml` and `browser-tests.yml` (Chromium and WebKit) run on
-pushes that touch shipped files, and `lint.yml` runs ESLint and CodeQL.
-`health-check.yml` runs the live health check daily and on demand, never on
+In CI, every push to every branch runs the release gate, `checks.yml`: the
+unit suite (`unit-tests.yml`), ESLint and the type check (`lint.yml`) and
+the browser suite in Chromium and WebKit (`browser-tests.yml`). CodeQL runs
+separately (`codeql.yml`). `health-check.yml` runs the live health check daily and on demand, never on
 push, so an upstream outage cannot redden a code change. Each check ends
 OK, DEGRADED or OUTAGE (a warning; the job stays green) or DRIFT or FAIL
 (something in this repository must change; the job fails).
@@ -303,10 +305,69 @@ code only when its version changes.
 2. Run `node tools/shell-lock.mjs` and commit `tests/shell.lock.json` with
    the bump. Without it, the unit test "shell code never changes under an
    unchanged VERSION" fails.
-3. CI must show Unit tests, Browser tests (both Chromium and WebKit) and
-   Static analysis green on the release commit.
+3. Push the release commit to the development branch and wait for the
+   **Checks** workflow to finish green on it (unit tests, ESLint, the type
+   check, and the browser suite in Chromium and WebKit). Then fast-forward
+   the live branch, `claude/deep-sky-atlas-81s2ak`, to that same commit.
 4. After deploy, run [docs/DEVICE-CHECKLIST.md](docs/DEVICE-CHECKLIST.md)
    on a real iPhone.
+
+### The release gate
+
+`checks.yml` runs the required checks on every pushed commit. On the live
+branch its last jobs publish the site, and they need every check to have
+passed on that commit, so a red commit is never published. Commits made by
+workflows start no workflow of their own, so those workflows run the gate
+themselves: the data refresh pushes its commit to a branch
+`data-refresh/<run id>`, and when the checks pass there the gate
+fast-forwards the live branch to it (if the live branch moved meanwhile, the
+data commit is replayed on top and tested again; a refresh whose checks
+fail stays on its branch, and the live branch keeps its data); the universe
+build's publish job runs the gate on the branch it committed to (publish to
+the development branch, never the live one).
+
+Two settings make the gate binding. Only the owner can change them, and
+until then the site keeps publishing exactly as before: Pages publishes the
+live branch itself and the gate's publish jobs are skipped.
+
+**1. Publish from the gate, not straight from the branch.**
+
+1. Repository **Settings**, **Pages**. Under **Build and deployment**,
+   set **Source** to **GitHub Actions**. Do not add any of the workflows
+   GitHub suggests there: `checks.yml` is the one.
+2. **Settings**, **Environments**, **github-pages**. Under **Deployment
+   branches and tags**, check that `claude/deep-sky-atlas-81s2ak` is
+   allowed; if it is not, add it.
+3. **Actions**, **Checks**, **Run workflow**, on the branch
+   `claude/deep-sky-atlas-81s2ak`. When it is green, its last job,
+   "Deploy to GitHub Pages", shows the site's address; open the site and
+   run **Actions**, **Live check**.
+
+To go back: **Settings**, **Pages**, **Source**: **Deploy from a branch**,
+branch `claude/deep-sky-atlas-81s2ak`, folder `/ (root)`.
+
+**2. Refuse commits that have not passed the checks.**
+
+1. Repository **Settings**, **Branches**, **Add classic branch protection
+   rule**. **Branch name pattern**: `claude/deep-sky-atlas-81s2ak`.
+2. Tick **Require status checks to pass before merging**, and in its search
+   box add each of these checks (they are offered once they have run on a
+   commit in the last week):
+   - `unit / Unit tests`
+   - `static / ESLint (no-dynamic-code invariants)`
+   - `static / Type check (JSDoc)`
+   - `browser / Browser suite (chromium)`
+   - `browser / Browser suite (webkit)`
+3. Leave **Require a pull request before merging** and **Require branches
+   to be up to date before merging** unticked: releases are fast-forwards of
+   a commit already tested on the development branch.
+4. Tick **Do not allow bypassing the above settings**, so the rule holds
+   for administrators too. Leave **Allow force pushes** and **Allow
+   deletions** unticked. **Create**.
+
+From then on a push to the live branch is refused unless all five checks
+passed on that exact commit. The data refresh is not affected: it reaches
+the live branch only through the gate's promote step, after the checks.
 
 ## Adding or re-homing a survey
 
