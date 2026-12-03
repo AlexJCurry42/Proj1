@@ -423,6 +423,72 @@ await test('DESI cosmic-web binary: both formats unpack, and reject corruption',
   assert.throws(() => parseDesiWeb(badCount));
 });
 
+await test('DESI cosmic-web binary: the packed GPU layout is x, y, z, type interleaved and 4-byte aligned', async () => {
+  const { parseDesiWeb, parseDesiWebPacked, interleavePoints, DESI_V2_HEADER_BYTES, DESI_HEADER_BYTES, DESI_RECORD_BYTES } =
+    await import('../js/desidata.js');
+  // The pure helper.
+  const v = interleavePoints(Int16Array.from([1, 2, 3, -4, -5, -6]), Uint8Array.from([0, 1]));
+  assert.deepEqual([...v], [1, 2, 3, 0, -4, -5, -6, 1]);
+  assert.equal(v.BYTES_PER_ELEMENT * 4, 8, 'one point is an 8-byte, 4-byte-aligned vertex');
+  assert.throws(() => interleavePoints(new Int16Array(5), new Uint8Array(2)), /interleave/);
+  assert.equal(interleavePoints(new Int16Array(0), new Uint8Array(0)).length, 0);
+
+  // DSW2: the direct packed decoder must equal interleave(parse) exactly,
+  // including negative deltas and multi-byte varints.
+  const pts = [];
+  let s = 7;
+  const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s; };
+  for (let i = 0; i < 37; i++) pts.push([rnd() % 16000, rnd() % 16000, rnd() % 16000, rnd() & 1]);
+  const body = [];
+  const putVarint = (x) => {
+    let u = (x << 1) ^ (x >> 31); u >>>= 0;
+    while (u >= 0x80) { body.push((u & 0x7f) | 0x80); u = Math.floor(u / 128); }
+    body.push(u);
+  };
+  let px = 0, py = 0, pz = 0;
+  for (const [x, y, z] of pts) { putVarint(x - px); putVarint(y - py); putVarint(z - pz); px = x; py = y; pz = z; }
+  const bitsetBytes = Math.ceil(pts.length / 8);
+  const buf = new ArrayBuffer(DESI_V2_HEADER_BYTES + body.length + bitsetBytes);
+  const w = new DataView(buf);
+  [..."DSW2"].forEach((c, i) => w.setUint8(i, c.charCodeAt(0)));
+  w.setUint32(4, pts.length, true);
+  w.setFloat32(8, -7000, true); w.setFloat32(12, -7000, true); w.setFloat32(16, -7000, true);
+  w.setFloat32(20, 0.85, true);
+  w.setUint32(24, body.length, true);
+  body.forEach((b, i) => w.setUint8(DESI_V2_HEADER_BYTES + i, b));
+  pts.forEach((pt, i) => {
+    if (pt[3]) { const o = DESI_V2_HEADER_BYTES + body.length + (i >> 3); w.setUint8(o, w.getUint8(o) | (1 << (i & 7))); }
+  });
+  const ref = parseDesiWeb(buf);
+  const packed = parseDesiWebPacked(buf);
+  assert.equal(packed.count, pts.length);
+  assert.equal(packed.version, 2);
+  assert.ok(packed.v instanceof Int16Array && packed.v.length === pts.length * 4);
+  assert.deepEqual([...packed.v], [...interleavePoints(ref.q, ref.type)]);
+  assert.deepEqual([...packed.origin], [...ref.origin]);
+  near(packed.step, 0.85, 1e-6, 'step');
+  assert.throws(() => parseDesiWebPacked(buf.slice(0, buf.byteLength - 1)), /length mismatch/);
+
+  // Legacy DSW1 still opens in the packed layout.
+  const old = new ArrayBuffer(DESI_HEADER_BYTES + DESI_RECORD_BYTES);
+  const dv = new DataView(old);
+  [..."DSW1"].forEach((c, i) => dv.setUint8(i, c.charCodeAt(0)));
+  dv.setUint32(4, 1, true); dv.setFloat32(8, 0.5, true);
+  dv.setInt16(12, 10, true); dv.setInt16(14, -20, true); dv.setInt16(16, 30, true); dv.setUint8(18, 1);
+  assert.deepEqual([...parseDesiWebPacked(old).v], [10, -20, 30, 1]);
+});
+
+await test('DESI worker: decodes off the main thread and is cached for offline use', async () => {
+  const { readFileSync: readData } = await import('node:fs');
+  const shellLock = await import('../tools/shell-lock.mjs');
+  const src = readData(new URL('../js/desiworker.js', import.meta.url), 'utf8');
+  assert.match(src, /import \{ parseDesiWebPacked \} from '\.\/desidata\.js'/);
+  assert.match(src, /postMessage\(d, \[d\.v\.buffer\]\)/, 'the result must be TRANSFERRED, not copied');
+  assert.ok(shellLock.readShell().includes('js/desiworker.js'), 'sw.js SHELL must list js/desiworker.js');
+  const c3 = readData(new URL('../js/cosmos3d.js', import.meta.url), 'utf8');
+  assert.match(c3, /new Worker\(new URL\('\.\/desiworker\.js', import\.meta\.url\), \{ type: 'module' \}\)/);
+});
+
 await test('survey table: every band loads from explicit mirrors, never a dead CDS host', async () => {
   const { SURVEYS, surveyUrl, surveyIndex } = await import('../js/surveys.js');
   const ids = SURVEYS.map((s) => s.id);

@@ -46,6 +46,7 @@ const SHELL = [
   'js/desidata.js',
   'js/earth3d.js',
   'js/cosmos3d.js',
+  'js/desiworker.js', // module Worker: not reachable by the import walk
   'js/observer.js',
   'js/overlay.js',
   'js/planets.js',
