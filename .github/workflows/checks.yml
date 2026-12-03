@@ -31,11 +31,14 @@ permissions:
 env:
   LIVE_BRANCH: claude/deep-sky-atlas-81s2ak
 
-# A newer push supersedes an in-flight run of the same branch, except on the
-# live branch, where every run finishes (the deploy job must not be cut off).
+# One run per branch at a time, and a run that has started always finishes:
+# with several people pushing to one branch, cancelling in-flight runs left
+# no commit with a finished suite (five in a row on 3 December, a release
+# candidate among them). Pushes that arrive meanwhile wait; of those, only
+# the newest runs (GitHub drops a waiting run when a newer one queues).
 concurrency:
   group: checks-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/claude/deep-sky-atlas-81s2ak' }}
+  cancel-in-progress: false
 
 jobs:
   unit:

@@ -13,8 +13,8 @@
 
 name: Browser tests
 
-# Part of the release gate: checks.yml calls it on every push (a newer push
-# supersedes an in-flight run there). Run it by hand (Actions, Run workflow)
+# Part of the release gate: checks.yml calls it on every push (one run per
+# branch at a time; a started run always finishes). Run it by hand (Actions, Run workflow)
 # for a subset of scenarios.
 
 on:
