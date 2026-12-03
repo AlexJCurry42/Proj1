@@ -6,7 +6,9 @@
 // it without the user ever choosing to — Windows 11 commonly ships with
 // "Animation effects" off — which silently froze the whole app.) The
 // Animations switch in the layer dock is the one authority: flip it off
-// and everything goes instant, on this device, persistently.
+// and everything goes instant, on this device, persistently. The OS
+// "reduce motion" preference is deliberately NOT consulted anywhere in the
+// app (the owner's decision): don't add a prefers-reduced-motion check.
 //
 // CSS side: initMotion() mirrors the effective state onto
 // <body class="reduce-motion">, which a single global rule uses to shorten

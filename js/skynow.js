@@ -44,6 +44,35 @@ export function pointingFromOrientation(alpha, beta, gamma, compassHeading = nul
   return { az, alt };
 }
 
+// iPhone, iPod, and iPadOS (which reports itself as a Mac with touch).
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+// A Home Screen web app has no Safari address bar to reach site settings.
+const isStandalone = () => navigator.standalone === true ||
+  !!window.matchMedia?.('(display-mode: standalone)').matches;
+
+/**
+ * Plain words for a failed location request — never the browser's raw
+ * error text (that was "(User denied Geolocation)"). A denial says how to
+ * turn location back on, in iOS's own steps where that is the platform.
+ * The error's text is only ever used to classify, as a fallback for
+ * browsers without the Permissions API.
+ */
+export async function locationFailureMessage(err) {
+  let denied = /denied|permission/i.test(String(err?.message || ''));
+  try { denied = denied || (await geoPermissionState()) === 'denied'; } catch (e) { /* unknown */ }
+  if (!denied) {
+    return 'Sky Now couldn’t find your location just now. Check that Location Services are on, then tap Sky Now again. Your location never leaves this device.';
+  }
+  const why = 'Sky Now needs your location, which is turned off for this site.';
+  if (isIOS()) {
+    return isStandalone()
+      ? `${why} To allow it: Settings › Privacy & Security › Location Services › Safari Websites › While Using the App, then tap Sky Now again.`
+      : `${why} To allow it: tap aA in Safari’s address bar › Website Settings › Location › Allow, then tap Sky Now again.`;
+  }
+  return `${why} Allow location in the site settings (usually the icon beside the address), then tap Sky Now again.`;
+}
+
 export function initSkyNow(aladin, { onTrackingStart } = {}) {
   const btn = document.getElementById('skynow-btn');
   const gyroBtn = document.getElementById('gyro-toggle');
@@ -297,7 +326,7 @@ export function initSkyNow(aladin, { onTrackingStart } = {}) {
       showToast('Finding your sky…', 'info', 3000);
       obs = await requestObserver(); // shared, session-cached location
     } catch (err) {
-      showToast(`Location unavailable (${err.message}). Allow location access to use Sky Now — your position never leaves this device.`, 'error', 9000);
+      showToast(await locationFailureMessage(err), 'error', 12000);
       return;
     }
     const { lat: latitude, lon: longitude } = seedObserver(obs.lat, obs.lon);

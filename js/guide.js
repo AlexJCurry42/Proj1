@@ -10,7 +10,8 @@ import { makeDismissable } from './ui.js';
 import { cardAppear } from './sound.js';
 
 // target: element id (null = centered welcome). Text stays BRIEF — one
-// idea per stop, and the location step keeps the optional-only promise.
+// idea per stop, and the location step says plainly what Sky Now needs
+// and where the location stays.
 const STEPS = [
   { target: null,
     text: 'Welcome to Project Planetarium — the whole sky, live. Drag to look around, pinch to zoom.' },
@@ -21,10 +22,24 @@ const STEPS = [
   { target: 'cool-btn',
     text: '“Show me something cool” flies you to a famous object, with the story when you land.' },
   { target: 'skynow-btn',
-    text: 'Sky Now shows YOUR sky at this moment. It asks for location first — optional, on-device only, never transmitted.' },
+    text: 'Sky Now shows YOUR sky at this moment. It needs your location, and asks first: it stays on this device, rounded to about 11 km.' },
   { target: 'search-form',
-    text: 'Search anything — “Andromeda”, “Ring Nebula”, or coordinates. Press ? any time for shortcuts.' }
+    text: 'Search anything — “Andromeda”, “Ring Nebula”, or coordinates.' }
 ];
+
+// Appended at show time, only when true right then: a collapsed pill says
+// how to open it (tap on touch screens, click with a mouse), and the
+// shortcuts tip appears only where a hardware keyboard is plausible (any
+// fine pointer: mouse or trackpad) — a phone has no "?" key to press.
+const KEYS_HINT = 'Press ? any time for shortcuts.';
+const mq = (q) => !!window.matchMedia?.(q).matches;
+function stepText(step) {
+  let t = step.text;
+  const el = step.target && document.getElementById(step.target);
+  if (el?.classList.contains('collapsed')) t += ` ${mq('(pointer: coarse)') ? 'Tap' : 'Click'} the pill to open it.`;
+  if (step.target === 'search-form' && mq('(any-pointer: fine)')) t += ` ${KEYS_HINT}`;
+  return t;
+}
 
 export function initUiGuide() {
   if (readPref('uiguide', false)) return;
@@ -86,7 +101,7 @@ export function initUiGuide() {
 
   function show(i) {
     idx = i;
-    text.textContent = STEPS[idx].text;
+    text.textContent = stepText(STEPS[idx]);
     next.textContent = idx === STEPS.length - 1 ? 'Done' : 'Next';
     [...dots.children].forEach((d, k) => d.classList.toggle('on', k === idx));
     place();

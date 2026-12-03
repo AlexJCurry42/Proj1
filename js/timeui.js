@@ -117,6 +117,14 @@ export function initTimeControl() {
     weekday: 'short', month: 'short', day: 'numeric',
     hour: '2-digit', minute: '2-digit'
   });
+  // …and its twin WITH the year, for any shown moment outside the current
+  // year: "Tue, Jun 1, 05:18 AM" alone hid a jump of decades.
+  const chipFmtYear = new Intl.DateTimeFormat(undefined, {
+    weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
+  const formatChip = (d) =>
+    (d.getFullYear() === new Date().getFullYear() ? chipFmt : chipFmtYear).format(d);
   function refresh() {
     const shifted = isTimeShifted();
     const playing = playSpeed() !== 0;
@@ -126,7 +134,11 @@ export function initTimeControl() {
     playBtn?.classList.toggle('playing', playing);
     chip.hidden = !shifted;
     if (shifted) {
-      chip.textContent = (playing ? '▶ ' : '') + chipFmt.format(appNow());
+      // The chip describes the STATE, not an action: a leading "▶" read as
+      // a play button while time was in fact already running.
+      const when = formatChip(appNow());
+      chip.textContent = playing ? `Time-lapse · ${when}` : when;
+      chip.setAttribute('aria-label', `Sky shown for ${when}${playing ? ', time-lapse running' : ''}. Tap to adjust or go back to now.`);
     }
     syncEgg();
   }
@@ -138,9 +150,19 @@ export function initTimeControl() {
   onTimeChange(() => { if (playSpeed() === 0) releaseView('play'); });
 
   let idleSync = null;
-  function openPanel() {
+  // Focus contract (the About dialog's): opening moves the keyboard INTO
+  // the panel — onto the dialog itself (tabindex=-1), so its label is read
+  // and Tab reaches the date first; focusing the date input directly could
+  // pop iOS's picker unasked. Closing with Escape (handled in js/ui.js),
+  // "Back to now" or the clock button hands focus back to whoever opened
+  // it, if the keyboard was still inside (watched via the hidden attribute,
+  // so every closing path is covered without touching ui.js).
+  let opener = null;
+  function openPanel(from) {
     setInputs(appNow());
+    opener = from || btn;
     panel.hidden = false;
+    panel.focus({ preventScroll: true });
     // A panel left sitting open while REAL time passes shows increasingly
     // stale pickers ("play" would read as starting minutes ago) — keep them
     // honest, gently, whenever the user isn't scrubbing or editing.
@@ -151,15 +173,29 @@ export function initTimeControl() {
     }, 30000);
   }
   btn.addEventListener('click', () => {
-    if (panel.hidden) openPanel(); else panel.hidden = true;
+    if (panel.hidden) openPanel(btn); else panel.hidden = true;
   });
   // The amber chip reopens the scrubber — but never re-runs openPanel on a
   // panel that's already up: its unconditional setInputs would clobber a
   // date the user is halfway through typing (Safari doesn't blur inputs on
   // button mousedown, so the in-progress value is still uncommitted).
-  chip.addEventListener('click', () => { if (panel.hidden) openPanel(); });
+  chip.addEventListener('click', () => { if (panel.hidden) openPanel(chip); });
+  let closedByOutsideTap = false;
+  new MutationObserver(() => {
+    if (!panel.hidden) return;
+    // A tap elsewhere already says where attention went: don't pull focus
+    // (and a focus ring) back to the clock button behind the user's back.
+    if (closedByOutsideTap) { closedByOutsideTap = false; opener = null; return; }
+    const ae = document.activeElement;
+    const lost = !ae || ae === document.body || panel.contains(ae);
+    // The chip retires on "Back to now": fall back to the clock button.
+    const back = opener && !opener.hidden && opener.isConnected ? opener : btn;
+    opener = null;
+    if (lost) back.focus({ preventScroll: true });
+  }).observe(panel, { attributes: true, attributeFilter: ['hidden'] });
   document.addEventListener('pointerdown', (e) => {
     if (!panel.hidden && !panel.contains(e.target) && !btn.contains(e.target) && !chip.contains(e.target)) {
+      closedByOutsideTap = true;
       panel.hidden = true;
     }
   });

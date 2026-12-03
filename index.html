@@ -39,7 +39,9 @@
 <link rel="dns-prefetch" href="https://upload.wikimedia.org" />
 
 <!-- No external engine stylesheet: the bundled v3.9 build injects its own
-     styles from JS, and the app hides all engine chrome regardless. -->
+     styles from JS. The app hides the engine's chrome in css/style.css: its
+     location/FoV/status widgets and its logo link (Aladin Lite is credited
+     by name, with a link, in the About panel instead). -->
 <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
@@ -60,8 +62,9 @@
 <a class="skip-link" href="#aladin-lite-div">Skip to sky view</a>
 
 <!-- Full-bleed sky -->
-<!-- tabindex=-1: the skip link must actually MOVE keyboard focus here. -->
-<main id="sky-wrap"><div id="aladin-lite-div" tabindex="-1"></div></main>
+<!-- tabindex=-1: the skip link must actually MOVE keyboard focus here,
+     and the arrow keys pan the sky from it (js/viewstate.js). -->
+<main id="sky-wrap"><div id="aladin-lite-div" tabindex="-1" role="application" aria-label="Sky view. Arrow keys pan, plus and minus zoom."></div></main>
 
 <!-- Center crosshair: four faint ticks marking the identification point -->
 <div id="crosshair" aria-hidden="true"></div>
@@ -176,7 +179,7 @@
 <span id="coords-hud" aria-live="off"></span>
 
 <!-- Time scrubber: popover above the clock button; amber chip while shifted -->
-<div id="time-panel" class="glass-panel" role="dialog" aria-label="Show the sky at another time" hidden>
+<div id="time-panel" class="glass-panel" role="dialog" aria-label="Show the sky at another time" tabindex="-1" hidden>
   <span class="time-title" id="time-title">Show the sky at&hellip;</span>
   <!-- Separate fields: nudging the TIME must never open a calendar. -->
   <div class="time-inputs">
@@ -226,7 +229,7 @@
     <div><span>Pinch / scroll</span><span>Zoom</span></div>
     <div><span>Two-finger twist</span><span>Rotate the view</span></div>
     <div><kbd>/</kbd><span>Search</span></div>
-    <div><kbd>+</kbd> <kbd>−</kbd><span>Zoom in / out</span></div>
+    <div><span><kbd>+</kbd> <kbd>−</kbd></span><span>Zoom in / out</span></div>
     <div><kbd>Esc</kbd><span>Close panels</span></div>
     <div><kbd>?</kbd><span>This sheet</span></div>
   </div>

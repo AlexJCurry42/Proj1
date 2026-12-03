@@ -1713,7 +1713,8 @@ await scenario('onboarding: guided tour steps through, persists; ? and / work', 
   assert(await page.evaluate(() => document.getElementById('spectrum-rail').classList.contains('collapsed')),
     'spectrum rail must start collapsed');
   // The click-through tour: welcome first, then Next walks the targets with
-  // the highlight ring; the Sky Now step keeps the optional-location promise.
+  // the highlight ring; the Sky Now step says what it needs and where the
+  // location stays (it is not "optional": Sky Now can't work without it).
   await page.waitForSelector('#ui-guide', { timeout: 10000 });
   const welcome = await page.textContent('#ui-guide .guide-text');
   assert(/welcome/i.test(welcome), `first step should welcome, got: ${welcome}`);
@@ -1723,13 +1724,13 @@ await scenario('onboarding: guided tour steps through, persists; ? and / work', 
     await page.click('#ui-guide .guide-next');
     await page.waitForTimeout(250);
     const t = await page.textContent('#ui-guide .guide-text');
-    if (/location/i.test(t) && /optional/i.test(t)) sawLocationPromise = true;
+    if (/needs your location/i.test(t) && /stays on this device/i.test(t) && /11 km/.test(t)) sawLocationPromise = true;
     if (await page.evaluate(() => {
       const r = document.getElementById('guide-ring');
       return r && r.style.opacity === '1' && parseFloat(r.style.width) > 10;
     })) ringShown = true;
   }
-  assert(sawLocationPromise, 'a tour step must carry the optional-location promise');
+  assert(sawLocationPromise, 'the Sky Now step must say it needs location, kept on-device and rounded');
   assert(ringShown, 'the highlight ring must mark targets');
   await page.click('#ui-guide .guide-next'); // "Done" on the last step
   await page.waitForTimeout(300);
@@ -2169,19 +2170,240 @@ await scenario('phone layout: dock rows never truncate their labels', async () =
   // iPhone-class viewport: the dock narrows via the max-width media query,
   // and "Horizon & compass" once ellipsized there — the first thing a
   // design-minded eye catches. Deep sky is flipped on first so the widest
-  // count (five digits with separators) is in play while measuring.
-  const { ctx, page } = await newPage(browser, baseURL, { viewport: { width: 390, height: 844 } });
+  // count (five digits with separators) is in play while measuring. The
+  // tablet pass covers the wider-screen dock, which truncated the same
+  // label at 820 px (its rows use a larger font than the phone's).
+  for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }]) {
+    const { ctx, page } = await newPage(browser, baseURL, { viewport });
+    await page.click('#dock-collapse');
+    await page.waitForTimeout(700);
+    await flipRow(page, 'Deep sky');
+    await page.waitForTimeout(3000);
+    const bad = await page.evaluate(() => [...document.querySelectorAll('#layer-dock-list .toggle-text')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1)
+      .map((el) => el.textContent));
+    assert(bad.length === 0, `truncated dock labels at ${viewport.width} px: ${bad.join(', ')}`);
+    // The dock as a whole must still fit the viewport.
+    const dock = await page.locator('#layer-dock').boundingBox();
+    assert(dock.x >= 0 && dock.x + dock.width <= viewport.width, `dock must fit the ${viewport.width} px viewport`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    await ctx.close();
+  }
+});
+
+// Press Tab n times; report where each stop landed.
+async function tabWalk(page, n) {
+  const stops = [];
+  for (let i = 0; i < n; i++) {
+    await page.keyboard.press('Tab');
+    stops.push(await page.evaluate(() => {
+      const a = document.activeElement;
+      return {
+        id: a.id || `${a.tagName}.${a.className}`,
+        inDockList: !!a.closest?.('#layer-dock-list'),
+        inEngine: !!a.closest?.('#aladin-lite-div') && a.id !== 'aladin-lite-div'
+      };
+    }));
+  }
+  return stops;
+}
+
+await scenario('collapsed dock: inert, no tab stops; opening restores them', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  // Collapsed is the default: the faded list must be gone for keyboards
+  // and screen readers alike (inert), not merely invisible.
+  assert(await page.evaluate(() => document.getElementById('layer-dock').classList.contains('collapsed')),
+    'dock starts collapsed');
+  assert(await page.evaluate(() => document.getElementById('layer-dock-list').inert === true),
+    'a collapsed dock list must be inert');
+  await page.evaluate(() => document.activeElement?.blur());
+  const closed = await tabWalk(page, 25);
+  assert(!closed.some((s) => s.inDockList),
+    `Tab must never reach the collapsed dock's switches: ${closed.map((s) => s.id).join(' > ')}`);
+  // Open it: inert lifts, and Tab from the chevron walks into the switches.
   await page.click('#dock-collapse');
-  await page.waitForTimeout(700);
-  await flipRow(page, 'Deep sky');
-  await page.waitForTimeout(3000);
-  const bad = await page.evaluate(() => [...document.querySelectorAll('#layer-dock-list .toggle-text')]
-    .filter((el) => el.scrollWidth > el.clientWidth + 1)
-    .map((el) => el.textContent));
-  assert(bad.length === 0, `truncated dock labels at phone width: ${bad.join(', ')}`);
-  // The dock as a whole must still fit the narrow viewport.
-  const dock = await page.locator('#layer-dock').boundingBox();
-  assert(dock.x >= 0 && dock.x + dock.width <= 390, 'dock must fit the phone viewport');
+  await page.waitForTimeout(600);
+  assert(await page.evaluate(() => document.getElementById('layer-dock-list').inert === false),
+    'an open dock list must not be inert');
+  await page.focus('#dock-collapse');
+  const open = await tabWalk(page, 3);
+  assert(open.every((s) => s.inDockList),
+    `Tab from the chevron must enter the open dock: ${open.map((s) => s.id).join(' > ')}`);
+  // Folding it again (focus inside the list) restores inert and hands the
+  // keyboard to the chevron rather than dropping it on <body>.
+  await page.evaluate(() => document.getElementById('dock-collapse').click());
+  await page.waitForTimeout(300);
+  assert(await page.evaluate(() => document.getElementById('layer-dock-list').inert === true),
+    'folding again must restore inert');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('red mode: no white, blue or green light left in the chrome', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { viewport: { width: 820, height: 1180 } });
+  await page.click('#redlight-toggle');
+  await page.click('#spectrum-collapse');
+  await page.waitForTimeout(500);
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(1500); // folds, row entrances and fades settle
+  assert(await page.evaluate(() => document.body.classList.contains('redlight') &&
+    !document.getElementById('layer-dock').classList.contains('collapsed') &&
+    !document.getElementById('spectrum-rail').classList.contains('collapsed')), 'red mode with dock and rail open');
+  // Both switch states must be on screen (the Animations switch is on).
+  assert(await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll('#layer-dock-list input[role="switch"]')];
+    return boxes.some((b) => b.checked) && boxes.some((b) => !b.checked);
+  }), 'expected checked and unchecked switches in view');
+  // Every reasonably lit pixel over the dock, the rail and both button bars
+  // must be RED light: green and blue well below red. Anti-aliased edges of
+  // red shapes on black stay red, so the tolerance is tiny.
+  const report = [];
+  for (const sel of ['#layer-dock', '#spectrum-rail', '#top-bar', '#bottom-bar']) {
+    const box = await page.locator(sel).boundingBox();
+    const img = decodePng(await page.screenshot({ clip: box }));
+    let lit = 0, bad = 0, worst = null;
+    for (let i = 0; i < img.w * img.h; i++) {
+      const r = img.data[i * img.ch], g = img.data[i * img.ch + 1], b = img.data[i * img.ch + 2];
+      if (Math.max(r, g, b) < 40) continue; // too dark to matter
+      lit++;
+      if (g > 0.5 * r + 10 || b > 0.5 * r + 10) {
+        bad++;
+        if (!worst || g + b > worst[1] + worst[2]) worst = [r, g, b];
+      }
+    }
+    report.push(`${sel}: ${bad}/${lit} non-red${worst ? ` (worst rgb ${worst.join(',')})` : ''}`);
+    assert(lit > 200, `${sel}: expected visible chrome to sample, got ${lit} lit pixels`);
+    assert(bad <= lit * 0.002, `non-red light in red mode — ${report.join('; ')}`);
+  }
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('engine logo: hidden and never a tab stop; Aladin Lite credited in About', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { viewport: { width: 390, height: 844 } });
+  const logo = await page.evaluate(() => {
+    const c = document.querySelector('#aladin-lite-div .aladin-logo-container');
+    if (!c) return { missing: true };
+    const r = c.getBoundingClientRect();
+    return { display: getComputedStyle(c).display, w: r.width, h: r.height };
+  });
+  assert(logo.missing || (logo.display === 'none' && logo.w === 0 && logo.h === 0),
+    `the engine logo must not render: ${JSON.stringify(logo)}`);
+  await page.evaluate(() => document.activeElement?.blur());
+  const stops = await tabWalk(page, 12);
+  assert(!stops.some((s) => s.inEngine), `no engine link may take focus: ${stops.map((s) => s.id).join(' > ')}`);
+  // The credit lives where credits belong.
+  await page.click('#brand-btn');
+  await page.waitForTimeout(400);
+  assert(await page.evaluate(() => [...document.querySelectorAll('#about-content a')]
+    .some((a) => /Aladin Lite/.test(a.textContent) && /aladin\.cds\.unistra\.fr/.test(a.href))),
+  'the About panel must credit Aladin Lite with a link');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('location denied: plain words, never the raw browser error', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  await page.click('#skynow-btn');
+  await page.waitForTimeout(600);
+  if (await page.evaluate(() => !document.getElementById('loc-card').hidden)) await page.click('#loc-accept');
+  await page.waitForFunction(() => !!document.querySelector('.toast-error .toast-msg'), null, { timeout: 15000 });
+  const msg = await page.evaluate(() => document.querySelector('.toast-error .toast-msg').textContent);
+  assert(/Sky Now needs your location/.test(msg) && /tap Sky Now again/.test(msg),
+    `a denial must say in plain words how to allow location: ${msg}`);
+  assert(!/User denied|Geolocation/.test(msg), `the raw browser error must never show: ${msg}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('time chip: the year outside this year, a state not a play glyph; focus in and back', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  const year = new Date().getFullYear();
+  await page.click('#time-btn');
+  await page.waitForTimeout(300);
+  assert(await page.evaluate(() => document.getElementById('time-panel').contains(document.activeElement)),
+    'opening the time panel must move focus into it');
+  const setDate = (v) => page.evaluate((val) => {
+    const d = document.getElementById('time-date');
+    d.value = val;
+    d.dispatchEvent(new Event('change', { bubbles: true }));
+  }, v);
+  await setDate(`${year + 5}-06-01`);
+  await page.waitForTimeout(300);
+  let chip = await page.textContent('#time-chip');
+  assert(chip.includes(String(year + 5)), `another year must show in the chip: "${chip}"`);
+  assert(!chip.includes('▶'), `the chip must not wear a play glyph: "${chip}"`);
+  await setDate(`${year}-${new Date().getMonth() < 6 ? '11' : '02'}-15`);
+  await page.waitForTimeout(300);
+  chip = await page.textContent('#time-chip');
+  assert(!chip.includes(String(year)), `the current year stays implicit: "${chip}"`);
+  // Running time-lapse is named as a state, not offered as a button.
+  await page.click('#time-play');
+  await page.waitForTimeout(400);
+  chip = await page.textContent('#time-chip');
+  assert(/Time-lapse/.test(chip) && !chip.includes('▶'), `a playing chip must describe the state: "${chip}"`);
+  await page.click('#time-play');
+  // Escape closes the panel and returns focus to the clock button.
+  await page.focus('#time-date');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  assert(await page.evaluate(() => document.getElementById('time-panel').hidden), 'Escape closes the time panel');
+  const back = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+  assert(back === 'time-btn', `closing must return focus to the clock button, got ${back}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('skip link: lands on the sky, and the arrow keys pan it', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('Tab');
+  assert(await page.evaluate(() => document.activeElement?.classList.contains('skip-link')),
+    'the first Tab stop is the skip link');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  assert(await page.evaluate(() => document.activeElement?.id === 'aladin-lite-div'),
+    'the skip link must move focus onto the sky');
+  const before = await page.evaluate(() => window.__aladin.getRaDec());
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+  await page.waitForTimeout(600);
+  const after = await page.evaluate(() => window.__aladin.getRaDec());
+  const moved = Math.hypot(((after[0] - before[0] + 540) % 360) - 180, after[1] - before[1]);
+  assert(moved > 0.5, `the arrow keys must pan the sky (moved ${moved.toFixed(2)}°)`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('touch targets: toast ✕, legend ✕ and tour Skip answer across 44 × 44', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { guide: true, viewport: { width: 390, height: 844 } });
+  await page.waitForSelector('#ui-guide .guide-skip', { timeout: 10000 });
+  await page.click('#coords-hud'); // an info toast, with its ✕
+  await page.waitForSelector('.toast .toast-close');
+  // The 3-D legend only exists inside the cosmic-web mode; its ✕ is styled
+  // by selector, so a stand-in with the same structure measures the CSS.
+  await page.evaluate(() => {
+    const lg = document.createElement('div');
+    lg.id = 'cosmos-legend';
+    lg.className = 'glass-panel';
+    lg.style.cssText = 'display:block; top:60%; bottom:auto'; // clear of the tour card
+    lg.innerHTML = '<strong>Stand-in</strong><p>legend</p><button class="legend-close" aria-label="Close"></button>';
+    document.body.appendChild(lg);
+  });
+  await page.waitForTimeout(400); // entrance animations settle
+  for (const sel of ['.toast .toast-close', '#cosmos-legend .legend-close', '#ui-guide .guide-skip']) {
+    const hit = await page.evaluate((s) => {
+      const el = document.querySelector(s);
+      const r = el.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const misses = [];
+      for (const [dx, dy] of [[-21, 0], [21, 0], [0, -21], [0, 21], [-21, -21], [21, 21], [-21, 21], [21, -21]]) {
+        const at = document.elementFromPoint(cx + dx, cy + dy);
+        if (!at || !(at === el || el.contains(at))) misses.push(`${dx},${dy}→${at ? at.id || at.className : 'none'}`);
+      }
+      return { size: `${Math.round(r.width)}×${Math.round(r.height)}`, misses };
+    }, sel);
+    assert(hit.misses.length === 0, `${sel} (${hit.size} visible) must answer taps across 44×44: ${hit.misses.join('; ')}`);
+  }
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

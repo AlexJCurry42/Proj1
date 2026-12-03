@@ -1,7 +1,8 @@
 // Project Planetarium — view-state controller: the globe/inside view mode
 // (projection + FoV caps), the per-survey zoom floor with its ease-out,
 // the shareable permalink hash, the share button, the floating zoom
-// buttons and the coordinates HUD. Everything here answers one question —
+// buttons, arrow-key panning, the search placeholder's phone-width fit and
+// the coordinates HUD. Everything here answers one question —
 // "what is the camera allowed to show, and how do we describe it?" —
 // extracted from app.js, which now only boots and wires.
 
@@ -131,7 +132,7 @@ export function initViewState(aladin, { onZoom, onPosition, initialViewMode, spe
     updateHash();
     if (announce) {
       showToast(mode === 'inside'
-        ? 'Inside view: you are standing within the celestial sphere — the sky wraps around you. Zoom out past 180° to feel it.'
+        ? 'Inside view: you are standing at the center of the sky, looking out. Zoom all the way out and it curves around you like a planetarium dome.'
         : 'Globe view: the celestial sphere seen from outside.', 'info', 6000);
     }
   }
@@ -150,6 +151,38 @@ export function initViewState(aladin, { onZoom, onPosition, initialViewMode, spe
   }
   document.getElementById('zoom-in')?.addEventListener('click', () => zoomBy(0.5));
   document.getElementById('zoom-out')?.addEventListener('click', () => zoomBy(2));
+
+  // Keyboard panning. "Skip to sky view" lands focus on the sky container
+  // (#aladin-lite-div, tabindex=-1), but the engine has no keyboard
+  // navigation of its own, so the arrows pan from here: a tenth of the view
+  // per press, a third with Shift. Steps are taken in SCREEN directions via
+  // pix2world, so they stay right under view rotation and in either
+  // projection. (+ and − already zoom from anywhere: js/ui.js.)
+  const skyEl = document.getElementById('aladin-lite-div');
+  const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  skyEl?.addEventListener('keydown', (e) => {
+    const dir = ARROWS[e.key];
+    if (!dir || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault(); // never scroll the page instead
+    try {
+      const w = skyEl.clientWidth, h = skyEl.clientHeight;
+      const step = Math.min(w, h) * (e.shiftKey ? 0.33 : 0.1);
+      const to = aladin.pix2world(w / 2 + dir[0] * step, h / 2 + dir[1] * step);
+      if (to && Number.isFinite(to[0]) && Number.isFinite(to[1])) aladin.gotoRaDec(to[0], to[1]);
+    } catch (err) { /* step lands off the sphere, or the engine is mid-init */ }
+  });
+
+  // The phone search pill leaves ~100 px for the input, which clipped
+  // "Search the sky" to "Search the sk". Below the phone breakpoint the
+  // placeholder is the short word; the field's label and aria-label keep
+  // the descriptive name for assistive tech at every width.
+  const searchIn = document.getElementById('search-input');
+  const phoneWidth = window.matchMedia?.('(max-width: 640px)');
+  if (searchIn && phoneWidth) {
+    const fitPlaceholder = () => { searchIn.placeholder = phoneWidth.matches ? 'Search' : 'Search the sky'; };
+    fitPlaceholder();
+    phoneWidth.addEventListener?.('change', fitPlaceholder);
+  }
 
   // ------------------------------------------------------- Coordinates HUD ---
   // One whisper of text, bottom-right: the view center's coordinates.

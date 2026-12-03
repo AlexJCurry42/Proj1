@@ -94,17 +94,29 @@ export function addToggle(listEl, { label, color, checked = true, sub = false, p
 export function initDockCollapse() {
   const dock = document.getElementById('layer-dock');
   const btn = document.getElementById('dock-collapse');
+  const list = document.getElementById('layer-dock-list');
   if (!dock || !btn) return; // stale HTML mid-deploy: skip, never crash boot
   let expandedAt = 0; // grace: residual view motion (horizon-lock settle,
                       // flight tail) must not slam the dock shut as it opens
+  // The folded list is only faded out (CSS keeps it laid out so the fold
+  // can animate), so it must also leave the Tab order and the accessibility
+  // tree: `inert` while collapsed, or keyboard and VoiceOver users step
+  // through fifteen invisible switches. Restored the moment it opens.
+  function applyCollapsed(c) {
+    // Focus inside a list about to go inert would fall to <body>: hand it to
+    // the chevron that reopens the list instead.
+    if (c && list?.contains(document.activeElement)) btn.focus({ preventScroll: true });
+    dock.classList.toggle('collapsed', c);
+    if (list) list.inert = c;
+    btn.setAttribute('aria-expanded', String(!c));
+    btn.setAttribute('aria-label', c ? 'Expand the layers menu' : 'Collapse the layers menu');
+  }
   // Only a DELIBERATE chevron tap persists the preference: auto-collapse
   // (outside taps, view motion) is session courtesy, and letting it write
   // the pref overwrote the user's explicit "keep it open" within seconds.
   function setCollapsed(c, persist = false) {
     if (!c) expandedAt = performance.now();
-    dock.classList.toggle('collapsed', c);
-    btn.setAttribute('aria-expanded', String(!c));
-    btn.setAttribute('aria-label', c ? 'Expand the layers menu' : 'Collapse the layers menu');
+    applyCollapsed(c);
     if (persist) writePref('dockcollapsed', c);
   }
   btn.addEventListener('click', () => setCollapsed(!dock.classList.contains('collapsed'), true));
@@ -112,11 +124,7 @@ export function initDockCollapse() {
   // Collapsed by default: the dock must not open itself over the sky on a
   // first visit — the guided tour points it out instead. The user's own
   // expand/collapse choice persists from then on.
-  if (readPref('dockcollapsed', true) === true) {
-    dock.classList.add('collapsed');
-    btn.setAttribute('aria-expanded', 'false');
-    btn.setAttribute('aria-label', 'Expand the layers menu');
-  }
+  if (readPref('dockcollapsed', true) === true) applyCollapsed(true);
   // The open dock behaves like a popover: any tap OUTSIDE it puts it away
   // (taps inside — flipping switches, scrolling the list — leave it open).
   document.addEventListener('pointerdown', (e) => {
