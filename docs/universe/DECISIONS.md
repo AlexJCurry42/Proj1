@@ -76,6 +76,12 @@ document's recommendation differs from a decision here, this file wins.
     and level of detail). For Andromeda, whose stars have no individual
     distances, real stars sit at their measured sky positions with depth
     marked as modelled.
+24. **Deferred for now: the Milky Way and Andromeda models and their
+    stars** (decisions 21, for those two galaxies, and 23). The owner:
+    "For now, defer Milky Way and Andromeda models along with their stars.
+    Focus on the other fundamental things that need to happen." They are
+    not to be started until the owner brings them back; nothing else may
+    depend on them.
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
