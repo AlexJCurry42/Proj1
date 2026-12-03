@@ -1415,6 +1415,7 @@ await test('fetchFromMirrors: an empty answer asks the next mirror; unreachable 
       const who = url.startsWith(cfa.url) ? 'cfa' : 'cds';
       calls.push(who);
       if (script[who] === 'down') throw new TypeError('Failed to fetch');
+      if (script[who] === 'refuses') return { ok: false, status: 400, text: async () => '' };
       return { ok: true, status: 200, text: async () => script[who] };
     };
     try {
@@ -1428,6 +1429,10 @@ await test('fetchFromMirrors: an empty answer asks the next mirror; unreachable 
   assert.ok(r.empty && r.calls.length === 2 && r.mirror === cfa.name, `every mirror empty: one empty answer, not an outage: ${JSON.stringify(r)}`);
   r = await run({ cfa: 'nothing', cds: 'down' });
   assert.ok(r.empty && !r.kind, `an empty answer plus a dead mirror is still an answer: ${JSON.stringify(r)}`);
+  r = await run({ cfa: 'nothing', cds: 'refuses' });
+  assert.ok(r.empty && !r.kind && r.calls.length === 2, `an empty answer outranks a later mirror's refusal: ${JSON.stringify(r)}`);
+  r = await run({ cfa: 'refuses', cds: 'hit' });
+  assert.deepEqual(r, { calls: ['cfa'], kind: 'rejected' }, 'a refusal with no answer before it still stops the walk');
   r = await run({ cfa: 'down', cds: 'down' });
   assert.equal(r.kind, 'unreachable', 'no answer at all is an outage');
   r = await run({ cfa: 'hit', cds: 'hit' });

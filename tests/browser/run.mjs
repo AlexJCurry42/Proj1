@@ -1671,17 +1671,24 @@ await scenario('name search: local names need no network; Sesame fails over; out
   const { ctx, page } = await newPage(browser, baseURL);
   await watchToasts(page);
   const asked = [];
+  // What each mirror does: by host (cfa, cds), or `inOrder`, by the order
+  // the app asks in (which mirror comes first depends on which answered
+  // last, so the cases about "the first one asked" script the order).
   let mode = { cfa: 'ok', cds: 'ok', delay: 0 };
   await page.route((u) => SESAME_HOST(new URL(u)), async (route) => {
     const u = new URL(route.request().url());
     const host = u.hostname === 'vizier.cfa.harvard.edu' ? 'cfa' : 'cds';
     asked.push(host);
+    const does = mode.inOrder ? mode.inOrder[asked.length - 1] : mode[host];
     if (mode.delay) await new Promise((r) => setTimeout(r, mode.delay));
     const name = decodeURIComponent(u.search.slice(1));
-    if (mode[host] === 'down') return route.abort('connectionrefused');
-    if (mode[host] === 'nothing') return route.fulfill({ status: 200, headers: CORS, contentType: 'text/xml', body: sesameXml(name, null) });
+    if (does === 'down') return route.abort('connectionrefused');
+    if (does === 'nothing') return route.fulfill({ status: 200, headers: CORS, contentType: 'text/xml', body: sesameXml(name, null) });
     return route.fulfill({ status: 200, headers: CORS, contentType: 'text/xml', body: sesameXml(name, 12.3456, 45.678) });
   });
+  const MIRROR_NAME = { cfa: 'CfA mirror', cds: 'CDS Strasbourg' };
+  const credit = () => page.evaluate(() => [...document.querySelectorAll('#detail-content p.hint')]
+    .map((p) => p.textContent).find((t) => t.startsWith('Source: '))?.slice(8) || '');
   const search = async (q) => {
     await page.evaluate(() => { window.__toasts.length = 0; });
     asked.length = 0;
@@ -1705,6 +1712,16 @@ await scenario('name search: local names need no network; Sesame fails over; out
   await search('HD 4747');
   await waitFor(page, () => /HD 4747/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'HD 4747 from the first mirror');
   assert(asked.join(',') === 'cfa', `the first Sesame mirror must be asked first and only, got ${asked.join(',')}`);
+  // The credit names the mirror that answered.
+  assert((await credit()).startsWith('Sesame name resolver (CfA mirror)'), `the credit must name the mirror that answered: "${await credit()}"`);
+
+  // A catalogue number that merely STARTS a bundled designation ("NGC 1"
+  // begins "NGC 1277", which the app knows) is not that object: the name
+  // service is asked, and its answer is what opens.
+  await search('NGC 1');
+  await waitFor(page, () => /^NGC 1$/.test((document.querySelector('#detail-content h3')?.textContent || '').trim()), null, 10000,
+    '"NGC 1" resolved by the name service, not hijacked by a longer bundled name');
+  assert(asked.join(',') === 'cfa', `"NGC 1" must go to the name service, asked: ${asked.join(',') || 'nobody'}`);
 
   // 3. The first mirror fails: the second answers, silently.
   mode = { cfa: 'down', cds: 'ok', delay: 0 };
@@ -1712,6 +1729,7 @@ await scenario('name search: local names need no network; Sesame fails over; out
   await waitFor(page, () => /HD 4748/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000, 'HD 4748 from the second mirror');
   assert(asked.join(',') === 'cfa,cds', `must fail over to the second mirror, got ${asked.join(',')}`);
   assert((await errorToasts()).length === 0, 'a working fallback stays silent');
+  assert((await credit()).startsWith('Sesame name resolver (CDS Strasbourg)'), `the credit must follow the mirror that answered: "${await credit()}"`);
 
   // 4. Both down: a visible "Searching…" state while in flight, then
   //    exactly one plain message — no raw error text, no "No results".
@@ -1728,16 +1746,95 @@ await scenario('name search: local names need no network; Sesame fails over; out
   assert(await page.evaluate(() => !document.getElementById('search-form').hasAttribute('aria-busy') &&
     document.querySelector('#search-form .search-busy').hidden), 'the busy state must clear');
 
-  // 5. A genuine negative answer is the only "No results found" — and it
-  //    is an answer, so no other mirror is asked.
+  // 5. "Nothing found" from one mirror is not the last word (a degraded
+  //    mirror says that about real objects): the other is asked too. When
+  //    both say it, that is the only "No results found", said once.
+  const notFoundOnce = async (q, what) => {
+    await search(q);
+    await waitFor(page, () => window.__toasts.length > 0, null, 15000, `the not-found message (${what})`);
+    await page.waitForTimeout(800); // a stray second message would land here
+    errs = await errorToasts();
+    assert(errs.length === 1 && errs[0].text.includes(`No results found for "${q}".`),
+      `${what}: "No results found", once, expected; got ${JSON.stringify(errs)}`);
+    assert([...asked].sort().join(',') === 'cds,cfa', `${what}: each mirror must be asked exactly once, got ${asked.join(',')}`);
+  };
   mode = { cfa: 'nothing', cds: 'nothing', delay: 0 };
-  await search('Zorblax 9');
-  await waitFor(page, () => window.__toasts.length > 0, null, 10000, 'the not-found message');
-  await page.waitForTimeout(800);
-  errs = await errorToasts();
-  assert(errs.length === 1 && /No results found for "Zorblax 9"/.test(errs[0].text),
-    `a not-found answer must say so once, got ${JSON.stringify(errs)}`);
-  assert(asked.length === 1, `a negative answer is an answer: no failover, got ${asked.join(',')}`);
+  await notFoundOnce('Zorblax 9', 'both mirrors answer nothing');
+  // One answers nothing and the other cannot be reached: still an answer
+  // ("not found"), not an outage.
+  mode = { inOrder: ['nothing', 'down'], delay: 0 };
+  await notFoundOnce('Zorblax 10', 'one mirror answers nothing, the other is down');
+
+  // 6. The first mirror asked answers "nothing", the next one knows the
+  //    object: it opens, silently, credited to the mirror that knew it.
+  mode = { inOrder: ['nothing', 'ok'], delay: 0 };
+  await search('HD 4749');
+  await waitFor(page, () => /HD 4749/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 10000,
+    'HD 4749 from the mirror asked second, after the first answered "nothing"');
+  assert(asked.length === 2 && asked[0] !== asked[1], `both mirrors must be asked, once each, got ${asked.join(',')}`);
+  assert((await errorToasts()).length === 0, `no message when the second mirror knows the object: ${JSON.stringify(await errorToasts())}`);
+  assert((await credit()).startsWith(`Sesame name resolver (${MIRROR_NAME[asked[1]]})`),
+    `the credit must name the mirror that answered (${asked[1]}): "${await credit()}"`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+// "Searching…" (aria-busy on the form) means exactly: a network search that
+// is still the current one is in flight. It once stayed up for good when a
+// locally resolved search followed a slow network one.
+await scenario('search: "Searching…" shows only while the current search is on the network', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  // Both name-service mirrors hang for 3 s, then fail.
+  let asked = 0;
+  await page.route((u) => SESAME_HOST(new URL(u)), async (route) => {
+    asked++;
+    await new Promise((r) => setTimeout(r, 3000));
+    await route.abort('connectionrefused').catch(() => { /* the page moved on */ });
+  });
+  const submit = async (q) => {
+    await page.fill('#search-input', q);
+    await page.press('#search-input', 'Enter');
+  };
+  const busy = () => page.evaluate(() => document.getElementById('search-form').getAttribute('aria-busy') === 'true' ||
+    !document.querySelector('#search-form .search-busy').hidden);
+  const becomesBusy = (what) => waitFor(page, () => document.getElementById('search-form').getAttribute('aria-busy') === 'true' &&
+    !document.querySelector('#search-form .search-busy').hidden, null, 3000, `"Searching…" for ${what}`);
+  const errorToasts = async () => (await toasts(page)).filter((t) => /error/.test(t.kind));
+
+  // A slow network search, then a name the app knows: the local result
+  // supersedes it, so the busy state goes at once and stays gone when the
+  // superseded search finally fails (which it does silently).
+  await submit('zzqq');
+  await becomesBusy('a network search');
+  await submit('M31');
+  await waitFor(page, () => /Andromeda/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 3000, 'M31 resolved locally');
+  assert(!(await busy()), '"Searching…" must clear the moment a local result supersedes the network search');
+  await page.waitForTimeout(7500); // both mirrors have failed by now
+  assert(asked === 2, `premise: the superseded search ran its course (${asked} requests)`);
+  assert(!(await busy()), '"Searching…" must not be left on by a superseded search');
+  assert((await errorToasts()).length === 0, `a superseded search says nothing: ${JSON.stringify(await errorToasts())}`);
+
+  // An empty box searches for nothing: the search in flight stays current.
+  await submit('zzqq two');
+  await becomesBusy('the second network search');
+  await submit('');
+  await page.waitForTimeout(300);
+  assert(await busy(), 'an empty Enter must not end "Searching…" for the search still in flight');
+  // Coordinates need no network: they supersede it and are never busy.
+  await submit('10.5 41.2');
+  await page.waitForTimeout(300);
+  assert(!(await busy()), 'a coordinate search is not a network search: no "Searching…"');
+
+  // The current search clears its own state when it settles, with its one message.
+  await submit('zzqq three');
+  await becomesBusy('the third network search');
+  await waitFor(page, () => window.__toasts.some((t) => /error/.test(t.kind)), null, 20000, 'the unreachable message');
+  assert(!(await busy()), '"Searching…" must clear when the current search fails');
+  await page.waitForTimeout(4000); // the second search's leftovers would speak here
+  const errs = await errorToasts();
+  assert(errs.length === 1 && /can.t reach the name service/.test(errs[0].text),
+    `one message, for the current search only: ${JSON.stringify(errs)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
