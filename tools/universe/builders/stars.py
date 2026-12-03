@@ -27,8 +27,9 @@ LAYER = "stars_near"
 LATTICE_STEP_PC = 0.004        # A5: +-131 pc in int16, quantisation error +-0.002 pc per axis
 LATTICE_CENTER = (0.0, 0.0, 0.0)
 
-GAIA_WHERE = ("parallax > 10 AND parallax_over_error > 10 AND ruwe < 1.4 "
-              "AND phot_g_mean_mag + 5 * LOG10(parallax) - 10 < 8")
+GAIA_WHERE = "parallax > 10 AND parallax_over_error > 10 AND ruwe < 1.4"
+# Applied here, not in ADQL: IRSA's TAP (Oracle) has no LOG10 (run 47072757207).
+MAX_ABS_G = 8.0
 HIP_WHERE = "parallax > 10 AND parallax > 10 * parallax_error AND hip_mag < 4.5"
 # A Hipparcos star is the same star as a Gaia one within this radius and
 # magnitude difference (proper motion moves the nearest stars up to ~1 arcmin
@@ -125,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
     g, service = gaia.fetch_first_available(args.gaia_service or ["irsa", "esa"], where, cache=cache,
                                             chunked=not args.sample, log=report.log)
     report.stage(f"Gaia DR3 rows from {gaia.SERVICES[service].name}", len(g["source_id"]))
+    bright = starmath.absolute_mag(g["phot_g_mean_mag"], g["parallax"]) < MAX_ABS_G
+    g = {name: column[bright] for name, column in g.items()}
+    report.stage(f"Gaia stars with M_G < {MAX_ABS_G:g}", len(g["source_id"]))
     if len(np.unique(g["source_id"])) != len(g["source_id"]):
         raise SystemExit("Gaia answer has duplicate source_id values")
 
