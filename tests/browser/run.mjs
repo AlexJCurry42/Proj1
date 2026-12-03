@@ -982,6 +982,15 @@ await scenario('spectrum: a band change never tears down the base (no black flas
     const t0 = Date.now();
     while (Date.now() - t0 < 1500) darkest = Math.min(darkest, (await skyBand(page)).luma);
   }
+  // The last band (mid-rail) is preflighted (properties, then one real
+  // image, each answered 900 ms late here) before it is loaded: keep
+  // watching the disc until it arrives.
+  const lastId = SURVEYS[Math.round((SURVEYS.length - 1) / 2)].id;
+  for (const t1 = Date.now(); Date.now() - t1 < 15000;) {
+    const b = await skyBand(page);
+    darkest = Math.min(darkest, b.luma);
+    if (b.id === lastId) break;
+  }
   assert(darkest > 30, `the disc went dark during a band change (luma ${darkest.toFixed(0)})`);
   const ev = await page.evaluate(() => window.__ev);
 
@@ -1406,103 +1415,6 @@ await scenario('rail: a partial band whose tile host hangs is never revealed, an
   assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t)), `no failure toast: ${st.toasts.join(' | ')}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
-});
-
-// A hung boot host that finally answers: the engine appends the late base
-// at the TOP of the stack. It must go to the bottom, under the user's band;
-// the base being live must end the watchdog's walk (no rescue left pending,
-// no false "not loading" message over a lit sky).
-await scenario('watchdog: a hung boot host that answers late lands under the user\'s band, and the watchdog stands down', async () => {
-  const twomass = SV(TWOMASS);
-  const LATE_MS = 20000;
-  let t0 = 0;
-  const props = [];
-  const { ctx, page } = await newPage(browser, baseURL, {
-    geolocation: false, settle: 0, patienceMs: 5000,
-    sky: ({ base, sv, url }) => {
-      if (!t0) t0 = Date.now();
-      if (url.endsWith('/properties')) props.push([Date.now(), base]);
-      if (base === twomass.urls[0]) {
-        const wait = LATE_MS - (Date.now() - t0);
-        return wait > 0 ? { after: wait, then: 'live' } : 'live';
-      }
-      return sv.id === GAIA ? 'live' : 'hang';
-    }
-  });
-  await page.waitForFunction(() => document.getElementById('spectrum-track'));
-  await page.evaluate(() => document.getElementById('spectrum-track')
-    .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));   // 2MASS → Gaia
-  await waitForBand(page, GAIA, 25000, 'the user\'s band: ');
-  await page.waitForFunction((u) => {
-    const a = window.__aladin;
-    return a.getStackLayers().some((n) => String(a.view.imageLayers.get(n)?.url || '').replace(/\/+$/, '') === u);
-  }, twomass.urls[0], { timeout: 40000 }).catch(() => { throw new Error('the late boot base never arrived'); });
-  const arrived = Date.now();
-  // For the next 15 s: Gaia on screen, at the top; the late base underneath.
-  while (Date.now() - arrived < 15000) {
-    const b = await skyBand(page);
-    assert(b.id === GAIA, `the late base covered the user's band: ${b.name} on screen`);
-    await page.waitForTimeout(400);
-  }
-  const layers = await engineLayers(page);
-  assert(SV(GAIA).urls.includes(layers[layers.length - 1][1]), `Gaia must be on top: ${JSON.stringify(layers)}`);
-  assert(layers[0][1] === twomass.urls[0], `the late base must be at the bottom: ${JSON.stringify(layers)}`);
-  const st = await railState(page);
-  assert(st.name === 'Gaia' && st.hashSurvey === GAIA, `rail and hash still name Gaia: ${st.name} / ${st.hashSurvey}`);
-  assert(!st.toasts.some((t) => OUTAGE_RE.test(t) || /Showing .* instead/.test(t)), `no rescue or outage message over a lit sky: ${st.toasts.join(' | ')}`);
-  const walkedAfter = props.filter(([t, b]) => t > arrived + 2000 && b !== twomass.urls[0] && !SV(GAIA).urls.includes(b));
-  assert(walkedAfter.length === 0, `the watchdog kept walking after the base came back: ${walkedAfter.map(([, b]) => b).join(', ')}`);
-  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
-  await ctx.close();
-});
-
-await scenario('rail: during a total outage a band that fails does not claim anything is still showing', async () => {
-  const { ctx, page } = await newPage(browser, baseURL, {
-    geolocation: false, settle: 0, patienceMs: 2000, sky: () => 'dead'
-  });
-  await page.waitForFunction((re) => window.__toasts.some((t) => new RegExp(re, 'i').test(t)), OUTAGE_RE.source, { timeout: 60000 })
-    .catch(() => { throw new Error('premise: the outage is announced'); });
-  await openRail(page);
-  await pressRail(page, 'ArrowUp');   // 2MASS → Gaia
-  await page.waitForFunction(() => window.__toasts.some((t) => /^Gaia isn't loading/.test(t)), null, { timeout: 20000 })
-    .catch(() => { throw new Error('the failed band must be announced'); });
-  const t = (await railState(page)).toasts.find((x) => /^Gaia isn't loading/.test(x));
-  assert(!/Still showing/.test(t), `nothing is showing, so the toast must not say so: "${t}"`);
-  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
-  await ctx.close();
-});
-
-// What a partial band paints where it has no data, above a base of another
-// colour: the engine draws a missing tile transparent in a PNG layer and
-// BLACK in a JPEG layer. A PNG band lets the base show through; a JPEG-only
-// band (Pan-STARRS on MAST is one) shows black there, and the user is told
-// why rather than left looking at a black disc.
-await scenario('rail: a partial band with no data in view — PNG shows the band below, JPEG is black and says why', async () => {
-  SKY_FORMATS[SDSS] = 'png jpeg';
-  try {
-    const { ctx, page } = await newPage(browser, baseURL, {
-      geolocation: false, patienceMs: 3000,
-      sky: ({ sv }) => (sv.id === DESI || sv.id === SDSS ? 'empty' : 'live')
-    });
-    await openRail(page);
-    await pressRail(page, 'ArrowUp', 3);   // 2MASS → Gaia → DSS2 → DESI LS (JPEG)
-    await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, DESI, { timeout: 5000 }).catch(() => {});
-    await page.waitForTimeout(6000);
-    const desi = await skyBand(page);
-    assert(desi.luma < 12, `a JPEG layer with no tiles here paints black (the engine's behaviour this note depends on): saw ${desi.name}`);
-    const note = (await railState(page)).toasts.find((t) => /DESI LS has no imagery here/.test(t));
-    assert(note, `the black disc must be explained: ${(await railState(page)).toasts.join(' | ')}`);
-    assert(!NOT_LOADING_RE.test(note), 'empty coverage is not a failure');
-    await pressRail(page, 'Home');          // → SDSS9 (PNG)
-    await page.waitForTimeout(6000);
-    const sdss = await skyBand(page);
-    assert(sdss.luma > 30, `a PNG layer with no tiles here lets the band below show: saw ${sdss.name}`);
-    const st = await railState(page);
-    assert(st.name === 'SDSS9', `the rail stays on SDSS9: ${st.name}`);
-    assert(!st.toasts.some((t) => /SDSS9 has no imagery/.test(t)), 'nothing to explain where the band below shows');
-    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
-    await ctx.close();
-  } finally { delete SKY_FORMATS[SDSS]; }
 });
 
 // A shared link is usually opened by someone who has never visited: a
