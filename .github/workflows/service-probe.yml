@@ -1,0 +1,35 @@
+# Manual failover probe for the CATALOGUE services (SIMBAD TAP, VizieR TAP,
+# Sesame, the Gaia DR3 HiPS catalogue): replays the app's real queries
+# against the current endpoints and candidate mirrors, as the deployed site
+# would send them (Origin header), and prints status, CORS header and
+# response shape. Read-only; findings go to the job log.
+
+name: Catalogue service probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Optional comma list: simbad,vizier,vizierasu,milliquasalt,sesame,gaiahips,gaiatap,nedtap (blank = all)'
+        required: false
+        default: ''
+      timeout_ms:
+        description: 'Per-request timeout in ms (2000-30000)'
+        required: false
+        default: '12000'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe catalogue services
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        env:
+          ONLY: ${{ inputs.only }}
+          TIMEOUT_MS: ${{ inputs.timeout_ms }}
+        run: node tools/probe-services.mjs
