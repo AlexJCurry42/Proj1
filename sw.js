@@ -64,6 +64,7 @@ const SHELL = [
   'js/viewstate.js',
   'js/version.js',
   'js/search.js',
+  'js/services.js',
   'js/searchui.js',
   'js/skynow.js',
   'js/sound.js',
