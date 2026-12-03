@@ -16,7 +16,9 @@ from pathlib import Path
 FACTS_PATH = Path(__file__).with_name("solsys_facts.json")
 
 # Top-level sections that hold facts (the others describe the file itself).
-DATA_SECTIONS = ("constants", "bodies", "rings", "belts", "heliosphere", "oort_cloud", "scale_anchors")
+# Demo scope: only the constants are in the file until the other sections are
+# checked against their sources (see the file's how_to_read).
+DATA_SECTIONS = ("constants",)
 # A number's unit is in its key, unless its object has a sibling `unit`.
 UNIT_SUFFIXES = ("_km", "_au", "_deg", "_hours", "_days", "_s", "_ly", "_per_s", "_per_ly", "_ratio")
 
@@ -60,8 +62,10 @@ def problems(doc: dict) -> list[str]:
 
 def boundary_crossings(spacecraft_name: str) -> list[dict]:
     """The published termination-shock and heliopause crossings of one spacecraft."""
-    heliosphere = load()["heliosphere"]
+    heliosphere = load().get("heliosphere")
     out = []
+    if heliosphere is None:
+        return out   # removed until checked against the papers (deferred)
     for boundary in ("termination_shock", "heliopause"):
         for crossing in heliosphere[boundary]["crossings"]:
             if crossing["spacecraft"] == spacecraft_name:

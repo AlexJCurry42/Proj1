@@ -2,7 +2,7 @@
  "schema": 1,
  "title": "Solar System reference facts for the Map of the universe",
  "as_of": "2026-12-03",
- "how_to_read": "Every number sits in an object that declares, itself or through its nearest enclosing object, a `status` (what kind of knowledge it is) and a `source` (a key of `sources`). Units are in the key (`_km`, `_au`, `_deg`, `_hours`, `_days`, `_s`, `_ly`) or in a sibling `unit`. Anything whose status is `theoretical` or `schematic` must be drawn and labelled as a model, never as a measurement.",
+ "how_to_read": "Every number sits in an object that declares, itself or through its nearest enclosing object, a `status` (what kind of knowledge it is) and a `source` (a key of `sources`). Units are in the key (`_km`, `_au`, `_deg`, `_hours`, `_days`, `_s`, `_ly`) or in a sibling `unit`. Anything whose status is `theoretical` or `schematic` must be drawn and labelled as a model, never as a measurement. DEMO SCOPE: this file holds only values exact by definition or computed from them. Radii, tilts, rotation, poles, rings, belt extents, the heliopause and termination-shock crossings, the Oort cloud and the scale anchors were drafted from memory and have been REMOVED until each is checked against its cited source on a runner (deferred).",
  "status_values": {
   "measured": "measured, or fitted to observations",
   "defined": "exact by definition or adopted convention",
@@ -11,211 +11,34 @@
   "schematic": "a drawing choice made for this map, inside the cited range"
  },
  "sources": {
-  "iau2012b2": {"cite": "IAU 2012 Resolution B2: the astronomical unit is exactly 149,597,870,700 m", "url": "https://www.iau.org/static/resolutions/IAU2012_English.pdf"},
-  "si_c": {"cite": "SI definition of the metre: c = 299,792,458 m/s exactly"},
-  "iau2015b3": {"cite": "IAU 2015 Resolution B3, nominal solar radius 695,700 km; Prsa, A., et al. 2016, AJ 152, 41", "url": "https://doi.org/10.3847/0004-6256/152/2/41"},
-  "wgccre2015": {"cite": "Archinal, B. A., et al. 2018, Report of the IAU Working Group on Cartographic Coordinates and Rotational Elements: 2015, Celest. Mech. Dyn. Astron. 130, 22 (radii: Table 4; poles: Table 1)", "url": "https://doi.org/10.1007/s10569-017-9805-5"},
-  "wgccre2009": {"cite": "Archinal, B. A., et al. 2011, Report of the IAU Working Group on Cartographic Coordinates and Rotational Elements: 2009, Celest. Mech. Dyn. Astron. 109, 101", "url": "https://doi.org/10.1007/s10569-010-9320-4"},
-  "wgs84": {"cite": "World Geodetic System 1984: NIMA Technical Report TR8350.2, 3rd ed. (2000); a = 6,378,137 m, 1/f = 298.257223563"},
-  "nssdc_planets": {"cite": "Williams, D. R., Planetary Fact Sheet (metric), NASA Space Science Data Coordinated Archive, NASA Goddard Space Flight Center", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/"},
-  "nssdc_moon": {"cite": "Williams, D. R., Moon Fact Sheet, NASA Space Science Data Coordinated Archive", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/moonfact.html"},
-  "nssdc_sun": {"cite": "Williams, D. R., Sun Fact Sheet, NASA Space Science Data Coordinated Archive", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/sunfact.html"},
-  "nssdc_pluto": {"cite": "Williams, D. R., Pluto Fact Sheet, NASA Space Science Data Coordinated Archive", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/plutofact.html"},
-  "nssdc_saturn_rings": {"cite": "Williams, D. R., Saturnian Rings Fact Sheet, NASA Space Science Data Coordinated Archive", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html"},
-  "nssdc_jupiter_rings": {"cite": "Williams, D. R., Jovian Rings Fact Sheet, NASA Space Science Data Coordinated Archive", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/jupringfact.html"},
-  "nssdc_uranus_rings": {"cite": "Williams, D. R., Uranian Rings Fact Sheet, NASA Space Science Data Coordinated Archive", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/uranringfact.html"},
-  "nssdc_neptune_rings": {"cite": "Williams, D. R., Neptunian Rings Fact Sheet, NASA Space Science Data Coordinated Archive", "url": "https://nssdc.gsfc.nasa.gov/planetary/factsheet/nepringfact.html"},
-  "jpl_approx_elements": {"cite": "Standish, E. M. & Williams, J. G., Keplerian Elements for Approximate Positions of the Major Planets, JPL Solar System Dynamics (the table js/planets.js implements)", "url": "https://ssd.jpl.nasa.gov/planets/approx_pos.html"},
-  "jpl_horizons": {"cite": "Giorgini, J. D. and the JPL Solar System Dynamics Group, NASA/JPL Horizons On-Line Ephemeris System", "url": "https://ssd.jpl.nasa.gov/horizons/"},
-  "kepler_resonance": {"cite": "Computed for this file from Kepler's third law: a body completing p orbits while a planet of semi-major axis a_P completes q lies at a = a_P x (q/p)^(2/3). a_Jupiter = 5.20289 AU and a_Neptune = 30.06992 AU from the JPL approximate elements. Reproduced by the unit tests."},
-  "light_time": {"cite": "Computed for this file: distance divided by c, with the astronomical unit and c as defined above. Reproduced by the unit tests."},
-  "stone2005": {"cite": "Stone, E. C., et al. 2005, Voyager 1 explores the termination shock region and the heliosheath beyond, Science 309, 2017", "url": "https://doi.org/10.1126/science.1117684"},
-  "stone2008": {"cite": "Stone, E. C., et al. 2008, An asymmetric solar wind termination shock, Nature 454, 71", "url": "https://doi.org/10.1038/nature07022"},
-  "stone2013": {"cite": "Stone, E. C., et al. 2013, Voyager 1 observes low-energy galactic cosmic rays in a region depleted of heliospheric ions, Science 341, 150", "url": "https://doi.org/10.1126/science.1236408"},
-  "stone2019": {"cite": "Stone, E. C., et al. 2019, Cosmic ray measurements from Voyager 2 as it crossed into interstellar space, Nat. Astron. 3, 1013", "url": "https://doi.org/10.1038/s41550-019-0928-3"},
-  "mccomas2015": {"cite": "McComas, D. J., et al. 2015, Local interstellar medium: six years of direct sampling by IBEX, ApJS 220, 22", "url": "https://doi.org/10.1088/0067-0049/220/2/22"},
-  "heliosphere_shape": {"cite": "The shape away from the nose is not measured and is debated: McComas, D. J., et al. 2013, ApJ 771, 77 (a long tail seen by IBEX); Dialynas, K., et al. 2017, Nat. Astron. 1, 0115 (a bubble); Opher, M., et al. 2020, Nat. Astron. 4, 675 (small and round)"},
-  "trujillo2001": {"cite": "Trujillo, C. A. & Brown, M. E. 2001, The radial distribution of the Kuiper belt, ApJ 554, L95", "url": "https://doi.org/10.1086/320917"},
-  "oort1950": {"cite": "Oort, J. H. 1950, The structure of the cloud of comets surrounding the Solar System and a hypothesis concerning its origin, Bull. Astron. Inst. Netherlands 11, 91"},
-  "oort_reviews": {"cite": "Hills, J. G. 1981, AJ 86, 1730 (the inner cloud); Dones, L., Weissman, P. R., Levison, H. F. & Duncan, M. J. 2004, Oort cloud formation and dynamics, in Comets II (Univ. of Arizona Press), p. 153. Ranges as adopted in docs/universe/DATA-DESIGN.md section 2.2."},
-  "map_design": {"cite": "A drawing choice for this map, docs/universe/DATA-DESIGN.md sections 2.2 and 7.4"}
+  "iau2012b2": {
+   "cite": "IAU 2012 Resolution B2: the astronomical unit is exactly 149,597,870,700 m",
+   "url": "https://www.iau.org/static/resolutions/IAU2012_English.pdf"
+  },
+  "si_c": {
+   "cite": "SI definition of the metre: c = 299,792,458 m/s exactly"
+  },
+  "light_time": {
+   "cite": "Computed for this file: distance divided by c, with the astronomical unit and c as defined above; a Julian light-year is 365.25 days times c."
+  }
  },
-
  "constants": {
-  "astronomical_unit": {"au_km": 149597870.7, "status": "defined", "source": "iau2012b2"},
-  "speed_of_light": {"c_km_per_s": 299792.458, "status": "defined", "source": "si_c"},
-  "light_time": {"per_au_s": 499.004784, "au_per_ly": 63241.077, "status": "derived", "source": "light_time",
-                 "note": "1 AU / c; one Julian light-year (365.25 d x c) in AU"}
- },
-
- "bodies": {
-  "sun": {
-   "size": {"radius_km": 695700, "status": "defined", "source": "iau2015b3", "note": "nominal solar radius; the photosphere's measured radius agrees to about 0.01%"},
-   "rotation": {"axial_tilt_to_ecliptic_deg": 7.25, "sidereal_rotation_days": 25.38, "status": "measured", "source": "wgccre2015", "note": "Carrington rotation rate 14.1844 deg/day; the Sun rotates differentially, faster at the equator"},
-   "pole": {"ra_deg": 286.13, "dec_deg": 63.87, "status": "measured", "source": "wgccre2015"}
+  "astronomical_unit": {
+   "au_km": 149597870.7,
+   "status": "defined",
+   "source": "iau2012b2"
   },
-  "mercury": {
-   "size": {"mean_radius_km": 2439.4, "equatorial_radius_km": 2440.53, "polar_radius_km": 2438.26, "status": "measured", "source": "wgccre2015", "note": "NASA's fact sheet and DATA-DESIGN.md quote the older 2439.7 km"},
-   "rotation": {"axial_tilt_deg": 0.034, "sidereal_rotation_hours": 1407.6, "status": "measured", "source": "nssdc_planets"},
-   "pole": {"ra_deg": 281.0103, "dec_deg": 61.4155, "status": "measured", "source": "wgccre2015"}
+  "speed_of_light": {
+   "c_km_per_s": 299792.458,
+   "status": "defined",
+   "source": "si_c"
   },
-  "venus": {
-   "size": {"mean_radius_km": 6051.8, "equatorial_radius_km": 6051.8, "polar_radius_km": 6051.8, "status": "measured", "source": "wgccre2015"},
-   "rotation": {"axial_tilt_deg": 177.36, "sidereal_rotation_hours": -5832.5, "status": "measured", "source": "nssdc_planets", "note": "negative period: retrograde rotation"},
-   "pole": {"ra_deg": 272.76, "dec_deg": 67.16, "status": "measured", "source": "wgccre2015", "note": "IAU north pole; the spin vector points the opposite way"}
-  },
-  "earth": {
-   "size": {"mean_radius_km": 6371.0084, "status": "measured", "source": "wgccre2015"},
-   "ellipsoid": {"equatorial_radius_km": 6378.137, "polar_radius_km": 6356.7523, "status": "defined", "source": "wgs84"},
-   "rotation": {"axial_tilt_deg": 23.44, "sidereal_rotation_hours": 23.9345, "status": "measured", "source": "nssdc_planets"},
-   "pole": {"ra_deg": 0.0, "dec_deg": 90.0, "status": "defined", "source": "wgccre2015", "note": "the ICRS pole is Earth's mean pole of J2000; precession has since moved the true pole about 0.15 deg"}
-  },
-  "moon": {
-   "size": {"mean_radius_km": 1737.4, "status": "measured", "source": "wgccre2015"},
-   "orbit": {"semi_major_axis_km": 384400, "perigee_km": 363300, "apogee_km": 405500, "sidereal_period_days": 27.3217, "inclination_to_ecliptic_deg": 5.145, "eccentricity_ratio": 0.0549, "status": "measured", "source": "nssdc_moon", "note": "mean values; the Sun perturbs the orbit strongly, so perigee and apogee vary by thousands of km from month to month"},
-   "rotation": {"axial_tilt_deg": 6.68, "sidereal_rotation_hours": 655.72, "status": "measured", "source": "nssdc_moon", "note": "synchronous: the same face always turns to Earth"}
-  },
-  "mars": {
-   "size": {"mean_radius_km": 3389.5, "equatorial_radius_km": 3396.19, "polar_radius_km": 3376.2, "status": "measured", "source": "wgccre2015"},
-   "rotation": {"axial_tilt_deg": 25.19, "sidereal_rotation_hours": 24.6229, "status": "measured", "source": "nssdc_planets"},
-   "pole": {"ra_deg": 317.68143, "dec_deg": 52.8865, "status": "measured", "source": "wgccre2009"}
-  },
-  "jupiter": {
-   "size": {"mean_radius_km": 69911, "equatorial_radius_km": 71492, "polar_radius_km": 66854, "status": "measured", "source": "wgccre2015", "note": "at the 1 bar pressure level"},
-   "rotation": {"axial_tilt_deg": 3.13, "sidereal_rotation_hours": 9.925, "status": "measured", "source": "nssdc_planets", "note": "System III (magnetic field) period"},
-   "pole": {"ra_deg": 268.056595, "dec_deg": 64.495303, "status": "measured", "source": "wgccre2015"}
-  },
-  "saturn": {
-   "size": {"mean_radius_km": 58232, "equatorial_radius_km": 60268, "polar_radius_km": 54364, "status": "measured", "source": "wgccre2015", "note": "at the 1 bar pressure level"},
-   "rotation": {"axial_tilt_deg": 26.73, "sidereal_rotation_hours": 10.656, "status": "measured", "source": "nssdc_planets", "note": "System III radio period; the rotation of Saturn's interior is uncertain by several minutes"},
-   "pole": {"ra_deg": 40.589, "dec_deg": 83.537, "status": "measured", "source": "wgccre2015"}
-  },
-  "uranus": {
-   "size": {"mean_radius_km": 25362, "equatorial_radius_km": 25559, "polar_radius_km": 24973, "status": "measured", "source": "wgccre2015", "note": "at the 1 bar pressure level"},
-   "rotation": {"axial_tilt_deg": 97.77, "sidereal_rotation_hours": -17.24, "status": "measured", "source": "nssdc_planets", "note": "negative period: retrograde rotation"},
-   "pole": {"ra_deg": 257.311, "dec_deg": -15.175, "status": "measured", "source": "wgccre2015", "note": "IAU north pole; the spin vector points the opposite way"}
-  },
-  "neptune": {
-   "size": {"mean_radius_km": 24622, "equatorial_radius_km": 24764, "polar_radius_km": 24341, "status": "measured", "source": "wgccre2015", "note": "at the 1 bar pressure level"},
-   "rotation": {"axial_tilt_deg": 28.32, "sidereal_rotation_hours": 16.11, "status": "measured", "source": "nssdc_planets"},
-   "pole": {"ra_deg": 299.33, "dec_deg": 42.95, "status": "measured", "source": "wgccre2015", "note": "value at J2000; the pole precesses by +/-0.7 deg around RA 299.36, Dec 43.46 as Triton's orbit turns"}
-  },
-  "pluto": {
-   "size": {"mean_radius_km": 1188.3, "status": "measured", "source": "wgccre2015", "note": "New Horizons"},
-   "rotation": {"axial_tilt_deg": 122.53, "sidereal_rotation_hours": -153.2928, "status": "measured", "source": "nssdc_pluto", "note": "negative period: retrograde rotation, locked to Charon's orbit"},
-   "pole": {"ra_deg": 132.993, "dec_deg": -6.163, "status": "measured", "source": "wgccre2015", "note": "the positive (spin) pole, as WGCCRE gives it for dwarf planets"}
+  "light_time": {
+   "per_au_s": 499.004784,
+   "au_per_ly": 63241.077,
+   "status": "derived",
+   "source": "light_time",
+   "note": "1 AU / c; one Julian light-year (365.25 d x c) in AU"
   }
- },
-
- "rings": {
-  "note": "Radii are from the planet's centre, in the planet's equatorial plane (normal = the planet's pole above).",
-  "saturn": {
-   "status": "measured", "source": "nssdc_saturn_rings",
-   "components": [
-    {"name": "D ring", "inner_km": 66900, "outer_km": 74510},
-    {"name": "C ring", "inner_km": 74658, "outer_km": 92000},
-    {"name": "B ring", "inner_km": 92000, "outer_km": 117580},
-    {"name": "Cassini Division", "inner_km": 117580, "outer_km": 122170, "gap": true},
-    {"name": "A ring", "inner_km": 122170, "outer_km": 136775},
-    {"name": "F ring", "inner_km": 140180, "outer_km": 140180, "narrow": true},
-    {"name": "G ring", "inner_km": 170000, "outer_km": 175000, "faint": true},
-    {"name": "E ring", "inner_km": 181000, "outer_km": 483000, "faint": true}
-   ]
-  },
-  "jupiter": {
-   "status": "measured", "source": "nssdc_jupiter_rings",
-   "components": [
-    {"name": "Halo ring", "inner_km": 92000, "outer_km": 122500, "faint": true},
-    {"name": "Main ring", "inner_km": 122500, "outer_km": 129000, "faint": true},
-    {"name": "Amalthea gossamer ring", "inner_km": 129000, "outer_km": 182000, "faint": true},
-    {"name": "Thebe gossamer ring", "inner_km": 129000, "outer_km": 226000, "faint": true}
-   ]
-  },
-  "uranus": {
-   "status": "measured", "source": "nssdc_uranus_rings",
-   "components": [
-    {"name": "6", "inner_km": 41837, "outer_km": 41837, "narrow": true},
-    {"name": "5", "inner_km": 42234, "outer_km": 42234, "narrow": true},
-    {"name": "4", "inner_km": 42571, "outer_km": 42571, "narrow": true},
-    {"name": "Alpha", "inner_km": 44718, "outer_km": 44718, "narrow": true},
-    {"name": "Beta", "inner_km": 45661, "outer_km": 45661, "narrow": true},
-    {"name": "Eta", "inner_km": 47176, "outer_km": 47176, "narrow": true},
-    {"name": "Gamma", "inner_km": 47627, "outer_km": 47627, "narrow": true},
-    {"name": "Delta", "inner_km": 48300, "outer_km": 48300, "narrow": true},
-    {"name": "Lambda", "inner_km": 50024, "outer_km": 50024, "narrow": true},
-    {"name": "Epsilon", "inner_km": 51149, "outer_km": 51149, "narrow": true}
-   ]
-  },
-  "neptune": {
-   "status": "measured", "source": "nssdc_neptune_rings",
-   "components": [
-    {"name": "Galle", "inner_km": 41900, "outer_km": 41900, "narrow": true, "faint": true},
-    {"name": "Le Verrier", "inner_km": 53200, "outer_km": 53200, "narrow": true, "faint": true},
-    {"name": "Adams", "inner_km": 62930, "outer_km": 62930, "narrow": true, "faint": true}
-   ]
-  }
- },
-
- "belts": {
-  "asteroid_belt": {
-   "inner_edge_au": 2.06, "outer_edge_au": 3.28, "status": "derived", "source": "kepler_resonance",
-   "note": "the 4:1 and 2:1 Kirkwood gaps (resonances with Jupiter) that bound the main belt; the belt has no sharp edge, and smallbodies.bin shows the real distribution"
-  },
-  "kuiper_belt": {
-   "classical": {"inner_edge_au": 39.4, "outer_edge_au": 47.7, "status": "derived", "source": "kepler_resonance",
-                 "note": "the 3:2 and 2:1 resonances with Neptune, between which the classical belt lies"},
-   "outer_edge": {"edge_au": 47, "edge_uncertainty_au": 1, "status": "measured", "source": "trujillo2001",
-                  "note": "the observed drop in the number of classical objects (the 'Kuiper cliff')"},
-   "drawn": {"inner_edge_au": 30, "outer_edge_au": 50, "status": "schematic", "source": "map_design",
-             "note": "the conventional '30 to 50 AU' label; scattered and detached objects range far beyond it"}
-  }
- },
-
- "heliosphere": {
-  "termination_shock": {
-   "what": "where the solar wind slows abruptly from supersonic to subsonic",
-   "crossings": [
-    {"spacecraft": "Voyager 1", "date": "2004-12-16", "distance_au": 94.01, "status": "measured", "source": "stone2005"},
-    {"spacecraft": "Voyager 2", "date": "2007-08-30", "distance_au": 83.7, "status": "measured", "source": "stone2008",
-     "note": "the shock moved across the spacecraft several times between 30 August and 1 September 2007"}
-   ]
-  },
-  "heliopause": {
-   "what": "the boundary between the solar wind and interstellar plasma",
-   "crossings": [
-    {"spacecraft": "Voyager 1", "date": "2012-08-25", "distance_au": 121.6, "status": "measured", "source": "stone2013",
-     "note": "the paper rounds to 122 AU; 121.6 AU is the spacecraft's distance from the Sun on that date in JPL's trajectory, checked by the spacecraft builder"},
-    {"spacecraft": "Voyager 2", "date": "2018-11-05", "distance_au": 119.0, "status": "measured", "source": "stone2019"}
-   ]
-  },
-  "nose_direction": {
-   "ecliptic_longitude_deg": 255.7, "ecliptic_latitude_deg": 5.1, "status": "measured", "source": "mccomas2015",
-   "note": "the direction the interstellar wind arrives from (J2000 ecliptic), which is the direction of the heliosphere's nose",
-   "icrs": {"ra_deg": 255.04, "dec_deg": -17.6, "status": "derived", "source": "mccomas2015",
-            "note": "the same direction rotated to ICRS with the J2000 obliquity 23.4392911 deg; reproduced by the unit tests"}
-  },
-  "drawn": {
-   "termination_shock_nose_au": 90, "heliopause_nose_au": 120, "status": "schematic", "source": "heliosphere_shape",
-   "note": "Both boundaries are measured at exactly two points, each within about 35 deg of the nose. Their distance toward the nose is rounded from those crossings; everything else about the surface (flanks, tail) is a schematic."
-  }
- },
-
- "oort_cloud": {
-  "observed": false,
-  "statement": "Inferred from the orbits of long-period comets. No Oort-cloud object has ever been seen in place.",
-  "extent": {"inner_edge_range_au": [2000, 5000], "outer_edge_range_au": [100000, 200000], "status": "theoretical", "source": "oort_reviews",
-             "note": "model-dependent; Oort (1950) placed the cloud at 50,000 to 150,000 AU"},
-  "drawn": {"inner_radius_au": 2000, "outer_radius_au": 100000, "outer_radius_ly": 1.58, "status": "schematic", "source": "map_design"},
-  "first_proposed": {"year": "1950", "source": "oort1950"}
- },
-
- "scale_anchors": [
-  {"id": "earth", "label": "Earth", "r": 6371.0, "unit": "km", "what": "mean radius", "status": "measured", "source": "wgccre2015"},
-  {"id": "moon", "label": "Moon", "r": 384400, "unit": "km", "what": "mean distance from Earth", "light_time": "1.28 light-seconds", "status": "measured", "source": "nssdc_moon"},
-  {"id": "sun", "label": "Sun", "r": 1.0, "unit": "AU", "what": "mean distance from Earth", "light_time": "8.3 light-minutes", "status": "defined", "source": "iau2012b2"},
-  {"id": "neptune", "label": "Neptune", "r": 30.07, "unit": "AU", "what": "semi-major axis of its orbit", "light_time": "4.2 light-hours", "status": "measured", "source": "jpl_approx_elements"},
-  {"id": "heliopause", "label": "Heliopause", "r": 120, "unit": "AU", "what": "rounded from the two Voyager crossings (121.6 and 119.0 AU)", "status": "measured", "source": "stone2019"},
-  {"id": "voyager1", "label": "Voyager 1", "r": 173, "unit": "AU", "what": "distance from Earth on 2026-12-01; the live value is in spacecraft.json (item voyager-1)", "light_time": "24 light-hours", "live": {"file": "spacecraft.json", "item": "voyager-1"}, "status": "measured", "source": "jpl_horizons"},
-  {"id": "oort_outer", "label": "Oort cloud (outer edge)", "r": 100000, "unit": "AU", "what": "schematic outer radius, about 1.6 light-years", "light_time": "1.6 light-years", "status": "schematic", "source": "map_design"}
- ]
+ }
 }

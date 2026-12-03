@@ -52,6 +52,7 @@ class BulkQuery:
     group: str | None
     constraints: tuple[str, ...]
     expected_rows: tuple[int, int]      # plausible range of the full query
+    why: str
 
 
 # The design's two queries, plus near-Earth objects to a fainter limit: at
@@ -60,9 +61,12 @@ class BulkQuery:
 # 1 km" limit of NASA's near-Earth-object survey goal (Spaceguard), a set
 # that is more than 95% discovered and has well-determined orbits.
 BULK_QUERIES = (
-    BulkQuery("asteroids H<15", "a", None, None, ("H|LT|15",), (75_000, 100_000)),
-    BulkQuery("trans-Neptunian objects", "a", "TNO", None, (), (6_000, 12_000)),
-    BulkQuery("near-Earth asteroids H<17.75", "a", None, "neo", ("H|LT|17.75",), (600, 1_500)),
+    BulkQuery("asteroids H<15", "a", None, None, ("H|LT|15",), (75_000, 100_000),
+              "DATA-DESIGN.md 2.2: the brighter asteroids of every class"),
+    BulkQuery("trans-Neptunian objects", "a", "TNO", None, (), (6_000, 12_000),
+              "DATA-DESIGN.md 2.2: every trans-Neptunian object"),
+    BulkQuery("near-Earth asteroids H<17.75", "a", None, "neo", ("H|LT|17.75",), (600, 1_500),
+              "added: near-Earth asteroids of roughly 1 km and larger (868 matched in run 47071443620)"),
 )
 SAMPLE_ROWS_PER_QUERY = 400
 
@@ -200,19 +204,28 @@ def body_from_row(row: dict) -> Body | str:
                 **values)
 
 
-def select(rows: list[dict]) -> tuple[dict[int, Body], Counter]:
-    """Unique usable bodies keyed by SPK-ID, and why the others were dropped."""
+def select(rows: list[dict]) -> tuple[dict[int, Body], dict[str, list[str]]]:
+    """Unique usable bodies keyed by SPK-ID, and the designations dropped, by reason."""
     bodies: dict[int, Body] = {}
-    dropped: Counter = Counter()
+    dropped: dict[str, list[str]] = {}
     for row in rows:
         made = body_from_row(row)
         if isinstance(made, str):
-            dropped[made] += 1
+            dropped.setdefault(made, []).append(str(row.get("pdes")))
         elif made.spkid in bodies:
-            dropped["duplicate across queries"] += 1
+            dropped.setdefault("duplicate across queries", []).append(made.pdes)
         else:
             bodies[made.spkid] = made
     return bodies, dropped
+
+
+def describe_dropped(dropped: dict[str, list[str]]) -> str:
+    """One log line: counts per reason, with the designations of rare reasons."""
+    parts = []
+    for reason, designations in sorted(dropped.items()):
+        shown = f" ({', '.join(designations)})" if len(designations) <= 6 else ""
+        parts.append(f"{reason}: {len(designations)}{shown}")
+    return "; ".join(parts) or "none"
 
 
 # ----------------------------------------------------------------- 3 epoch --
@@ -279,6 +292,29 @@ def classify_all(bodies: list[Body]) -> None:
         body.dyn_class = classes.classify(body.a, body.e, body.i, body.sbdb_class)
 
 
+def orbit_quality(ordered: list[Body], off_epoch_gaps: dict[int, float]) -> dict:
+    """Per dynamical class: SBDB condition codes, and how many bodies were advanced to the epoch.
+
+    The condition code (0 best, 9 worst) is SBDB's measure of how well an
+    orbit is determined; a code-9 orbit can place a body many degrees from
+    where it really is. Bodies whose SBDB elements osculate at another date
+    had their mean anomaly advanced by two-body motion (`bring_to_epoch`),
+    which adds the two-body error of that gap to everything the file shows.
+    """
+    out: dict[str, dict] = {}
+    for cls in sorted(set(b.dyn_class for b in ordered)):
+        members = [b for b in ordered if b.dyn_class == cls]
+        codes = Counter(b.condition_code if b.condition_code is not None else "none" for b in members)
+        gaps = sorted(off_epoch_gaps[b.spkid] for b in members if b.spkid in off_epoch_gaps and not b.showcase)
+        out[classes.CLASS_NAMES[cls]] = {
+            "condition_codes": dict(sorted(codes.items())),
+            "advanced_to_epoch": len(gaps),
+            "median_gap_days": round(statistics.median(gaps)) if gaps else 0,
+            "max_gap_days": round(gaps[-1]) if gaps else 0,
+        }
+    return out
+
+
 def file_order(bodies: list[Body]) -> list[Body]:
     """A5 ordering: by class, then by H (brightest first; unknown H last)."""
     return sorted(bodies, key=lambda b: (b.file_class, b.h if b.h is not None else math.inf, b.spkid))
@@ -299,23 +335,33 @@ def _percentile(sorted_values: list[float], fraction: float) -> float:
 
 
 def quantisation_error(ordered: list[Body], records: list[tuple]) -> dict:
-    """Positional error (km) caused by quantisation alone, per dynamical class.
+    """Positional error caused by quantisation alone, per dynamical class.
 
     Measured at the epoch for every body: full-precision elements against the
     codes a reader of the file decodes, both through the same Kepler solution.
+    Given in km and as the angle the error subtends at the Sun, which is what
+    decides whether it can be seen on the map; the worst body is named.
     """
-    per_class: dict[int, list[float]] = {}
+    per_class: dict[int, list[tuple[float, float, Body]]] = {}
     for body, record in zip(ordered, records):
-        miss = kepler.separation(kepler.position(body.elements), kepler.position(decoded_elements(record)))
-        per_class.setdefault(body.dyn_class, []).append(miss * AU_KM)
+        exact = kepler.position(body.elements)
+        miss = kepler.separation(exact, kepler.position(decoded_elements(record)))
+        per_class.setdefault(body.dyn_class, []).append(
+            (miss * AU_KM, math.degrees(miss / math.hypot(*exact)), body))
     out = {}
     for cls, errors in sorted(per_class.items()):
-        errors.sort()
+        km = sorted(e[0] for e in errors)
+        deg = sorted(e[1] for e in errors)
+        worst = max(errors, key=lambda e: e[0])[2]
         out[classes.CLASS_NAMES[cls]] = {
             "bodies": len(errors),
-            "median_km": round(statistics.median(errors)),
-            "p95_km": round(_percentile(errors, 0.95)),
-            "max_km": round(errors[-1]),
+            "median_km": round(statistics.median(km)),
+            "p95_km": round(_percentile(km, 0.95)),
+            "max_km": round(km[-1]),
+            "median_deg": round(statistics.median(deg), 5),
+            "p95_deg": round(_percentile(deg, 0.95), 5),
+            "max_deg": round(deg[-1], 5),
+            "worst_body": f"{worst.pdes} {worst.name or ''} (a {worst.a:.1f} AU, e {worst.e:.4f})".replace(" ()", ""),
         }
     return out
 
@@ -324,13 +370,21 @@ def quantisation_error(ordered: list[Body], records: list[tuple]) -> dict:
 
 def verify_against_horizons(showcase: list[Body], records_by_spkid: dict[int, tuple], epoch: float,
                             offsets_years: tuple[float, ...], only: tuple[str, ...] | None, log) -> list[dict]:
-    """Error of two-body propagation from the quantised elements, per body and date."""
+    """Error of two-body propagation, per body and date.
+
+    `error_au` is what the app shows: the quantised elements of the file.
+    `exact_error_au` propagates the full-precision elements instead, so the
+    two together separate what the format costs from what the two-body
+    approximation costs; at the epoch it checks frame, epoch and angle
+    conventions against Horizons with quantisation out of the way.
+    """
     offsets_days = sorted({sign * years * 365.25 for years in offsets_years for sign in (-1.0, 1.0)})
     results = []
     for body in showcase:
         if only and body.pdes not in only:
             continue
         el = decoded_elements(records_by_spkid[body.spkid])
+        exact = body.elements
         url = jpl.horizons_vectors_url(body.showcase.horizons, [epoch + d for d in offsets_days],
                                        center=jpl.CENTER_SUN, ref_plane="ECLIPTIC")
         try:
@@ -346,7 +400,9 @@ def verify_against_horizons(showcase: list[Body], records_by_spkid: dict[int, tu
             mine = kepler.position(el, dt)
             years = round(abs(dt) / 365.25, 3)
             miss_au = kepler.separation(mine, pos)
-            slot = by_years.setdefault(years, {"error_au": 0.0, "angle_deg": 0.0})
+            exact_miss_au = kepler.separation(kepler.position(exact, dt), pos)
+            slot = by_years.setdefault(years, {"error_au": 0.0, "angle_deg": 0.0, "exact_error_au": 0.0})
+            slot["exact_error_au"] = max(slot["exact_error_au"], exact_miss_au)
             if miss_au >= slot["error_au"]:
                 slot["error_au"] = miss_au
                 slot["angle_deg"] = kepler.angle_between_deg(mine, pos)
@@ -364,9 +420,11 @@ def accuracy_by_class(verified: list[dict]) -> dict:
         slots = table.setdefault(result["class"], {})
         for years, m in result["by_years"].items():
             key = f"{years:g}"
-            worst = slots.setdefault(key, {"max_error_au": 0.0, "max_angle_deg": 0.0, "bodies": []})
+            worst = slots.setdefault(key, {"max_error_au": 0.0, "max_angle_deg": 0.0,
+                                           "max_exact_error_au": 0.0, "bodies": []})
             worst["max_error_au"] = max(worst["max_error_au"], round(m["error_au"], 6))
             worst["max_angle_deg"] = max(worst["max_angle_deg"], round(m["angle_deg"], 5))
+            worst["max_exact_error_au"] = max(worst["max_exact_error_au"], round(m["exact_error_au"], 6))
             worst["bodies"].append(result["name"])
     return table
 
@@ -443,11 +501,25 @@ CREDITS = {
 LICENSE = "U.S. Government work (NASA/JPL-Caltech); no copyright restriction, credit requested"
 
 
-def build_header(ordered: list[Body], epoch: float, retrieved: str, quant: dict, accuracy: dict) -> dict:
+# Said in the header AND the manifest entry (decision of the project manager:
+# approximate classes are acceptable only if both say so).
+CLASS_NOTE = ("APPROXIMATE: Hilda, classical Kuiper belt, resonant and scattered/detached are assigned "
+              "from osculating elements (boxes and semi-major-axis windows), not from orbit integration "
+              "and libration of resonant angles; bodies near a boundary may be mislabelled. The other "
+              "classes are JPL's own orbit classes.")
+
+
+def selection_text() -> str:
+    return "; ".join(f"{q.label}: {q.why}" for q in BULK_QUERIES)
+
+
+def build_header(ordered: list[Body], epoch: float, retrieved: str, quant: dict, accuracy: dict,
+                 quality: dict) -> dict:
     counts = Counter(b.file_class for b in ordered)
     class_table, start = {}, 0
     for cls in sorted(classes.CLASS_NAMES):
-        class_table[str(cls)] = {"name": classes.CLASS_NAMES[cls], "start": start, "count": counts[cls]}
+        class_table[str(cls)] = {"name": classes.CLASS_NAMES[cls], "start": start, "count": counts[cls],
+                                 "approximate": cls in classes.APPROXIMATE_CLASSES}
         start += counts[cls]
     named = [{"index": index, "name": body.showcase.name, "designation": body.pdes,
               "dynamical_class": classes.CLASS_NAMES[body.dyn_class], "why": body.showcase.why}
@@ -460,16 +532,17 @@ def build_header(ordered: list[Body], epoch: float, retrieved: str, quant: dict,
         "frame": "ecliptic J2000 (IAU 1976 obliquity 84381.448 arcsec)",
         "origin": "heliocentre",
         "classes": class_table,
-        "class_note": "Hilda, classical, resonant and scattered/detached are assigned from "
-                      "osculating elements (semi-major-axis windows), not from orbit integration: approximate.",
+        "class_note": CLASS_NOTE,
         "named": named,
+        "selection": selection_text(),
         "mean_motion": "n [deg/day] = 0.9856076686 / a^1.5 (a in AU)",
         "source": f"NASA/JPL Small-Body Database Query API, retrieved {retrieved}; "
                   "showcase bodies osculating at another epoch from JPL Horizons",
         "license": LICENSE,
         "credit_ids": ["jpl_sbdb", "jpl_horizons"],
         "build": adapter.build_id(),
-        "quantisation_error_km": quant,
+        "orbit_quality": quality,
+        "quantisation_error": quant,
         "two_body_error": accuracy,
     }
 
@@ -502,12 +575,12 @@ def main(argv: list[str] | None = None) -> int:
 
     log("2. select")
     bodies, dropped = select(rows)
-    log(f"    {len(rows)} rows -> {len(bodies)} unique closed orbits; dropped: {dict(dropped) or 'none'}")
+    log(f"    {len(rows)} rows -> {len(bodies)} unique closed orbits; dropped: {describe_dropped(dropped)}")
 
     log("3. epoch")
     epoch = common_epoch(list(bodies.values()))
-    off_epoch = [b for b in bodies.values() if b.epoch != epoch]
-    gaps = sorted(abs(b.epoch - epoch) for b in off_epoch)
+    off_epoch = {b.spkid: abs(b.epoch - epoch) for b in bodies.values() if b.epoch != epoch}
+    gaps = sorted(off_epoch.values())
     log(f"    common epoch JD {epoch} TDB; {len(off_epoch)} bodies osculate at another date"
         + (f" (median gap {statistics.median(gaps):.0f} d, largest {gaps[-1]:.0f} d)" if gaps else ""))
 
@@ -517,20 +590,23 @@ def main(argv: list[str] | None = None) -> int:
         bring_to_epoch(body, epoch)
     classify_all(list(bodies.values()))
     ordered = file_order(list(bodies.values()))
+    quality = orbit_quality(ordered, off_epoch)
     dyn_counts = Counter(b.dyn_class for b in ordered)
     for cls in sorted(classes.CLASS_NAMES):
         if cls != classes.SHOWCASE:
-            log(f"    {classes.CLASS_NAMES[cls]:<34} {dyn_counts[cls]:>7}")
+            name = classes.CLASS_NAMES[cls]
+            q = quality.get(name, {})
+            log(f"    {name:<34} {dyn_counts[cls]:>7}   condition codes {q.get('condition_codes')}; "
+                f"advanced to the epoch: {q.get('advanced_to_epoch', 0)} (median {q.get('median_gap_days', 0)} d)")
     log(f"    {'named showcase (stored as class 8)':<34} {len(showcase):>7}")
-    codes = Counter(b.condition_code for b in ordered)
-    log(f"    SBDB orbit condition codes (0 best .. 9 worst): {dict(sorted(codes.items(), key=str))}")
     lap("classified")
 
-    log("5. quantise")
+    log("5. quantise (error at the epoch: km | degrees seen from the Sun)")
     records = [quantise(body) for body in ordered]
     quant = quantisation_error(ordered, records)
     for name, q in quant.items():
-        log(f"    {name:<34} median {q['median_km']:>9,} km   95% {q['p95_km']:>9,} km   max {q['max_km']:>10,} km")
+        log(f"    {name:<34} median {q['median_km']:>9,} | {q['median_deg']:.5f}   95% {q['p95_km']:>9,} | "
+            f"{q['p95_deg']:.5f}   max {q['max_km']:>13,} | {q['max_deg']:.5f}  worst {q['worst_body']}")
     lap("quantised")
 
     log("6. verify against Horizons (two-body propagation of the quantised elements)")
@@ -540,14 +616,15 @@ def main(argv: list[str] | None = None) -> int:
         SAMPLE_VERIFY_OFFSETS_YEARS if args.sample else VERIFY_OFFSETS_YEARS,
         SAMPLE_VERIFY_BODIES if args.sample else None, log)
     for result in verified:
-        cells = "  ".join(f"{years:g}y {m['error_au']:.1e}" for years, m in sorted(result["by_years"].items()))
-        log(f"    {result['name']:<22} {result['class']:<32} AU error: {cells}")
+        cells = "  ".join(f"{years:g}y {m['error_au']:.1e}|{m['exact_error_au']:.1e}"
+                          for years, m in sorted(result["by_years"].items()))
+        log(f"    {result['name']:<22} {result['class']:<32} AU error, file|full precision: {cells}")
     accuracy = accuracy_by_class(verified)
     lap("verified")
 
     log("7. validate")
     retrieved = time.strftime("%Y-%m-%d", time.gmtime())
-    blob = adapter.encode_sbf(build_header(ordered, epoch, retrieved, quant, accuracy), records)
+    blob = adapter.encode_sbf(build_header(ordered, epoch, retrieved, quant, accuracy, quality), records)
     for line in validate(ordered, records, blob, verified, len(showcase), args.sample):
         log("    " + line)
 
@@ -557,10 +634,13 @@ def main(argv: list[str] | None = None) -> int:
     path.write_bytes(blob)
     adapter.write_json(out / "smallbodies_accuracy.json", {
         "epoch_jd": epoch, "retrieved": retrieved, "sample": args.sample,
-        "quantisation_error_km": quant, "two_body_error_by_class": accuracy, "bodies": verified})
+        "quantisation_error": quant, "orbit_quality": quality, "two_body_error_by_class": accuracy, "bodies": verified})
     entry = adapter.manifest_entry(path, file_id="smallbodies", layer="smallbodies", fmt="sbf1",
                                    count=len(ordered), unit="AU", origin="heliocentre",
-                                   license=LICENSE, credit_ids=["jpl_sbdb", "jpl_horizons"])
+                                   license=LICENSE, credit_ids=["jpl_sbdb", "jpl_horizons"],
+                                   extras={"epoch_jd": epoch, "class_note": CLASS_NOTE,
+                                           "approximate_classes": sorted(classes.CLASS_NAMES[c] for c in
+                                                                         classes.APPROXIMATE_CLASSES)})
     adapter.write_manifest_fragment("smallbodies", files=[entry], credits=CREDITS)
     log(f"    {path.name}: {len(ordered)} bodies, {len(blob):,} bytes, sha256 {entry['sha256'][:16]}")
     lap("done")

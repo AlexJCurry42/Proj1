@@ -22,6 +22,10 @@ from __future__ import annotations
 MAIN_BELT, NEO, JUPITER_TROJAN, HILDA, CENTAUR = 0, 1, 2, 3, 4
 CLASSICAL_KBO, RESONANT_TNO, SCATTERED_DETACHED, SHOWCASE = 5, 6, 7, 8
 
+# Classes drawn from element boxes or windows here rather than from JPL's
+# orbit classes: approximate (see the module docstring).
+APPROXIMATE_CLASSES = frozenset({HILDA, CLASSICAL_KBO, RESONANT_TNO, SCATTERED_DETACHED})
+
 CLASS_NAMES = {
     MAIN_BELT: "main belt",
     NEO: "near-Earth object",
