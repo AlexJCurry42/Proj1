@@ -190,15 +190,15 @@ const IGNORE_ERR = /HiPS|CDS ID|Failed to fetch|points to a HiPS|NetworkError|Lo
 // a scenario can make any mirror dead, hung or slow and know exactly what
 // the app had to work with. Real survey hosts are never contacted.
 const BAND_RGB = {
-  'P/Fermi/color': [200, 60, 200],
   'P/SDSS9/color': [60, 90, 220],
   'P/PanSTARRS/DR1/color-z-zg-g': [60, 200, 220],
   'P/DESI-Legacy-Surveys/DR10/color': [230, 230, 80],
   'P/DSS2/color': [128, 128, 128],   // mid-grey
   'P/Gaia/color': [80, 200, 80],
   'P/2MASS/color': [220, 120, 40],
-  'P/allWISE/color': [200, 50, 50],
-  'P/NVSS': [40, 140, 100]
+  'P/SPHEREx/color': [200, 60, 200],
+  'P/unWISE/color-W2-W1W2-W1': [40, 140, 100],
+  'P/allWISE/color': [200, 50, 50]
 };
 for (const sv of SURVEYS) {
   if (!BAND_RGB[sv.id]) throw new Error(`fake sky: give ${sv.name} a colour in BAND_RGB`);
@@ -866,19 +866,19 @@ await scenario('spectrum: a multi-stop tap is one direct fade, no intermediate s
   await page.click('#spectrum-collapse');
   await page.waitForTimeout(500);
   const track = await page.locator('#spectrum-track').boundingBox();
-  await page.mouse.click(track.x + track.width / 2, track.y + 14); // top stop: Fermi, 6 stops from the 2MASS boot survey
+  await page.mouse.click(track.x + track.width / 2, track.y + 14); // top stop: SDSS9, 5 stops from the 2MASS boot survey
   await page.waitForTimeout(1600);
   const calls = await page.evaluate(() => window.__layerCalls);
-  // Every band strictly between the boot band and Fermi, by its real URLs.
+  // Every band strictly between the boot band and the top stop, by its real URLs.
   const from = SURVEYS.findIndex((sv) => sv.id === 'P/2MASS/color');
   const between = SURVEYS.slice(1, from).flatMap((sv) => sv.urls);
   const touched = calls.filter((c) => between.includes(c));
   assert(touched.length === 0, `intermediate surveys touched: ${touched.join(', ')}`);
-  const fermi = SURVEYS[0];
-  assert(calls.length === 1 && fermi.urls.includes(calls[0]), `exactly one load, Fermi's: ${calls.join(', ')}`);
+  const top = SURVEYS[0];
+  assert(calls.length === 1 && top.urls.includes(calls[0]), `exactly one load, ${top.name}'s: ${calls.join(', ')}`);
   const survey = await page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('survey'));
-  assert(survey === fermi.id, `should settle on Fermi, got ${survey}`);
-  await waitForBand(page, fermi.id, 10000, 'after the tap: ');
+  assert(survey === top.id, `should settle on ${top.name}, got ${survey}`);
+  await waitForBand(page, top.id, 10000, 'after the tap: ');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
@@ -922,7 +922,8 @@ await scenario('spectrum: a band change never tears down the base (no black flas
   await page.click('#spectrum-collapse');
   await page.waitForTimeout(500);
   const track = await page.locator('#spectrum-track').boundingBox();
-  // Walk across the spectrum: down to radio, back to gamma, then mid-band.
+  // Walk across the spectrum: down to the infrared end, back up to visible
+  // light, then mid-rail.
   let darkest = Infinity;
   for (const f of [0.94, 0.06, 0.5]) {
     await page.mouse.click(track.x + track.width / 2, track.y + track.height * f);
@@ -1009,22 +1010,27 @@ await scenario('watchdog: every boot-band host hangs — lands on DSS2, says so,
     `the swap must be announced: ${st.toasts.join(' | ')}`);
   assert(!st.toasts.some((t) => OUTAGE_RE.test(t)), 'not an outage');
   // A rescue is not the user's choice: it is not saved as their band.
-  const saved = await page.evaluate(() => localStorage.getItem('dsa-spectrum'));
-  assert(saved == null, `the rescue band must not be saved as the user's preference (dsa-spectrum=${saved})`);
+  const saved = await page.evaluate(() => localStorage.getItem('dsa-band'));
+  assert(saved == null, `the rescue band must not be saved as the user's preference (dsa-band=${saved})`);
   const layers = await engineLayers(page);
   assert(layers.length === 1 && SV(DSS2).urls.includes(layers[0][1]), `exactly one layer, DSS2: ${JSON.stringify(layers)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
 
-await scenario('watchdog: total outage — the user is told, no page errors', async () => {
+await scenario('watchdog: total outage — the user is told, no page errors, no CDS-only rescue', async () => {
+  const asked = new Set();
   const { ctx, page } = await newPage(browser, baseURL, {
-    geolocation: false, settle: 0, patienceMs: 2000, sky: () => 'dead'
+    geolocation: false, settle: 0, patienceMs: 2000,
+    sky: ({ sv }) => { asked.add(sv.id); return 'dead'; }
   });
   await page.waitForFunction((re) => window.__toasts.some((t) => new RegExp(re, 'i').test(t)), OUTAGE_RE.source, { timeout: 60000 })
     .catch(() => { throw new Error('a total outage must explain itself in a toast'); });
   const st = await railState(page);
   assert(st.name === '2MASS', `with nothing loading the rail stays on the boot band, got ${st.name}`);
+  // The rescue walk tries only all-sky bands with non-CDS mirrors.
+  const cdsOnlyTried = SURVEYS.filter((s) => s.cdsOnly && asked.has(s.id)).map((s) => s.name);
+  assert(cdsOnlyTried.length === 0, `the watchdog must never rescue with a CDS-only band: tried ${cdsOnlyTried.join(', ')}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
@@ -1124,18 +1130,20 @@ await scenario('rail: a band whose first mirror is dead paints from its second, 
     }
   });
   await openRail(page);
-  await pressRail(page, 'ArrowDown');   // 2MASS → AllWISE
+  await pressRail(page, 'End');   // 2MASS → AllWISE, the bottom stop
   await waitForBand(page, wise.id, 20000, 'AllWISE from its second mirror: ');
   let layers = await engineLayers(page);
   assert(layers[layers.length - 1][1] === wise.urls[1], `AllWISE should load from ${wise.urls[1]}: ${JSON.stringify(layers)}`);
   let st = await railState(page);
   assert(st.name === 'AllWISE' && st.hashSurvey === wise.id, `rail/hash should name AllWISE: ${st.name} / ${st.hashSurvey}`);
   assert(!st.toasts.some((t) => NOT_LOADING_RE.test(t)), `a band that loaded from a mirror is not a failure: ${st.toasts.join(' | ')}`);
-  // Away and back: the mirror that worked is used straight away.
+  // Away (to its neighbour, unWISE) and back: the mirror that worked is
+  // used straight away.
+  const neighbour = SURVEYS[SURVEYS.indexOf(wise) - 1];
   await pressRail(page, 'ArrowUp');
-  await waitForBand(page, TWOMASS, 10000, 'back to 2MASS: ');
+  await waitForBand(page, neighbour.id, 10000, `away to ${neighbour.name}: `);
   const before = asked.filter((u) => u === wise.urls[0]).length;
-  await pressRail(page, 'ArrowDown');
+  await pressRail(page, 'End');
   await waitForBand(page, wise.id, 10000, 'AllWISE again: ');
   layers = await engineLayers(page);
   assert(layers[layers.length - 1][1] === wise.urls[1], 'the second visit should go straight to the mirror that worked');
@@ -1148,27 +1156,38 @@ await scenario('rail: a band whose first mirror is dead paints from its second, 
 
 // Addendum from the UX review: a band that will not load used to leave the
 // chip, thumb and hash claiming it while the old picture stayed up, so a
-// visitor concluded gamma-ray light looks like the optical sky.
-await scenario('rail: a band with no working mirror says so and the rail glides back', async () => {
-  const fermi = SV('P/Fermi/color');
+// visitor concluded one band looks exactly like another. Three bands depend
+// on CDS alone (DESI LS, SPHEREx, unWISE): a CDS outage must degrade
+// cleanly for each — one toast naming both bands, the rail and the
+// permalink gliding back, the previous picture never replaced by black.
+await scenario('rail: a CDS outage — each CDS-only band says so and the rail glides back', async () => {
   const { ctx, page } = await newPage(browser, baseURL, {
     geolocation: false, patienceMs: 3000,
-    sky: ({ sv }) => (sv.id === fermi.id ? 'hang' : 'live')
+    sky: ({ cds }) => (cds ? 'hang' : 'live')
   });
   await openRail(page);
-  await pressRail(page, 'Home');   // 2MASS → Fermi
-  await page.waitForFunction(() => window.__toasts.some((t) => /isn't loading/.test(t)), null, { timeout: 20000 })
-    .catch(() => { throw new Error('a band that never loads must be announced'); });
-  await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, TWOMASS, { timeout: 5000 }).catch(() => {});
-  await page.waitForTimeout(1200);   // the thumb's glide back
+  const cdsOnly = SURVEYS.filter((s) => s.cdsOnly);
+  assert(cdsOnly.length === 3, `expected three CDS-only bands, found ${cdsOnly.map((s) => s.name).join(', ')}`);
+  for (const sv of cdsOnly) {
+    const before = (await railState(page)).toasts.length;
+    const want = SURVEYS.indexOf(sv), from = SURVEYS.findIndex((s) => s.id === TWOMASS);
+    await pressRail(page, want > from ? 'ArrowDown' : 'ArrowUp', Math.abs(want - from));
+    const msg = `${sv.name} isn't loading right now. Still showing 2MASS.`;
+    await page.waitForFunction((m) => window.__toasts.some((t) => t.includes(m)), msg, { timeout: 20000 })
+      .catch(() => { throw new Error(`${sv.name}: a band that never loads must be announced`); });
+    await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, TWOMASS, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.getElementById('spectrum-name').textContent === '2MASS', null, { timeout: 5000 }).catch(() => {});
+    const st = await railState(page);
+    const fresh = st.toasts.slice(before).filter((t) => NOT_LOADING_RE.test(t));
+    assert(fresh.length === 1 && fresh[0].includes(msg), `${sv.name}: told once, naming both bands: ${fresh.join(' | ')}`);
+    assert(st.name === '2MASS', `${sv.name}: the rail must glide back to what is on screen, reads ${st.name}`);
+    assert(st.hashSurvey === TWOMASS, `${sv.name}: the permalink must glide back too, names ${st.hashSurvey}`);
+    await waitForBand(page, TWOMASS, 5000, `${sv.name}: the previous picture stays: `);
+    const layers = await engineLayers(page);
+    assert(layers.length === 1 && SV(TWOMASS).urls.includes(layers[0][1]), `${sv.name}: no stray layers: ${JSON.stringify(layers)}`);
+  }
   const st = await railState(page);
-  assert(st.toasts.some((t) => t.includes("Fermi isn't loading right now. Still showing 2MASS.")), `toast should name both bands: ${st.toasts.join(' | ')}`);
-  assert(st.toasts.filter((t) => NOT_LOADING_RE.test(t)).length === 1, `told once: ${st.toasts.join(' | ')}`);
-  assert(st.name === '2MASS', `the rail must glide back to what is on screen, reads ${st.name}`);
-  assert(st.hashSurvey === TWOMASS, `the permalink must glide back too, names ${st.hashSurvey}`);
-  await waitForBand(page, TWOMASS, 5000, 'the previous picture stays: ');
-  const layers = await engineLayers(page);
-  assert(layers.length === 1 && SV(TWOMASS).urls.includes(layers[0][1]), `no stray layers: ${JSON.stringify(layers)}`);
+  assert(st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers: ${st.layersZero}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
