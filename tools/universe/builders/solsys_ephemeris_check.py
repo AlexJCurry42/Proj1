@@ -65,9 +65,10 @@ MOON_RADIUS_KM = 1737.4
 
 SPAN = ("1900-01-01", "2100-01-01")
 # Steps chosen to share no small common period with any orbit or the month.
-PLANET_STEP, MOON_STEP = "37 d", "3.7 d"
+# Horizons takes whole numbers of a unit, so the Moon's steps are in minutes.
+PLANET_STEP, MOON_STEP = "37 d", "5328 m"   # 3.7 d
 SAMPLE_SPAN = ("2020-01-01", "2030-01-01")
-SAMPLE_PLANET_STEP, SAMPLE_MOON_STEP = "97 d", "13.1 d"
+SAMPLE_PLANET_STEP, SAMPLE_MOON_STEP = "97 d", "18864 m"   # 13.1 d
 # Windows of the report; the planets' table is stated valid for 1800-2050.
 WINDOWS = ((1900, 1950), (1950, 2000), (2000, 2050), (2050, 2100))
 
@@ -168,7 +169,8 @@ def visible_within_au(error_km: float) -> float:
 def horizons_table(command: str, center: str, start: str, stop: str, step: str) -> list:
     url = jpl.horizons_vectors_span_url(command, start, stop, step, center=center,
                                         ref_plane="FRAME", time_type="UT")
-    text = fetch(url, f"horizons-ephcheck-{command}-{center}-{step}-{start}", CACHE_HOURS).decode("utf-8", "replace")
+    text = fetch(url, f"horizons-ephcheck-{command}-{center}-{step}-{start}", CACHE_HOURS,
+                 accept=jpl.horizons_has_table).decode("utf-8", "replace")
     return jpl.parse_horizons_vectors(text)
 
 

@@ -130,7 +130,7 @@ def linear(position: Vec, velocity: Vec, dt_days: float) -> Vec:
 def states(command: str, jds: list[float], label: str) -> dict[float, tuple[Vec, Vec]]:
     """Heliocentric ICRS state vectors from Horizons at the given dates."""
     url = jpl.horizons_vectors_url(command, jds, center=jpl.CENTER_SUN, ref_plane="FRAME")
-    text = fetch(url, label, API_CACHE_HOURS).decode("utf-8", "replace")
+    text = fetch(url, label, API_CACHE_HOURS, accept=jpl.horizons_has_table).decode("utf-8", "replace")
     table = jpl.parse_horizons_vectors(text)
     out = {}
     for jd in jds:

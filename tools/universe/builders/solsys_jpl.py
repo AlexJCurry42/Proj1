@@ -166,6 +166,11 @@ def horizons_elements_url(command: str, jds: list[float]) -> str:
                          _time_list(jds, "TDB"), {})
 
 
+def horizons_has_table(body: bytes) -> bool:
+    """Whether a Horizons response holds an ephemeris table (not an error)."""
+    return _SOE.encode() in body and _EOE.encode() in body
+
+
 def _table_rows(text: str, what: str) -> list[list[str]]:
     start, end = text.find(_SOE), text.find(_EOE)
     if start < 0 or end < 0:

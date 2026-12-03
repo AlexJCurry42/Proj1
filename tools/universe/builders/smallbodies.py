@@ -258,7 +258,8 @@ def resolve_showcase(bodies: dict[int, Body], epoch: float, log) -> list[Body]:
             # integrated elements at the common epoch rather than assume
             # unperturbed motion over the gap (decades, for a comet).
             text = fetch(jpl.horizons_elements_url(entry.horizons, [epoch]),
-                         f"horizons-elements-{entry.pdes}", API_CACHE_HOURS).decode("utf-8", "replace")
+                         f"horizons-elements-{entry.pdes}", API_CACHE_HOURS,
+                         accept=jpl.horizons_has_table).decode("utf-8", "replace")
             el = jpl.parse_horizons_elements(text)[0]
             if not 0.0 <= el["e"] <= adapter.MAX_ECCENTRICITY:
                 raise BuildError(f"showcase body {entry.name}: not a closed orbit at the epoch")
@@ -333,7 +334,8 @@ def verify_against_horizons(showcase: list[Body], records_by_spkid: dict[int, tu
         url = jpl.horizons_vectors_url(body.showcase.horizons, [epoch + d for d in offsets_days],
                                        center=jpl.CENTER_SUN, ref_plane="ECLIPTIC")
         try:
-            text = fetch(url, f"horizons-verify-{body.pdes}", API_CACHE_HOURS).decode("utf-8", "replace")
+            text = fetch(url, f"horizons-verify-{body.pdes}", API_CACHE_HOURS,
+                         accept=jpl.horizons_has_table).decode("utf-8", "replace")
             truth = jpl.parse_horizons_vectors(text)
         except (jpl.JplFormatError, RuntimeError) as err:
             log(f"    {body.name}: Horizons comparison unavailable ({str(err)[:160]})")

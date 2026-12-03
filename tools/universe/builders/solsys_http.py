@@ -16,6 +16,7 @@ import os
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 # Generic identification: no personal details, per the project's rule for
@@ -52,17 +53,24 @@ def _cache_path(url: str, label: str) -> Path:
     return cache_dir() / f"{safe}-{digest}"
 
 
-def fetch(url: str, label: str, max_age_hours: float | None, timeout: float = 180.0) -> bytes:
+def fetch(url: str, label: str, max_age_hours: float | None, timeout: float = 180.0,
+          accept: Callable[[bytes], bool] | None = None) -> bytes:
     """Return the body of `url`, from the cache when it is fresh enough.
 
     `max_age_hours=None` means the resource never changes (a frozen image);
-    a number bounds how stale a cached API answer may be.
+    a number bounds how stale a cached API answer may be. `accept`, when
+    given, decides whether a body is a real answer: some services (Horizons)
+    report a refused request with HTTP 200 and an explanation, which must be
+    neither cached nor retried; `fetch` returns it uncached for the caller's
+    parser to report.
     """
     path = _cache_path(url, label)
     if path.exists():
         age_hours = (time.time() - path.stat().st_mtime) / 3600.0
         if max_age_hours is None or age_hours <= max_age_hours:
-            return path.read_bytes()
+            cached = path.read_bytes()
+            if accept is None or accept(cached):
+                return cached
 
     global _last_request_at
     last_error = "no attempt made"
@@ -75,6 +83,8 @@ def fetch(url: str, label: str, max_age_hours: float | None, timeout: float = 18
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 body = response.read()
+            if accept is not None and not accept(body):
+                return body
             tmp = path.with_suffix(".part")
             tmp.write_bytes(body)
             tmp.replace(path)
