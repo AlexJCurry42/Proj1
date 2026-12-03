@@ -2,15 +2,34 @@
  "desi_dr1": {
   "short": "DESI DR1",
   "license": "CC BY 4.0",
-  "text": "Galaxy and quasar redshifts from the Dark Energy Spectroscopic Instrument (DESI) Data Release 1: DESI Collaboration et al. 2025, arXiv:2503.14745. Licence CC BY 4.0 (dr1/LICENSE.md).",
-  "url": "https://data.desi.lbl.gov/doc/releases/dr1/",
-  "acknowledgement_pending": "DESI's required acknowledgement text is to be copied verbatim from the DESI data release documentation before publication."
+  "text": "Galaxy and quasar redshifts from the Dark Energy Spectroscopic Instrument (DESI) Data Release 1: DESI Collaboration et al. 2025, arXiv:2503.14745 (read through NOIRLab's Astro Data Lab). This research used data obtained with the Dark Energy Spectroscopic Instrument (DESI). DESI construction and operations is managed by the Lawrence Berkeley National Laboratory. This material is based upon work supported by the U.S. Department of Energy, Office of Science, Office of High-Energy Physics, under Contract No. DE–AC02–05CH11231, and by the National Energy Research Scientific Computing Center, a DOE Office of Science User Facility under the same contract. Additional support for DESI was provided by the U.S. National Science Foundation (NSF), Division of Astronomical Sciences under Contract No. AST-0950945 to the NSF’s National Optical-Infrared Astronomy Research Laboratory; the Science and Technology Facilities Council of the United Kingdom; the Gordon and Betty Moore Foundation; the Heising-Simons Foundation; the French Alternative Energies and Atomic Energy Commission (CEA); the National Council of Humanities, Science and Technology of Mexico (CONAHCYT); the Ministry of Science and Innovation of Spain (MICINN), and by the DESI Member Institutions: www.desi.lbl.gov/collaborating-institutions. The DESI collaboration is honored to be permitted to conduct scientific research on I’oligam Du’ag (Kitt Peak), a mountain with particular significance to the Tohono O’odham Nation. Any opinions, findings, and conclusions or recommendations expressed in this material are those of the author(s) and do not necessarily reflect the views of the U.S. National Science Foundation, the U.S. Department of Energy, or any of the listed funding agencies.",
+  "url": "https://data.desi.lbl.gov/doc/acknowledgments/",
+  "acknowledgement_source": "Verbatim from https://data.desi.lbl.gov/doc/acknowledgments/ (\"Any use of the DESI data should include the following acknowledgments text\"), read on a GitHub runner on 3 Dec 2026 (run 47204501403). The licence page asks that changes be indicated: the map shows positions derived from the redshifts, not the catalogue itself."
  },
  "sdss_dr17": {
   "short": "SDSS DR17",
   "license": "public data, acknowledgement required",
-  "text": "Galaxy and quasar redshifts from the Sloan Digital Sky Survey Data Release 17 (legacy, BOSS and eBOSS spectra): Abdurro'uf et al. 2022, ApJS 259, 35.",
-  "url": "https://data.sdss.org/sas/dr17/",
-  "acknowledgement_pending": "The SDSS-IV acknowledgement text is to be copied verbatim from the SDSS website before publication."
+  "text": "Galaxy and quasar redshifts from the Sloan Digital Sky Survey Data Release 17 (legacy, BOSS and eBOSS spectra): Abdurro'uf et al. 2022, ApJS 259, 35. Funding for the Sloan Digital Sky Survey IV has been provided by the Alfred P. Sloan Foundation, the U.S. Department of Energy Office of Science, and the Participating Institutions. SDSS-IV acknowledges support and resources from the Center for High Performance Computing at the University of Utah. The SDSS website is www.sdss4.org. SDSS-IV is managed by the Astrophysical Research Consortium for the Participating Institutions of the SDSS Collaboration including the Brazilian Participation Group, the Carnegie Institution for Science, Carnegie Mellon University, Center for Astrophysics | Harvard & Smithsonian, the Chilean Participation Group, the French Participation Group, Instituto de Astrofísica de Canarias, The Johns Hopkins University, Kavli Institute for the Physics and Mathematics of the Universe (IPMU) / University of Tokyo, the Korean Participation Group, Lawrence Berkeley National Laboratory, Leibniz Institut für Astrophysik Potsdam (AIP), Max-Planck-Institut für Astronomie (MPIA Heidelberg), Max-Planck-Institut für Astrophysik (MPA Garching), Max-Planck-Institut für Extraterrestrische Physik (MPE), National Astronomical Observatories of China, New Mexico State University, New York University, University of Notre Dame, Observatário Nacional / MCTI, The Ohio State University, Pennsylvania State University, Shanghai Astronomical Observatory, United Kingdom Participation Group, Universidad Nacional Autónoma de México, University of Arizona, University of Colorado Boulder, University of Oxford, University of Portsmouth, University of Utah, University of Virginia, University of Washington, University of Wisconsin, Vanderbilt University, and Yale University.",
+  "url": "https://www.sdss4.org/collaboration/citing-sdss/",
+  "acknowledgement_source": "SDSS-IV standard acknowledgement, verbatim from the TeX version on https://www.sdss4.org/collaboration/citing-sdss/ (TeX accents written as characters), read on a GitHub runner on 3 Dec 2026 (run 47204501403).",
+  "acknowledgement_pending": "The page asks for the SDSS-I/II and SDSS-III acknowledgements as well when those surveys' spectra are used (DR17 includes them); their texts are on linked pages not yet read and are not included here."
+ },
+ "6dfgs": {
+  "short": "6dFGS DR3",
+  "license": "no explicit licence stated; cited as the survey asks",
+  "text": "Galaxy redshifts from the 6dF Galaxy Survey Data Release 3 (Jones et al. 2004, MNRAS 355, 747; Jones et al. 2009, MNRAS 399, 683), read from the copy at NASA's HEASARC (table sixdfgs).",
+  "url": null
+ },
+ "2mrs": {
+  "short": "2MRS",
+  "license": "positions derived from the catalogue, cited as its terms ask; the catalogue files are not redistributed",
+  "text": "Galaxy redshifts from the 2MASS Redshift Survey, catalogue version 2.4: Huchra et al. 2012, ApJS 199, 26. The redshifts it compiles from other works are credited in the catalogue under their own bibliographic codes.",
+  "url": "http://tdc-www.harvard.edu/2mrs/"
+ },
+ "milliquas": {
+  "short": "Milliquas v8",
+  "license": "no explicit licence stated; the author asks to be cited",
+  "text": "Quasar and active-galaxy redshifts from the Million Quasars catalogue, version 8: Flesch 2023, Open Journal of Astrophysics 6, 49 (2023OJAp....6E..49F), read from the copy at NASA's HEASARC (table milliquas).",
+  "url": "https://heasarc.gsfc.nasa.gov/W3Browse/all/milliquas.html"
  }
 }
