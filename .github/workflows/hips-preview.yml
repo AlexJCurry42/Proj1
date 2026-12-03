@@ -1,0 +1,40 @@
+# Manual preview: render candidate surveys in the app's own engine and print
+# small screenshots (base64 JPEG) in the job log. Read-only. Used when
+# choosing which surveys belong on the spectrum rail.
+
+name: HiPS survey preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'HiPS base URLs to render (space separated, https only)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Render candidate surveys
+    # Same pinned OS + Playwright pair as browser-tests.yml (see the note there).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('.github/workflows/browser-tests.yml') }}
+      - name: Install Playwright + chromium (pinned)
+        run: |
+          npm i --no-save playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Render
+        env:
+          PREVIEW_URLS: ${{ inputs.urls }}
+        run: node tools/preview-hips.mjs
