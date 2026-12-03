@@ -1,0 +1,21 @@
+{
+  "about": "Common names for galaxy clusters, attached by clusters.py to the merged cluster that carries one of the catalogue designations in `match` (compared without case, spaces, dots or hyphens). Positions and redshifts always come from the catalogues, never from this file. `distance` overrides the redshift distance for the two clusters near enough that their own motion dominates their redshift (DATA-DESIGN.md 2.8); landmarks.py checks each quoted value against its reference's abstract on the dev runner.",
+  "names": [
+    {"name": "Coma Cluster", "match": ["Abell 1656"]},
+    {"name": "Perseus Cluster", "match": ["Abell 426"]},
+    {"name": "Virgo Cluster", "match": ["Virgo"],
+     "distance": {"dc_Mpc": 16.5, "method": "surface-brightness fluctuations", "ref": "Mei et al. 2007, ApJ 655, 144", "arxiv": "astro-ph/0702510", "expect": "16.5"}},
+    {"name": "Fornax Cluster", "match": ["Fornax", "Abell S373", "Abell S0373"],
+     "distance": {"dc_Mpc": 20.0, "method": "surface-brightness fluctuations", "ref": "Blakeslee et al. 2009, ApJ 694, 556", "arxiv": "0901.1138", "expect": "20.0"}},
+    {"name": "Norma Cluster", "match": ["Abell 3627"]},
+    {"name": "Centaurus Cluster", "match": ["Abell 3526"]},
+    {"name": "Hydra Cluster", "match": ["Abell 1060"]},
+    {"name": "Hercules Cluster", "match": ["Abell 2151"]},
+    {"name": "Leo Cluster", "match": ["Abell 1367"]},
+    {"name": "Shapley Supercluster core", "match": ["Abell 3558"]},
+    {"name": "Pandora's Cluster", "match": ["Abell 2744"]},
+    {"name": "Bullet Cluster", "match": ["SPT-CLJ0658-5556", "SPT-CL J0658-5556", "1ES 0657-558", "1E 0657-56"]},
+    {"name": "El Gordo", "match": ["SPT-CLJ0102-4915", "SPT-CL J0102-4915"]},
+    {"name": "Phoenix Cluster", "match": ["SPT-CLJ2344-4243", "SPT-CL J2344-4243"]}
+  ]
+}
