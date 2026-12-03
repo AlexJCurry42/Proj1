@@ -88,12 +88,16 @@
 <link rel="modulepreload" href="js/conesearch.js" />
 </head>
 <body>
+<!-- Night-vision red mode from the saved preference, before anything paints
+     (classic blocking script; external because the CSP forbids inline). -->
+<script src="js/nightboot.js"></script>
 
 <!-- Boot screen: painted before any script has even downloaded, so the
      first thing a visitor sees is a live loading bar rather than a black
-     void. Driven inline (window.__boot) because app.js may itself still be
-     in flight; app.js reports real milestones and removes it when the sky
-     is interactive. -->
+     void. Driven by js/bootbar.js (window.__boot), a classic script, because
+     app.js may itself still be in flight; app.js reports real milestones,
+     and the cover lifts once the chrome is wired AND a real sky tile has
+     arrived (or a ceiling passes). -->
 <div id="boot-screen" aria-hidden="true">
   <div class="boot-title">Project Planetarium</div>
   <div class="boot-bar"><div class="boot-fill" id="boot-fill"></div></div>

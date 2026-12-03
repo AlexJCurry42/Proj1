@@ -2338,6 +2338,15 @@ await scenario('location denied: plain words, never the raw browser error', asyn
   assert(/Sky Now needs your location/.test(msg) && /tap Sky Now again/.test(msg),
     `a denial must say in plain words how to allow location: ${msg}`);
   assert(!/User denied|Geolocation/.test(msg), `the raw browser error must never show: ${msg}`);
+  // The GeolocationPositionError code decides, not the message text: 1 is a
+  // denial whatever the text says, 2 and 3 are not (the permission here IS
+  // denied, so only the code can make the last one read as "not denied").
+  const byCode = await page.evaluate(async () => {
+    const { locationFailureMessage: m } = await import('./js/skynow.js');
+    return { one: await m({ code: 1, message: '' }), two: await m({ code: 2, message: 'User denied Geolocation' }) };
+  });
+  assert(/needs your location/.test(byCode.one), `code 1 must read as denied: ${byCode.one}`);
+  assert(/couldn’t find your location/.test(byCode.two), `code 2 must not read as denied: ${byCode.two}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
@@ -2588,17 +2597,24 @@ await scenario('boot cover: night-vision red mode is on before the boot bar star
   await ctx.addInitScript(() => {
     try { localStorage.setItem('dsa-redlight', '1'); localStorage.setItem('dsa-uiguide', 'true'); } catch (e) { /* private */ }
     // The moment the boot bar starts (it defines window.__boot, then its
-    // first frame paints the bar): is the class already on? (The cover's
-    // markup precedes js/bootbar.js in index.html, so while that script is
-    // still downloading the browser may paint the cover once uncoloured —
-    // closing that needs the class applied from a script ahead of the
-    // markup; see the report to the interface engineer.)
+    // first frame paints the bar): is the class already on?
     let boot;
     Object.defineProperty(window, '__boot', {
       configurable: true,
       get() { return boot; },
       set(v) { boot = v; window.__redAtBoot = document.body.classList.contains('redlight'); }
     });
+    // …and earlier still, the moment the cover's markup exists: the class
+    // must be on before the cover can paint (js/nightboot.js runs ahead of
+    // the markup; the cover precedes js/bootbar.js, so while that script
+    // downloads the browser may paint the cover).
+    new MutationObserver((recs, obs) => {
+      if (!document.getElementById('boot-screen')) return;
+      window.__redAtCover = document.body.classList.contains('redlight');
+      const s = document.querySelector('script[src="js/nightboot.js"]');
+      window.__nightFirst = !!s && !!(s.compareDocumentPosition(document.getElementById('boot-screen')) & Node.DOCUMENT_POSITION_FOLLOWING);
+      obs.disconnect();
+    }).observe(document, { childList: true, subtree: true });
   });
   const page = await ctx.newPage();
   await page.goto(`${baseURL}/engine-test.html`, { waitUntil: 'domcontentloaded' });
@@ -2606,6 +2622,11 @@ await scenario('boot cover: night-vision red mode is on before the boot bar star
   // …long before any module has run (ui.js is what applied it until now).
   const r = await page.evaluate(() => ({ atBoot: window.__redAtBoot, bar: getComputedStyle(document.getElementById('boot-fill')).width }));
   assert(r.atBoot === true, 'body must carry the redlight class before the boot bar starts');
+  assert(await page.evaluate(() => window.__redAtCover) === true,
+    'body must carry the redlight class when the boot cover\'s markup is inserted, before it can paint');
+  // (A mutation callback runs a little after the insertion, so pin the
+  // order itself too: the script that applies the class precedes the cover.)
+  assert(await page.evaluate(() => window.__nightFirst) === true, 'js/nightboot.js must load ahead of the boot cover\'s markup');
   // The preference read must survive storage being unavailable.
   const ctx2 = await browser.newContext({ viewport: { width: 600, height: 700 }, serviceWorkers: 'block' });
   await routeSky(ctx2);

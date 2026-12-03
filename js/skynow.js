@@ -55,12 +55,19 @@ const isStandalone = () => navigator.standalone === true ||
  * Plain words for a failed location request — never the browser's raw
  * error text (that was "(User denied Geolocation)"). A denial says how to
  * turn location back on, in iOS's own steps where that is the platform.
- * The error's text is only ever used to classify, as a fallback for
- * browsers without the Permissions API.
+ * A denial is recognised by the GeolocationPositionError code that
+ * requestObserver() passes on (1 = PERMISSION_DENIED; 2 and 3 are not
+ * denials). Only when there is no code does it fall back to the error's text
+ * and the Permissions API.
  */
 export async function locationFailureMessage(err) {
-  let denied = /denied|permission/i.test(String(err?.message || ''));
-  try { denied = denied || (await geoPermissionState()) === 'denied'; } catch (e) { /* unknown */ }
+  let denied;
+  if (typeof err?.code === 'number') {
+    denied = err.code === 1;
+  } else {
+    denied = /denied|permission/i.test(String(err?.message || ''));
+    try { denied = denied || (await geoPermissionState()) === 'denied'; } catch (e) { /* unknown */ }
+  }
   if (!denied) {
     return 'Sky Now couldn’t find your location just now. Check that Location Services are on, then tap Sky Now again. Your location never leaves this device.';
   }

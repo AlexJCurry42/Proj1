@@ -74,6 +74,7 @@ const SHELL = [
   'js/render3d.js',
   'js/iss.js',
   'js/loccard.js',
+  'js/nightboot.js',
   'js/bootbar.js',
   'js/bootband.js',
   'js/swboot.js',

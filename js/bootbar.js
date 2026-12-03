@@ -14,14 +14,8 @@ if (window.top !== window.self) {
   catch (e) { document.documentElement.style.display = 'none'; } // cross-origin: at least don't render
 }
 
-// Night-vision red mode, before the boot bar first paints. js/ui.js applies
-// it once the module graph has run, so at night the blue bar and cover used
-// to flash at full colour first. Same key and encoding as ui.js
-// (initRedlightToggle: localStorage 'dsa-redlight' === '1'); this script
-// runs right after the boot-screen markup, inside <body>.
-try {
-  if (localStorage.getItem('dsa-redlight') === '1') document.body.classList.add('redlight');
-} catch (e) { /* private mode: storage unavailable */ }
+// (Night-vision red mode is applied before this, ahead of the cover's
+// markup, by js/nightboot.js.)
 
 window.__boot = (() => {
   const fill = document.getElementById('boot-fill');
