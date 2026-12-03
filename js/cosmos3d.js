@@ -121,7 +121,8 @@ function mul4(a, b) { // a * b
 // visit does not keep ~35 MB of GPU memory next to the sky engine's context
 // (on iOS that pressure is what makes a browser evict a context, and losing
 // the SKY's context is a fatal path in this app).
-let releaseGraceMs = 15000;
+const RELEASE_GRACE_MS = 15000;
+let releaseGraceMs = RELEASE_GRACE_MS; // the test suite shortens it: setReleaseGrace
 // Idle drift: after DRIFT_DELAY_MS without input the camera swings slowly
 // around Earth for DRIFT_SPAN_MS, then stops and the loop sleeps until the
 // next touch. TIME-based, in fixed 15 Hz steps of DRIFT_STEP_RAD: exactly
@@ -146,8 +147,7 @@ const SKY_ONLY = '[data-sky-only]';
 // ---- module state (one instance ever) ----
 let active = false;       // mode currently on screen
 let reqSeq = 0;           // newest setCosmicWeb call wins across its awaits
-let wantOn = false;       // what the newest call asked for
-let loading = null;       // in-flight dataset promise
+let loading = null;       // in-flight dataset load: { promise, abort }
 let onUserExit = null;    // flips the dock switch back off
 // Chrome (built once, tiny, kept): legend, exit button, info control.
 let legend = null, exitBtn = null, infoBtn = null;
@@ -191,6 +191,20 @@ function setLegend(open, pinned = false) {
   legend.style.display = open ? 'block' : 'none';
   legendPinned = open && pinned;
   infoBtn?.setAttribute('aria-expanded', String(open));
+  placeToasts();
+}
+// Toasts rise from the bottom-left, where the open legend sits on a phone
+// (and, centred, on a tablet): while it is open they stack just above it.
+// CSS (body.cosmos-legend-open #toast-container) reads the clearance.
+function placeToasts() {
+  const open = active && legendOpen();
+  document.body.classList.toggle('cosmos-legend-open', open);
+  if (open) {
+    const clear = Math.ceil(window.innerHeight - legend.getBoundingClientRect().top);
+    document.body.style.setProperty('--cosmos-legend-clear', `${clear}px`);
+  } else {
+    document.body.style.removeProperty('--cosmos-legend-clear');
+  }
 }
 function hideLegend(byUser) {
   setLegend(false);
@@ -228,7 +242,7 @@ function buildChrome() {
   const title = document.createElement('strong');
   title.textContent = 'DESI DR1: the cosmic web in 3-D';
   const what = document.createElement('p');
-  what.textContent = 'Every point is a real galaxy at its measured distance, with Earth at the centre '
+  what.textContent = 'Every point is a real galaxy or quasar at its measured distance, with Earth at the centre '
     + '(globe not to scale; up is the north celestial pole).';
   const key = document.createElement('p');
   key.className = 'cosmos-key';
@@ -604,7 +618,7 @@ const onKey = (e) => {
     touched();
   }
 };
-const onResize = () => { if (active && gl) { resize(); wake(); } };
+const onResize = () => { if (active && gl) { resize(); placeToasts(); wake(); } };
 
 function setSkyControlsInert(on) {
   if (on) {
@@ -638,12 +652,12 @@ function enterMode() {
     setDockCollapsed(true);
   }
   canvas.style.display = 'block';
-  setLegend(!legendSeen);
   exitBtn.style.display = 'flex';
   infoBtn.style.display = 'flex';
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onResize);
   resize();
+  setLegend(!legendSeen); // after active: it places the toasts
   prevYaw = cam.yaw; prevPitch = cam.pitch; prevDist = cam.dist;
   lastInteract = performance.now();
   wake();
@@ -682,44 +696,102 @@ function exitMode(byUser) {
 }
 
 // ---- dataset ----
+// Why a load failed, in the words the person sees. A failed load rejects
+// with one of these keys as `reason`; the error's own message ("HTTP 404",
+// "Failed to fetch") is for the console only.
+const LOAD_FAILED = {
+  offline: 'The 3-D map couldn\'t be downloaded: you appear to be offline. Switch it on again once you are connected.',
+  missing: 'The 3-D map\'s data file isn\'t on the server right now. Try again later.',
+  unreachable: 'The 3-D map couldn\'t be downloaded just now. Switch it on again to retry.',
+  damaged: 'The 3-D map\'s data file couldn\'t be read: it may be damaged. Try again later.'
+};
+const loadFailure = (reason, cause) => Object.assign(new Error(`3-D dataset: ${reason}`, { cause }), { reason });
+
+// The decoder normally answers in well under a second (a second or two on a
+// slow phone). One that has said nothing for this long never will: it is
+// terminated and the main thread decodes instead.
+const DECODE_TIMEOUT_MS = 12000;
+
 // Decode in a module Worker and get the interleaved array back transferred.
-// If a Worker cannot run (very old engine, blocked by policy), decode here
-// on the main thread from a fresh read of the same cached file.
-function decodeInWorker(buf) {
+// Rejects with a load failure when the Worker says the file is bad, and
+// with a plain error when the Worker itself is the problem (it cannot be
+// created, it crashes, or it never answers): loadData then decodes here on
+// the main thread instead. An abandoned load (the switch went off) stops
+// the Worker at once.
+function decodeInWorker(buf, signal) {
   return new Promise((resolve, reject) => {
     let w;
     try {
       w = new Worker(new URL('./desiworker.js', import.meta.url), { type: 'module' });
     } catch (err) { reject(err); return; }
-    w.onmessage = (e) => {
+    // Every way out stops the clock and the Worker.
+    const finish = (settle, value) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
       w.terminate();
-      if (e.data?.error) reject(Object.assign(new Error(e.data.error), { corrupt: true }));
-      else resolve(e.data);
+      settle(value);
     };
-    w.onerror = (e) => { e.preventDefault?.(); w.terminate(); reject(new Error('worker failed')); };
+    const onAbort = () => finish(reject, signal.reason);
+    const timer = setTimeout(() => finish(reject, new Error('the decoder never answered')), DECODE_TIMEOUT_MS);
+    signal.addEventListener('abort', onAbort);
+    w.onmessage = (e) => {
+      if (e.data?.error) finish(reject, loadFailure('damaged', e.data.error));
+      else finish(resolve, e.data);
+    };
+    w.onerror = (e) => { e.preventDefault?.(); finish(reject, new Error('the decoder failed')); };
+    w.onmessageerror = () => finish(reject, new Error('the decoder\'s answer could not be read'));
     w.postMessage(buf, [buf]);
   });
 }
-async function fetchData() {
-  const res = await fetch('data/desi_web.bin');
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.arrayBuffer();
-}
-async function loadData() {
-  const buf = await fetchData();
+async function fetchData(signal) {
+  const offline = () => navigator.onLine === false;
+  let res;
   try {
-    const d = await decodeInWorker(buf);
+    res = await fetch('data/desi_web.bin', { signal });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw loadFailure(offline() ? 'offline' : 'unreachable', err);
+  }
+  if (res.status === 404 || res.status === 410) throw loadFailure('missing', `HTTP ${res.status}`);
+  if (!res.ok) throw loadFailure(offline() ? 'offline' : 'unreachable', `HTTP ${res.status}`);
+  try {
+    return await res.arrayBuffer();
+  } catch (err) {   // the connection dropped part-way through the body
+    if (signal.aborted) throw err;
+    throw loadFailure(offline() ? 'offline' : 'unreachable', err);
+  }
+}
+async function loadData(signal) {
+  const buf = await fetchData(signal);
+  try {
+    const d = await decodeInWorker(buf, signal);
     stats.decodeMs = d.decodeMs || 0;
     stats.decodedInWorker = true;
     return d;
   } catch (err) {
-    if (err.corrupt) throw err; // the file itself is bad: same answer here
+    if (err.reason || signal.aborted) throw err; // the file is bad, or nobody wants it any more
+    // No usable Worker (very old engine, blocked by policy, crashed or
+    // hung): decode on the main thread. The buffer went to the Worker when
+    // it was posted, so read the file again (from the cache by now).
+    const again = buf.byteLength ? buf : await fetchData(signal);
     const t0 = performance.now();
-    const d = parseDesiWebPacked(buf.byteLength ? buf : await fetchData());
+    let d;
+    try { d = parseDesiWebPacked(again); } catch (e) { throw loadFailure('damaged', e); }
     stats.decodeMs = performance.now() - t0;
     stats.decodedInWorker = false;
     return d;
   }
+}
+// One load at a time; the switch going off abandons it (download and
+// decoder stopped), so the next flip on is a real retry, never a wait on a
+// stalled or failed attempt.
+function startLoad() {
+  const ac = new AbortController();
+  return { promise: loadData(ac.signal), abort: () => ac.abort() };
+}
+function abandonLoad() {
+  loading?.abort();
+  loading = null;
 }
 
 /**
@@ -734,49 +806,46 @@ export async function setCosmicWeb(on, { onExit } = {}) {
   // this, on→off during the load still took over the viewport, and
   // on→off→on could stack a second entry.
   const token = ++reqSeq;
-  wantOn = on;
-  if (!on) { exitMode(false); return true; }
+  if (!on) { abandonLoad(); exitMode(false); return true; }
   if (!gl) {
-    loading ??= loadData();
+    loading ??= startLoad();
+    const mine = loading;
     let data;
     try {
-      data = await loading;
+      data = await mine.promise;
     } catch (err) {
-      loading = null; // a later flip may retry (deploy may have landed)
+      if (loading === mine) loading = null; // a failed load is never kept
       if (token !== reqSeq) return true; // superseded: the newer call speaks
-      showToast('The DESI 3-D dataset isn\'t available yet — it is published by the data pipeline shortly after each release.', 'error', 8000);
+      console.warn('3-D dataset load failed:', err);
+      showToast(LOAD_FAILED[err.reason] || LOAD_FAILED.unreachable, 'error', 8000);
       return false;
     }
-    if (token !== reqSeq) {
-      // Superseded while loading. A newer "on" is awaiting the same promise
-      // and will use it; after an "off", nobody will, so let the ~24 MB go.
-      if (!wantOn) loading = null;
-      return true;
-    }
+    // Superseded while loading: a newer "on" awaits the same load and uses
+    // it; an "off" has already abandoned it.
+    if (token !== reqSeq) return true;
+    if (loading === mine) loading = null; // the array goes to the GPU; let the heap copy go
     if (!gl) {
       buildChrome();
       try {
         initGL(data);
       } catch (err) {
-        loading = null;
         dropGL();
         showToast('3-D view unavailable: this device declined a WebGL context.', 'error', 7000);
         return false;
       }
       setCreditCount(pointCount);
     }
-    // The array now lives in a GPU buffer; dropping the resolved promise
-    // frees it from the heap. (Re-entry after a release fetches again —
-    // instant from the service worker's cache — and decodes off-thread.)
-    loading = null;
   }
   if (token !== reqSeq) return true; // superseded during GL setup
   enterMode();
   return true;
 }
 
-// ---- test and measurement hooks (no effect on the app) ----
-/** A snapshot of the mode's state: resources, loop, and where Earth is on screen. */
+// ---- test-only hooks ----
+// Nothing in the app calls these two; the browser suite does (and anyone
+// measuring on a device may). Both are safe in anyone's hands: the first
+// only reads, the second accepts nothing that could do harm.
+/** Test-only. A snapshot of the mode's state: resources, loop, and where Earth is on screen. */
 export function cosmosDebug() {
   let earthScreen = null;
   if (canvas && lastMvp && active) {
@@ -797,5 +866,10 @@ export function cosmosDebug() {
     ...stats
   };
 }
-/** Shorten (or restore) the release grace period: the test suite's lever. */
-export function setReleaseGrace(ms) { releaseGraceMs = ms; }
+/** Test-only. Shorten the release grace period, or restore it. Anything but
+ *  a number of milliseconds from 0 to the real period is ignored, so a stray
+ *  call can neither drop the GL session early by accident (NaN is "now" to a
+ *  timer) nor make a finished visit hold on to GPU memory. */
+export function setReleaseGrace(ms) {
+  if (typeof ms === 'number' && ms >= 0 && ms <= RELEASE_GRACE_MS) releaseGraceMs = ms;
+}

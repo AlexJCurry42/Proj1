@@ -2012,6 +2012,18 @@ await scenario('cosmic web: on a phone the legend stays clear of Earth, closes, 
   assert(toastBox && !overlaps(toastBox, leg), `a toast must not cover the legend: toast ${JSON.stringify(toastBox)}, legend ${JSON.stringify(leg)}`);
   assert(!overlaps(toastBox, exit), `a toast must not cover Back to the sky: ${JSON.stringify(toastBox)}`);
   assert(!overlaps(toastBox, await page.locator('#cosmos-info').boundingBox()), 'a toast must not cover the legend control');
+  // The same on a tablet and a desktop, where the legend is a centred card
+  // and the toast's own corner may or may not reach it.
+  for (const vp of [{ width: 820, height: 1180 }, { width: 1280, height: 800 }]) {
+    await page.setViewportSize(vp);
+    await page.waitForTimeout(500);
+    const [t, l, e, i] = await Promise.all(['.toast', '#cosmos-legend', '#cosmos-exit', '#cosmos-info'].map((s) => page.locator(s).boundingBox()));
+    assert(t && l && !overlaps(t, l), `${vp.width}x${vp.height}: a toast must not cover the legend: toast ${JSON.stringify(t)}, legend ${JSON.stringify(l)}`);
+    assert(!overlaps(t, e) && !overlaps(t, i), `${vp.width}x${vp.height}: a toast must not cover Back to the sky or the legend control`);
+    assert(t.y + t.height <= vp.height && t.x >= 0, `${vp.width}x${vp.height}: the toast must stay on screen: ${JSON.stringify(t)}`);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(300);
   await page.click('.toast .toast-close');
   await page.waitForTimeout(400);
   // No timer: still up after the old 12 s auto-hide would have fired.
@@ -2179,7 +2191,23 @@ await scenario('cosmic web: three visits leak no canvas, context or buffer, and 
   await flipRow(page, 'Cosmic web 3-D');
   await cosmosOn(page);
   assert((await cosmosDebug(page)).uploads === u1, 'a quick return must reuse the live GL state');
+  // The test-only hooks are reachable by any page script: nothing it passes
+  // may change the grace period except a sane number of milliseconds (NaN,
+  // a negative or an overflowing delay is "now" to a timer; a string is
+  // coerced; a huge one would keep the GPU memory). And the snapshot is a
+  // copy: writing to it changes nothing.
+  const hookProbe = await page.evaluate(async () => {
+    const m = await import('./js/cosmos3d.js');
+    for (const v of [NaN, -1, Infinity, 1e12, '0', null, undefined, {}, 2 ** 40]) m.setReleaseGrace(v);
+    const snap = m.cosmosDebug();
+    snap.active = false; snap.live = false; snap.uploads = -1;
+    return m.cosmosDebug();
+  });
+  assert(hookProbe.active && hookProbe.live && hookProbe.uploads === u1, `writing to the debug snapshot must change nothing: ${JSON.stringify(hookProbe)}`);
   await page.keyboard.press('Escape');
+  await page.waitForTimeout(1500);
+  const held = await cosmosDebug(page);
+  assert(held.live && held.releasePending, `stray setReleaseGrace values must be ignored: the GL session must outlive the exit by the grace period: ${JSON.stringify(held)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
@@ -2209,33 +2237,30 @@ await scenario('cosmic web: red-light mode covers the 3-D view', async () => {
     'red-light mode must filter the 3-D canvas');
   const red = await earthColour();
   assert(red.R > 2 * red.B && red.R > 2 * red.G, `the 3-D view must turn red in night-vision mode: ${JSON.stringify(red)}`);
-  // The sky's own chain (--red-filter), so the two views match.
-  const filters = await page.evaluate(() => ({
-    sky: getComputedStyle(document.body).getPropertyValue('--red-filter').trim(),
-    canvas: getComputedStyle(document.getElementById('cosmos-canvas')).filter,
-    dot: getComputedStyle(document.querySelector('#cosmos-legend .cosmos-dot')).filter
-  }));
-  assert(filters.sky && filters.canvas.startsWith(filters.sky) && filters.dot.startsWith(filters.sky),
-    `the 3-D view must use the sky's red filter: ${JSON.stringify(filters)}`);
   // Dark adaptation: green and blue at most 15 % of red over the WHOLE
   // canvas (every lit pixel, the brightest included), measured with the
   // chrome hidden so only the canvas is on screen.
   const offRed = (img, x0 = 0, y0 = 0, w = img.w, h = img.h) => {
-    let lit = 0, bad = 0, worst = null;
+    let lit = 0, bad = 0, worst = null, brightest = null;
+    const gr = [], br = [];
     for (let y = y0; y < y0 + h; y++) {
       for (let x = x0; x < x0 + w; x++) {
         const i = (y * img.w + x) * img.ch;
         const [r, g, b] = [img.data[i], img.data[i + 1], img.data[i + 2]];
         if (Math.max(r, g, b) <= 16) continue;   // black: no light to judge
         lit++;
+        gr.push(g / Math.max(1, r)); br.push(b / Math.max(1, r));
+        if (!brightest || r + g + b > brightest[0] + brightest[1] + brightest[2]) brightest = [r, g, b];
         if (g > 0.15 * r + 2 || b > 0.15 * r + 2) { bad++; if (!worst || g + b > worst[1] + worst[2]) worst = [r, g, b]; }
       }
     }
-    return { lit, bad, worst };
+    const pct = (a, q) => (a.length ? Math.round(100 * a.sort((m, n) => m - n)[Math.min(a.length - 1, Math.floor(q * a.length))]) : null);
+    return { lit, bad, worst, brightest, greenPct: { median: pct(gr, 0.5), max: pct(gr, 1) }, bluePct: { median: pct(br, 0.5), max: pct(br, 1) } };
   };
   await page.addStyleTag({ content: 'body > :not(#cosmos-canvas){ visibility: hidden !important; }' });
   await page.waitForTimeout(300);
   const whole = offRed(decodePng(await page.screenshot()));
+  console.log(`      red mode, whole 3-D canvas: ${JSON.stringify(whole)}`);
   assert(whole.lit > 500, `premise: the 3-D canvas shows light to measure (${whole.lit} lit pixels)`);
   assert(whole.bad === 0, `red mode: ${whole.bad} of ${whole.lit} lit canvas pixels carry green or blue above 15 % of red, e.g. rgb(${whole.worst})`);
   // The legend's colour-key dots, the only colour its chrome carries.
@@ -2246,54 +2271,121 @@ await scenario('cosmic web: red-light mode covers the 3-D view', async () => {
   for (const k of ['galaxy', 'quasar']) {
     const r = await page.locator(`#cosmos-legend .cosmos-dot-${k}`).boundingBox();
     const box = offRed(shot, Math.floor(r.x) - 2, Math.floor(r.y) - 2, Math.ceil(r.width) + 4, Math.ceil(r.height) + 4);
+    console.log(`      red mode, ${k} key dot: ${JSON.stringify(box)}`);
     assert(box.lit > 4 && box.bad === 0, `red mode: the ${k} key dot shows green or blue light: ${JSON.stringify(box)}`);
   }
+  // The sky's own chain (--red-filter), so the two views match. Compared
+  // with the computed filter of an element that uses exactly
+  // var(--red-filter) (the brand logo), so serialisation cannot differ.
+  const filters = await page.evaluate(() => ({
+    sky: getComputedStyle(document.querySelector('.brand-logo')).filter,
+    canvas: getComputedStyle(document.getElementById('cosmos-canvas')).filter,
+    dot: getComputedStyle(document.querySelector('#cosmos-legend .cosmos-dot')).filter
+  }));
+  assert(/sepia/.test(filters.sky) && filters.canvas.startsWith(filters.sky) && filters.dot.startsWith(filters.sky),
+    `the 3-D view must use the sky's red filter: ${JSON.stringify(filters)}`);
   await page.click('#redlight-toggle');
   await page.keyboard.press('Escape');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
 
-await scenario('cosmic web: a hung decoder, a missing file, no network or a damaged file each say so, and the next flip retries', async () => {
+// The dock switch for the 3-D mode, as the person sees it.
+const cosmosSwitch = (page) => page.evaluate(() => {
+  const li = [...document.querySelectorAll('#layer-dock-list li')].find((el) => el.querySelector('.toggle-text')?.textContent === 'Cosmic web 3-D');
+  return { checked: !!li?.querySelector('input').checked, loading: !!li?.classList.contains('loading') };
+});
+
+// Needs no dataset: every answer the server gives is scripted here.
+await scenario('cosmic web: a missing file, no network or a damaged file each say so in plain words, and the next flip retries', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(500);
+  let asked = 0;
+  page.on('request', (r) => { if (/\/data\/desi_web\.bin$/.test(r.url())) asked++; });
+  const failsWith = async (what, re) => {
+    // Put the last message away: a repeat of the toast on screen only
+    // extends its stay, so it would not be seen as said again.
+    await page.evaluate(() => { document.querySelectorAll('.toast').forEach((t) => t.__dismiss?.()); });
+    await page.waitForTimeout(600);
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    const before = asked;
+    await flipRow(page, 'Cosmic web 3-D');
+    await waitFor(page, () => window.__toasts.some((t) => /error/.test(t.kind)), null, 30000, `the ${what} message`);
+    const errs = (await toasts(page)).filter((t) => /error/.test(t.kind)).map((t) => t.text);
+    assert(errs.length === 1 && re.test(errs[0]), `${what}: one plain message expected, got ${JSON.stringify(errs)}`);
+    assert(!/pipeline|HTTP|\d{3}|Error|error|undefined|fetch|magic|varint|mismatch/.test(errs[0]), `${what}: no jargon or raw error text: "${errs[0]}"`);
+    assert(asked > before, `${what}: the flip must ask for the file afresh, not reuse an earlier failure`);
+    await waitFor(page, () => {
+      const li = [...document.querySelectorAll('#layer-dock-list li')].find((el) => el.querySelector('.toggle-text')?.textContent === 'Cosmic web 3-D');
+      return li && !li.querySelector('input').checked && !li.classList.contains('loading');
+    }, null, 5000, `${what}: the switch returning to off`);
+    return errs[0];
+  };
+  const said = {};
+  // The file is not on the server.
+  await ctx.route('**/data/desi_web.bin', (r) => r.fulfill({ status: 404, body: 'not found' }));
+  said.missing = await failsWith('missing file', /isn.t on the server/);
+  // Asked again: asked again, and the same answer.
+  said.missing2 = await failsWith('missing file, second flip', /isn.t on the server/);
+  await ctx.unroute('**/data/desi_web.bin');
+  // The server is in trouble (not the file's fault, not the device's).
+  await ctx.route('**/data/desi_web.bin', (r) => r.fulfill({ status: 503, body: 'busy' }));
+  said.unreachable = await failsWith('server error', /couldn.t be downloaded just now/);
+  await ctx.unroute('**/data/desi_web.bin');
+  // A file that arrives but cannot be read.
+  await ctx.route('**/data/desi_web.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from('this is not a cosmic-web file at all') }));
+  said.damaged = await failsWith('damaged file', /damaged/);
+  await ctx.unroute('**/data/desi_web.bin');
+  // No network at all (counted by the browser's own failed request).
+  await ctx.setOffline(true);
+  said.offline = await failsWith('offline', /offline/);
+  await ctx.setOffline(false);
+  console.log(`      messages: ${JSON.stringify(said)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('cosmic web: a hung decoder or a stalled download never strands the switch, and off-then-on is a real retry', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
   await requireDesi(page, ctx);
   await watchToasts(page);
   await page.click('#dock-collapse');
   await page.waitForTimeout(500);
-  const failsWith = async (what, re) => {
-    await page.evaluate(() => { window.__toasts.length = 0; });
-    await flipRow(page, 'Cosmic web 3-D');
-    await waitFor(page, () => window.__toasts.some((t) => /error/.test(t.kind)), null, 30000, `the ${what} message`);
-    const errs = (await toasts(page)).filter((t) => /error/.test(t.kind)).map((t) => t.text);
-    assert(errs.length === 1 && re.test(errs[0]), `${what}: one plain message expected, got ${JSON.stringify(errs)}`);
-    assert(!/pipeline|HTTP|\d{3}|Error|undefined/.test(errs[0]), `${what}: no jargon or raw error text: "${errs[0]}"`);
-    await waitFor(page, () => {
-      const li = [...document.querySelectorAll('#layer-dock-list li')].find((el) => el.querySelector('.toggle-text')?.textContent === 'Cosmic web 3-D');
-      return li && !li.querySelector('input').checked && !li.classList.contains('loading');
-    }, null, 5000, `${what}: the switch returning to off`);
-  };
-  // The file is not on the server.
-  await ctx.route('**/data/desi_web.bin', (r) => r.fulfill({ status: 404, body: 'not found' }));
-  await failsWith('missing file', /isn.t on the server/);
+  // A download that never finishes: the person gives up (off), the network
+  // recovers, and the next flip must start a new download rather than wait
+  // on the old one forever.
+  const stalled = [];
+  await ctx.route('**/data/desi_web.bin', (r) => { stalled.push(r); /* never answered */ });
+  await flipRow(page, 'Cosmic web 3-D');
+  await page.waitForTimeout(1500);
+  assert(stalled.length === 1, `premise: the download is stalled (${stalled.length} requests held)`);
+  await flipRow(page, 'Cosmic web 3-D'); // off
+  await page.waitForTimeout(500);
   await ctx.unroute('**/data/desi_web.bin');
-  // No network at all.
-  await ctx.setOffline(true);
-  await failsWith('offline', /offline/);
-  await ctx.setOffline(false);
-  // A file that arrives but cannot be read.
-  await ctx.route('**/data/desi_web.bin', (r) => r.fulfill({ status: 200, contentType: 'application/octet-stream', body: Buffer.from('this is not a cosmic-web file at all') }));
-  await failsWith('damaged file', /damaged/);
-  await ctx.unroute('**/data/desi_web.bin');
+  await flipRow(page, 'Cosmic web 3-D'); // on again
+  await waitFor(page, () => document.getElementById('cosmos-canvas')?.style.display === 'block', null, 60000,
+    'the 3-D mode opening on the flip after a stalled download was abandoned');
+  assert(!(await toasts(page)).some((t) => /error/.test(t.kind)), 'abandoning a download is not an error');
+  // Leave, and let the GL session go at once, so the next visit is a whole
+  // new load.
+  await page.evaluate(async () => (await import('./js/cosmos3d.js')).setReleaseGrace(0));
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  assert(!(await cosmosDebug(page)).live, 'premise: the GL session is released before the next visit');
   // A decoder Worker that never answers: abandoned after a timeout, the map
   // is decoded on the main thread instead, and the mode opens.
   await ctx.route('**/js/desiworker.js', (r) => r.fulfill({ status: 200, contentType: 'text/javascript', body: 'self.onmessage = () => {};' }));
   await page.evaluate(() => { window.__toasts.length = 0; });
   await flipRow(page, 'Cosmic web 3-D');
-  await waitFor(page, () => document.getElementById('cosmos-canvas')?.style.display === 'block', null, 40000,
+  await waitFor(page, () => document.getElementById('cosmos-canvas')?.style.display === 'block', null, 60000,
     'the 3-D mode opening after the hung worker is abandoned');
   const d = await cosmosDebug(page);
-  assert(d.live && !d.decodedInWorker, `the map must come from the main-thread fallback: ${JSON.stringify(d)}`);
+  assert(d.live && !d.decodedInWorker && d.pointCount > 500000, `the map must come from the main-thread fallback: ${JSON.stringify(d)}`);
   assert(!(await toasts(page)).some((t) => /error/.test(t.kind)), 'a fallback that works is silent');
+  const sw = await cosmosSwitch(page);
+  assert(sw.checked && !sw.loading, `the switch must read on, not loading: ${JSON.stringify(sw)}`);
   await page.keyboard.press('Escape');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
@@ -3110,4 +3202,7 @@ await rm(path.join(CACHE, 'engine-test.html'), { force: true });
 
 console.log(`\n${passed} passed, ${failures.length} failed, ${skips.length} skipped${filteredOut ? ` (${filteredOut} not selected by SCENARIOS)` : ''}` +
   `${failures.length ? ` — failed: ${failures.join('; ')}` : ''}${skips.length ? ` — skipped: ${skips.join('; ')}` : ''}`);
+if (skips.length && process.env.ALLOW_SKIPS !== '1') {
+  console.log(`${skips.length} scenario${skips.length > 1 ? 's' : ''} skipped: the run fails. Set ALLOW_SKIPS=1 to accept skips knowingly.`);
+}
 if (failures.length || (skips.length && process.env.ALLOW_SKIPS !== '1')) process.exitCode = 1;
