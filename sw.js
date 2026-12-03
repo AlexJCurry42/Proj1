@@ -55,6 +55,7 @@ const SHELL = [
   'js/iss.js',
   'js/loccard.js',
   'js/bootbar.js',
+  'js/bootband.js',
   'js/swboot.js',
   'js/centerid.js',
   'js/constellation.js',

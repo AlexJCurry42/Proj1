@@ -22,11 +22,12 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ONLY = (process.env.SURVEYS_ONLY || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 const SHOTS = process.env.LIVE_SKY_SHOTS !== '0';
 
-// Where to look: somewhere each survey has data. SDSS and Pan-STARRS do not
-// cover the whole sky; everything else gets the galactic centre, wide.
+// Where to look: somewhere each survey has data. SDSS, Pan-STARRS and DESI
+// LS do not cover the whole sky; everything else gets the galactic centre, wide.
 const CENTRE = { ra: 266.4, dec: -29.0, fov: 70 };
 const VIEW = {
   'P/SDSS9/color': { ra: 185.0, dec: 15.0, fov: 4 },
+  'P/DESI-Legacy-Surveys/DR10/color': { ra: 185.0, dec: 15.0, fov: 4 },
   'P/PanSTARRS/DR1/color-z-zg-g': { ra: 83.8, dec: -5.4, fov: 4 }
 };
 // Extra close-up views, to see what a band looks like zoomed in.
@@ -83,11 +84,10 @@ async function measure(page) {
 
 async function view(sv, v, label, how) {
   const ctx = await browser.newContext({ viewport: { width: 430, height: 760 }, deviceScaleFactor: 1 });
-  // A fresh profile runs the app's one-time migrations, one of which drops
-  // the link hash and boots the default band. Mark them all done: this check
-  // is about imagery, and needs the linked band honoured.
+  // A fresh profile honours the link it opens with; only the first-run
+  // guided tour has to be dismissed, so it does not sit over the sky.
   await ctx.addInitScript(() => {
-    try { for (const k of ['uiguide', 'unstick104', 'default2mass', 'rail7', 'rail8']) localStorage.setItem('dsa-' + k, 'true'); } catch (e) { /* private mode */ }
+    try { localStorage.setItem('dsa-uiguide', 'true'); } catch (e) { /* private mode */ }
   });
   const page = await ctx.newPage();
   const errors = [];

@@ -14,8 +14,9 @@ import {
 } from './ui.js';
 import { initUiGuide } from './guide.js';
 import { primeConstellations } from './constellation.js';
-import { SURVEYS, STOP, MAX_VALUE, DEFAULT_VALUE, initSpectrumBar } from './spectrum.js';
+import { SURVEYS, initSpectrumBar } from './spectrum.js';
 import { surveyUrl } from './surveys.js';
+import { bootBand } from './bootband.js';
 import { readPref, writePref } from './prefs.js';
 import { initMarkerFades } from './markerfade.js';
 import { initMotion } from './motion.js';
@@ -55,68 +56,35 @@ async function main() {
   // tiny, but strictly off the boot path.
   (window.requestIdleCallback || ((fn) => setTimeout(fn, 4000)))(() => primeConstellations());
 
-  // One-time unstick: the permalink hash records the current survey and is
-  // rewritten on every pan/zoom (js/viewstate.js), and the band is also saved
-  // to prefs. A broken survey-switch build could leave BOTH pinned to a band
-  // that is black at the viewed spot — radio (NVSS) and gamma (Fermi) are
-  // near-empty sky, and SDSS/DESI have coverage gaps — so every reload booted
-  // to a black sphere with no obvious way out. Once, drop that hash and reset
-  // the saved band to the reliably all-sky 2MASS default; the boot's first
-  // view change writes a fresh, correct hash from there.
-  if (readPref('unstick104', false) !== true) {
-    writePref('unstick104', true);
-    writePref('spectrum', DEFAULT_VALUE);
+  // Which band the sky opens on: a shared link, the saved rail position, the
+  // one-time migrations of that position across rail changes, and the
+  // refusals that keep the sky from OPENING black (never radio or gamma;
+  // never a partial-coverage band as the base layer). All of it is the pure
+  // function in js/bootband.js, where the unit suite walks every historical
+  // install state through it. The link is parsed BEFORE anything can touch
+  // the hash: a first visit is usually a shared link, and it must survive.
+  let linkedView = parseViewHash();
+  const band = bootBand({
+    spectrum: readPref('spectrum', null),
+    survey: readPref('survey', null),
+    unstick104: readPref('unstick104', false),
+    rail7: readPref('rail7', false),
+    rail8: readPref('rail8', false),
+    rail9: readPref('rail9', false),
+    default2mass: readPref('default2mass', false)
+  }, linkedView?.survey ?? null);
+  for (const [k, v] of Object.entries(band.writes)) writePref(k, v);
+  if (band.dropHash) {
+    // Only for an install from before the unstick shipped that still has a
+    // saved band: the hash may be the very thing pinning a black sky.
+    linkedView = null;
     if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   }
-
-  // Spectrum position priority: shared link > saved position > legacy survey
-  // preference > default.
-  const linkedView = parseViewHash();
-  const linkedIdx = SURVEYS.findIndex(s => s.id === linkedView?.survey);
-  const legacyIdx = SURVEYS.findIndex(s => s.id === readPref('survey', null));
-  let prefSpectrum = readPref('spectrum', null);
-  // The rail lost its DESI Legacy Surveys stop (no host serves it any more —
-  // js/surveys.js), so every stop after it moved up one. A position saved on
-  // the old 8-stop rail would otherwise land one band off (a saved 2MASS
-  // would open on AllWISE). Convert once: DESI itself maps to DSS2, its
-  // optical neighbour, which now holds the same position.
-  if (typeof prefSpectrum === 'number' && readPref('rail7', false) !== true) {
-    const old = Math.round(prefSpectrum / STOP);
-    prefSpectrum = (old >= 4 ? old - 1 : old) * STOP;
-    writePref('spectrum', prefSpectrum);
-  }
-  writePref('rail7', true);
-  // The rail then gained a Gaia stop after DSS2 (position 4), so every stop
-  // from 2MASS down moved one further along. Same one-time conversion, the
-  // other way: a saved 2MASS must still open on 2MASS. (Runs after the
-  // rail7 step so an install coming straight from the 8-stop DESI rail gets
-  // both conversions in order.)
-  if (typeof prefSpectrum === 'number' && readPref('rail8', false) !== true) {
-    const old = Math.round(prefSpectrum / STOP);
-    if (old >= 4) {
-      prefSpectrum = (old + 1) * STOP;
-      writePref('spectrum', prefSpectrum);
-    }
-  }
-  writePref('rail8', true);
-  // 2MASS (near-infrared) is the default survey. Existing installs carry a
-  // saved spectrum position from the DSS2-default era, so the new default is
-  // applied ONCE via a migration flag — after that, the user's own choice
-  // persists exactly as before. A shared view link still wins outright.
-  const migrated2mass = readPref('default2mass', false) === true;
-  if (!migrated2mass) writePref('default2mass', true);
-  let initialSpectrum = linkedIdx >= 0 ? linkedIdx * STOP
-    : !migrated2mass ? DEFAULT_VALUE
-      : typeof prefSpectrum === 'number' ? Math.max(0, Math.min(MAX_VALUE, prefSpectrum))
-        : legacyIdx >= 0 ? legacyIdx * STOP : DEFAULT_VALUE;
-  // Never OPEN on a band that is black across most of the sky. Radio (NVSS)
-  // and gamma (Fermi) are near-empty except at their handful of sources, so
-  // booting into one reads as a broken app; fall back to the all-sky 2MASS
-  // default. The band stays one tap away on the rail — this only changes what
-  // the sky opens ON, never what the user can select.
-  const bootId = SURVEYS[Math.round(initialSpectrum / STOP)].id;
-  if (bootId === 'P/NVSS' || bootId === 'P/Fermi/color') initialSpectrum = DEFAULT_VALUE;
-  const startSurvey = SURVEYS[Math.round(initialSpectrum / STOP)].id;
+  const initialSpectrum = band.spectrum;
+  // The survey the engine's constructor puts in the BASE layer: always an
+  // all-sky band. When the rail opens on a partial band (SDSS, Pan-STARRS,
+  // DESI LS) it arrives as an overlay above this, right after construction.
+  const startSurvey = band.baseId;
 
   // View mode: 'globe' looks AT the celestial sphere (orthographic, ≤180°);
   // 'inside' stands WITHIN it (stereographic — the planetarium projection,

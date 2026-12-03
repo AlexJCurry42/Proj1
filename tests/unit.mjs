@@ -423,29 +423,121 @@ await test('DESI cosmic-web binary: both formats unpack, and reject corruption',
   assert.throws(() => parseDesiWeb(badCount));
 });
 
-await test('survey table: every band loads from explicit mirrors, never a dead CDS host', async () => {
+await test('survey table: explicit mirrors, and CDS is never a first choice unless it is the only host', async () => {
   const { SURVEYS, surveyUrl, surveyIndex } = await import('../js/surveys.js');
   const ids = SURVEYS.map((s) => s.id);
   assert.equal(new Set(ids).size, ids.length, 'survey ids must be unique (they key permalinks and prefs)');
   assert.ok(surveyIndex('P/2MASS/color') >= 0, '2MASS is the boot default and must stay on the rail');
-  // The saved-position migration in app.js (rail8) assumes Gaia was inserted
-  // at position 4, straight after DSS2. Moving it needs a new migration.
-  assert.equal(surveyIndex('P/Gaia/color'), 4, 'Gaia must stay at rail position 4 (see the rail8 migration)');
-  assert.equal(surveyIndex('P/DSS2/color'), 3, 'DSS2 must stay at rail position 3');
+  // The saved-position migrations in js/bootband.js (rail7, rail8, rail9)
+  // assume these positions. Inserting or moving a band needs a NEW migration
+  // there (and a row in the boot-band test below), not an edit to these.
+  assert.equal(SURVEYS.length, 9, 'the rail has 9 stops (see the rail9 migration)');
+  assert.equal(surveyIndex('P/DESI-Legacy-Surveys/DR10/color'), 3, 'DESI LS must stay at rail position 3 (rail9)');
+  assert.equal(surveyIndex('P/DSS2/color'), 4, 'DSS2 must stay at rail position 4');
+  assert.equal(surveyIndex('P/Gaia/color'), 5, 'Gaia must stay at rail position 5 (rail8 + rail9)');
+  assert.equal(surveyIndex('P/2MASS/color'), 6, '2MASS must stay at rail position 6');
+  const isCds = (u) => /(^|\.)alasky(bis)?\.(cds\.)?(unistra|u-strasbg)\.fr$/.test(new URL(u).host);
   for (const s of SURVEYS) {
     assert.ok(Array.isArray(s.urls) && s.urls.length > 0, `${s.name} has no mirror to load from`);
+    // CDS's own host went dark for weeks in November 2026 and took every
+    // band that started there with it. It may be a band's LAST resort; it
+    // may be a band's FIRST mirror only for a band nobody else serves, and
+    // that band must say so explicitly.
+    if (isCds(s.urls[0])) {
+      assert.equal(s.cdsOnly, true, `${s.name}: an alasky host may never be a band's first mirror (mark a CDS-only band cdsOnly: true)`);
+    }
+    if (s.cdsOnly) {
+      assert.ok(s.urls.every(isCds), `${s.name}: cdsOnly, yet it lists a non-CDS mirror — put that mirror first and drop cdsOnly`);
+    }
     for (const u of s.urls) {
       const url = new URL(u);
       assert.equal(url.protocol, 'https:', `${s.name}: ${u} must be https (mixed content is blocked)`);
-      // The engine used to resolve IDs to these hosts; every survey path on
-      // them 404s now. A URL here would bring the black sky straight back.
-      assert.ok(!/(^|\.)alasky(bis)?\.(cds\.)?unistra\.fr$/.test(url.host), `${s.name}: ${u} is a dead CDS host`);
+      assert.ok(!/^alaskybis\./.test(url.host), `${s.name}: ${u} — alaskybis no longer answers at all`);
       assert.ok(!u.endsWith('/'), `${s.name}: ${u} — no trailing slash (the engine appends /properties)`);
     }
     assert.ok(s.minFov > 0, `${s.name}: minFov must be positive`);
+    assert.ok(s.coverage === undefined || s.coverage === 'partial', `${s.name}: coverage is 'partial' or absent`);
+  }
+  // The boot default and the watchdog's rescue bands become the BASE layer,
+  // so they must cover the whole sky.
+  for (const id of ['P/2MASS/color', 'P/DSS2/color', 'P/allWISE/color']) {
+    assert.notEqual(SURVEYS[surveyIndex(id)].coverage, 'partial', `${id} must be an all-sky band`);
   }
   assert.equal(surveyUrl('P/2MASS/color'), SURVEYS[surveyIndex('P/2MASS/color')].urls[0]);
   assert.equal(surveyUrl('no/such/survey'), null);
+});
+
+await test('boot band: links, saved positions and every historical rail open on the right band', async () => {
+  const { bootBand } = await import('../js/bootband.js');
+  const { SURVEYS, surveyIndex } = await import('../js/surveys.js');
+  const at = (id) => surveyIndex(id) * 100;
+  const name = (v) => SURVEYS[Math.round(v / 100)].name;
+  const ALL = { unstick104: true, rail7: true, rail8: true, rail9: true, default2mass: true };
+  // The historical rails, as saved positions were stored on them.
+  const DESI8 = ['Fermi', 'SDSS9', 'Pan-STARRS', 'DESI', 'DSS2', '2MASS', 'AllWISE', 'NVSS'];   // no rail flags
+  const RAIL7 = ['Fermi', 'SDSS9', 'Pan-STARRS', 'DSS2', '2MASS', 'AllWISE', 'NVSS'];           // rail7
+  const GAIA8 = ['Fermi', 'SDSS9', 'Pan-STARRS', 'DSS2', 'Gaia', '2MASS', 'AllWISE', 'NVSS'];   // rail7 + rail8
+  const eras = [
+    { era: 'original 8-stop DESI rail', rail: DESI8, flags: { unstick104: true, default2mass: true } },
+    { era: '7-stop rail', rail: RAIL7, flags: { unstick104: true, default2mass: true, rail7: true } },
+    { era: '8-stop Gaia rail', rail: GAIA8, flags: { unstick104: true, default2mass: true, rail7: true, rail8: true } },
+    { era: 'today\'s 9-stop rail', rail: SURVEYS.map((s) => s.name), flags: ALL }
+  ];
+  for (const { era, rail, flags } of eras) {
+    rail.forEach((savedName, i) => {
+      const r = bootBand({ ...flags, spectrum: i * 100 }, null);
+      // A saved DESI position from the original rail lands on DESI LS again.
+      const want = savedName === 'DESI' ? 'DESI LS' : savedName;
+      const saved = r.writes.spectrum ?? i * 100;
+      assert.equal(name(saved), want, `${era}: saved ${savedName} must convert to ${want} on today's rail, got ${name(saved)}`);
+      // The sky never OPENS on radio, gamma or a partial band without a
+      // link (the default view is the galactic centre): those start on 2MASS.
+      const refused = ['NVSS', 'Fermi', 'SDSS9', 'Pan-STARRS', 'DESI LS'].includes(want);
+      const opens = refused ? '2MASS' : want;
+      assert.equal(name(r.spectrum), opens, `${era}: saved ${savedName} should open on ${opens}, got ${name(r.spectrum)}`);
+      assert.ok(!r.dropHash, `${era}: nothing to unstick`);
+      assert.deepEqual([r.writes.rail7, r.writes.rail8, r.writes.rail9], [true, true, true], `${era}: every rail flag is set afterwards`);
+      // The converted position is what gets saved, so the next boot (all
+      // flags now set) opens on the same band without converting again.
+      assert.equal(name(bootBand({ ...ALL, spectrum: saved }, null).spectrum), opens, `${era}: ${savedName} is stable on the next boot`);
+    });
+  }
+
+  const cases = [
+    // [what, prefs, linked survey, rail opens on, base layer, dropHash]
+    ['fresh install', {}, null, '2MASS', '2MASS', false],
+    ['fresh install opening a shared link (the usual first visit)', {}, 'P/Gaia/color', 'Gaia', 'Gaia', false],
+    ['fresh install, link to a partial band: rail on it, base all-sky', {}, 'P/SDSS9/color', 'SDSS9', '2MASS', false],
+    ['fresh install, link to DESI LS', {}, 'P/DESI-Legacy-Surveys/DR10/color', 'DESI LS', '2MASS', false],
+    ['fresh install, link to NVSS still opens on 2MASS', {}, 'P/NVSS', '2MASS', '2MASS', false],
+    ['every flag set, saved AllWISE', { ...ALL, spectrum: at('P/allWISE/color') }, null, 'AllWISE', 'AllWISE', false],
+    ['every flag set, saved Pan-STARRS: not opened on without a link', { ...ALL, spectrum: at('P/PanSTARRS/DR1/color-z-zg-g') }, null, '2MASS', '2MASS', false],
+    ['every flag set, saved DESI LS: not opened on without a link', { ...ALL, spectrum: at('P/DESI-Legacy-Surveys/DR10/color') }, null, '2MASS', '2MASS', false],
+    ['every flag set, a link to the saved partial band opens on it', { ...ALL, spectrum: at('P/SDSS9/color') }, 'P/SDSS9/color', 'SDSS9', '2MASS', false],
+    ['every flag set, saved Fermi is refused', { ...ALL, spectrum: at('P/Fermi/color') }, null, '2MASS', '2MASS', false],
+    ['every flag set, a link beats the saved band', { ...ALL, spectrum: at('P/allWISE/color') }, 'P/DSS2/color', 'DSS2', 'DSS2', false],
+    ['a link beats an old-era saved band too', { unstick104: true, default2mass: true, spectrum: 500 }, 'P/Gaia/color', 'Gaia', 'Gaia', false],
+    ['no saved position: the legacy survey pref', { ...ALL, survey: 'P/allWISE/color' }, null, 'AllWISE', 'AllWISE', false],
+    ['before the 2MASS default: 2MASS once, whatever was saved', { unstick104: true, rail7: true, rail8: true, rail9: true, spectrum: at('P/DSS2/color') }, null, '2MASS', '2MASS', false],
+    // unstick104 runs only for an install with a saved band: it resets that
+    // band AND drops the link, which may be what pinned the black sky.
+    ['pre-unstick install with a saved band', { spectrum: 700, survey: 'P/NVSS' }, 'P/NVSS', '2MASS', '2MASS', true],
+    ['profile with other prefs but no saved band keeps its link', { uiguide: true }, 'P/allWISE/color', 'AllWISE', 'AllWISE', false]
+  ];
+  for (const [what, prefs, linked, rail, baseName, drop] of cases) {
+    const r = bootBand(prefs, linked);
+    assert.equal(name(r.spectrum), rail, `${what}: rail should open on ${rail}, got ${name(r.spectrum)}`);
+    assert.equal(r.railId, SURVEYS[Math.round(r.spectrum / 100)].id, `${what}: railId matches the rail value`);
+    assert.equal(SURVEYS[surveyIndex(r.baseId)].name, baseName, `${what}: base should be ${baseName}`);
+    assert.notEqual(SURVEYS[surveyIndex(r.baseId)].coverage, 'partial', `${what}: the base must be all-sky`);
+    assert.equal(r.dropHash, drop, `${what}: dropHash`);
+    assert.ok(r.writes.unstick104 === true || prefs.unstick104 === true, `${what}: unstick104 is recorded`);
+    if (drop) assert.equal(name(r.writes.spectrum), '2MASS', `${what}: the saved band resets to 2MASS in today's coordinates`);
+  }
+  // Pure: the inputs are not mutated.
+  const p = { spectrum: 300 };
+  bootBand(p, null);
+  assert.deepEqual(p, { spectrum: 300 });
 });
 
 await test('vendored engine: local patches are still applied', async () => {
