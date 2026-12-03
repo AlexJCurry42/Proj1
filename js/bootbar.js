@@ -14,6 +14,15 @@ if (window.top !== window.self) {
   catch (e) { document.documentElement.style.display = 'none'; } // cross-origin: at least don't render
 }
 
+// Night-vision red mode, before the boot bar first paints. js/ui.js applies
+// it once the module graph has run, so at night the blue bar and cover used
+// to flash at full colour first. Same key and encoding as ui.js
+// (initRedlightToggle: localStorage 'dsa-redlight' === '1'); this script
+// runs right after the boot-screen markup, inside <body>.
+try {
+  if (localStorage.getItem('dsa-redlight') === '1') document.body.classList.add('redlight');
+} catch (e) { /* private mode: storage unavailable */ }
+
 window.__boot = (() => {
   const fill = document.getElementById('boot-fill');
   let target = 12, shown = 0, timer = null;
@@ -26,15 +35,21 @@ window.__boot = (() => {
   }, 120);
 
   // The screen lifts only when BOTH conditions hold: the chrome is wired
-  // (app.js calls done()) AND the sky has had a moment to start painting. The
-  // old behaviour retired on wiring alone — with a warm wasm cache the engine
+  // (app.js calls done()) AND the sky has started painting. The old
+  // behaviour retired on wiring alone — with a warm wasm cache the engine
   // came up in a blink, the cover vanished, and the user watched the sky
-  // tile in from black for a second. The engine fires AL:Resource.fetched on
-  // document when a survey's descriptor request SETTLES — success or failure,
-  // so it is not proof that real sky is arriving (the boot watchdog in
-  // app.js deals with a sky that never paints). It does mark the moment
-  // tiles can start to flow, so hold the cover a beat past it to mask the
-  // tile-in, then lift.
+  // tile in from black for a second. The next one lifted 0.7 s after the
+  // engine's first AL:Resource.fetched event — but that fires when a
+  // survey's descriptor request SETTLES, success or failure, so the cover
+  // could lift seconds before any sky painted (measured: 1.7 s, against a
+  // first tile at 5.0 s).
+  //
+  // The signal now is the one the sky watchdog uses (js/spectrum.js): a
+  // resource-timing entry for a real HiPS TILE — a `Norder…/Dir…/Npix…` or
+  // `Norder…/Allsky` image — that did not fail. Any band's tile counts (the
+  // watchdog may have moved the sky to another band). A short beat after it
+  // masks the tile-in, then the cover lifts. Where resource timing is not
+  // available the descriptor event is all there is, as before.
   let chromeReady = false, skyPainting = false, retired = false;
   function retire() {
     if (retired || !chromeReady || !skyPainting) return;
@@ -45,15 +60,40 @@ window.__boot = (() => {
     el.classList.add('boot-out');
     setTimeout(() => el.remove(), 500);
   }
-  // This listener is registered before the engine (or even app.js) runs, so
-  // it can't miss the first fetch. One is enough — remove it immediately.
-  document.addEventListener('AL:Resource.fetched', function onFetch() {
-    document.removeEventListener('AL:Resource.fetched', onFetch);
-    setTimeout(() => { skyPainting = true; retire(); }, 700);
-  });
+  const TILE_RE = /\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\.(jpe?g|png|webp)(\?|$)/i;
+  // responseStatus is exposed for CORS fetches (every tile: WebGL needs
+  // CORS) where the browser implements it; where it does not, a tile entry
+  // is taken at its word (failed connections leave no entry).
+  const realTile = (e) => TILE_RE.test(e.name) && !(e.responseStatus >= 300);
+  const PAINT_BEAT_MS = 400;
+  let sawTile = false;
+  const tileArrived = () => {
+    if (sawTile) return;
+    sawTile = true;
+    window.__bootFirstTile = performance.now();   // diagnostics and the browser suite
+    setTimeout(() => { skyPainting = true; retire(); }, PAINT_BEAT_MS);
+  };
+  let tileObserver = null;
+  try {
+    tileObserver = new PerformanceObserver((list) => {
+      if (list.getEntries().some(realTile)) { tileObserver.disconnect(); tileArrived(); }
+    });
+    tileObserver.observe({ type: 'resource', buffered: true });
+  } catch (e) {
+    tileObserver = null;
+    // No resource timing: hold the cover a beat past the first descriptor
+    // fetch, the best signal left. This listener is registered before the
+    // engine (or even app.js) runs, so it can't miss it.
+    document.addEventListener('AL:Resource.fetched', function onFetch() {
+      document.removeEventListener('AL:Resource.fetched', onFetch);
+      setTimeout(() => { skyPainting = true; retire(); }, 700);
+    });
+  }
   // Ceiling: a blocked or offline CDN never paints a sky — the cover must
-  // still lift so it can never trap taps behind a full-screen div.
-  setTimeout(() => { skyPainting = true; retire(); }, 4500);
+  // still lift so it can never trap taps behind a full-screen div. (The
+  // browser suite may lengthen it, to watch the tile signal alone.)
+  const SKY_CEILING_MS = Number(window.__dsaBootCeilingMs) > 0 ? Number(window.__dsaBootCeilingMs) : 4500;
+  setTimeout(() => { skyPainting = true; retire(); }, SKY_CEILING_MS);
 
   // STALL ceiling. The one above only forces `skyPainting`; `chromeReady` is
   // set by exactly one thing, app.js reaching done(). So anything that kept
@@ -149,7 +189,7 @@ window.__boot = (() => {
       } catch (e) { /* carry on: each step is best-effort */ }
       try {
         const keys = await caches.keys();
-        await Promise.all(keys.filter((k) => k.indexOf('dsa-shell-') === 0).map((k) => caches.delete(k)));
+        await Promise.all(keys.filter((k) => k.indexOf('dsa-shell-') === 0 || k === 'dsa-data').map((k) => caches.delete(k)));
       } catch (e) { /* ditto */ }
       try {
         for (let i = localStorage.length - 1; i >= 0; i--) {

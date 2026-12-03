@@ -53,9 +53,63 @@ export function initSpectrumBar(aladin, {
     dotsEl.appendChild(dot);
   }
   const dots = [...dotsEl.children];
-  // The slider's range follows the survey table, not the markup's guess.
-  track.setAttribute('aria-valuemin', '0');
-  track.setAttribute('aria-valuemax', String(MAX_VALUE));
+  // The slider's range follows the survey table, not the markup's guess:
+  // one step per band, counted from the bottom (see applyEngine).
+  track.setAttribute('aria-valuemin', '1');
+  track.setAttribute('aria-valuemax', String(SURVEYS.length));
+
+  // Band changes made by tap or by a tour are announced, politely, once the
+  // rail settles — the chip is visual only (aria-hidden). A keyboard user
+  // on the slider already hears its value text, so not to them twice.
+  const live = document.createElement('span');
+  live.className = 'visually-hidden';
+  live.setAttribute('aria-live', 'polite');
+  live.setAttribute('aria-atomic', 'true');
+  live.id = 'spectrum-live';
+  document.body.appendChild(live);
+  let lastAnnounced = -1, announceTimer = null;
+  function announce(idx) {
+    clearTimeout(announceTimer);
+    announceTimer = setTimeout(() => {
+      announceTimer = null;
+      if (idx !== appliedIdx || idx === lastAnnounced) return;
+      lastAnnounced = idx;
+      if (document.activeElement === track) return;
+      live.textContent = `Sky imagery: ${SURVEYS[idx].name}`;
+    }, 700);
+  }
+
+  // The collapsed pill names the band on screen: a short label under the
+  // gradient glyph (aria-hidden; the button's own label says it to assistive
+  // technology). It reuses the glyph's show-when-collapsed styling.
+  const PILL_SHORT = { 'Pan-STARRS': 'PS1' };
+  const pillName = document.createElement('span');
+  pillName.id = 'spectrum-pill-name';
+  pillName.className = 'pill-glyph spectrum-pill-name';
+  pillName.setAttribute('aria-hidden', 'true');
+  (rail.querySelector('.spectrum-glyph') || collapseBtn).insertAdjacentElement('afterend', pillName);
+  // Until the stylesheet carries rules for it, the label's look is set here
+  // (small, secondary, one line, inside the 56-px pill), and the pill keeps
+  // its 78-px height by drawing the gradient glyph above the name 12 px
+  // tall instead of 20 while folded (cleared on expand).
+  pillName.style.cssText = 'font-size:9px;line-height:10px;font-weight:650;letter-spacing:0.01em;'
+    + 'color:var(--text-secondary);white-space:nowrap;max-width:52px;overflow:hidden;margin-top:0';
+  const glyph = rail.querySelector('.spectrum-glyph');
+  let pillState = '';
+  function updatePill() {
+    const sv = SURVEYS[appliedIdx];
+    const c = rail.classList.contains('collapsed');
+    const state = `${appliedIdx}|${chipLoading}|${c}`;
+    if (state === pillState) return;   // runs per frame from applyEngine: write only on change
+    pillState = state;
+    pillName.textContent = PILL_SHORT[sv.name] || sv.name;
+    pillName.classList.toggle('loading', chipLoading);
+    pillName.style.opacity = c && chipLoading ? '0.55' : '';
+    if (glyph) { glyph.style.height = c ? '12px' : ''; glyph.style.marginTop = c ? '0' : ''; }
+    collapseBtn.setAttribute('aria-label', c
+      ? `Expand the spectrum control, currently ${sv.name}${chipLoading ? ' (loading)' : ''}`
+      : 'Collapse the spectrum control');
+  }
 
   let value = DEFAULT_VALUE;   // displayed (eased) position
   let target = DEFAULT_VALUE;  // where the pointer/keyboard wants to be
@@ -116,6 +170,7 @@ export function initSpectrumBar(aladin, {
   const queuedCount = () => { try { return engineView().imageLayersBeingQueried.size; } catch (err) { return 0; } };
   const inStack = (name) => !!name && stack().includes(name);
   const partial = (idx) => SURVEYS[idx].coverage === 'partial';
+  const keepsBase = (idx) => partial(idx) || SURVEYS[idx].gaps === true;
   // The constructor's base is still being queried when this runs; its name
   // is the engine's first (and only) layer.
   let base = { name: null, layer: null, idx: baseIdx, url: SURVEYS[baseIdx].urls[0] };
@@ -137,14 +192,18 @@ export function initSpectrumBar(aladin, {
   // resource-timing entry exists only once a response arrived, so an entry
   // under a survey URL means its host is serving this page. Any status
   // counts: a partial survey answers 404 where it has no data, and that is
-  // coverage, not a dead server.
+  // coverage, not a dead server. Only TILE requests count (`Norder…/Npix…`
+  // or `Norder…/Allsky`): the engine also asks for side files (Moc.fits,
+  // Metadata.xml) that answer at once — a 404 included — long before any
+  // imagery, and counting those revealed a band before it had a tile.
   const lastAnswer = new Map();  // survey URL -> performance.now() of its latest tile response
+  const TILE_PATH = /\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\.[a-z]+(\?|$)/i;
   const ALL_URLS = SURVEYS.flatMap((s) => s.urls);
   let canSeeTiles = false;
   try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
-        if (/\/properties(\?|$)/.test(e.name)) continue;
+        if (!TILE_PATH.test(e.name)) continue;
         for (const u of ALL_URLS) {
           if (e.name.startsWith(u + '/')) lastAnswer.set(u, Math.max(lastAnswer.get(u) || 0, e.responseEnd || e.startTime || 1));
         }
@@ -213,7 +272,10 @@ export function initSpectrumBar(aladin, {
     entry.t0 = Date.now();
     entry.ctl = typeof AbortController === 'function' ? new AbortController() : null;
     fetch(entry.url + '/properties', { mode: 'cors', signal: entry.ctl?.signal })
-      .then((r) => r.ok, () => false)
+      .then((r) => (r.ok ? r.text().then((t) => {
+        entry.formats = (/^\s*hips_tile_format\s*=\s*(.*)$/m.exec(t)?.[1] || '').toLowerCase().split(/[\s,]+/).filter(Boolean);
+        return true;
+      }, () => true) : false), () => false)
       .then((ok) => { if (entry.state === 'preflight') then(ok); });
   }
   // Step 2: hand it to the engine, invisible.
@@ -225,6 +287,20 @@ export function initSpectrumBar(aladin, {
     } catch (err) { layer = null; }
     if (!layer) return false;
     try { layer.setOpacity?.(0); } catch (err) { /* non-fatal */ }
+    // Lighter tiles where the mirror offers a choice. Given several formats
+    // the engine picks webp, then PNG, then JPEG — and a colour PNG tile is
+    // several times the bytes of the same tile as JPEG (Gaia's and
+    // SPHEREx's run to about 1 MB). PNG matters only for its transparency:
+    // where a band has no data, or gaps, the layer below shows through. So
+    // an all-sky band without gaps is asked for JPEG when its own
+    // `properties` (read in preflight) list it; the engine keeps a format
+    // set before its descriptor parses whenever the descriptor lists it.
+    // webp, where offered, is lighter still and is left to the engine. (A
+    // layer created from a URL starts out claiming 'png': a placeholder the
+    // engine replaces with its own pick unless the descriptor lists it.)
+    if (!keepsBase(entry.idx) && (entry.formats || []).includes('jpeg') && !(entry.formats || []).includes('webp')) {
+      try { layer.imgFormat = 'jpeg'; } catch (err) { /* engine default */ }
+    }
     Object.assign(entry, { name, layer, state: 'loading', t0: Date.now(), t0Perf: performance.now(), query: 'pending' });
     erroredUrls.delete(entry.url);   // a fresh attempt gets a clean slate
     const q = layer.query;
@@ -277,6 +353,7 @@ export function initSpectrumBar(aladin, {
   function startIncoming(idx, mirror, { fadeMs, prev = liveLayer, tried = 1 } = {}) {
     const entry = { kind: 'overlay', idx, mirror, url: SURVEYS[idx].urls[mirror], prev, tried, fadeMs, requeued: 0 };
     incoming = entry;
+    syncLoading();
     preflight(entry, (ok) => {
       if (incoming !== entry) return;
       if (!ok || !load(entry)) overlayFailed(entry);
@@ -290,18 +367,68 @@ export function initSpectrumBar(aladin, {
     goodMirror.set(entry.idx, entry.mirror);
     incoming = null;
     liveLayer = entry;
+    syncLoading();
     settleFade();
     ramp(entry.layer, 0, 1, () => {
       const prev = entry.prev;
       entry.prev = null;
       if (prev) dropLayer(prev);
+      entry.revealedAt = Date.now();
+      watch();   // the base below may now be retired (consolidate)
     }, entry.fadeMs);
+  }
+
+  // ---- one layer, once the user's band has painted ----
+  // A layer at opacity 0, or one hidden under an opaque band, still fetches
+  // and decodes every tile the view needs (measured: one pan asked for the
+  // same number of tiles from the invisible base as from the band on
+  // screen), doubling data, decode work and texture memory on every band
+  // but the boot band. So once an ALL-SKY band is fully up — revealed, the
+  // fade finished, its tiles arrived and gone quiet, nothing else loading
+  // — the layer under it is removed and the band becomes the base. Only the
+  // bottom layer is ever removed, from under an opaque, painted layer above
+  // it, so the stack never drops below one layer and nothing black is ever
+  // shown. setBaseImageLayer is still never called: the engine's first
+  // layer simply becomes the band already on screen, and the next band
+  // cross-fades in above it exactly as before.
+  //
+  // Never for a partial band (the base stays all-sky, so it can paint
+  // anywhere and the watchdog judges something that can) or for a band whose
+  // tiles have transparent gaps (`gaps` in js/surveys.js: the base shows
+  // through them), never while a
+  // rescue base is proving itself, and never while the base has not
+  // painted (the watchdog may still be walking it).
+  const SOLE_QUIET_MS = 2500;
+  function consolidatable() {
+    const e = liveLayer;
+    if (!e || incoming || baseAttempt || fadeRaf || !e.revealedAt || e.prev) return false;
+    if (keepsBase(e.idx) || !inStack(e.name)) return false;
+    if (!base.name || base.name === e.name || !inStack(base.name)) return false;
+    if (canSeeTiles && !lastAnswer.has(base.url)) return false;
+    const now = Date.now();
+    if (now - e.revealedAt < 1000) return false;
+    if (!canSeeTiles) return now - e.revealedAt > SOLE_QUIET_MS * 2;
+    const last = lastAnswer.get(e.url) || 0;
+    return last >= e.t0Perf && performance.now() - last > SOLE_QUIET_MS;
+  }
+  // Polled while the band is settling; given up after two minutes of a
+  // view that never goes quiet (it then simply keeps both layers).
+  const consolidatePending = () => !!liveLayer && !keepsBase(liveLayer.idx)
+    && !!liveLayer.revealedAt && Date.now() - liveLayer.revealedAt < 120000;
+  function consolidate() {
+    const e = liveLayer;
+    const old = base;
+    base = { name: e.name, layer: e.layer, idx: e.idx, url: e.url };
+    baseIdx = e.idx;
+    liveLayer = null;
+    dropLayer(old);
   }
 
   // This mirror is out: the next one, or — every mirror tried — give up.
   function overlayFailed(entry) {
     dropLayer(entry);
     if (incoming === entry) incoming = null;
+    syncLoading();
     const n = SURVEYS[entry.idx].urls.length;
     if (entry.tried < n) {
       startIncoming(entry.idx, (entry.mirror + 1) % n, { fadeMs: entry.fadeMs, prev: entry.prev, tried: entry.tried + 1 });
@@ -317,6 +444,8 @@ export function initSpectrumBar(aladin, {
     appliedIdx = idx;
     settleFade();
     if (incoming) { dropLayer(incoming); incoming = null; }
+    syncLoading();
+    announce(idx);
 
     // Back to the band already on screen: nothing to load.
     if (liveLayer && idx === liveLayer.idx) return;
@@ -340,6 +469,8 @@ export function initSpectrumBar(aladin, {
   function bandFailed(idx) {
     const showing = liveLayer ? liveLayer.idx : baseIdx;
     appliedIdx = showing;
+    syncLoading();
+    lastAnnounced = showing;   // the toast already says what is showing
     onUnavailable?.(SURVEYS[idx].name, SURVEYS[showing].name);
     if (dragging) return;      // the finger owns the thumb; its release re-commits
     target = showing * STOP;
@@ -379,7 +510,7 @@ export function initSpectrumBar(aladin, {
           if (e.t0 < lastHungRelease && e.requeued < 3) {
             dropLayer(e);
             const again = { ...e, name: null, layer: null, ctl: null, requeued: e.requeued + 1 };
-            incoming = again;
+            incoming = again;   // same band: the loading state is unchanged
             if (!load(again)) overlayFailed(again);
           }
         } else if (hasFailed(e) || waited > PATIENCE_MS) {
@@ -392,7 +523,8 @@ export function initSpectrumBar(aladin, {
       if (hasFailed(b)) { dropLayer(b); b.state = 'dead'; }
       else if (ready(b)) promoteBase(b);
     }
-    if (!incoming && !(baseAttempt && baseAttempt.state !== 'dead')) {
+    if (consolidatable()) consolidate();
+    if (!incoming && !(baseAttempt && baseAttempt.state !== 'dead') && !consolidatePending()) {
       clearInterval(watchTimer);
       watchTimer = null;
     }
@@ -452,8 +584,14 @@ export function initSpectrumBar(aladin, {
   }
 
   // The label chip is feedback, not furniture: visible while the user is
-  // adjusting, then gone two seconds after the adjustment settles.
+  // adjusting, then gone two seconds after the adjustment settles — or, if
+  // the band is still arriving then, two seconds after it has arrived. A
+  // heavy band (Gaia and SPHEREx serve tiles of up to about 1 MB) can take
+  // a while on a phone connection, and the previous band stays on screen
+  // meanwhile, so the chip says so calmly: "Loading…" in place of the band
+  // description, and the `loading` class for styling. Nothing animates.
   let chipTimer = null;
+  let chipLoading = false;
   function showChip() {
     clearTimeout(chipTimer);
     chipTimer = null;
@@ -461,7 +599,24 @@ export function initSpectrumBar(aladin, {
   }
   function scheduleChipHide() {
     clearTimeout(chipTimer);
-    chipTimer = setTimeout(() => chip.classList.remove('visible'), 2000);
+    chipTimer = setTimeout(() => {
+      chipTimer = null;
+      if (!chipLoading) chip.classList.remove('visible');
+    }, 2000);
+  }
+  // Called whenever `incoming` may have changed.
+  function syncLoading() {
+    const loading = !!incoming && incoming.idx === appliedIdx;
+    if (loading === chipLoading) return;
+    chipLoading = loading;
+    chip.classList.toggle('loading', loading);
+    if (loading) {
+      bandEl.textContent = `Loading ${SURVEYS[appliedIdx].name}… the current view stays until it arrives`;
+    } else {
+      bandEl.textContent = SURVEYS[Math.round(value / STOP)].band;
+      if (chip.classList.contains('visible') && !chipTimer && !dragging) scheduleChipHide();
+    }
+    updatePill();
   }
 
   // Visual-only: name, band, dots, thumb position and ARIA. The imagery
@@ -485,19 +640,29 @@ export function initSpectrumBar(aladin, {
     if (label !== lastLabel) {
       lastLabel = label;
       nameEl.textContent = label;
-      track.setAttribute('aria-valuetext', label);
+      // Between two stops the text names the pair; at a stop, the band and
+      // what it shows ("2MASS: Near-infrared — through the dust").
+      // The rail's ends read "Visible" and "Infrared", so the survey table's
+      // "Optical" is spoken as visible light here too.
+      track.setAttribute('aria-valuetext', label === SURVEYS[near].name
+        ? `${label}: ${SURVEYS[near].band.replace(/^Optical\b/, 'Visible light')}` : label);
     }
     if (near !== lastNear) {
       if (lastNear >= 0) dots[lastNear].classList.remove('active');
       dots[near].classList.add('active');
       lastNear = near;
-      bandEl.textContent = SURVEYS[near].band;
+      if (!chipLoading) bandEl.textContent = SURVEYS[near].band;
     }
-    const valueNow = String(Math.round(v));
+    // ARIA's value grows UPWARD on a vertical slider (a screen reader's
+    // "increment" is Arrow Up), and the thumb moves up toward visible light,
+    // where the internal value is smallest — so the exposed value is the
+    // stop counted from the bottom: AllWISE 1 … SDSS9 9.
+    const valueNow = String(SURVEYS.length - Math.round(v / STOP));
     if (valueNow !== lastValueNow) {
       lastValueNow = valueNow;
       track.setAttribute('aria-valuenow', valueNow);
     }
+    updatePill();
   }
 
   // getBoundingClientRect() forces a synchronous layout, and the drag/glide
@@ -653,12 +818,20 @@ export function initSpectrumBar(aladin, {
   window.addEventListener('scroll', invalidateRect, { passive: true });
 
   // ---- collapse / expand ----
+  // Collapsed, the track is invisible: `inert` takes it out of the Tab order
+  // and the accessibility tree until the rail opens again.
+  function setTrackInert(c) {
+    track.inert = c;
+    if (c) track.setAttribute('inert', ''); else track.removeAttribute('inert');
+  }
   function setCollapsed(c) {
+    if (c && document.activeElement === track) collapseBtn.focus({ preventScroll: true });
     rail.classList.toggle('collapsed', c);
     chip.classList.toggle('collapsed', c);
     if (c) { clearTimeout(chipTimer); chip.classList.remove('visible'); }
+    setTrackInert(c);
     collapseBtn.setAttribute('aria-expanded', String(!c));
-    collapseBtn.setAttribute('aria-label', c ? 'Expand the spectrum control' : 'Collapse the spectrum control');
+    updatePill();
     onCollapse?.(c);
     // The track's geometry changes as the fold animates: repaint on arrival.
     if (!c) setTimeout(() => { invalidateRect(); paint(value); }, 450);
@@ -667,9 +840,10 @@ export function initSpectrumBar(aladin, {
   if (collapsed) {
     rail.classList.add('collapsed');
     chip.classList.add('collapsed');
+    setTrackInert(true);
     collapseBtn.setAttribute('aria-expanded', 'false');
-    collapseBtn.setAttribute('aria-label', 'Expand the spectrum control');
   }
+  updatePill();
   rail.querySelector('#spectrum-track').addEventListener('transitionend', () => { invalidateRect(); paint(value); });
 
   // Programmatic survey selection, used by the "Show me something cool"

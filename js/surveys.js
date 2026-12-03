@@ -82,9 +82,12 @@ export const SURVEYS = [
   // the full data release once that is served as a colour HiPS. (IRSA serves
   // only a spectral cube, spherex_allsky_cube, which is not a colour layer.)
   // Heavy tiles: about 1 MB each at low orders. CDS is its only
-  // browser-usable host.
+  // browser-usable host. `gaps: true`: those unfinished blocks may be
+  // transparent PNG, so the all-sky base stays under this band rather than
+  // being retired once it has painted (js/spectrum.js, consolidate) — a
+  // hole must show the band below, never black.
   { id: 'P/SPHEREx/color', name: 'SPHEREx', band: 'Near-infrared — NASA\'s new all-sky spectral survey', minFov: 0.4,
-    registry: 'P/SPHEREx/QR2/color', cdsOnly: true,
+    registry: 'P/SPHEREx/QR2/color', cdsOnly: true, gaps: true,
     urls: ['https://alasky.cds.unistra.fr/SPHEREx/color'] },
   // unWISE (IPAC/NASA; reprocessing by D. Lang, A. Meisner and D. Schlegel):
   // ten years of WISE/NEOWISE coadded (2022), sharper and deeper than

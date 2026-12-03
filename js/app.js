@@ -33,6 +33,44 @@ import { initLayersDock } from './layersdock.js';
 
 const SGR_A_STAR = { ra: 266.41683, dec: -29.007811 };
 
+// A tapped catalogue source is matched to SIMBAD within this radius (5"):
+// generous for Gaia's 2016 epoch against SIMBAD's J2000 positions for all
+// but the fastest-moving stars, tight enough not to rename a faint star
+// after a bright neighbour.
+const PRECISE_TAP_RADIUS_DEG = 5 / 3600;
+
+/** The tapped source's own record, for a hit on a catalogue that carries a
+ *  precise position (the Gaia DR3 progressive catalogue, under VizieR's or
+ *  the Gaia archive's column names); null for anything else. */
+function tappedSourceRecord(object) {
+  const d = object?.data || {};
+  const pick = (...keys) => keys.map((k) => d[k]).find((v) => v != null && v !== '');
+  const num = (...keys) => { const v = Number(pick(...keys)); return Number.isFinite(v) ? v : null; };
+  const id = pick('Source', 'source_id', 'SOURCE_ID', 'DR3Name');
+  const ra = num('RA_ICRS', 'ra', 'RAJ2000') ?? (Number.isFinite(Number(object?.ra)) ? Number(object.ra) : null);
+  const dec = num('DE_ICRS', 'dec', 'DEJ2000') ?? (Number.isFinite(Number(object?.dec)) ? Number(object.dec) : null);
+  if (id == null || ra == null || dec == null) return null;
+  const catName = String(object?.catalog?.name || 'Gaia DR3');
+  const name = /^Gaia/i.test(String(id)) ? String(id) : `${/^Gaia DR\d$/.test(catName) ? catName : 'Gaia DR3'} ${id}`;
+  const g = num('Gmag', 'phot_g_mean_mag');
+  const plx = num('Plx', 'parallax');
+  const ePlx = num('e_Plx', 'parallax_error');
+  // Parallax inverted only where it is measured well (better than 20 %).
+  const goodPlx = plx != null && plx > 0 && (ePlx == null || plx / ePlx >= 5);
+  const rows = [];
+  const bp = num('BPmag', 'phot_bp_mean_mag'), rp = num('RPmag', 'phot_rp_mean_mag');
+  if (bp != null && rp != null) rows.push(['BP − RP colour', (bp - rp).toFixed(2)]);
+  return {
+    name,
+    typeLabel: 'Star (Gaia catalogue source)',
+    ra, dec,
+    mag: g != null ? `${g.toFixed(2)} (Gaia G)` : null,
+    distanceText: goodPlx ? `${(1000 / plx).toFixed(1)} pc (from parallax)` : null,
+    extraRows: rows,
+    source: `${catName} catalogue (ESA/Gaia/DPAC, via CDS); no SIMBAD object within 5″ of this position`
+  };
+}
+
 function debounce(fn, ms) {
   let t = null;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
@@ -293,7 +331,10 @@ async function main() {
         return;
       }
       if (st.url === activeUrl && st.attemptFailed) failed = true;
-      if (st.url === activeUrl && st.live) {
+      // Any live base ends the walk: normally the one it is trying, but the
+      // rail may meanwhile have made the user's painted all-sky band the
+      // base (js/spectrum.js, consolidate), which is just as good a sky.
+      if (st.live) {
         walking = false;
         everLive = true;
         // The base moved to another band and the rail moved with it (the
@@ -370,10 +411,11 @@ async function main() {
       renderDetailPanel(data._detail);
       return;
     }
-    // Anything without pre-built detail is a raw progressive-catalog hit
-    // (SIMBAD or Gaia HiPS) — resolve it on demand via SIMBAD TAP. Different
-    // catalog sources expose their position under different keys, so try the
-    // common ones and validate before querying.
+    // Anything without pre-built detail is a raw hit on the progressive
+    // Gaia DR3 star catalogue (the "Gaia stars" layer, js/catalogs.js) —
+    // resolved on demand via SIMBAD TAP. Different catalogue sources expose
+    // their position under different keys, so try the common ones and
+    // validate before querying.
     const token = tapSeq;
     showDetailLoading();
     // Two staleness guards: the tap token (a newer TAP), and the shared
@@ -381,10 +423,16 @@ async function main() {
     // or a dismissal; epoch captured after our own loading render).
     const epoch = currentDetailEpoch();
     const stale = () => token !== tapSeq || epoch !== currentDetailEpoch();
+    const own = tappedSourceRecord(object);
     try {
-      const ra = [object.ra, data.ra, data.RA, data.RAJ2000, data.RA_ICRS].map(Number).find(Number.isFinite);
-      const dec = [object.dec, data.dec, data.DE, data.DEJ2000, data.DE_ICRS].map(Number).find(Number.isFinite);
-      const rec = await fetchSimbadNear(ra, dec);
+      const num = (...v) => v.filter((x) => x != null && x !== '').map(Number).find(Number.isFinite);
+      const ra = num(object.ra, data.ra, data.RA, data.RAJ2000, data.RA_ICRS);
+      const dec = num(object.dec, data.dec, data.DE, data.DEJ2000, data.DE_ICRS);
+      // A catalogue source carries a precise position: only an object
+      // within a few arcseconds of it is the same thing. (The 72" default,
+      // for a bare tap, would name whatever SIMBAD object lies nearest —
+      // at M31's centre an unrelated X-ray source for any faint star.)
+      const rec = await fetchSimbadNear(ra, dec, own ? PRECISE_TAP_RADIUS_DEG : undefined);
       const typeLabel = await humanObjectType(rec.otype);
       if (stale()) return;
       renderDetailPanel({
@@ -395,10 +443,14 @@ async function main() {
         mag: rec.mag,
         spType: rec.spType,
         distanceText: rec.distancePc ? `${rec.distancePc.toFixed(1)} pc (from parallax)` : null,
-        source: 'SIMBAD (CDS Strasbourg), via SIMBAD TAP cone search'
+        // The lookup names the mirror that actually answered.
+        source: rec.source || 'SIMBAD (CDS Strasbourg), via SIMBAD TAP cone search'
       });
     } catch (err) {
       if (stale()) return;
+      // Nothing in SIMBAD at the source's own position: the source's own
+      // catalogue record is the honest answer, not an error.
+      if (err?.noMatch && own) { renderDetailPanel(own); return; }
       showToast(`Could not resolve object details: ${err.message}`, 'error');
       closeDetailPanel();
     }

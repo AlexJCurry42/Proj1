@@ -43,12 +43,17 @@ export function getOverlay(aladin) {
   let quiet = 0; // consecutive frames with an unmoved VIEW (rest detection)
 
   function resize() {
-    // Full native resolution, up to 3× (covers every current phone). The
-    // engine's own imagery canvas is hard-capped at 2× inside its wasm
-    // core, but THIS canvas draws the star bloom that covers the bright
-    // star cores — the exact pixels a viewer scrutinizes — plus the grid
-    // and horizon lines and labels. Crisp here is visibly crisper stars.
-    dpr = Math.min(window.devicePixelRatio || 1, 3);
+    // Capped at 2×, like the engine's own imagery canvas (hard-capped at 2×
+    // inside its wasm core). At 3× (every recent iPhone) this full-screen
+    // buffer was 1170×2532 — 11.3 MB, repainted on every view change; at
+    // 2× it is 5.0 MB. Compared at deviceScaleFactor 3 (star bloom on
+    // Sirius, constellation lines and grid labels over Orion, the M42
+    // marker and label): the bloom is a soft glow and looks identical; text
+    // and 1-px lines are a touch softer only when the screenshot is
+    // magnified to device pixels; at normal viewing size the mean
+    // difference is 0.2–0.3 of 255 per channel, with almost no pixel off
+    // by more than 40.
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
     const r = wrap.getBoundingClientRect();
     W = r.width; H = r.height;
     canvas.width = Math.round(W * dpr);

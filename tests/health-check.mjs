@@ -23,6 +23,14 @@
 //             band with no live CORS mirror, a bundled photo file that no
 //             longer resolves. Red: the job fails.
 //
+// One exception to the band gate: a band js/surveys.js marks `cdsOnly` has
+// no host but CDS anywhere, so when CDS is not serving it nothing in this
+// repository can fix that — an OUTAGE warning. A band with mirrors at
+// several hosts and none live is still a hard failure (that one we can fix,
+// by finding or listing another mirror), and so is a CDS-only band whose
+// descriptor CDS still serves while its tiles fail (our path or format no
+// longer fits).
+//
 // The canary is what tells OUTAGE from DRIFT: a mirror whose canary works is
 // a live service, so our query failing there is our problem; a canary that
 // fails (including an upstream 404) is an outage.
@@ -87,6 +95,93 @@ export const tleShape = (body) => {
 };
 function snip(s) { return String(s || '').slice(0, 100).replace(/\s+/g, ' '); }
 
+// ---------------------------------------------------- HEALPix tile maths --
+// The rail check fetches a real tile, and it must be one INSIDE the band's
+// coverage: the old fixed `Norder3/Dir0/Npix0` lies outside partial bands
+// such as DESI Legacy Surveys (it would wrongly fail the gate). So a known
+// position inside every band's coverage is converted to the tile that holds
+// it, in the band's own frame, with the standard NESTED-scheme maths
+// (Górski et al. 2005; HEALPix's ang2pix_nest / pix2ang_nest). Unit-tested.
+
+const D2R = Math.PI / 180;
+// Interleave the bits of x (even positions) and y (odd positions).
+const spread = (v) => { let r = 0; for (let b = 0; b < 30; b++) if (v & (1 << b)) r += 2 ** (2 * b); return r; };
+const compress = (v) => { let r = 0; for (let b = 0; b < 30; b++) if (Math.floor(v / 2 ** (2 * b)) % 2) r |= 1 << b; return r; };
+
+/** NESTED HEALPix pixel index at `order` for colatitude theta, longitude phi (radians). */
+export function ang2pixNest(order, theta, phi) {
+  const nside = 2 ** order;
+  const z = Math.cos(theta), za = Math.abs(z);
+  const tt = (((phi % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)) / (Math.PI / 2);   // in [0, 4)
+  let face, ix, iy;
+  if (za <= 2 / 3) {                       // equatorial region
+    const t1 = nside * (0.5 + tt), t2 = nside * z * 0.75;
+    const jp = Math.floor(t1 - t2), jm = Math.floor(t1 + t2);
+    const ifp = Math.floor(jp / nside), ifm = Math.floor(jm / nside);
+    face = ifp === ifm ? (ifp % 4) + 4 : ifp < ifm ? ifp % 4 : (ifm % 4) + 8;
+    ix = ((jm % nside) + nside) % nside;
+    iy = nside - (((jp % nside) + nside) % nside) - 1;
+  } else {                                  // polar caps
+    const ntt = Math.min(3, Math.floor(tt)), tp = tt - ntt;
+    const tmp = nside * Math.sqrt(3 * (1 - za));
+    const jp = Math.min(nside - 1, Math.floor(tp * tmp)), jm = Math.min(nside - 1, Math.floor((1 - tp) * tmp));
+    if (z >= 0) { face = ntt; ix = nside - jm - 1; iy = nside - jp - 1; } else { face = ntt + 8; ix = jp; iy = jm; }
+  }
+  return face * nside * nside + spread(ix) + 2 * spread(iy);
+}
+
+/** The centre of NESTED pixel `pix` at `order`, as { theta, phi } (radians). */
+export function pix2angNest(order, pix) {
+  const nside = 2 ** order, npface = nside * nside, nl4 = 4 * nside;
+  const face = Math.floor(pix / npface), ipf = pix % npface;
+  const ix = compress(ipf), iy = compress(Math.floor(ipf / 2));
+  const JRLL = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], JPLL = [1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7];
+  const jr = JRLL[face] * nside - ix - iy - 1;
+  const fact2 = 4 / (12 * npface), fact1 = 2 * nside * fact2;
+  let nr, z, kshift;
+  if (jr < nside) { nr = jr; z = 1 - nr * nr * fact2; kshift = 0; }
+  else if (jr > 3 * nside) { nr = nl4 - jr; z = nr * nr * fact2 - 1; kshift = 0; }
+  else { nr = nside; z = (2 * nside - jr) * fact1; kshift = (jr - nside) & 1; }
+  let jp = (JPLL[face] * nr + ix - iy + 1 + kshift) / 2;
+  if (jp > nl4) jp -= nl4;
+  if (jp < 1) jp += nl4;
+  return { theta: Math.acos(Math.max(-1, Math.min(1, z))), phi: (jp - (kshift + 1) * 0.5) * (Math.PI / 2 / nr) };
+}
+
+/** ICRS (J2000) RA/Dec in degrees → galactic { l, b } in degrees. */
+export function equatorialToGalactic(ra, dec) {
+  const R = [[-0.0548755604, -0.8734370902, -0.4838350155],
+    [0.4941094279, -0.4448296300, 0.7469822445],
+    [-0.8676661490, -0.1980763734, 0.4559837762]];
+  const v = [Math.cos(dec * D2R) * Math.cos(ra * D2R), Math.cos(dec * D2R) * Math.sin(ra * D2R), Math.sin(dec * D2R)];
+  const g = R.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
+  return { l: ((Math.atan2(g[1], g[0]) / D2R) + 360) % 360, b: Math.asin(Math.max(-1, Math.min(1, g[2]))) / D2R };
+}
+
+// Inside every band's coverage, partial ones included: M51 (SDSS, Pan-STARRS
+// and the DESI Legacy Surveys' northern footprint all cover it). A band can
+// name its own position here if that ever stops being true.
+export const PROBE_POSITION = { default: { ra: 202.4696, dec: 47.1952, what: 'M51' } };
+
+/**
+ * The tile a HiPS must serve at `pos`, from its `properties` text: the
+ * NESTED pixel at order 3 (clamped to the HiPS's own order range), in its
+ * own frame, as `Norder…/Dir…/Npix….ext`.
+ */
+export function probeTilePath(properties, pos = PROBE_POSITION.default) {
+  const prop = (k) => (new RegExp(`^\\s*${k}\\s*=\\s*(.+?)\\s*$`, 'm').exec(properties || '') || [])[1];
+  const maxOrder = Number(prop('hips_order'));
+  const minOrder = Number(prop('hips_order_min')) || 0;
+  const order = Math.max(minOrder, Math.min(3, Number.isFinite(maxOrder) ? maxOrder : 3));
+  const frame = (prop('hips_frame') || 'equatorial').toLowerCase();
+  let lon = pos.ra, lat = pos.dec;
+  if (frame.startsWith('gal')) ({ l: lon, b: lat } = equatorialToGalactic(pos.ra, pos.dec));
+  const npix = ang2pixNest(order, (90 - lat) * D2R, lon * D2R);
+  const fmt = (prop('hips_tile_format') || 'jpeg').toLowerCase().split(/[\s,]+/)[0];
+  const ext = fmt === 'png' ? 'png' : fmt === 'webp' ? 'webp' : 'jpg';
+  return `Norder${order}/Dir${Math.floor(npix / 10000) * 10000}/Npix${npix}.${ext}`;
+}
+
 // ------------------------------------------------------- pure verdicts --
 // A probe result: { status (0 = no HTTP answer), cors (ACAO header or null,
 // on every redirect hop), body, error }. A "step" adds the shape outcome.
@@ -131,11 +226,18 @@ export function serviceVerdict(mirrors, { cors = true } = {}) {
 /**
  * Hard gate for one spectrum-rail band: it must have a live, CORS-enabled
  * mirror (descriptor AND a real tile), or it paints black.
- *   mirrors: [{ host, ok, note }]
+ *   mirrors: [{ host, ok, note, served }] — `served`: the descriptor came
+ *            back valid and with CORS (so the host IS serving this HiPS)
+ *   cdsOnly: the band has no host but CDS (js/surveys.js)
+ * A CDS-only band that CDS is not serving at all is an OUTAGE: nothing in
+ * this repository can fix it, and the app already says so to the user.
  */
-export function bandVerdict(name, mirrors) {
+export function bandVerdict(name, mirrors, { cdsOnly = false } = {}) {
   const live = mirrors.filter((m) => m.ok);
   const dead = mirrors.filter((m) => !m.ok).map((m) => `${m.host}: ${m.note}`);
+  if (!live.length && cdsOnly && !mirrors.some((m) => m.served)) {
+    return { verdict: 'OUTAGE', detail: `${name} is served by CDS alone, and CDS is not serving it (${dead.join('; ')})` };
+  }
   if (!live.length) return { verdict: 'FAIL', detail: `${name} has NO live mirror and paints black (${dead.join('; ')})` };
   if (live.length === 1 && mirrors.length > 1) {
     return { verdict: 'DEGRADED', detail: `${name} is down to its last live mirror, ${live[0].host} (${dead.join('; ')})` };
@@ -336,12 +438,17 @@ async function runRailChecks() {
       const pr = await probe(`${base}/properties`);
       if (pr.status !== 200 || !/hips_/i.test(pr.body)) { mirrors.push({ host, ok: false, note: `descriptor ${pr.status || pr.error}` }); continue; }
       if (!pr.cors) { mirrors.push({ host, ok: false, note: 'descriptor has no CORS header' }); continue; }
-      const fmt = (/hips_tile_format\s*=\s*(\S+)/.exec(pr.body) || [])[1] || 'jpeg';
-      const tile = await probe(`${base}/Norder3/Dir0/Npix0.${fmt === 'png' ? 'png' : 'jpg'}`);
-      if (tile.status !== 200 || !tile.cors) { mirrors.push({ host, ok: false, note: `tile ${tile.status || tile.error}${tile.cors ? '' : ', no CORS'}` }); continue; }
-      mirrors.push({ host, ok: true, note: 'ok' });
+      // A tile inside the band's coverage (see probeTilePath).
+      const pos = PROBE_POSITION[sv.id] || PROBE_POSITION.default;
+      const path = probeTilePath(pr.body, pos);
+      const tile = await probe(`${base}/${path}`);
+      if (tile.status !== 200 || !tile.cors) {
+        mirrors.push({ host, ok: false, served: true, note: `tile ${path} (${pos.what}) ${tile.status || tile.error}${tile.cors ? '' : ', no CORS'}` });
+        continue;
+      }
+      mirrors.push({ host, ok: true, served: true, note: 'ok' });
     }
-    out.push({ name: `Spectrum rail — ${sv.name}`, ...bandVerdict(sv.name, mirrors) });
+    out.push({ name: `Spectrum rail — ${sv.name}`, ...bandVerdict(sv.name, mirrors, { cdsOnly: sv.cdsOnly === true }) });
   }
   return out;
 }
@@ -376,12 +483,14 @@ async function runPhotoCheck() {
 }
 
 // Discovery, not a gate (verdict INFO): search the registry for colour HiPS
-// of surveys that left the rail (DESI Legacy Surveys) or have one mirror
-// (Pan-STARRS), so a live alternative gets noticed. The registry is a CDS
-// host, so during the CDS outage this simply reports that.
+// of the bands that have a single host — Pan-STARRS (MAST only) and the
+// three CDS-only bands (DESI Legacy Surveys, SPHEREx, unWISE) — and report
+// any copy served elsewhere with CORS, so a second mirror gets noticed. The
+// registry is a CDS host, so during a CDS outage this simply reports that.
 async function runDiscovery() {
   const found = [];
-  for (const pat of ['*PanSTARRS*', '*DESI*Legacy*', '*DECaLS*']) {
+  const known = new Set(SURVEYS.flatMap((s) => s.urls));
+  for (const pat of ['*PanSTARRS*', '*DESI*Legacy*', '*SPHEREx*', '*unWISE*']) {
     const reg = await probe(`${MOCSERVER}?ID=${encodeURIComponent(pat)}&get=record&fmt=json&dataproduct_type=image`);
     let recs = [];
     try { recs = reg.status === 200 ? JSON.parse(reg.body) : []; } catch (e) { recs = []; }
@@ -390,12 +499,13 @@ async function runDiscovery() {
       if (!/colou?r/i.test(r.ID || '')) continue;
       for (const k of Object.keys(r).filter((key) => /^hips_service_url/.test(key))) {
         const base = String(r[k]).replace(/\/+$/, '');
+        if (known.has(base) || /alasky|cds\.unistra|u-strasbg/.test(base)) continue;   // listed, or CDS itself
         const pr = await probe(`${base}/properties`);
         if (pr.status === 200 && pr.cors && /hips_/i.test(pr.body)) found.push(`${r.ID} -> ${base}`);
       }
     }
   }
-  return { name: 'HiPS discovery — colour alternatives for Pan-STARRS and DESI LS', verdict: 'INFO', detail: found.join('; ') || 'none serving with CORS' };
+  return { name: 'HiPS discovery — second mirrors for Pan-STARRS, DESI LS, SPHEREx and unWISE', verdict: 'INFO', detail: found.join('; ') || 'none found serving with CORS' };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
