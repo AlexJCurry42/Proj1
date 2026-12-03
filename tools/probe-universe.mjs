@@ -9,7 +9,7 @@
 //
 //   ONLY=datalab,heasarc TIMEOUT_MS=60000 node tools/probe-universe.mjs
 //
-// Groups: datalab heasarc gaia irsa vizier desi surveys local clusters followup round3
+// Groups: datalab heasarc gaia irsa vizier desi surveys local clusters followup round3 round4
 //         quasars solar earth sims zenodo
 
 const UA = 'ProjectPlanetarium-universeprobe/1 (+https://github.com/AlexJCurry42/Proj1)';
@@ -60,10 +60,16 @@ async function tap(label, base, query, { show = SHOW, fmt = 'csv' } = {}) {
     const err = /QUERY_STATUS[^>]*value="ERROR"[^>]*>([\s\S]*?)<\/INFO>/i.exec(text);
     // Some services (HEASARC) refuse CSV: retry as VOTable and flatten
     // its TABLEDATA into CSV-like lines so the rest reads the same.
-    if (err && fmt === 'csv' && /unsupported format/i.test(err[1])) {
-      return tap(label, base, query, { show, fmt: 'json' });
+    if (err && /unsupported format/i.test(err[1]) && fmt !== 'votable') {
+      return tap(label, base, query, { show, fmt: fmt === 'csv' ? 'json' : 'votable' });
     }
     let body = text;
+    if (fmt === 'votable' && !err) {
+      const names = [...text.matchAll(/<FIELD[^>]*name="([^"]+)"/g)].map((m) => m[1]);
+      const rows = [...text.matchAll(/<TR>([\s\S]*?)<\/TR>/g)]
+        .map((m) => [...m[1].matchAll(/<TD[^>]*>([\s\S]*?)<\/TD>|<TD\/>/g)].map((c) => (c[1] || '').trim().replace(/,/g, ';')).join(','));
+      body = rows.length ? [names.join(','), ...rows].join('\n') : `no TABLEDATA rows; raw head: ${text.slice(0, 1500)}`;
+    }
     if (fmt === 'json' && !err) {
       // TAP-JSON: { metadata: [{name}], data: [[...]] }
       try {
@@ -405,6 +411,35 @@ const groups = {
     await size('LVDB comb_all.csv v1.1.3', 'https://github.com/apace7/local_volume_database/releases/download/v1.1.3/comb_all.csv');
     await json('LVDB comb_all.csv head', 'https://raw.githubusercontent.com/apace7/local_volume_database/main/data/dwarf_local_field.csv', (j) => j);
     await size('EDD (TLS chain check, plain http)', 'http://edd.ifa.hawaii.edu/');
+  },
+
+  // Fourth round: light re-checks (Data Lab was timing out, HEASARC needs
+  // VOTable, ESA Gaia queue was full) and DESI file sizes for a TAP-free path.
+  async round4() {
+    section('Round 4: Data Lab, light queries only');
+    await tap('datalab desi_dr1 tables', DATALAB, "SELECT table_name FROM TAP_SCHEMA.tables WHERE schema_name = 'desi_dr1'", { show: 2000 });
+    await tap('desi_dr1.zpix sample', DATALAB, 'SELECT TOP 2 * FROM desi_dr1.zpix', { show: 2500 });
+    await tap('desi_dr1.zpix good, 1% random_id band', DATALAB,
+      "SELECT COUNT(*) AS n FROM desi_dr1.zpix WHERE zwarn = 0 AND spectype IN ('GALAXY','QSO') AND z BETWEEN 0.001 AND 3.5 AND random_id < 1.0");
+    await tap('desi_dr1.zpix good PRIMARY, 1% band', DATALAB,
+      "SELECT COUNT(*) AS n FROM desi_dr1.zpix WHERE zwarn = 0 AND zcat_primary = 1 AND spectype IN ('GALAXY','QSO') AND z BETWEEN 0.001 AND 3.5 AND random_id < 1.0");
+    await tap('datalab sdss/gaia/other schemas', DATALAB, 'SELECT schema_name FROM TAP_SCHEMA.schemas', { show: 2500 });
+    section('Round 4: HEASARC via VOTable');
+    for (const t of ['mcxc', 'abell', 'milliquas', 'plancksz2', 'actpolsz', 'spt2500d', 'erass1cl', 'hipnewcat', 'twomassrsc', 'zcat', 'redmapper']) {
+      await tap(`heasarc COUNT ${t}`, HEASARC, `SELECT COUNT(*) AS n FROM ${t}`);
+    }
+    await tap('heasarc TOP1 mcxc', HEASARC, 'SELECT TOP 1 * FROM mcxc', { show: 1500 });
+    await tap('heasarc tables sample', HEASARC, "SELECT TOP 40 table_name FROM TAP_SCHEMA.tables WHERE table_name LIKE '%clus%' OR table_name LIKE '%sz%' OR table_name LIKE '%hip%'", { show: 2500 });
+    section('Round 4: DESI files for a TAP-free path');
+    const LSS = 'https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/LSS/iron/LSScats/v1.5/';
+    for (const f of ['BGS_ANY_full.dat.fits', 'BGS_BRIGHT_NGC_clustering.dat.fits', 'LRG_full.dat.fits', 'ELG_LOPnotqso_full.dat.fits', 'QSO_full.dat.fits']) await size(`LSS ${f}`, LSS + f);
+    const Z = 'https://data.desi.lbl.gov/public/dr1/spectro/redux/iron/zcatalog/v1/';
+    for (const f of ['zpix-main-bright.fits', 'zpix-main-dark.fits', 'zpix-main-backup.fits', 'zpix-sv3-bright.fits']) await size(`zcat ${f}`, Z + f);
+    await size('DESI bgs-groups', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/bgs-groups/v1.0/bgs-groups-dr1-v1.0.fits');
+    await size('DESIVAST VoidFinder NGC', 'https://data.desi.lbl.gov/public/dr1/vac/dr1/desivast/v1.0/DESIVAST_BGS_VOLLIM_VoidFinder_NGC.fits');
+    section('Round 4: ESA Gaia archive retry');
+    await tap('GCNS count', GAIA, 'SELECT COUNT(*) AS n FROM external.gaiaedr3_gcns_main_1');
+    await tap('gaia dr4 schema?', GAIA, "SELECT TOP 20 schema_name, table_name FROM tap_schema.tables WHERE schema_name LIKE '%dr4%'", { show: 2000 });
   },
 
   async zenodo() {
