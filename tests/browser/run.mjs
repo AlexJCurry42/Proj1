@@ -1231,6 +1231,9 @@ await scenario('rail: a band whose first mirror is dead paints from its second, 
   await openRail(page);
   await pressRail(page, 'End');   // 2MASS → AllWISE, the bottom stop
   await waitForBand(page, wise.id, 20000, 'AllWISE from its second mirror: ');
+  // The thumb glides there (the label reads "unWISE + AllWISE" mid-glide).
+  await page.waitForFunction(() => document.getElementById('spectrum-name').textContent === 'AllWISE', null, { timeout: 5000 })
+    .catch(() => { /* asserted below */ });
   let layers = await engineLayers(page);
   assert(layers[layers.length - 1][1] === wise.urls[1], `AllWISE should load from ${wise.urls[1]}: ${JSON.stringify(layers)}`);
   let st = await railState(page);
@@ -3853,10 +3856,29 @@ await scenario('service worker: offline start, and a slow network falls back to 
     const fixture = await readFile(path.join(CACHE, 'engine-test.html'), 'utf8');
     SRV.body['/'] = fixture.replace('</head>', `${marker}\n</head>`);
     SRV.delay['/'] = 9000;
+    SRV.queries = {};
     const t0 = Date.now();
     await page.reload({ waitUntil: 'domcontentloaded' });
     const took = Date.now() - t0;
     const fresh = await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]'));
+    if (took >= 6000) {
+      // What the slow start waited on: the navigation's own timing (did it
+      // go through the worker; when did the response start), what the
+      // server was asked for '/', and the same start as a navigation
+      // rather than a reload (an installed app is opened, not reloaded).
+      const timing = () => page.evaluate(() => {
+        const n = performance.getEntriesByType('navigation')[0];
+        return n ? Object.fromEntries(['type', 'workerStart', 'fetchStart', 'requestStart', 'responseStart', 'responseEnd', 'domContentLoadedEventEnd']
+          .map((k) => [k, typeof n[k] === 'number' ? Math.round(n[k]) : n[k]])) : null;
+      });
+      const reload = { took, fresh, timing: await timing(), asked: SRV.queries['/'] };
+      await page.waitForTimeout(9500);
+      SRV.queries = {};
+      const t1 = Date.now();
+      await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
+      const nav = { took: Date.now() - t1, fresh: await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]')), timing: await timing(), asked: SRV.queries['/'] };
+      console.log(`      slow network diagnostics: ${JSON.stringify({ reload, navigation: nav })}`);
+    }
     assert(took < 6000, `the page took ${took} ms: the navigation must fall back to the cache after ~2.5 s`);
     assert(!fresh, 'the slow answer cannot have been shown that fast');
     console.log(`      slow network: page shown after ${took} ms`);
