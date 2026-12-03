@@ -1,0 +1,66 @@
+==================== Round 3: IRSA Gaia (the ESA archive queue was full), NED ====================
+[IRSA Gaia DR3 within 100 pc, parallax/error>10 (GCNS-like)] HTTP 200 17577ms lines=2
+    Q: SELECT COUNT(*) AS n FROM gaia_dr3_source WHERE parallax > 10 AND parallax_over_error > 10
+    n | 372226 | 
+[IRSA Gaia DR3 within 100 pc, any quality] HTTP 200 9374ms lines=2
+    Q: SELECT COUNT(*) AS n FROM gaia_dr3_source WHERE parallax > 10
+    n | 574531 | 
+[IRSA table discovery (hipparcos/tycho/gcns)] HTTP 200 266ms lines=5
+    Q: SELECT table_name, description FROM TAP_SCHEMA.tables WHERE table_name LIKE '%hip%' OR table_name LIKE '%tycho%' OR table_name LIKE '%nearby%'
+    table_name,description | gaia_dr2_hipparcos2_bnbr,Gaia Hipparcos-2 Best Neighbour Table (DR2) | gaia_dr2_hipparcos2_nbh,Gaia Hipparcos-2 Neighbourhood Table (DR2) | gaia_dr2_tycho2_bnbr,Gaia Tycho-2 Best Neighbour Table (DR2) | gaia_dr2_tycho2_nbh,Gaia Tycho-2 Neighbourhood Table (DR2) | 
+[NED TAP tables] HTTP 200 319ms lines=8
+    Q: SELECT table_name, description FROM TAP_SCHEMA.tables
+    table_name,description | "TAP_SCHEMA.schemas","List of schemas published in this TAP service." | "TAP_SCHEMA.tables","List of tables published in this TAP service." | "TAP_SCHEMA.coosys","List of coordinate systems of coordinate columns published in this TAP service." | "TAP_SCHEMA.columns","List of columns of all tables listed in TAP_SCHEMA.TABLES and published in this TAP service." | "TAP_SCHEMA.keys","List all foreign keys but provides just the tables linked by the foreign key. To know which columns of these tables are linked, see in TAP_SCHEMA.key_columns using the key_id." | "TAP_SCHEMA.key_columns","List all foreign keys but provides just the columns linked by the foreign key. To know the table of these columns, see in TAP_SCHEMA.keys using the key_id." | "NEDTAP.objdir","NED object directory for N36.1" | 
+
+==================== Round 3: HEASARC with TAP-JSON ====================
+[heasarc discovery] HTTP 200 236ms lines=6 TAP-ERROR (json)
+    Q: SELECT table_name, description FROM TAP_SCHEMA.tables WHERE LOWER(table_name) LIKE '%abell%' OR LOWER(table_name) LIKE '%mcxc%' OR LOWER(table_name) LIKE '%psz%' OR LOWER(table_name) LIKE '%planck%' OR LOWER(table_name) 
+    Unsupported format: json
+
+==================== Round 3: listings ====================
+[ACT DR6 get page (all links)] HTTP 200 345ms 13626 B, 0 links matching /data|fits|download/i
+    https://lambda.gsfc.nasa.gov/product/act/actadv_dr6_szcluster_catalog_get.html
+     LAMBDA - DR6 SZ Cluster Catalogs Downloads window.twttr = (function(d, s, id) { var js, fjs = d.getElementsByTagName(s)[0], t = window.twttr || {}; if (d.getElementById(id)) return t; js = d.createElement(s); js.id = id; js.src = 'https://platform.twitter.com/widgets.js'; fjs.parentNode.insertBefore(js, fjs); t._e = []; t.ready = function(f) { t._e.push(f); }; return t; }(document, 'script', 'twitter-wjs')); National Aeronautics and Space Administration Goddard Space Flight Center Sciences and 
+[DESI cosmosim AbacusSummit] HTTP 200 513ms 26797 B, 200 links
+    https://data.desi.lbl.gov/public/cosmosim/AbacusSummit/
+    ../  AbacusSummit_base_c000_ph000/  AbacusSummit_base_c000_ph001/  AbacusSummit_base_c000_ph002/  AbacusSummit_base_c000_ph003/  AbacusSummit_base_c000_ph004/  AbacusSummit_base_c000_ph005/  AbacusSummit_base_c000_ph006/  AbacusSummit_base_c000_ph007/  AbacusSummit_base_c000_ph008/  AbacusSummit_base_c000_ph009/  AbacusSummit_base_c000_ph010/  AbacusSummit_base_c000_ph011/  AbacusSummit_base_c000_ph012/  AbacusSummit_base_c000_ph013/  AbacusSummit_base_c000_ph014/  AbacusSummit_base_c000_ph015/  AbacusSummit_base_c000_ph016/  AbacusSummit_base_c000_ph017/  AbacusSummit_base_c000_ph018/  AbacusSummit_base_c000_ph019/  AbacusSummit_base_c000_ph020/  AbacusSummit_base_c000_ph021/  AbacusSummit_base_c000_ph022/  AbacusSummit_base_c000_ph023/  AbacusSummit_base_c000_ph024/  AbacusSummit_base_c001_ph000/  AbacusSummit_base_c001_ph001/  AbacusSummit_base_c001_ph002/  AbacusSummit_base_c001_ph003/  AbacusSummit_base_c001_ph004/  AbacusSummit_base_c001_ph005/  AbacusSummit_base_c002_ph000/  AbacusSummit_base_c002_ph001/  AbacusSummit_base_c002_ph002/  AbacusSummit_base_c002_ph003/  AbacusSummit_base_c002_ph004/  AbacusSummit_base_c002_ph005/  AbacusSummit_base_c003_ph000/  AbacusSummit_base_c003_ph001/  AbacusSummit_base_c003_ph002/  AbacusSummit_base_c003_ph003/  AbacusSummit_base_c003_ph004/  AbacusSummit_base_c003_ph005/  AbacusSummit_base_c004_ph000/  AbacusSummit_base_c004_ph001/  AbacusSummit_base_c004_ph002/  AbacusSummit_base_c004_ph003/  AbacusSummit_base_c004_ph004/  AbacusSummit_base_c004_ph005/  AbacusSummit_base_c009_ph000/  AbacusSummit_base_c010_ph000/  AbacusSummit_base_c012_ph000/  AbacusSummit_base_c013_ph000/  AbacusSummit_base_c014_ph000/  AbacusSummit_base_c015_ph000/  AbacusSummit_base_c016_ph000/  AbacusSummit_base_c017_ph000/  AbacusSummit_base_c018_p
+[DESI DR1 bgs-groups v1.0] HTTP 200 303ms 2956 B, 22 links
+    https://data.desi.lbl.gov/public/dr1/vac/dr1/bgs-groups/v1.0/
+    ../  BGS_BRIGHT_0_full.ran.fits  BGS_BRIGHT_10_full.ran.fits  BGS_BRIGHT_11_full.ran.fits  BGS_BRIGHT_12_full.ran.fits  BGS_BRIGHT_13_full.ran.fits  BGS_BRIGHT_14_full.ran.fits  BGS_BRIGHT_15_full.ran.fits  BGS_BRIGHT_16_full.ran.fits  BGS_BRIGHT_17_full.ran.fits  BGS_BRIGHT_1_full.ran.fits  BGS_BRIGHT_2_full.ran.fits  BGS_BRIGHT_3_full.ran.fits  BGS_BRIGHT_4_full.ran.fits  BGS_BRIGHT_5_full.ran.fits  BGS_BRIGHT_6_full.ran.fits  BGS_BRIGHT_7_full.ran.fits  BGS_BRIGHT_8_full.ran.fits  BGS_BRIGHT_9_full.ran.fits  README.md  bgs-groups-dr1-v1.0.fits  dr1_vac_dr1_bgs-groups_v1.0.sha256sum
+[DESI DR1 desivast v1.0] HTTP 200 112ms 1599 B, 11 links
+    https://data.desi.lbl.gov/public/dr1/vac/dr1/desivast/v1.0/
+    ../  DESIVAST_BGS_VOLLIM_V2_REVOLVER_NGC.fits  DESIVAST_BGS_VOLLIM_V2_REVOLVER_SGC.fits  DESIVAST_BGS_VOLLIM_V2_VIDE_NGC.fits  DESIVAST_BGS_VOLLIM_V2_VIDE_SGC.fits  DESIVAST_BGS_VOLLIM_V2_ZOBOV_NGC.fits  DESIVAST_BGS_VOLLIM_V2_ZOBOV_SGC.fits  DESIVAST_BGS_VOLLIM_VoidFinder_NGC.fits  DESIVAST_BGS_VOLLIM_VoidFinder_SGC.fits  README.md  dr1_vac_dr1_desivast_v1.0.sha256sum
+[DESI DR1 gfinder v1.0] HTTP 200 70ms 837 B, 6 links
+    https://data.desi.lbl.gov/public/dr1/vac/dr1/gfinder/v1.0/
+    ../  DESIDR9.y1.v1_galaxy.fits  DESIDR9.y1.v1_group.fits  README.md  dr1_vac_dr1_gfinder_v1.0.sha256sum  iDESIDR9.y1.v1_1.fits
+[DESI DR1 LSS hpmaps] HTTP 200 196ms 1953 B, 12 links
+    https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/LSS/iron/LSScats/v1.5/hpmaps/
+    ../  BGS_ANY_mapprops_healpix_nested_nside256_N.fits  BGS_ANY_mapprops_healpix_nested_nside256_S.fits  BGS_BRIGHT_mapprops_healpix_nested_nside256_N.fits  BGS_BRIGHT_mapprops_healpix_nested_nside256_S.fits  ELG_LOPnotqso_mapprops_healpix_nested_nside256_N.fits  ELG_LOPnotqso_mapprops_healpix_nested_nside256_S.fits  LRG_mapprops_healpix_nested_nside256_N.fits  LRG_mapprops_healpix_nested_nside256_S.fits  QSO_mapprops_healpix_nested_nside256_N.fits  QSO_mapprops_healpix_nested_nside256_S.fits  dr1_survey_catalogs_dr1_LSS_iron_LSScats_v1.5_hpmaps.sha256sum
+[DESI DR1 AbacusSummit dark mocks] HTTP 200 58ms 355 B, 2 links
+    https://data.desi.lbl.gov/public/dr1/survey/catalogs/dr1/mocks/AbacusSummit/dark/
+    ../  v4.2/
+[eROSITA DR1 acknowledgement (text)] HTTP 200 1030ms
+    https://erosita.mpe.mpg.de/dr1/AllSkySurveyData_dr1/acknowledgement.html
+    not JSON: Upper  |   |  |   |   |   |   |   |   |   |  eROSITA-DE:DataRelease1:Acknowledgement  |   |   |  |   |   |  var _paq = window._paq = window._paq || []; |  /* tracker methods like "setCustomDimension" should be called before "trackPageView" */ |  _paq.push(['trackPageView']); |  _paq.push(['enableLinkTracking']); |  (function() { |  var u="//erosita.mpe.mpg.de/html/matomo/"; |  _paq.push(['setTrackerUrl', u+'matomo.php']); |  _paq.push(['setSiteId', '15']); |  var d=document, g=d.createElement('script'), s=d.getElementsByTagName('script')[0]; |  g.async=true; g.src=u+'matomo.js'; s.parentNode.insertBefore(g,s); |  })(); |   |   |  |   | ul { |  line-height: 1.6; | } |  | ul li { |  margin-bottom: 12px; | } |   |  |   |  |   |  |   |   |  $(document).ready(function(e) { |  $('#header').load('../header.html',function(){}); |  }); |   |  |   |   |  $(document).ready(function(e) { |  $('#menubar').load('../menubar.html',function(){}); |  }); |   |  |   |  eROSITA-DE acknowledgement  |  All publications based on eROSITA-DE data must include the following text:  |   |  |   |  This work is based on data from eROSITA, the soft X-ray instrument aboard SRG, a joint Russian-German science mission supported by the Russian Space Agency (Roskosmos), in the interests of the Russian Academy of Sciences represented by its Space Research Institute (IKI), and the Deutsches Zentrum f&#252;r Luft- und Raumfahrt (DLR). The SRG spacecraft was built by Lavochkin Association (NPOL) and its subcontractors, and is operated by NPOL with support from the Max Planck Institute for Extraterrestrial Physics (MPE). |  | The development and construction of the eROSITA X-ray instrument was led by MPE, with contributions from the Dr. Karl Remeis Observatory Bamberg & ECAP (FAU Erlangen-Nuernbe
+[Manticore voids download] HTTP 200 177ms 7702 B, 2 links matching /\.csv|\.fits|\.h5|\.txt|\.zip|download/i
+    https://voids.cosmictwin.org/Download/
+    https://rosamalandrino.github.io/LocalVoids//Download/  /Download/
+[Uchuu big data portal] UNREACHABLE (CERT_HAS_EXPIRED)
+    https://uchuubigdata.cesga.es/
+[SPT-3G deep joint catalogue] HEAD HTTP 200 154ms size=129600 B (0.13 MB) type=image/fits modified=Mon, 24 Mar 2025 16:36:46 GMT acao=NONE
+    https://pole.uchicago.edu/public/data/spt3g_deep_cluster_sample/SPT3G_pol_Deep_joint_catalog.fits
+[SPT+Planck (Salvati 2021)] HEAD HTTP 200 137ms size=6626880 B (6.63 MB) type=image/fits modified=Thu, 02 Dec 2021 15:19:39 GMT acao=NONE
+    https://pole.uchicago.edu/public/data/sptplanck_cluster/Planck_NEWcosmo_catalog_Salvati2021.fits
+[Zenodo SDSS-IV DirSCMS filaments (fits)] HEAD HTTP 200 610ms size=735684480 B (735.68 MB) type=application/octet-stream modified=Sun, 26 Apr 2026 02:36:44 GMT acao=NONE
+    https://zenodo.org/records/6244866/files/Cosmic_filaments_2D_DirSCMS_new1.fits
+[Commons NASA whole-world 24000x12000] HEAD HTTP 200 89ms size=20037009 B (20.04 MB) type=image/jpeg modified=Wed, 08 Oct 2014 10:47:16 GMT acao=*
+    https://upload.wikimedia.org/wikipedia/commons/8/8f/Whole_world_-_land_and_oceans_12000.jpg
+[LVDB comb_all.csv v1.1.3] HEAD HTTP 200 286ms size=877909 B (0.88 MB) type=application/octet-stream modified=Wed, 02 Dec 2026 06:09:30 GMT acao=NONE
+    final https://release-assets.githubusercontent.com/github-production-release-asset/675917850/c50ba0ac-dfe8-4112-a1e1-5a7a05c0af33?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-03T06%3A16%3A02Z&rscd=attachment%3B+filename%3Dcomb_all.csv&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-12-03T05%3A15%3A42Z&ske=2026-12-03T06%3A16%3A02Z&sks=b&skv=2018-11-09&sig=WfcAuLvGzZn9WDMLo0fs5yxTPByp1OTV97vlUlScDMk%3D&jwt=***
+[LVDB comb_all.csv head] HTTP 200 157ms
+    https://raw.githubusercontent.com/apace7/local_volume_database/main/data/dwarf_local_field.csv
+    not JSON: key,ra,dec,name,host,confirmed_real,confirmed_galaxy,rhalf,rhalf_em,rhalf_ep,position_angle,position_angle_em,position_angle_ep,ellipticity,ellipticity_em,ellipticity_ep,ellipticity_ul,ref_structure,distance_modulus,distance_modulus_em,distance_modulus_ep,ref_distance,apparent_magnitude_v,apparent_magnitude_v_em,apparent_magnitude_v_ep,ref_m_v,vlos_systemic,vlos_systemic_em,vlos_systemic_ep,vlos_sigma,vlos_sigma_em,vlos_sigma_ep,vlos_sigma_ul,ref_vlos,pmra,pmra_em,pmra_ep,pmdec,pmdec_em,pmdec_ep,ref_proper_motion,metallicity_spectroscopic,metallicity_spectroscopic_em,metallicity_spectroscopic_ep,metallicity_spectroscopic_sigma,metallicity_spectroscopic_sigma_em,metallicity_spectroscopic_sigma_ep,metallicity_spectroscopic_sigma_ul,ref_metallicity_spectroscopic,rcore,rcore_em,rcore_ep,rking,rking_em,rking_ep,ref_structure_king,rad_sersic,rad_sersic_em,rad_sersic_ep,n_sersic,n_sersic_em,n_sersic_ep,ref_structure_sersic,age,age_em,age_ep,ref_age,metallicity_isochrone,metallicity_isochrone_em,metallicity_isochrone_ep,ref_metallicity_isochrone,flux_HI,flux_HI_em,flux_HI_ep,flux_HI_ul,ref_flux_HI,metallicity_photometric,metallicity_photometric_em,metallicity_photometric_ep,metallicity_photometric_sigma,metallicity_photometric_sigma_em,metallicity_photometric_sigma_ep,metallicity_photometric_sigma_ul,ref_metallicity_photometric,M_V,M_V_em,M_V_ep,mass_stellar,distance,distance_em,distance_ep,ll,bb,sg_xx,sg_yy,sg_zz,distance_gc,distance_m31,distance_lg,distance_host,mass_HI,mass_HI_ul,metallicity,metallicity_em,metallicity_ep,metallicity_type,velocity_gsr,velocity_lg,mass_dynamical_wolf,mass_dynamical_wolf_em,mass_dynamical_wolf_ep,mass_dynamical_wolf_ul,rhalf_physical,rhalf_physic
+[EDD (TLS chain check, plain http)] UNREACHABLE (UND_ERR_CONNECT_TIMEOUT)
+    http://edd.ifa.hawaii.edu/
+
+probe-universe: done

@@ -1,0 +1,26 @@
+HEASARC TAP answers in BINARY-serialised VOTable (base64 big-endian), which the probe's
+TABLEDATA parser could not read; the raw streams are in run-47042239935.log and were decoded
+locally with Python (struct '>q' for COUNT, length-prefixed strings for table names):
+
+SELECT COUNT(*) FROM mcxc        -> AAAAAAAABs8= -> 1743
+SELECT COUNT(*) FROM abell       -> AAAAAAAAFII= -> 5250
+SELECT COUNT(*) FROM milliquas   -> AAAAAAAPl2g= -> 1021800
+SELECT COUNT(*) FROM plancksz2   -> AAAAAAAABnU= -> 1653
+SELECT COUNT(*) FROM hipnewcat   -> AAAAAAABzMM= -> 117955
+SELECT COUNT(*) FROM twomassrsc  -> AAAAAAAArjc= -> 44599   (2MASS Redshift Survey)
+SELECT COUNT(*) FROM zcat        -> AAAAAAAA5XI= -> 58738   (CfA redshift catalogue)
+actpolsz, spt2500d, erass1cl, redmapper -> "relation does not exist"
+
+TAP_SCHEMA.tables LIKE %clus%/%sz%/%hip% (TOP 40) ->
+['actszclust', 'ascaegclus', 'baxgalclus', 'eingalclus', 'fsvsclustr', 'globclust', 'hipnewcat',
+ 'hipparcos', 'iraszsurv', 'lmcclustrs', 'lyngaclust', 'm31clustrs', 'openclust', 'planckeszc',
+ 'plancksz', 'plancksz2', 'rosgalclus', 'smcclustrs', 'sptszgalcl', 'sptszspsc', 'sza31ghz', 'zwclusters']
+
+MCXC columns seen (TOP 1): __row, name, alt_name, other_names, ra, dec, lii, ...
+
+Data Lab (same run): desi_dr1 tables = exposure, fiberassign, frame, photometry, potential, target,
+tile, zpix, ztile, agngal, mws, emfit, stellar_mass_emline, x1p5__zpix__allwise__source,
+x1p5__zpix__gaia_dr3__gaia_source, x1p5__zpix__nsc_dr2__object, x1p5__zpix__sdss_dr17__specobj,
+x1p5__zpix__unwise_dr1__object.
+zpix good (zwarn=0, GALAXY/QSO, 0.001<=z<=3.5) in random_id < 1.0 (1% band): 162,691 rows
+(41 s); the same with zcat_primary = 1 timed out at 120 s; TAP_SCHEMA.schemas timed out.

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Universe map prototype</title>
+<style>
+  :root { --ink: #e8ecf6; --dim: #9aa6c0; --glass: rgba(14, 18, 32, 0.62); --edge: rgba(150, 170, 220, 0.22); --accent: #8fb6ff; }
+  html, body { margin: 0; height: 100%; background: #02030a; color: var(--ink); font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+  .glass { background: var(--glass); border: 1px solid var(--edge); border-radius: 12px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  #top { position: fixed; top: calc(env(safe-area-inset-top) + 10px); left: 12px; right: 64px; display: flex; gap: 8px; align-items: flex-start; pointer-events: none; }
+  #readout { padding: 7px 11px; pointer-events: auto; max-width: 100%; }
+  #read1 { font-weight: 600; font-size: 14px; }
+  #read2 { color: var(--dim); font-size: 12px; min-height: 15px; }
+  #scale { position: fixed; left: 14px; bottom: calc(env(safe-area-inset-bottom) + 16px); padding: 6px 10px 7px; }
+  #bar { height: 5px; border: 1.5px solid var(--ink); border-top: 0; min-width: 8px; }
+  #bartext { font-size: 12px; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  #home { position: fixed; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 16px); padding: 9px 12px; color: var(--ink); font: inherit; font-weight: 600; }
+  #rail { position: fixed; right: 10px; top: 76px; bottom: 86px; width: 18px; }
+  #rail::before { content: ""; position: absolute; left: 8px; top: 0; bottom: 0; width: 2px; background: var(--edge); border-radius: 1px; }
+  .rung { position: absolute; right: 0; transform: translateY(-50%); background: none; border: 0; color: transparent; width: 18px; height: 18px; padding: 0; cursor: pointer; font: inherit; }
+  .rung::after { content: ""; position: absolute; left: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; background: #2a3552; border: 1px solid var(--accent); }
+  .rung:focus-visible, .rung:hover { color: var(--ink); }
+  .railmark { position: absolute; left: -4px; width: 26px; height: 3px; margin-top: -1.5px; background: #ffd27a; border-radius: 2px; box-shadow: 0 0 6px #ffb84d; }
+  #railname { position: fixed; right: 34px; font-size: 11px; color: #ffd27a; transform: translateY(-50%); pointer-events: none; text-shadow: 0 0 4px #000; }
+  #labels { position: fixed; inset: 0; pointer-events: none; }
+  .lab { position: absolute; left: 0; top: 0; white-space: nowrap; font-size: 12px; color: var(--ink); text-shadow: 0 0 3px #000, 0 0 6px #000; }
+  .lab i { position: absolute; left: -3px; top: -3px; width: 6px; height: 6px; border-radius: 50%; border: 1px solid rgba(232, 236, 246, 0.8); }
+  .lab span { position: absolute; left: 7px; top: -8px; }
+  .lab.left span { left: auto; right: 7px; }
+  .lab.schematic span { font-style: italic; color: #d4c6ff; }
+  .lab.schematic span::after { content: " \00b7 schematic"; color: #a99bd8; font-size: 10px; }
+  .lab.contested span { text-decoration: underline dotted #a99bd8; }
+  .lab.ring { color: #9cc0ff; font-size: 11px; }
+  .lab.ring i { display: none; }
+  .lab.edge span { color: #ffb08a; font-weight: 600; }
+  .lab.home span { font-weight: 700; color: #9fe1ff; }
+  .here { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; display: none; }
+  .here.on, .here.off { display: block; }
+  .here.on::before { content: ""; position: absolute; left: -9px; top: -9px; width: 14px; height: 14px; border: 2px solid #67d4ff; border-radius: 50%; box-shadow: 0 0 8px #3bb7ff; }
+  .here.off::before { content: ""; position: absolute; left: -10px; top: -7px; border-left: 16px solid #67d4ff; border-top: 7px solid transparent; border-bottom: 7px solid transparent; }
+  #legend { position: fixed; left: 12px; bottom: calc(env(safe-area-inset-bottom) + 64px); padding: 7px 10px; font-size: 11.5px; color: var(--dim); display: none; }
+  #legend b { color: var(--ink); font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px 0 8px; vertical-align: -0.5px; }
+  body.legend #legend { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="labels"></div>
+<div id="here" class="here"></div>
+<div id="top"><div id="readout" class="glass"><div id="read1">Loading…</div><div id="read2"></div></div></div>
+<div id="rail" aria-label="Scale ladder"></div><div id="railname"></div>
+<div id="scale" class="glass"><div id="bar"></div><div id="bartext"></div></div>
+<div id="legend" class="glass"><b>Measured</b><span class="dot" style="background:#fadca8"></span>galaxy<span class="dot" style="background:#73b8ff"></span>quasar &nbsp; <b>Simulated</b><span class="dot" style="background:#948fc7"></span>not real galaxies</div>
+<button id="home" class="glass" aria-label="Back to Earth">Earth</button>
+<script type="module" src="main.js"></script>
+</body>
+</html>

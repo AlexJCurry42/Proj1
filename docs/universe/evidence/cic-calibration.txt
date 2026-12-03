@@ -1,0 +1,4 @@
+real   mean 1.38  sigma2 3.458  cells 105908
+lpt512_pts.npy         mean 1.31  sigma2 16.688  cells 105910
+lpt512a09_pts.npy      mean 1.29  sigma2 7.559  cells 105910
+lpt512a03_pts.npy      mean 1.29  sigma2 3.453  cells 105910

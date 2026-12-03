@@ -1,0 +1,42 @@
+Gly per Gpc 3.2615637771674337
+age 13.795718596553938 Gyr
+D_C(z*) 13870.731384180805 Mpc 45.24027504546361 Glyr
+D_C(z*) quad 13870.731384180805  particle horizon Mpc 14151.161985207324 Gly 46.154917335781
+Planck18 astropy (+BAO col) D_C(z*) 13884.405285653123 Mpc 13.786885302009706 Gyr 45.28487334719828 Glyr
+no-radiation vs full at z=3.5 / 8: 6955.025564424962 Mpc 6953.4575902915385 Mpc 9169.965623008444 Mpc 9166.581820858635 Mpc
+r*/theta* 13872.826817788879
+z=0.0023   D_C=     10.2 Mpc =   0.033 Gly  lookback= 0.033 Gyr  age= 13762.4 Myr
+z=0.0043   D_C=     19.1 Mpc =   0.062 Gly  lookback= 0.062 Gyr  age= 13733.5 Myr
+z=0.0179   D_C=     79.3 Mpc =   0.259 Gly  lookback= 0.256 Gyr  age= 13539.3 Myr
+z=0.0231   D_C=    102.2 Mpc =   0.333 Gly  lookback= 0.330 Gyr  age= 13466.0 Myr
+z=0.048    D_C=    211.2 Mpc =   0.689 Gly  lookback= 0.673 Gyr  age= 13122.9 Myr
+z=0.073    D_C=    319.2 Mpc =   1.041 Gly  lookback= 1.005 Gyr  age= 12790.6 Myr
+z=0.1      D_C=    434.4 Mpc =   1.417 Gly  lookback= 1.351 Gyr  age= 12444.9 Myr
+z=0.2      D_C=    846.8 Mpc =   2.762 Gly  lookback= 2.522 Gyr  age= 11274.0 Myr
+z=0.5      D_C=   1952.3 Mpc =   6.367 Gly  lookback= 5.212 Gyr  age=  8583.4 Myr
+z=0.8      D_C=   2874.6 Mpc =   9.376 Gly  lookback= 7.046 Gyr  age=  6750.1 Myr
+z=1        D_C=   3402.4 Mpc =  11.097 Gly  lookback= 7.953 Gyr  age=  5842.2 Myr
+z=1.71     D_C=   4857.0 Mpc =  15.841 Gly  lookback=10.003 Gyr  age=  3792.2 Myr
+z=1.98     D_C=   5283.6 Mpc =  17.233 Gly  lookback=10.493 Gyr  age=  3302.2 Myr
+z=2        D_C=   5313.1 Mpc =  17.329 Gly  lookback=10.526 Gyr  age=  3270.1 Myr
+z=2.45     D_C=   5911.2 Mpc =  19.280 Gly  lookback=11.133 Gyr  age=  2662.8 Myr
+z=2.51     D_C=   5982.6 Mpc =  19.513 Gly  lookback=11.200 Gyr  age=  2595.9 Myr
+z=3        D_C=   6506.8 Mpc =  21.222 Gly  lookback=11.657 Gyr  age=  2139.0 Myr
+z=3.5      D_C=   6953.5 Mpc =  22.679 Gly  lookback=12.000 Gyr  age=  1795.3 Myr
+z=4.31     D_C=   7541.1 Mpc =  24.596 Gly  lookback=12.393 Gyr  age=  1402.3 Myr
+z=5        D_C=   7946.0 Mpc =  25.916 Gly  lookback=12.628 Gyr  age=  1168.0 Myr
+z=5.72     D_C=   8300.7 Mpc =  27.073 Gly  lookback=12.810 Gyr  age=   985.7 Myr
+z=6        D_C=   8423.7 Mpc =  27.475 Gly  lookback=12.869 Gyr  age=   927.1 Myr
+z=6.2      D_C=   8507.2 Mpc =  27.747 Gly  lookback=12.907 Gyr  age=   888.8 Myr
+z=7        D_C=   8809.3 Mpc =  28.732 Gly  lookback=13.037 Gyr  age=   758.8 Myr
+z=7.64     D_C=   9020.3 Mpc =  29.420 Gly  lookback=13.120 Gyr  age=   676.0 Myr
+z=7.88     D_C=   9093.4 Mpc =  29.659 Gly  lookback=13.147 Gyr  age=   648.8 Myr
+z=8.13     D_C=   9166.6 Mpc =  29.897 Gly  lookback=13.173 Gyr  age=   622.3 Myr
+z=8.2      D_C=   9186.5 Mpc =  29.962 Gly  lookback=13.181 Gyr  age=   615.2 Myr
+z=9.4      D_C=   9496.5 Mpc =  30.974 Gly  lookback=13.284 Gyr  age=   511.7 Myr
+z=10       D_C=   9632.2 Mpc =  31.416 Gly  lookback=13.325 Gyr  age=   470.3 Myr
+z=10.6     D_C=   9757.1 Mpc =  31.824 Gly  lookback=13.361 Gyr  age=   434.2 Myr
+z=14.32    D_C=  10360.1 Mpc =  33.790 Gly  lookback=13.510 Gyr  age=   285.8 Myr
+z=14.44    D_C=  10375.9 Mpc =  33.842 Gly  lookback=13.513 Gyr  age=   282.4 Myr
+z=20       D_C=  10949.5 Mpc =  35.712 Gly  lookback=13.618 Gyr  age=   177.7 Myr
+z=1089.92  D_C=  13870.7 Mpc =  45.240 Gly  lookback=13.795 Gyr  age=     0.4 Myr
