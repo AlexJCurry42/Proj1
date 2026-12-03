@@ -101,6 +101,31 @@ class RoundTrip(unittest.TestCase):
             self.assertFalse(result['ok'], result)
 
 
+class Assemble(unittest.TestCase):
+    """What the build workflow does with builder-script output."""
+
+    def test_fixture_files_plus_fragments_become_a_valid_build(self):
+        from tools.universe import assemble, make_fixture
+        src = REPO / 'tests' / 'fixtures' / 'universe' / make_fixture.BUILD
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / make_fixture.BUILD
+            out.mkdir()
+            for name in ('web_real_t0.upc', 'web_real_t1.upc', 'stars_near_t0.upc', 'clusters.json'):
+                shutil.copy(src / name, out / name)
+            credits = {k: dict(v) for k, v in make_fixture.CREDITS.items()}
+            for c in credits.values():
+                c.pop('license')               # filled in from the files that cite it
+            (out / 'manifest-test.json').write_text(json.dumps(
+                {'files': [], 'credits': credits, 'accuracy': make_fixture.ACCURACY}))
+            (out / 'build.log').write_text('side file')
+            summary = assemble.assemble(tmp, make_fixture.BUILD)
+            self.assertEqual(summary['files'], 4)
+            self.assertTrue((Path(tmp) / 'extras' / 'build.log').is_file())
+            meta = json.loads((Path(tmp) / 'meta.json').read_text())
+            self.assertEqual(meta['base'], make_fixture.BUILD + '/')
+            self.assertIn('web_real', meta['nr'])
+
+
 class Cosmology(unittest.TestCase):
     def test_design_check_values(self):
         s = cosmo.summary()
