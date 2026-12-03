@@ -42,6 +42,26 @@ def fraction_intervals(f_max: float) -> list:
     return intervals
 
 
+# Split a tier whose file would pass this (the hosting warns at 50 MB), as the
+# real-web builder does; 5.6 bytes per point is a little above the measured
+# 5.25 (runner 47202202276). Every split boundary must also be one of the real
+# web's (assemble checks it), so the two builders must split alike.
+MAX_FILE_BYTES = 48_000_000
+BYTES_PER_POINT = 5.6
+
+
+def split_intervals(t, f_max: float) -> list:
+    """Tier intervals up to f_max; a tier too large for one file is split by
+    fraction into equal parts (contract update U5: no part files)."""
+    out = []
+    for lo, hi in fraction_intervals(f_max):
+        count = int(np.count_nonzero((t >= lo) & (t < hi)))
+        parts = max(1, int(np.ceil(count * BYTES_PER_POINT / MAX_FILE_BYTES)))
+        cuts = np.linspace(lo, hi, parts + 1)
+        out.extend((round(float(a), 6), round(float(b), 6)) for a, b in zip(cuts[:-1], cuts[1:]))
+    return out
+
+
 def fill_cls(kind, env_code, classified) -> np.ndarray:
     """cls words of fill points: the given kind, source SIMULATED, environment
     bits only where classified."""
@@ -57,7 +77,7 @@ def write_tiers(out_dir, xyz, t, cls, f_max: float, build: str, extra: dict) -> 
         raise ValueError('a fill point does not carry the SIMULATED source')
     v = LATTICE.quantise(xyz)
     entries = []
-    for k, (lo, hi) in enumerate(fraction_intervals(f_max)):
+    for k, (lo, hi) in enumerate(split_intervals(t, f_max)):
         sel = (t >= lo) & (t < hi)
         name = f'{LAYER}_t{k}.upc'
         written = upc.write_upc(out_dir / name, layer=LAYER, tier=k, fraction=[lo, hi], unit='Mpc',

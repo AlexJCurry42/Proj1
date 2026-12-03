@@ -221,11 +221,45 @@ def build_fill(interchange_path, out_dir, report_dir, work, *, seed=DEFAULT_SEED
     (report_dir / 'fill-report.json').write_text(json.dumps(report, indent=1, default=fill_output._jsonable) + '\n')
     for res in results:
         log(f'  check {res["check"]}: {"pass" if res["passed"] else "FAIL"}{"" if res["gating"] else " (not gating)"}')
+    log_evidence(report)
     if enforce:
         fill_validate.gate(results)
     log(f'fill: {int(emit.sum())} points in {len(entries)} files, {sum(e["bytes"] for e in entries)} bytes, '
         f'{report["wall_s"]} s')
     return report
+
+
+def log_evidence(report):
+    """The report's tables in the log (the artifact may not be reachable)."""
+    checks = {r['check']: r for r in report['validation']}
+    for row in checks.get('clumpiness', {}).get('detail', {}).get('rows', []):
+        if 'ratio' in row:
+            log(f'  cic {row["r_lo"]:.0f}-{row["r_hi"]:.0f} Mpc cell {row["cell"]:.0f}: real {row["sigma2_real"]:.3f} '
+                f'fill {row["sigma2_fill"]:.3f} ratio {row["ratio"]:.3f} +/- {row["standard_error"]:.3f}')
+    d = checks.get('density', {}).get('detail', {})
+    if d:
+        log(f'  density: {d["shells_tested"]} shells tested, worst deviation {d["worst_deviation"]}')
+        for row in d['rows [r_lo, r_hi, n_t, shipped, expected, ratio]'][::6]:
+            log(f'    {row[0]:.0f}-{row[1]:.0f} Mpc: n_t {row[2]:.3g}, shipped {row[3]}, '
+                f'expected {row[4]:.0f}, ratio {row[5]}')
+    for row in checks.get('power', {}).get('detail', {}).get('levels', []):
+        log(f'  power {row["level"]}: k < {row["k_max"]}, {row["modes"]} modes, evolved/theory '
+            f'{row["ratio_theory"]}, input/theory {row["ratio_input_vs_theory"]}, '
+            f'evolved/own linear {row["ratio_evolved_vs_own_linear"]}')
+    for row in report['diagnostics'].get('hand_over_measured', []):
+        log(f'  hand-over C {row["completeness"][0]:.1f}-{row["completeness"][1]:.1f}: real '
+            f'{row["real_over_target"]} + fill {row["fill_over_target"]} = {row["total_over_target"]} '
+            f'(design {row["design_total"]}, {row["pixel_shells"]} pixel-shells)')
+    env = report.get('environment') or {}
+    real = env.get('point_fractions_real')
+    for k, row in enumerate(env.get('point_fractions_fill') or []):
+        if k % 8 == 0 and row and row[0] == row[0]:
+            log(f'  environment shell {k}: fill v/w/f/n {row}' + (f', real {real[k]}' if real else ''))
+    log(f'  kinds shipped {report["shipped"]["kinds"]}, classified {report["shipped"]["classified"]} of '
+        f'{report["shipped"]["points"]}; capped near shells: {report.get("capped_near_shells")}; '
+        f'parent peak memory {report.get("parent_peak_rss_gb")} GB')
+    for row in report['diagnostics']['density_profile [r_lo, r_hi, n_t per Mpc^3 at f=1]'][::10]:
+        log(f'  profile {row[0]:.0f}-{row[1]:.0f} Mpc: n_t {row[2]:.3g}')
 
 
 CAP_REPORT_FRACTION = 0.02      # a shell more than 2% short of its target is stated publicly

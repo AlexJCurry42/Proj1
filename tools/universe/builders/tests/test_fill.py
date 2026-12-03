@@ -292,3 +292,12 @@ def test_a_shell_straddling_two_levels_calibrates_both():
     inner = fill_sample.calibration_shells(cic, l2)
     assert [s[0] for s in inner] == [1] and inner[0][2] < 1800.0          # cut at L2's box
     assert fill_sample.calibration_shells(cic, l3) == [(1, 1500.0, 2500.0, 60.0)]
+
+
+def test_a_tier_too_large_for_one_file_is_split_by_fraction(monkeypatch):
+    t = np.random.default_rng(1).uniform(0, 0.4, 100_000)
+    assert fill_output.split_intervals(t, 0.4) == [(0.0, 0.05), (0.05, 0.1), (0.1, 0.2), (0.2, 0.4)]
+    monkeypatch.setattr(fill_output, 'MAX_FILE_BYTES', 60_000)     # about 10,700 points per file
+    split = fill_output.split_intervals(t, 0.4)
+    assert split[-1][1] == 0.4 and len(split) > 4
+    assert all(np.count_nonzero((t >= a) & (t < b)) * 5.6 <= 60_000 * 1.1 for a, b in split)
