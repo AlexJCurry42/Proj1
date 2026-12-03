@@ -1,0 +1,44 @@
+{
+ "schema": 1,
+ "title": "Solar System reference facts for the Map of the universe",
+ "as_of": "2026-12-03",
+ "how_to_read": "Every number sits in an object that declares, itself or through its nearest enclosing object, a `status` (what kind of knowledge it is) and a `source` (a key of `sources`). Units are in the key (`_km`, `_au`, `_deg`, `_hours`, `_days`, `_s`, `_ly`) or in a sibling `unit`. Anything whose status is `theoretical` or `schematic` must be drawn and labelled as a model, never as a measurement. DEMO SCOPE: this file holds only values exact by definition or computed from them. Radii, tilts, rotation, poles, rings, belt extents, the heliopause and termination-shock crossings, the Oort cloud and the scale anchors were drafted from memory and have been REMOVED until each is checked against its cited source on a runner (deferred).",
+ "status_values": {
+  "measured": "measured, or fitted to observations",
+  "defined": "exact by definition or adopted convention",
+  "derived": "computed from measured or defined values; the derivation is in `note` or in the source entry",
+  "theoretical": "predicted by theory or inferred indirectly; never observed in place",
+  "schematic": "a drawing choice made for this map, inside the cited range"
+ },
+ "sources": {
+  "iau2012b2": {
+   "cite": "IAU 2012 Resolution B2: the astronomical unit is exactly 149,597,870,700 m",
+   "url": "https://www.iau.org/static/resolutions/IAU2012_English.pdf"
+  },
+  "si_c": {
+   "cite": "SI definition of the metre: c = 299,792,458 m/s exactly"
+  },
+  "light_time": {
+   "cite": "Computed for this file: distance divided by c, with the astronomical unit and c as defined above; a Julian light-year is 365.25 days times c."
+  }
+ },
+ "constants": {
+  "astronomical_unit": {
+   "au_km": 149597870.7,
+   "status": "defined",
+   "source": "iau2012b2"
+  },
+  "speed_of_light": {
+   "c_km_per_s": 299792.458,
+   "status": "defined",
+   "source": "si_c"
+  },
+  "light_time": {
+   "per_au_s": 499.004784,
+   "au_per_ly": 63241.077,
+   "status": "derived",
+   "source": "light_time",
+   "note": "1 AU / c; one Julian light-year (365.25 d x c) in AU"
+  }
+ }
+}

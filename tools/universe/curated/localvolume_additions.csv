@@ -1,0 +1,18 @@
+# Objects of the Local Volume layer that the Local Volume Database (LVDB) does not list with a
+# distance. Read by tools/universe/builders/nearby/lvdb.py; reviewed by hand. Every row needs a
+# measured, redshift-independent distance, its method and a bibcode.
+#   id            stable item id (prefix "curated:")
+#   ra_deg/dec_deg  J2000 / ICRS position of the object's centre
+#   dist_kpc      heliocentric distance; dist_err_*_kpc its 1-sigma errors (statistical and
+#                 systematic combined in quadrature)
+#   host_id       id of the host item, blank for none
+# The LVDB itself already lists the galaxies the hand-over to the galaxy web names (M81, M82,
+# Centaurus A, NGC 253, M83, IC 342, Maffei 1 and 2, NGC 4945, Circinus, M94, M64, NGC 2403,
+# M101, the Sculptor and Canes Venatici groups, M31, M33, the Magellanic Clouds): see
+# localvolume_names.csv, column `required`.
+#
+# Milky Way: the item marks the Galactic centre (Sgr A*: Reid & Brunthaler 2004, ApJ 616, 872)
+# at R0 = 8.178 +- 0.013 (stat) +- 0.022 (sys) kpc from the orbit of the star S2
+# (GRAVITY Collaboration 2019, A&A 625, L10).
+id,name,kind,ra_deg,dec_deg,dist_kpc,dist_err_lo_kpc,dist_err_hi_kpc,method,ref_bibcode,host_id,MV,note
+curated:milky_way,Milky Way,spiral,266.416837,-29.007810,8.178,0.026,0.026,stellar orbits around Sgr A*,2019A&A...625L..10G,,,"our own Galaxy; the position is its centre"

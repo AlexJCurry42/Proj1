@@ -20,6 +20,54 @@ import { addDockSection, addToggle } from './dock.js';
 import { initGridLayer } from './grid.js';
 import { geoPermissionState } from './loccard.js';
 import { setSfxEnabled } from './sound.js';
+import { readPref, writePref } from './prefs.js';
+
+// Development switch for the v119 "Map of the universe" (js/universe/). Off
+// for everyone until the release is cut. Opening the app with `?universe=1`
+// turns it on for this browser and opens the map; `?universe=0` turns it off
+// again. While on, the Universe switch below opens the new map INSTEAD of
+// the cosmic web (the two share their chrome and never run in one page).
+const universeAsked = () => new URLSearchParams(location.search).get('universe');
+function universeMapEnabled() {
+  const asked = universeAsked();
+  if (asked === '1' || asked === '0') writePref('universe-dev', asked === '1');
+  return readPref('universe-dev', false) === true;
+}
+
+// The owner's entry design for the map (docs/universe/ui, concept B): a
+// "Sky | Universe" switch, two peers. Shown only behind the development
+// switch; the map itself is a lazy import, and the switch keeps in step with
+// it through its 'universe:state' event (also fired when the map is left
+// from inside).
+function addWorldSwitch() {
+  const group = document.createElement('div');
+  group.id = 'world-switch';
+  group.className = 'world-switch glass-panel';
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-label', 'World');
+  const option = (text, map) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'radio');
+    b.setAttribute('aria-checked', String(!map));
+    b.textContent = text;
+    b.addEventListener('click', async () => {
+      try {
+        await (await import('./universe/mode.js')).setUniverseMap(map);
+      } catch (err) {
+        console.error('universe map:', err);
+      }
+    });
+    return b;
+  };
+  const sky = option('Sky', false), universe = option('Universe', true);
+  group.append(sky, universe);
+  document.body.append(group);
+  document.addEventListener('universe:state', (e) => {
+    sky.setAttribute('aria-checked', String(e.detail.state !== 'on'));
+    universe.setAttribute('aria-checked', String(e.detail.state === 'on'));
+  });
+}
 
 /**
  * Build the whole dock. `fadeCatalog(cat, visible)` is the marker
@@ -391,13 +439,15 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   // hands the viewport to js/cosmos3d.js (lazy: module + the 3,000,000-point,
   // ~10 MB dataset load on first flip only, decoded off the main thread).
   // persist:false on purpose: a takeover view must never auto-start a session.
+  const universeMap = universeMapEnabled();
   const cosmosToggle = addToggle(catalogList, {
-    label: 'Cosmic web 3-D', color: '#5e5ce6', checked: false, persist: false,
+    label: universeMap ? 'Map of the universe' : 'Cosmic web 3-D', color: '#5e5ce6', checked: false, persist: false,
     onToggle: async (v) => {
       cosmosToggle.setLoading(true);
       try {
-        const { setCosmicWeb } = await import('./cosmos3d.js');
-        const ok = await setCosmicWeb(v, { onExit: () => cosmosToggle.setChecked(false) });
+        const ok = universeMap
+          ? await (await import('./universe/mode.js')).setUniverseMap(v)
+          : await (await import('./cosmos3d.js')).setCosmicWeb(v, { onExit: () => cosmosToggle.setChecked(false) });
         if (v && !ok) cosmosToggle.setChecked(false);
       } catch (err) {
         cosmosToggle.setChecked(false);
@@ -406,6 +456,15 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
       }
     }
   });
+  // The map is also left from inside (Escape, "Back to the sky", eviction):
+  // the switch follows the mode's own announcement.
+  if (universeMap) {
+    document.addEventListener('universe:state', (e) => cosmosToggle.setChecked(e.detail.state === 'on'));
+    addWorldSwitch();
+  }
+  if (universeMap && universeAsked() === '1') {
+    import('./universe/mode.js').then((m) => m.setUniverseMap(true)).catch((err) => console.error('universe map:', err));
+  }
 
   // -------------------------------------------------------------- Display ---
   addDockSection(catalogList, 'Display');

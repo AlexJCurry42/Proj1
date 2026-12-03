@@ -1,0 +1,119 @@
+// Map of the universe: named markers (Earth, the Milky Way, landmarks,
+// structures, galaxy clusters) as a DOM overlay over the canvas. A marker is
+// placed by the float64 projection (camera.project), so it sits exactly on
+// its object at every scale with nothing on the GPU.
+//
+// This is the demo's stand-in for the interface stream's label placement
+// (labels.js PlaceLabels: extent windows, parent separation, fades). What it
+// keeps of ENGINE-DESIGN 6.2: on screen only, relevance (nothing more than
+// RELEVANT_DEPTH focus distances away), greedy placement by rank with no two
+// labels overlapping, and a cap per frame.
+
+import { project } from './camera.js';
+import { unitMetres, KPC_M } from './units.js';
+
+/** A marker farther than this many focus distances is not relevant to the view (rule 4 of 6.2). */
+const RELEVANT_DEPTH = 300;
+/** At most this many markers at once (6.2 rule 7: 12 on a phone). */
+const MAX_MARKERS = 14;
+/** A label's box for collision, CSS px: about 6.6 px a character, 16 px tall. */
+const CHAR_PX = 6.6, LABEL_H = 16, DOT_PX = 7;
+// The Milky Way's marker: the Galactic centre (RA 266.4050, Dec -28.9362;
+// DATA-DESIGN A1), 8.2 kpc from the Sun (GRAVITY; DATA-DESIGN 7.4). Inside
+// the Galaxy a marker for it means nothing, so it shows from this distance.
+const GALACTIC_CENTRE_RA = 266.4050, GALACTIC_CENTRE_DEC = -28.9362, GALACTIC_CENTRE_KPC = 8.2;
+const MILKY_WAY_FROM_D_M = 1e19;
+
+const radec = (raDeg, decDeg, r) => {
+  const a = raDeg * Math.PI / 180, b = decDeg * Math.PI / 180;
+  return [r * Math.cos(b) * Math.cos(a), r * Math.cos(b) * Math.sin(a), r * Math.sin(b)];
+};
+
+/** Lower rank wins a collision. */
+const RANK = { earth: 0, galaxy: 1, landmarks: 2, structures: 3, clusters: 4 };
+const COLOUR = { earth: '#64d2ff', galaxy: '#ffd60a', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
+
+/**
+ * Marker records from a JSON layer's envelope (U6: `unit`, `origin`, and
+ * `items` each with `id` and `xyz_<unit>`).
+ * @returns {{id:string, name:string, kind:string, origin:string, posM:number[]}[]}
+ */
+export function markersFromEnvelope(kind, envelope) {
+  const m = unitMetres(envelope.unit);
+  const key = `xyz_${envelope.unit}`;
+  return (envelope.items || []).filter((it) => Array.isArray(it[key])).map((it) => ({
+    id: it.id, name: it.name || it.names?.[0] || it.id, kind, origin: envelope.origin, posM: it[key].map((x) => x * m)
+  }));
+}
+
+/** The two markers the map always has: Earth, and the Milky Way. */
+export const FIXED_MARKERS = Object.freeze([
+  { id: 'home:earth', name: 'Earth', kind: 'earth', origin: 'geocentre', posM: [0, 0, 0] },
+  { id: 'galaxy:milky-way', name: 'Milky Way', kind: 'galaxy', origin: 'SSB', posM: radec(GALACTIC_CENTRE_RA, GALACTIC_CENTRE_DEC, GALACTIC_CENTRE_KPC * KPC_M), minD: MILKY_WAY_FROM_D_M }
+]);
+
+/**
+ * Which markers to show for a frame, and where: a pure function.
+ * @returns {{marker:Object, x:number, y:number}[]}
+ */
+export function placeMarkers(fs, markers) {
+  const candidates = [];
+  for (const mk of markers) {
+    if (mk.minD && fs.d < mk.minD) continue;
+    const o = fs.origins[mk.origin];
+    const p = project(fs, [o[0] + mk.posM[0], o[1] + mk.posM[1], o[2] + mk.posM[2]]);
+    if (!p || p.w > RELEVANT_DEPTH || p.x < 0 || p.y < 0 || p.x > fs.cssW || p.y > fs.cssH) continue;
+    candidates.push({ marker: mk, x: p.x, y: p.y, w: p.w });
+  }
+  candidates.sort((a, b) => RANK[a.marker.kind] - RANK[b.marker.kind] || a.w - b.w);
+  const placed = [];
+  for (const c of candidates) {
+    if (placed.length >= MAX_MARKERS) break;
+    const box = { x: c.x - DOT_PX / 2, y: c.y - LABEL_H / 2, w: DOT_PX + 4 + c.marker.name.length * CHAR_PX, h: LABEL_H };
+    if (placed.some((p) => box.x < p.box.x + p.box.w && p.box.x < box.x + box.w && box.y < p.box.y + p.box.h && p.box.y < box.y + box.h)) continue;
+    placed.push({ marker: c.marker, x: c.x, y: c.y, box });
+  }
+  return placed.map(({ marker, x, y }) => ({ marker, x, y }));
+}
+
+/** The overlay: pooled elements, redrawn by the mode after each frame. */
+export function createMarkerOverlay(parent) {
+  const root = document.createElement('div');
+  root.id = 'universe-marks';
+  root.setAttribute('aria-hidden', 'true');
+  Object.assign(root.style, { position: 'fixed', inset: '0', zIndex: '31', pointerEvents: 'none', overflow: 'hidden', display: 'none' });
+  parent.append(root);
+  const pool = [];
+  const sets = new Map([['fixed', FIXED_MARKERS]]);
+  const element = (i) => {
+    if (!pool[i]) {
+      const el = document.createElement('div');
+      Object.assign(el.style, { position: 'absolute', left: '0', top: '0', whiteSpace: 'nowrap', font: '600 11.5px/16px system-ui, sans-serif',
+        textShadow: '0 0 3px #000, 0 0 6px #000', display: 'flex', alignItems: 'center', gap: '4px' });
+      const dot = document.createElement('span');
+      Object.assign(dot.style, { width: `${DOT_PX}px`, height: `${DOT_PX}px`, borderRadius: '50%', border: '1.5px solid currentColor', boxSizing: 'border-box' });
+      el.append(dot, document.createElement('span'));
+      root.append(el);
+      pool[i] = el;
+    }
+    return pool[i];
+  };
+  return {
+    /** Replace the markers of one source (a JSON layer id). */
+    set(source, markers) { sets.set(source, markers); },
+    show(on) { root.style.display = on ? 'block' : 'none'; },
+    update(fs) {
+      const shown = placeMarkers(fs, [...sets.values()].flat());
+      shown.forEach(({ marker, x, y }, i) => {
+        const el = element(i);
+        el.style.display = 'flex';
+        el.style.color = COLOUR[marker.kind];
+        el.style.transform = `translate(${(x - DOT_PX / 2).toFixed(1)}px, ${(y - LABEL_H / 2).toFixed(1)}px)`;
+        el.lastChild.textContent = marker.name;
+      });
+      for (let i = shown.length; i < pool.length; i++) pool[i].style.display = 'none';
+      return shown.length;
+    },
+    dispose() { root.remove(); }
+  };
+}

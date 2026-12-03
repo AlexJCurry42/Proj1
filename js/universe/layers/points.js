@@ -1,0 +1,158 @@
+// Map of the universe: the lattice point layer. It draws decoded point files
+// (parseUPC's Int16Array of x, y, z, cls) and engine-computed positions
+// (Int32Array, same layout) through the exact-lattice path, straight from
+// the integers the file holds: 8 bytes a point on the GPU, never a float.
+// A layer whose appearance declares extra byte attributes (stars, the Milky
+// Way model) holds those in a second small buffer beside the lattice.
+//
+// This is the REFERENCE implementation of the Layer contract for points:
+// enough to draw any point file correctly at any scale. The renderer stream
+// grows it into the web layer proper (Morton chunks with culling, shuffled
+// prefix level of detail, the adaptive kernel, the focal slab, environment
+// weights and the hollow sprite for simulated points), keeping this file's
+// interface.
+
+import { pointsVertex, POINTS_FRAGMENT, WEB_APPEARANCE } from '../shaders/points.js';
+import { arrivalFade } from '../handover.js';
+
+/** Sprite diameter in CSS pixels (the design's base kernel). */
+const POINT_PX = 1.6;
+/** WebGL caps an attribute's stride at 255 bytes. */
+const MAX_STRIDE_BYTES = 255;
+/** A byte attribute with no scale in the header is read as its bin number. */
+const BIN_SCALE = Object.freeze({ min: 0, max: 255, max_bin: 255 });
+
+// The declared attribute blocks of one file, interleaved point by point,
+// with the uniforms that turn a bin back into its physical value.
+function packAttributes(names, attrs, scales, count) {
+  const n = names.length;
+  const bytes = new Uint8Array(count * n);
+  const min = [0, 0, 0, 0], scale = [0, 0, 0, 0], missing = [-1, -1, -1, -1];
+  names.forEach((name, k) => {
+    const block = attrs?.[name];
+    if (!(block instanceof Uint8Array) || block.length !== count) throw new Error(`the file has no "${name}" attribute for its ${count} points`);
+    for (let i = 0; i < count; i++) bytes[i * n + k] = block[i];
+    const s = scales?.[name] || BIN_SCALE;
+    min[k] = s.min;
+    scale[k] = (s.max - s.min) / s.max_bin;
+    missing[k] = s.missing ?? -1;
+  });
+  return { bytes, min, scale, missing };
+}
+
+/**
+ * @param {object} options
+ * @param {string} options.id     the data layer id whose files this layer draws
+ * @param {(fs:import('../camera.js').FrameState) => number} [options.fade]
+ *        the layer's visibility, built from handover.js (for a region layer: regionFade)
+ * @param {number} [options.light]  light per point before fades (the renderer stream replaces this with measured exposure)
+ * @param {import('../shaders/points.js').PointAppearance} [options.appearance]
+ *        how its measured points look, and which byte attributes that needs (default: the galaxy web's)
+ * @returns {import('../layer.js').Layer & {addPoints:Function, setRealOnly:Function}}
+ */
+export function createPointLayer({ id, fade = () => 1, light = 1, appearance = WEB_APPEARANCE }) {
+  const attributeCount = appearance.attributes.length;
+  let renderer = null, gl = null, program = null;
+  const sets = [];            // one per file or buffer added
+  let realOnly = false;
+  let prepared = null;        // { fs, alpha, now, visible: sets to draw }
+  let drawn = 0;
+
+  return {
+    id,
+
+    init(r) {
+      renderer = r;
+      gl = r.gl;
+      program = r.program(pointsVertex(appearance), POINTS_FRAGMENT);
+    },
+
+    /**
+     * Add points to draw. They fade in over ARRIVAL_FADE_MS.
+     * @param {object} set
+     * @param {Int16Array|Int32Array} set.points  x, y, z, cls per point, lattice integers
+     * @param {{origin:string, centreM:number[], stepM:number}} set.lattice  from latticeOf(header)
+     * @param {boolean} set.simulated  the file list's flag (FileJob.simulated), already verified against the points
+     * @param {Object<string, Uint8Array>} [set.attrs]  parseUPC's attribute blocks; must hold every one the appearance declares
+     * @param {Object<string, {min:number, max:number, max_bin:number, missing?:number}>} [set.attrScales]  header.attr_scales
+     */
+    addPoints({ points, lattice, simulated, attrs = null, attrScales = null }) {
+      if (!(points instanceof Int16Array || points instanceof Int32Array)) throw new TypeError('points must be an Int16Array or Int32Array lattice');
+      const count = points.length / 4;
+      const packed = attributeCount ? packAttributes(appearance.attributes, attrs, attrScales, count) : null;
+      const vao = renderer.vertexArray();
+      gl.bindVertexArray(vao);
+      gl.enableVertexAttribArray(program.attributes.aPoint);
+      if (packed) gl.enableVertexAttribArray(program.attributes.aAttr);
+      gl.bindVertexArray(null);
+      sets.push({
+        vao, count, lattice, simulated, arrivedMs: performance.now(),
+        buffer: renderer.buffer(gl.ARRAY_BUFFER, points),
+        type: points instanceof Int16Array ? gl.SHORT : gl.INT,
+        bytesPerPoint: points.BYTES_PER_ELEMENT * 4,
+        attributes: packed && { ...packed, buffer: renderer.buffer(gl.ARRAY_BUFFER, packed.bytes) },
+        bytes: points.byteLength + (packed ? packed.bytes.byteLength : 0)
+      });
+    },
+
+    /** "Real data only": while on, simulated points are not drawn at all. */
+    setRealOnly(on) { realOnly = !!on; },
+
+    prepare(fs) {
+      const alpha = fade(fs);
+      const now = performance.now();
+      const visible = alpha > 0 ? sets.filter((s) => !(s.simulated && realOnly)) : [];
+      prepared = { fs, alpha, now, visible };
+      drawn = 0;
+      return {
+        want: visible.reduce((n, s) => n + s.count, 0),
+        bytes: sets.reduce((n, s) => n + s.bytes, 0),
+        animating: visible.some((s) => arrivalFade(now - s.arrivedMs) < 1)
+      };
+    },
+
+    light(fs, pass) {
+      if (prepared?.fs !== fs || !prepared.visible.length) return;
+      const { uniforms, attributes } = program;
+      gl.useProgram(program.handle);
+      renderer.bindFrame(program, fs);
+      gl.uniform1f(uniforms.uPointPx, POINT_PX * pass.pxScale);
+      for (const s of prepared.visible) {
+        // Over budget: draw every k-th point. Files are in Morton order, so
+        // a strided read is spatially even, and each point drawn carries k
+        // points' light so the total does not change.
+        const k = Math.min(Math.floor(MAX_STRIDE_BYTES / s.bytesPerPoint), Math.ceil(1 / pass.pointScale));
+        const n = Math.floor(s.count / k);
+        const origin = fs.origins[s.lattice.origin];
+        renderer.bindLattice(program, fs, s.lattice.centreM.map((c, i) => origin[i] + c), s.lattice.stepM);
+        gl.uniform1f(uniforms.uLight, light * prepared.alpha * arrivalFade(prepared.now - s.arrivedMs) * k);
+        gl.bindVertexArray(s.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, s.buffer);
+        gl.vertexAttribIPointer(attributes.aPoint, 4, s.type, k * s.bytesPerPoint, 0);
+        if (s.attributes) {
+          gl.uniform4fv(uniforms.uAttrMin, s.attributes.min);
+          gl.uniform4fv(uniforms.uAttrScale, s.attributes.scale);
+          gl.uniform4fv(uniforms.uAttrMissing, s.attributes.missing);
+          gl.bindBuffer(gl.ARRAY_BUFFER, s.attributes.buffer);
+          gl.vertexAttribPointer(attributes.aAttr, attributeCount, gl.UNSIGNED_BYTE, true, k * attributeCount, 0);
+        }
+        gl.drawArrays(gl.POINTS, 0, n);
+        drawn += n;
+      }
+    },
+
+    dispose() {
+      for (const s of sets) for (const o of [s.buffer, s.vao, s.attributes?.buffer]) renderer.free(o);
+      sets.length = 0;
+      renderer.free(program);
+      prepared = null;
+    },
+
+    stats: () => ({
+      state: sets.length ? 'ready' : 'empty',
+      resident: sets.reduce((n, s) => n + s.count, 0),
+      drawn,
+      bytes: sets.reduce((n, s) => n + s.bytes, 0)
+    })
+  };
+}

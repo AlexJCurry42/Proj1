@@ -1534,6 +1534,25 @@ body.heaven #crosshair{
   background: #030510;
 }
 #cosmos-canvas:active{ cursor: grabbing; }
+/* The map of the universe (js/universe/, behind the development switch):
+   the "Sky | Universe" switch, centred between the dock and spectrum pills
+   on a phone and in the top bar on desktop. In the map the layer dock is
+   hidden (none of its switches act there) and the map's markers turn red in
+   red-light mode like its canvas. */
+.world-switch{
+  position: fixed; z-index: 61; left: 50%; transform: translateX(-50%);
+  top: calc(66px + var(--safe-top));
+  display: flex; gap: 2px; padding: 3px; border-radius: 999px;
+}
+@media (min-width: 1025px){ .world-switch{ top: calc(8px + var(--safe-top)); } }
+.world-switch button{
+  height: 38px; padding: 0 16px; border: 0; border-radius: 999px; background: transparent;
+  font-size: 13.5px; font-weight: 600; color: var(--text-secondary); cursor: pointer; white-space: nowrap;
+}
+.world-switch button[aria-checked="true"]{ color: var(--text-primary); background: rgba(255, 255, 255, 0.16); box-shadow: var(--liquid-edge); }
+body.redlight .world-switch button[aria-checked="true"]{ background: rgba(120, 18, 14, 0.8); }
+body.universe-on #layer-dock{ display: none; }
+body.redlight #universe-marks{ filter: grayscale(1) brightness(0.6) sepia(1) saturate(20) hue-rotate(-35deg); }
 body.cosmos-on #aladin-lite-div, body.cosmos-on #overlay-canvas{ visibility: hidden; }
 /* Sky-only controls (marked data-sky-only in index.html, the one list) act
    on the hidden sky, so in 3-D they would look dead: hide them. js/cosmos3d.js
