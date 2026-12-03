@@ -27,6 +27,46 @@ document's recommendation differs from a decision here, this file wins.
 9. Animations stay as smooth as they are; the app does not consult the OS
    reduce-motion setting. The hidden Easter egg and its audio are untouched.
 
+### After the first demo (3 December 2026)
+
+10. **Entry design: the "Sky | Universe" switch** (concept B of
+    docs/universe/ui), not the orb or the scale ladder as the way in. In the
+    map the layers panel is hidden; a small map menu holds the Animations
+    switch and "real data only".
+11. **The simulated fill comes first** among the fixes for the wedge-shaped
+    look of the surveyed sky (before any "not yet surveyed" outline).
+12. **Build order:** looks and honesty; the way home (Local Group, stars,
+    Milky Way, "Dive to Earth"); depth (labels, cards, Solar System, Earth);
+    release.
+13. **Versions:** the demo shipped as shell v119. Stages ship as numbered
+    updates; the finished map is v120 or whatever number it has reached.
+14. **Ordinary visitors get the switch after the way home works**, with a
+    tour step introducing it at that release. Until then it stays behind
+    `?universe=1`.
+15. **Full data on every device**, phones included (no lighter set chosen by
+    device class). Decision 4 still applies: memory and frame rate are the
+    limits, so loading is progressive and stops short only where a device
+    cannot hold more.
+16. **Two or three engineers at a time**, one stage at a time, reviewed by
+    the project manager.
+17. **Tapping an object** flies to it and opens a card, with "see it in the
+    sky" linking the two views (and the reverse from the sky).
+18. **Distance is time:** an optional overlay of light-travel time, off by
+    default.
+19. **The scale ladder** becomes the map's zoom control (one tap to each
+    level).
+20. **Disputed giant structures are included, marked "debated".**
+21. **Earth, the Moon and the major nearby galaxies are well-built 3-D
+    models,** reasonably accurate in shape and colour (the owner's words:
+    "Earth needs to have a well-built 3D model, same thing with the moon,
+    same thing with major nearby galaxies. All of them need to be relatively
+    accurate to their shape, color and so on").
+22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
+    surveys; the fingers-of-God correction in the data build; fixing the
+    Moon's position; offline caching and background decoding of the map
+    data; the owner's own check on iPhone and iPad; one independent review
+    before public release; the version 118 follow-ups between stages.
+
 ## Settled by the project manager on the architects' recommendations
 
 - Fill style: desaturated grey-violet at reduced brightness, hollow close up
