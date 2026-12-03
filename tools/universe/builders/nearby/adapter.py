@@ -287,7 +287,7 @@ def write_upc(path: Path, *, layer: str, tier: int, fraction, unit: str, origin:
         raise ValueError("lattice must be (N, 3) int16")
     if len(cls) != n or any(len(a) != n for a in u8_attrs.values()):
         raise ValueError("every attribute needs one value per point")
-    if ((cls.astype(np.uint16) >> 8) & 0xF == 15).any():
+    if (((cls.astype(np.uint16) >> 8) & 0xF) == 15).any():
         raise ValueError("source 15 (simulated) may not appear in a measured or model layer")
     for name, scale in attr_scales.items():
         _check_attr_scale(name, scale, u8_attrs[name])
