@@ -14,7 +14,7 @@
 
 const UA = 'ProjectPlanetarium-universeprobe/1 (+https://github.com/AlexJCurry42/Proj1)';
 const ONLY = (process.env.ONLY || '').trim().toLowerCase();
-if (!/^[a-z,]*$/.test(ONLY)) { console.error('bad ONLY (letters and commas only)'); process.exit(2); }
+if (!/^[a-z0-9,]*$/.test(ONLY)) { console.error('bad ONLY (letters, digits and commas only)'); process.exit(2); }
 const TIMEOUT_MS = Number(process.env.TIMEOUT_MS || 60000);
 if (!(TIMEOUT_MS >= 5000 && TIMEOUT_MS <= 300000)) { console.error('bad TIMEOUT_MS (5000-300000)'); process.exit(2); }
 const wanted = ONLY ? new Set(ONLY.split(',').filter(Boolean)) : null;
