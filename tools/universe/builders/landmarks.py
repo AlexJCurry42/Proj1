@@ -34,7 +34,8 @@ from tools.universe.builders import landmarks_adapter as adapter  # noqa: E402
 CURATED = Path(__file__).resolve().parents[1] / "curated" / "landmarks.json"
 NED_LOOKUP = "https://ned.ipac.caltech.edu/srs/ObjectLookup"
 ARXIV_API = "https://export.arxiv.org/api/query?id_list="
-ARXIV_PAUSE_S = 3.0                    # arXiv API terms: one request every 3 s
+ARXIV_HTML = "https://arxiv.org/html/"
+ARXIV_PAUSE_S = 3.0                   # arXiv API terms: one request every 3 s
 NED_FOUND = 3                          # ObjectLookup ResultCode for a known object
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
 BLURB_MAX = 200                        # DATA-DESIGN.md A7
@@ -107,6 +108,25 @@ def abstract_states(identifier: str, expect: list, cache: Path) -> bool:
     return not missing
 
 
+def fulltext_states(identifier: str, patterns: list, cache: Path) -> bool:
+    """Whether the paper's arXiv HTML full text matches every regex in
+    `patterns` (used for a published position that NED does not hold yet)."""
+    cache_name = "arxiv_html_" + identifier.replace("/", "_") + ".html"
+    fresh = not (cache / cache_name).exists()
+    path = net.download(ARXIV_HTML + identifier, cache, cache_name=cache_name)
+    if fresh:
+        time.sleep(ARXIV_PAUSE_S)
+    text = re.sub(r"<[^>]+>", " ", path.read_text(errors="replace")).replace("−", "-")
+    text = " ".join(text.split())
+    found = True
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        context = text[max(0, match.start() - 60):match.end() + 60] if match else "NOT FOUND"
+        print(f"    arXiv {identifier} full text /{pattern}/: {context}")
+        found = found and match is not None
+    return found
+
+
 def resolve(entry: dict, cache: Path) -> dict | None:
     """The shipped item for one curated entry, or None when a check fails."""
     if "edge" in entry:
@@ -119,6 +139,12 @@ def resolve(entry: dict, cache: Path) -> dict | None:
         if not ned:
             return None
         ra, dec, pos_quality, pos_source = ned["ra"], ned["dec"], "published", "NED"
+    elif "fulltext" in entry["position"]:
+        position = entry["position"]
+        if not fulltext_states(position["fulltext"], position["patterns"], cache):
+            return None
+        ra, dec = position["ra"], position["dec"]
+        pos_quality, pos_source = "published", f"arXiv:{position['fulltext']}"
     else:
         ra, dec = from_designation(entry["position"]["designation"])
         pos_quality, pos_source = "from-designation", entry["position"]["designation"]
