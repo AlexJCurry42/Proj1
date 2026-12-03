@@ -1552,6 +1552,11 @@ body.heaven #crosshair{
 .world-switch button[aria-checked="true"]{ color: var(--text-primary); background: rgba(255, 255, 255, 0.16); box-shadow: var(--liquid-edge); }
 body.redlight .world-switch button[aria-checked="true"]{ background: rgba(120, 18, 14, 0.8); }
 body.universe-on #layer-dock{ display: none; }
+/* In the map the switch is the way back: it takes the top-centre place of
+   the "Back to the sky" button, which would otherwise sit on top of it, and
+   the readout stays clear below. */
+body.universe-on #cosmos-exit{ display: none !important; }
+body.universe-on .world-switch{ top: calc(8px + var(--safe-top)); }
 body.redlight #universe-marks{ filter: grayscale(1) brightness(0.6) sepia(1) saturate(20) hue-rotate(-35deg); }
 body.cosmos-on #aladin-lite-div, body.cosmos-on #overlay-canvas{ visibility: hidden; }
 /* Sky-only controls (marked data-sky-only in index.html, the one list) act
