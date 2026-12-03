@@ -1022,7 +1022,7 @@ await test('fetchFromMirrors: which failures move on, 400 does not, sticky winne
   // 400: the query itself is wrong — every mirror would reject it.
   resetMirrorState();
   let f = stub({ [cfa]: { status: 400 }, [cds]: { status: 200, body: TAP_OK } });
-  await assert.rejects(go(f), (e) => e.status === 400 && !e.unreachable);
+  await assert.rejects(go(f), (e) => e.status === 400 && e.kind === 'rejected');
   assert.equal(f.calls.length, 1, 'a 400 must not be retried on another mirror');
 
   // Sticky: the mirror that answered is asked FIRST next time.
@@ -1037,7 +1037,7 @@ await test('fetchFromMirrors: which failures move on, 400 does not, sticky winne
   // pin: only that mirror, and it does not move the sticky choice.
   resetMirrorState();
   f = stub({ [cfa]: { status: 200, body: TAP_OK }, [cds]: { status: 404 } });
-  await assert.rejects(go(f, { pin: cds }), (e) => e.unreachable);
+  await assert.rejects(go(f, { pin: cds }), (e) => e.kind === 'unreachable');
   assert.equal(f.calls.length, 1);
   assert.equal(mirrorOrder('simbadTap')[0].url, cfa);
 
@@ -1049,7 +1049,7 @@ await test('fetchFromMirrors: which failures move on, 400 does not, sticky winne
   // Everything down: one error, marked unreachable, naming the service.
   resetMirrorState();
   f = stub({ [cfa]: { status: 503 }, [cds]: 'network' });
-  await assert.rejects(go(f), (e) => e.unreachable === true && /SIMBAD is unreachable/.test(e.message));
+  await assert.rejects(go(f), (e) => e.kind === 'unreachable' && /SIMBAD is unreachable/.test(e.message));
   resetMirrorState();
 });
 
@@ -1284,6 +1284,263 @@ await test('observer: a refused or failed fix keeps the GeolocationPositionError
     if (saved) Object.defineProperty(globalThis, 'navigator', saved);
     else delete globalThis.navigator;
   }
+});
+
+// ------------------------------------------- review B (v118) follow-ups ---
+
+const repoFile = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+const appSources = () => ['index.html', ...readdirSync(new URL('../js/', import.meta.url))
+  .filter((f) => f.endsWith('.js')).map((f) => `js/${f}`)];
+// Text a user can read: comments removed (HTML comments, JS block comments
+// and whole-line // comments), everything else kept.
+const userText = (f) => {
+  let s = repoFile(f).replace(/<!--[\s\S]*?-->/g, '');
+  if (f.endsWith('.js')) s = s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  return s;
+};
+
+await test('privacy: no user-visible text claims the location never leaves the device', async () => {
+  // Sky Now centres the view on the zenith, and the view centre goes to
+  // catalogue services and into shared links: the location (rounded to
+  // ~11 km) DOES leave the device that way. Any wording that says it never
+  // does is false.
+  const FALSE_CLAIMS = [
+    /never\s+leaves?\b/i,
+    /(?:stays?|remains?|kept|used)\s+(?:only\s+)?on\s+(?:this|the|your)\s+device(?!\s+before)/i,
+    /on\s+this\s+device\s+only/i,
+    /never\s+(?:sent|shared|transmitted|uploaded)\s+anywhere/i,
+    /\bnot\s+sent\s+anywhere/i,
+    /approximate\s+latitude/i
+  ];
+  const hits = [];
+  for (const f of appSources()) {
+    const text = userText(f);
+    for (const re of FALSE_CLAIMS) {
+      const m = re.exec(text);
+      if (m) hits.push(`${f}: "${text.slice(Math.max(0, m.index - 40), m.index + 60).replace(/\s+/g, ' ')}"`);
+    }
+  }
+  assert.deepEqual(hits, [], `false location-privacy claims:\n  ${hits.join('\n  ')}`);
+  // One sentence, said the same way everywhere it is short.
+  const { LOCATION_PRIVACY_NOTE } = await import('../js/observer.js');
+  assert.ok(typeof LOCATION_PRIVACY_NOTE === 'string' && /11\s*km/.test(LOCATION_PRIVACY_NOTE) &&
+    /Sky Now/.test(LOCATION_PRIVACY_NOTE) && /shared links/.test(LOCATION_PRIVACY_NOTE),
+  'js/observer.js must export the one short privacy sentence (rounding, Sky Now, links)');
+  const card = /<div id="loc-card"[\s\S]*?<\/div>\s*<div class="loc-actions">/.exec(repoFile('index.html'))?.[0] || '';
+  assert.ok(card.replace(/\s+/g, ' ').includes(LOCATION_PRIVACY_NOTE.replace(/\s+/g, ' ')),
+    'the location consent card must carry LOCATION_PRIVACY_NOTE verbatim');
+  for (const f of ['js/guide.js', 'js/skynow.js', 'js/layersdock.js']) {
+    assert.ok(/\bLOCATION_PRIVACY_NOTE\b/.test(repoFile(f)), `${f} must use LOCATION_PRIVACY_NOTE, not its own wording`);
+  }
+  const about = userText('js/ui.js');
+  assert.ok(/approximate location/.test(about) && /11&nbsp;km|11 km/.test(about),
+    'About must say the view centre can reveal your approximate location');
+});
+
+await test('search: a local name wins only when it cannot be a truncated designation', async () => {
+  // The suggestion index reads the bundled data files through fetch().
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const body = readFileSync(new URL(`../${url}`, import.meta.url), 'utf8');
+    return { ok: true, status: 200, text: async () => body };
+  };
+  try {
+    const { findLocalMatch } = await import('../js/suggest.js');
+    const name = async (q) => (await findLocalMatch(q))?.name ?? null;
+    // Catalogue numbers that merely START another designation go to the
+    // network resolver.
+    for (const q of ['NGC 1', 'NGC 2', 'IC 1', 'ngc1', 'M3 ', 'HD 1', 'Sirius', 'Andromeda II', 'Cyg', 'Alpha', 'Cen']) {
+      const got = await name(q);
+      assert.ok(got === null || got.toLowerCase().replace(/\s+/g, '') === q.trim().toLowerCase().replace(/\s+/g, ''),
+        `"${q}" must not resolve locally to "${got}" (it would hijack the network resolver)`);
+    }
+    // These must resolve locally (no network).
+    const m31 = await name('M31');
+    assert.ok(m31, 'M31 resolves locally');
+    for (const q of ['M 31', 'm31', 'Andromeda', 'andromeda galaxy', 'NGC 224', 'NGC224', 'ngc  224']) {
+      assert.equal(await name(q), m31, `"${q}" must resolve locally to ${m31}`);
+    }
+    assert.match(await name('Ring Nebula') || '', /Ring Nebula/);
+    assert.match(await name('ring') || '', /Ring Nebula/, 'a whole leading word of a descriptive name still resolves');
+    assert.equal(await name('M3'), 'M3', '"M3" is M3, never M31');
+    assert.match(await name('Crab') || '', /Crab Nebula/, 'a proper name without its type word resolves');
+    assert.equal(await name('Pleiades cluster'), 'Pleiades', 'and with a type word the name lacks');
+    // Case and accents do not matter.
+    assert.equal(await name('ANDROMEDA'), m31);
+    assert.equal(await name('Andrómeda'), m31);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+await test('net: every failure carries a kind callers can word plainly; unknown keys are not TypeErrors', async () => {
+  const { fetchFromMirrors, fetchText, resetMirrorState } = await import('../js/net.js');
+  const { SERVICES } = await import('../js/services.js');
+  resetMirrorState();
+  const reply = (status, body = '') => async () => ({ ok: status >= 200 && status < 300, status, text: async () => body });
+  const kindOf = async (p) => { try { await p; return 'none'; } catch (e) { return e.kind; } };
+  assert.equal(await kindOf(fetchFromMirrors('simbadTap', (b) => b, { fetchImpl: reply(400) })), 'rejected', 'HTTP 400: the service refused the query');
+  assert.equal(await kindOf(fetchFromMirrors('simbadTap', (b) => b, { fetchImpl: reply(503) })), 'unreachable');
+  assert.equal(await kindOf(fetchFromMirrors('simbadTap', (b) => b, { fetchImpl: async () => { throw new TypeError('Failed to fetch'); } })), 'unreachable');
+  assert.equal(await kindOf(fetchFromMirrors('simbadTap', (b) => b, { fetchImpl: reply(200, 'x'), parse: () => { throw new Error('no'); } })), 'unreachable');
+  for (const opts of [{}, { pin: 'https://nowhere.example/' }]) {
+    let err = null;
+    try { await fetchFromMirrors('noSuchService', (b) => b, { ...opts, fetchImpl: reply(200) }); } catch (e) { err = e; }
+    assert.ok(err && !(err instanceof TypeError) && err.kind === 'unknown-service',
+      `an unknown service key must fail with kind "unknown-service", got ${err?.constructor?.name} ${err?.kind} ${err?.message}`);
+  }
+  assert.equal(await kindOf(fetchFromMirrors('simbadTap', (b) => b, { pin: 'https://nowhere.example/', fetchImpl: reply(200) })), 'unknown-service');
+  // fetchText: a single host.
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = reply(404);
+    assert.equal(await kindOf(fetchText('https://x.example/a', { retries: 0 })), 'missing');
+    globalThis.fetch = reply(400);
+    assert.equal(await kindOf(fetchText('https://x.example/a', { retries: 0 })), 'rejected');
+    globalThis.fetch = reply(500);
+    assert.equal(await kindOf(fetchText('https://x.example/a', { retries: 0 })), 'unreachable');
+  } finally { globalThis.fetch = savedFetch; }
+  assert.ok(SERVICES.simbadTap, 'premise');
+  resetMirrorState();
+});
+
+await test('fetchFromMirrors: an empty answer asks the next mirror; unreachable and not found stay distinct', async () => {
+  const { fetchFromMirrors, resetMirrorState } = await import('../js/net.js');
+  const { SERVICES } = await import('../js/services.js');
+  const [cfa, cds] = SERVICES.sesame.mirrors;
+  const run = async (script) => {
+    resetMirrorState();
+    const calls = [];
+    const fetchImpl = async (url) => {
+      const who = url.startsWith(cfa.url) ? 'cfa' : 'cds';
+      calls.push(who);
+      if (script[who] === 'down') throw new TypeError('Failed to fetch');
+      return { ok: true, status: 200, text: async () => script[who] };
+    };
+    try {
+      const r = await fetchFromMirrors('sesame', (b) => b + 'x', { fetchImpl, isEmpty: (t) => t === 'nothing' });
+      return { calls, data: r.data, mirror: r.mirror.name, empty: !!r.empty };
+    } catch (e) { return { calls, kind: e.kind }; }
+  };
+  let r = await run({ cfa: 'nothing', cds: 'hit' });
+  assert.deepEqual(r, { calls: ['cfa', 'cds'], data: 'hit', mirror: cds.name, empty: false }, `an empty first answer must ask the next mirror: ${JSON.stringify(r)}`);
+  r = await run({ cfa: 'nothing', cds: 'nothing' });
+  assert.ok(r.empty && r.calls.length === 2 && r.mirror === cfa.name, `every mirror empty: one empty answer, not an outage: ${JSON.stringify(r)}`);
+  r = await run({ cfa: 'nothing', cds: 'down' });
+  assert.ok(r.empty && !r.kind, `an empty answer plus a dead mirror is still an answer: ${JSON.stringify(r)}`);
+  r = await run({ cfa: 'down', cds: 'down' });
+  assert.equal(r.kind, 'unreachable', 'no answer at all is an outage');
+  r = await run({ cfa: 'hit', cds: 'hit' });
+  assert.deepEqual(r.calls, ['cfa'], 'a real answer stops the walk');
+  resetMirrorState();
+});
+
+await test('workflows: every action is pinned to a full commit SHA with a version comment', () => {
+  const dir = new URL('../.github/workflows/', import.meta.url);
+  const bad = [];
+  let n = 0;
+  for (const f of readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
+    readFileSync(new URL(f, dir), 'utf8').split('\n').forEach((line, i) => {
+      const m = /^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/.exec(line);
+      if (!m) return;
+      n++;
+      const [, ref, rest] = m;
+      if (ref.startsWith('./')) return;   // a local action: versioned with the repository itself
+      if (!/^[\w.-]+\/[\w.\/-]+@[0-9a-f]{40}$/.test(ref) || !/^\s+#\s*v\d/.test(rest)) bad.push(`${f}:${i + 1}: ${line.trim()}`);
+    });
+  }
+  assert.ok(n > 0, 'no uses: lines found: the scanner is broken');
+  assert.deepEqual(bad, [], `actions must be pinned as owner/repo@<40-hex SHA> # vX.Y.Z:\n  ${bad.join('\n  ')}`);
+});
+
+await test('data refresh: whole-token dataset selection, no partial downloads parsed, shrink guards', async () => {
+  const wf = repoFile('.github/workflows/data-refresh.yml');
+  // contains() on a STRING matches substrings: 'desi' would match a future
+  // 'desidr2'. Selection must test whole tokens.
+  assert.ok(!/contains\(\s*env\.SETS\s*,/.test(wf), 'dataset selection must not use contains(env.SETS, …) (substring match)');
+  const ids = [...wf.matchAll(/^\s+id:\s*(\w+)\s*$/gm)].map((m) => m[1]);
+  assert.ok(ids.length >= 8, `dataset steps not found: ${ids}`);
+  for (const id of ids) {
+    assert.ok(wf.includes(`if: contains(fromJSON(env.SETS_JSON), '${id}')`), `step ${id} must be selected by whole token`);
+  }
+  // A download that fails part-way must never be parsed.
+  assert.ok(!/\|\|\s*true\b/.test(wf), '`|| true` after a download lets a cut-off file through');
+  // Every counted dataset compares itself with the committed snapshot.
+  for (const [kind, file] of [['csv', 'data/exoplanets_snapshot.csv'], ['json:objects', 'data/ngc_full.json'],
+    ['json:stars', 'data/brightstars.json'], ['json:stars', 'data/brightstars_faint.json'],
+    ['json:articles', 'data/descriptions.json'], ['desi', 'data/desi_web.bin']]) {
+    assert.ok(wf.includes(`python3 tools/snapshot_guard.py ${kind} ${file}`), `${file} needs the not-much-smaller-than-before guard`);
+  }
+  // The guard itself, against temporary files.
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const tmp = mkdtempSync(`${tmpdir()}/guard-`);
+  const guard = (kind, now, before) => {
+    writeFileSync(`${tmp}/new`, now);
+    writeFileSync(`${tmp}/old`, before);
+    try {
+      execFileSync('python3', ['-I', new URL('../tools/snapshot_guard.py', import.meta.url).pathname, kind, `${tmp}/new`, '--previous', `${tmp}/old`], { stdio: 'pipe' });
+      return 'ok';
+    } catch (e) { return 'fail'; }
+  };
+  const stars = (n) => JSON.stringify({ stars: Array.from({ length: n }, (_, i) => [i, 0, 7, null]) });
+  try {
+    assert.equal(guard('json:stars', stars(100), stars(100)), 'ok');
+    assert.equal(guard('json:stars', stars(95), stars(100)), 'ok', 'a small drop is normal churn');
+    assert.equal(guard('json:stars', stars(50), stars(100)), 'fail', 'a file cut to half must be refused');
+    assert.equal(guard('json:stars', stars(150), stars(100)), 'ok', 'growth is fine');
+    assert.equal(guard('csv', 'h\n' + 'r\n'.repeat(40), 'h\n' + 'r\n'.repeat(100)), 'fail');
+    assert.equal(guard('json:stars', '{"stars": [1, 2', stars(100)), 'fail', 'a truncated file does not even parse');
+    const desi = (n) => { const b = Buffer.alloc(32); b.write('DSW2', 0); b.writeUInt32LE(n, 4); return b; };
+    assert.equal(guard('desi', desi(3000000), desi(3000000)), 'ok');
+    assert.equal(guard('desi', desi(1000000), desi(3000000)), 'fail');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+await test('connection hints: index.html warms exactly the hosts a first visit queries first', async () => {
+  const { SERVICES } = await import('../js/services.js');
+  const { SURVEYS, DEFAULT_SURVEY_ID } = await import('../js/surveys.js');
+  const head = repoFile('index.html').split('</head>')[0];
+  const hints = [...head.matchAll(/<link rel="(preconnect|dns-prefetch)" href="https:\/\/([^/"]+)\/?"/g)].map((m) => ({ rel: m[1], host: m[2] }));
+  const host = (u) => new URL(u).host;
+  const bootHost = host(SURVEYS.find((s) => s.id === DEFAULT_SURVEY_ID).urls[0]);
+  // A tap on the sky (SIMBAD), a name search (Sesame), and the photographs
+  // in the detail panel (Commons, which redirects to upload.wikimedia.org).
+  const expected = new Set([bootHost, host(SERVICES.simbadTap.mirrors[0].url), host(SERVICES.sesame.mirrors[0].url),
+    'commons.wikimedia.org', 'upload.wikimedia.org']);
+  const got = new Set(hints.map((h) => h.host));
+  assert.deepEqual([...got].sort(), [...expected].sort(), 'connection hints must name exactly the first-choice hosts');
+  assert.deepEqual(hints.filter((h) => h.rel === 'preconnect').map((h) => h.host), [bootHost],
+    'only the boot band host earns a full preconnect');
+});
+
+await test('shortcuts sheet: lists the arrow keys, which pan the sky', () => {
+  const sheet = /<div id="shortcuts-sheet"[\s\S]*?<\/div>\s*<\/div>/.exec(repoFile('index.html'))?.[0] || '';
+  assert.ok(/←|&larr;/.test(sheet) && /→|&rarr;/.test(sheet) && /↑|&uarr;/.test(sheet) && /↓|&darr;/.test(sheet),
+    'the sheet must show the four arrow keys');
+  assert.ok(/Pan the sky/.test(sheet.split(/←|&larr;/)[1] || ''), 'the arrow-key row must say it pans the sky');
+});
+
+await test('3-D mode: the sky-only controls are listed once, in the markup', () => {
+  const css = repoFile('css/style.css');
+  const js = repoFile('js/cosmos3d.js');
+  const html = repoFile('index.html');
+  assert.ok(!/body\.cosmos-on\s*:is\(#/.test(css), 'css/style.css must not keep its own list of sky-only ids');
+  assert.ok(!/SKY_ONLY\s*=\s*\[/.test(js), 'js/cosmos3d.js must not keep its own list of sky-only ids');
+  assert.ok(/body\.cosmos-on \[data-sky-only\]/.test(css), 'CSS hides [data-sky-only] in 3-D');
+  assert.ok(/\[data-sky-only\]/.test(js), 'the script makes [data-sky-only] inert in 3-D');
+  const marked = [...html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bdata-sky-only\b[^>]*>|<[^>]*\bdata-sky-only\b[^>]*\bid="([^"]+)"[^>]*>/g)].map((m) => m[1] || m[2]);
+  for (const id of ['view-toggle', 'share-btn', 'cool-btn', 'bottom-bar', 'spectrum-rail', 'spectrum-chip', 'zoom-stack',
+    'coords-hud', 'time-panel', 'time-chip', 'crosshair', 'center-card', 'detail-panel', 'loc-card']) {
+    assert.ok(marked.includes(id), `#${id} must carry data-sky-only`);
+  }
+});
+
+await test('catalogue messages say what the app knows, not a guessed cause', () => {
+  const src = userText('js/catalogs.js');
+  assert.ok(!/CDS outage/.test(src), 'js/catalogs.js must not blame a "CDS outage" it cannot know about');
+  assert.ok(!/\$\{err\.message\}/.test(userText('js/constellations.js')), 'no raw error text in the constellation boundaries message');
 });
 
 // ------------------------------------------------------------- summary ---

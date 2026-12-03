@@ -16,6 +16,14 @@
 /** Decimal places kept from a device location (1 → 0.1°, about 11 km). */
 export const LOCATION_DECIMALS = 1;
 
+/**
+ * What the app may truthfully say about the location, in one sentence: the
+ * consent card (index.html, kept identical by a unit test), the first-run
+ * tour and the location messages all use it. The About panel says the same
+ * at more length (js/ui.js).
+ */
+export const LOCATION_PRIVACY_NOTE = 'Your location is rounded to about 11 km on this device and is never stored or sent as a location, but while Sky Now points the view straight up, catalogue lookups and shared links reveal roughly where you are.';
+
 /** Round a coordinate to LOCATION_DECIMALS places, never returning -0. */
 export function coarsen(deg) {
   const f = 10 ** LOCATION_DECIMALS;

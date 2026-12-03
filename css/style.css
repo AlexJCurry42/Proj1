@@ -1537,12 +1537,12 @@ body.heaven #crosshair{
 }
 #cosmos-canvas:active{ cursor: grabbing; }
 body.cosmos-on #aladin-lite-div, body.cosmos-on #overlay-canvas{ visibility: hidden; }
-/* Sky-only controls act on the hidden sky, so in 3-D they would look dead:
-   hide them (js/cosmos3d.js also makes them inert, which takes them out of
-   the tab order and the accessibility tree, and restores both on exit). */
-body.cosmos-on :is(#view-toggle, #share-btn, #cool-btn, #bottom-bar, #spectrum-rail,
-  #spectrum-chip, #zoom-stack, #coords-hud, #time-panel, #time-chip, #crosshair,
-  #center-card, #detail-panel, #loc-card){ display: none !important; }
+/* Sky-only controls (marked data-sky-only in index.html, the one list) act
+   on the hidden sky, so in 3-D they would look dead: hide them. js/cosmos3d.js
+   also makes them inert, which takes them out of the tab order and the
+   accessibility tree, and restores both on exit. !important because this
+   mode switch must beat each control's own id-level display rule. */
+body.cosmos-on [data-sky-only]{ display: none !important; }
 /* Night vision in 3-D: see the 3-D rule in the red-light section. */
 /* In the top bar's row, centred, in the space "Show me something cool"
    vacates: clear of the layer dock below it on every screen size. */

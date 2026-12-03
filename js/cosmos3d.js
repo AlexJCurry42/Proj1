@@ -137,12 +137,11 @@ const MAX_STRIDE = 31;
 // Phone-sized screens fold the layer dock on entry (it would cover half the
 // map) and get it back on exit.
 const SMALL_SCREEN = '(max-width: 640px), (max-height: 500px)';
-// Controls that only act on the (hidden) sky. In the 3-D mode they are
-// hidden by CSS (body.cosmos-on) AND made inert here, so they are out of
-// the tab order and the accessibility tree too, and fully restored on exit.
-const SKY_ONLY = ['view-toggle', 'share-btn', 'cool-btn', 'bottom-bar', 'spectrum-rail',
-  'spectrum-chip', 'zoom-stack', 'coords-hud', 'time-panel', 'time-chip', 'crosshair',
-  'center-card', 'detail-panel', 'loc-card'];
+// Controls that only act on the (hidden) sky carry data-sky-only in
+// index.html, the one list of them. In the 3-D mode CSS hides them
+// (body.cosmos-on) AND they are made inert here, so they are out of the tab
+// order and the accessibility tree too, and fully restored on exit.
+const SKY_ONLY = '[data-sky-only]';
 
 // ---- module state (one instance ever) ----
 let active = false;       // mode currently on screen
@@ -610,9 +609,8 @@ const onResize = () => { if (active && gl) { resize(); wake(); } };
 function setSkyControlsInert(on) {
   if (on) {
     madeInert = [];
-    for (const id of SKY_ONLY) {
-      const el = document.getElementById(id);
-      if (el && !el.inert) { el.inert = true; madeInert.push(el); }
+    for (const el of document.querySelectorAll(SKY_ONLY)) {
+      if (!el.inert) { el.inert = true; madeInert.push(el); }
     }
   } else {
     for (const el of madeInert) el.inert = false;

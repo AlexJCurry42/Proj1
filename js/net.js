@@ -7,16 +7,29 @@ import { SERVICES } from './services.js';
 
 const DEFAULT_TIMEOUT_MS = 10000;
 
+// ------------------------------------------------------------ failures ---
+// Every error thrown from this module carries `kind`, which callers turn
+// into their own plain wording. Its `message` is for logs only: it is never
+// meant for the screen ("HTTP 400" means nothing to a stargazer).
+//   offline         the device reports no network
+//   unreachable     no usable answer: network error, timeout, 404 from a
+//                   mirror, 429, 5xx, or a 200 that is not the expected data
+//   missing         HTTP 404/410 from a single-host fetch (fetchText)
+//   rejected        the service refused the request itself (any other 4xx,
+//                   e.g. 400 for a query it cannot parse)
+//   unknown-service a programming error: no such key in js/services.js
+export function netError(kind, message, extra = {}) {
+  return Object.assign(new Error(message), { kind }, extra);
+}
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+const httpKind = (status) => (status === 404 || status === 410 ? 'missing' : status < 500 && status !== 429 ? 'rejected' : 'unreachable');
+
 export async function fetchText(url, { timeoutMs = DEFAULT_TIMEOUT_MS, retries = 1, attempt = 1 } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) {
-      const err = new Error(`HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
-    }
+    if (!res.ok) throw netError(httpKind(res.status), `HTTP ${res.status}`, { status: res.status });
     return await res.text();
   } catch (err) {
     // retries: 0 disables the retry for requests where a repeat would just
@@ -24,12 +37,9 @@ export async function fetchText(url, { timeoutMs = DEFAULT_TIMEOUT_MS, retries =
     // 4xx is permanent, so retrying it is a guaranteed wasted request.
     const permanent = err.status && err.status < 500;
     if (!permanent && attempt <= retries) return fetchText(url, { timeoutMs, retries, attempt: attempt + 1 });
-    // A clear offline story beats "TypeError: Failed to fetch": every
-    // layer/search toast built from this message now says WHY.
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      throw new Error('you appear to be offline');
-    }
-    throw err;
+    if (isOffline()) throw netError('offline', 'you appear to be offline', { cause: err });
+    if (err.kind) throw err;
+    throw netError('unreachable', controller.signal.aborted ? `timed out after ${timeoutMs / 1000} s` : String(err?.message || err), { cause: err });
   } finally {
     clearTimeout(timer);
   }
@@ -46,10 +56,15 @@ const stickyMirror = new Map(); // service key -> mirror url
 /** Forget the sticky choices (unit tests). */
 export function resetMirrorState() { stickyMirror.clear(); }
 
+function serviceOf(key) {
+  const svc = SERVICES[key];
+  if (!svc) throw netError('unknown-service', `unknown service "${key}"`);
+  return svc;
+}
+
 /** The mirrors of a service in the order the next call will try them. */
 export function mirrorOrder(key) {
-  const svc = SERVICES[key];
-  if (!svc) throw new Error(`unknown service "${key}"`);
+  const svc = serviceOf(key);
   const sticky = stickyMirror.get(key);
   const first = svc.mirrors.find((m) => m.url === sticky);
   return first ? [first, ...svc.mirrors.filter((m) => m !== first)] : [...svc.mirrors];
@@ -66,52 +81,61 @@ const movesOn = (err) => err.status !== 400;
  *   buildUrl(base)  → the full request URL for one mirror
  *   parse(text)     → the parsed data; THROW for an unusable body (e.g. a
  *                     maintenance HTML page served with 200)
+ *   isEmpty(data)   → true for a valid answer that found nothing. A
+ *                     degraded mirror can answer "nothing" for a real
+ *                     object, so the next mirror is asked too; if none has
+ *                     more, the first empty answer is returned (empty: true)
+ *                     — an answer, not an outage
  *   pin             → a mirror url: ask only that mirror (a follow-up query
  *                     that must hit the server that answered the first one)
- * Returns { data, mirror, host }. When every mirror fails, throws an Error
- * with .unreachable = true (and .status/.cause from the last failure).
+ * Returns { data, mirror, host, empty }. When no mirror answers, throws
+ * kind 'unreachable' (or 'offline'); a 400 throws kind 'rejected' at once.
  */
 export async function fetchFromMirrors(key, buildUrl, {
-  parse = (t) => t, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null
+  parse = (t) => t, isEmpty = null, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null
 } = {}) {
   const doFetch = fetchImpl || ((...a) => fetch(...a));
-  const svc = SERVICES[key];
+  const svc = serviceOf(key);
   const order = pin ? svc.mirrors.filter((m) => m.url === pin) : mirrorOrder(key);
-  if (!order.length) throw new Error(`no such mirror for ${key}: ${pin}`);
+  if (!order.length) throw netError('unknown-service', `no such mirror for ${key}: ${pin}`);
   let lastErr = null;
+  let emptyAnswer = null;
   for (const mirror of order) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await doFetch(buildUrl(mirror.url), { signal: controller.signal });
-      if (!res.ok) {
-        const err = new Error(`HTTP ${res.status}`);
-        err.status = res.status;
-        throw err;
-      }
+      if (!res.ok) throw netError(res.status === 400 ? 'rejected' : 'unreachable', `HTTP ${res.status}`, { status: res.status });
       const text = await res.text();
       let data;
       try { data = parse(text); } catch (e) {
-        throw new Error(`unexpected response (${e.message})`);
+        throw netError('unreachable', `unexpected response (${e.message})`);
+      }
+      const answer = { data, mirror, host: new URL(mirror.url).host, empty: false };
+      if (isEmpty?.(data)) {
+        emptyAnswer ??= { ...answer, empty: true };
+        continue;
       }
       if (!pin) stickyMirror.set(key, mirror.url);
-      return { data, mirror, host: new URL(mirror.url).host };
+      return answer;
     } catch (e) {
       // (A DOMException's message is read-only: wrap rather than rewrite.)
-      const err = controller.signal.aborted && !e.status ? new Error(`timed out after ${timeoutMs / 1000} s`) : e;
+      const err = e.kind ? e
+        : netError('unreachable', controller.signal.aborted ? `timed out after ${timeoutMs / 1000} s` : String(e?.message || e), { cause: e });
       if (!movesOn(err)) throw err;
       lastErr = err;
     } finally {
       clearTimeout(timer);
     }
   }
-  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  const err = new Error(offline ? 'you appear to be offline' : `${svc.label} is unreachable right now`);
-  err.unreachable = true;
-  err.offline = offline;
-  err.status = lastErr?.status;
-  err.cause = lastErr;
-  throw err;
+  if (emptyAnswer) {
+    if (!pin) stickyMirror.set(key, emptyAnswer.mirror.url);
+    return emptyAnswer;
+  }
+  const offline = isOffline();
+  throw netError(offline ? 'offline' : 'unreachable',
+    offline ? 'you appear to be offline' : `${svc.label} is unreachable right now`,
+    { status: lastErr?.status, cause: lastErr });
 }
 
 // Bundled data files are immutable within a session (the service worker
