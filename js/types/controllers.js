@@ -8,7 +8,7 @@
 //   cameraowner.js      ViewOwnership
 //   clock.js            AppClock
 //   universe/mode.js    UniverseModeSwitch (the switch contract, ENGINE-CONTRACTS 9.1)
-//   spectrum.js         Rail (what initSpectrumBar returns)
+//   spectrum.js         Rail (what initSpectrumBar returns; its layers are js/skylayers.js)
 //   camera, navigation  Camera, Navigator, AttachInput: js/types/map-engine.js
 
 /**

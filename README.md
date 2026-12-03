@@ -184,7 +184,8 @@ js/version.js         Shell version shown in About (bumped with sw.js VERSION)
 
 js/surveys.js         The nine imagery bands and the mirrors each is served from
 js/bootband.js        Which band the sky opens on (pure function; legacy prefs converted)
-js/spectrum.js        Spectrum rail: preflight, invisible load, fade-in, mirror failover
+js/spectrum.js        Spectrum rail: the control, its thumb, chip and keyboard
+js/skylayers.js       The rail's image layers: preflight, invisible load, fade-in, mirror failover, rescue
 js/services.js        Catalogue service mirrors (SIMBAD, Sesame, VizieR, Gaia catalogue)
 js/net.js             fetchText (timeout + retry) and fetchFromMirrors (failover)
 js/viewstate.js       View mode, zoom floors, permalink, share, arrow-key panning, HUD

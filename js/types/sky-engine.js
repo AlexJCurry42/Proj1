@@ -62,7 +62,7 @@
  */
 
 /**
- * Engine internals the image rail reaches into (js/spectrum.js), from the
+ * Engine internals the image layers reach into (js/skylayers.js), from the
  * vendored copy: the load queue and the overlay stack. Each read is guarded
  * there, because a future engine may change them.
  * @typedef {Object} SkyEngineView

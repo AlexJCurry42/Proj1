@@ -1,7 +1,7 @@
 // Project Planetarium — what the network says about the sky's tile hosts.
 //
 // The one place that decides "a real tile of this band arrived" and "the
-// engine reported this URL failed". The image layers (js/spectrum.js), the
+// engine reported this URL failed". The image layers (js/skylayers.js), the
 // boot watchdog (js/app.js) and the boot cover (js/bootbar.js) all act on
 // these answers; none has a rule of its own.
 //
@@ -109,7 +109,7 @@ export const tilePath = (order, ipix) => `Norder${order}/Dir${Math.floor(ipix / 
 // to keep is asked for JPEG when its host offers it and no webp (as in
 // v117; a host offering webp is left to the engine). Whoever probes a host
 // must probe the format that will be requested: tileFormat() is the one
-// place that choice is made, and js/spectrum.js sets its answer on the layer.
+// place that choice is made, and js/skylayers.js sets its answer on the layer.
 
 /** @param {unknown} text @param {string} key @returns {string} */
 const prop = (text, key) => new RegExp(`^\\s*${key}\\s*=\\s*(.*?)\\s*$`, 'm').exec(String(text || ''))?.[1] || '';

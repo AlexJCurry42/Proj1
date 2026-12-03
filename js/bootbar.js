@@ -40,7 +40,7 @@ if (window.top !== window.self) {
   // could lift seconds before any sky painted (measured: 1.7 s, against a
   // first tile at 5.0 s).
   //
-  // The signal now is the one the sky watchdog uses (js/spectrum.js): a
+  // The signal now is the one the sky watchdog uses (js/skylayers.js): a
   // resource-timing entry for a real HiPS TILE — a `Norder…/Dir…/Npix…` or
   // `Norder…/Allsky` image — that did not fail. Any band's tile counts (the
   // watchdog may have moved the sky to another band). A short beat after it

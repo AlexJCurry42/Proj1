@@ -102,7 +102,8 @@ stop loading when CDS is down.
 
 The rail never re-sets the engine's base layer: replacing the base tore the
 picture down and showed black until the new tiles arrived. A new band
-instead rides above what is on screen, in three steps (`js/spectrum.js`):
+instead rides above what is on screen, in three steps (`js/skylayers.js`,
+driven by the rail in `js/spectrum.js`):
 
 1. **Preflight**: the app fetches the mirror's `properties` itself. The
    engine loads layers strictly in order, so one hanging host inside its
@@ -310,10 +311,11 @@ check clean; an error is fixed, never silenced with `@ts-ignore` or
 `@ts-nocheck`. A cast (`/** @type {T} */ (x)`) is used only where an
 invariant the compiler cannot see guarantees it, and the line says which.
 
-Checked today (48 files, the list in `jsconfig.json`):
+Checked today (50 files, the list in `jsconfig.json`):
 
 - `js/`: `version`, `nightboot`, `swboot`, `prefs`, `motion`, `clock`,
   `cameraowner`, `surveys`, `bootband`, `services`, `net`, `tilesignal`,
+  `testhooks`, `skylayers`,
   `astro`, `observer`, `planets`, `markers`, `overlay`, `grid`,
   `starbloom`, `planetslayer`, `markerfade`, `timesky`, `horizon`;
 - `js/universe/`: `units`, `tiers`, `geometry`, `data`, `upc`, `sbf`,
@@ -323,7 +325,7 @@ Checked today (48 files, the list in `jsconfig.json`):
 - `js/types/`: every contract file (below) and `conformance.js`.
 
 Not yet (errors under the same settings, December 2026): the rest of `js/`
-about 1,170 (largest: `spectrum.js` 171, `cosmos3d.js` 169, `ui.js` 111,
+about 1,130 (largest: `spectrum.js` 127, `cosmos3d.js` 169, `ui.js` 111,
 `layersdock.js` 86), the rest of `js/universe/` about 230 (`mode.js` 112,
 `probe.js` 52, `scale.js` 36, `markers.js` 27), and `sw.js` 34 (a worker: it
 needs the `webworker` library in a configuration of its own). Most are

@@ -964,11 +964,11 @@ await scenario('spectrum: a multi-stop tap is one direct fade, no intermediate s
     for (const m of ['setBaseImageLayer', 'setOverlayImageLayer']) {
       const om = a[m].bind(a);
       a[m] = (...la) => {
-        // Count only calls issued by OUR spectrum logic (on the fake sky
+        // Count only calls issued by OUR image-layer logic (js/skylayers.js) (on the fake sky
         // nothing fails, so neither the watchdog nor the engine's own
         // fallback has any reason to load anything), and only the outer
         // call: given a URL, the engine re-enters this with a HiPS object.
-        if (typeof la[0] === 'string' && (new Error().stack || '').includes('/js/spectrum.js')) {
+        if (typeof la[0] === 'string' && (new Error().stack || '').includes('/js/skylayers.js')) {
           window.__layerCalls.push(la[0].replace(/\/+$/, ''));
         }
         return om(...la);
@@ -1014,7 +1014,7 @@ await scenario('spectrum: a band change never tears down the base (no black flas
     window.__ev = [];
     // Nothing in the app may re-set the base — not the rail, and not the
     // watchdog's rescue either (forceBase sinks a new layer underneath).
-    const mine = () => /\/js\/(spectrum|app)\.js/.test(new Error().stack || '');
+    const mine = () => /\/js\/(spectrum|skylayers|app)\.js/.test(new Error().stack || '');
     const ob = a.setBaseImageLayer.bind(a);
     a.setBaseImageLayer = (...la) => {
       if (mine()) window.__ev.push(['base', String(la[0]?.id || la[0])]);
@@ -1178,7 +1178,7 @@ async function pickBeforeFailover(stepsUp, pickedId, failure) {
     const ob = a.setBaseImageLayer.bind(a);
     a.setBaseImageLayer = (...la) => {
       const st = new Error().stack || '';
-      if (/\/js\/(spectrum|app)\.js/.test(st)) window.__baseCalls.push(String(la[0]));
+      if (/\/js\/(spectrum|skylayers|app)\.js/.test(st)) window.__baseCalls.push(String(la[0]));
       return ob(...la);
     };
   });

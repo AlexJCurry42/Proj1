@@ -26,7 +26,7 @@
 // it has no data its tiles do not exist and the engine paints black, so the
 // sky never OPENS on one unless a shared link names it, and one is never the
 // base layer (js/bootband.js); and a load that succeeds but shows nothing at
-// the current spot is not treated as a failed server (js/spectrum.js).
+// the current spot is not treated as a failed server (js/skylayers.js).
 //
 // `id` is the app's stable key (permalinks, saved preferences, tours). It is
 // NOT used to load anything any more.
@@ -99,7 +99,7 @@ export const SURVEYS = [
   // Heavy tiles: about 1 MB each at low orders. CDS is its only
   // browser-usable host. `gaps: true`: those unfinished blocks may be
   // transparent PNG, so the all-sky base stays under this band rather than
-  // being retired once it has painted (js/spectrum.js, consolidate) — a
+  // being retired once it has painted (js/skylayers.js, consolidate) — a
   // hole must show the band below, never black.
   { id: 'P/SPHEREx/color', name: 'SPHEREx', band: 'Near-infrared — NASA\'s new all-sky spectral survey', minFov: 0.4,
     registry: 'P/SPHEREx/QR2/color', cdsOnly: true, gaps: true,

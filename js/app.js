@@ -351,7 +351,7 @@ async function main() {
       if (st.url === activeUrl && st.attemptFailed) failed = true;
       // Any live base ends the walk: normally the one it is trying, but the
       // rail may meanwhile have made the user's painted all-sky band the
-      // base (js/spectrum.js, consolidate), which is just as good a sky.
+      // base (js/skylayers.js, consolidate), which is just as good a sky.
       if (st.live) {
         walking = false;
         everLive = true;
