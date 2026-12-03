@@ -71,7 +71,7 @@ def _tap(label: str, url: str, query: str, fmt: str | None) -> None:
     started = time.time()
     body = net.post_form(url, fields, timeout=180)
     print(f'[{label}] {len(body)} bytes in {time.time() - started:.1f} s  Q: {query}')
-    print('  ' + body[:1500].decode('utf-8', 'replace').replace('\n', '\n  '))
+    print('  ' + body[:30000].decode('utf-8', 'replace').replace('\n', '\n  '))
 
 
 ACK_PAGES = (
@@ -159,6 +159,34 @@ def run_extra(cache_dir: Path) -> None:
             for i in range(first, min(last, len(lines))):
                 print(f'  {i:4d}| {lines[i][:2000]}')
         _guard(label, show)
+    _section('DESI DR1 through Data Lab TAP (the file server answers 503)')
+    _guard('Data Lab zpix columns', lambda: _tap(
+        'Data Lab zpix columns', DATALAB_TAP,
+        "SELECT column_name, datatype FROM TAP_SCHEMA.columns WHERE table_name = 'desi_dr1.zpix'",
+        'csv'))
+    _guard('Data Lab band 0.1%', lambda: _tap(
+        'Data Lab band 0.1%', DATALAB_TAP,
+        "SELECT COUNT(*) FROM desi_dr1.zpix WHERE random_id >= 10.0 AND random_id < 10.1 "
+        "AND zwarn = 0 AND zcat_primary = 't'", 'csv'))
+    _section('6dFGS: where the DR3 file is now')
+    _guard('WFAU 6dFGS directory', lambda: print(_page_text('http://www-wfau.roe.ac.uk/6dFGS/')[:6000]))
+    def heasarc_6df() -> None:
+        from . import tap
+        found = tap.query_votable(HEASARC_TAP, "SELECT table_name, description FROM TAP_SCHEMA.tables "
+                                  "WHERE table_name LIKE '%6df%' OR table_name LIKE '%sixdf%'")
+        for row in found:
+            print(f'  {row["table_name"]} | {row["description"]}')
+            cols = tap.query_votable(HEASARC_TAP, "SELECT column_name, datatype, unit, description FROM "
+                                     f"TAP_SCHEMA.columns WHERE table_name = '{row['table_name']}'")
+            for c in cols:
+                print('    ' + ' | '.join(str(c[k]) for k in cols.colnames))
+            n = tap.query_votable(HEASARC_TAP, f"SELECT COUNT(*) AS n FROM {row['table_name']}")
+            print(f'    rows: {list(n["n"])}')
+    _guard('HEASARC tables like 6df', heasarc_6df)
+    _guard('VizieR VII/259 columns', lambda: _tap(
+        'VizieR VII/259', 'https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync',
+        "SELECT table_name, column_name, datatype, unit, description FROM TAP_SCHEMA.columns "
+        "WHERE table_name LIKE 'VII/259%'", 'csv'))
     _section('Mould et al. 2000 (arXiv source)')
     _guard('Mould 2000', _mould_source)
 
