@@ -61,6 +61,18 @@ document's recommendation differs from a decision here, this file wins.
     "Earth needs to have a well-built 3D model, same thing with the moon,
     same thing with major nearby galaxies. All of them need to be relatively
     accurate to their shape, color and so on").
+23. **The Milky Way and Andromeda models include every star that can be
+    mapped and shown accurately** (the owner's words: "The model of the
+    Milky Way and Andromeda should also include all the stars that we can
+    map and show accurately"). Project manager's reading, to be confirmed in
+    the design for the way-home stage: for the Milky Way, every star whose
+    distance is measured well enough to place it honestly in 3-D (Gaia
+    parallaxes), streamed by region and level of detail so a device loads
+    only what is in view, on top of a labelled model for the parts no
+    parallax reaches; for Andromeda, its resolved stars at their measured
+    sky positions, with depth along the line of sight marked as modelled
+    because no individual distances exist. The ceiling is hosting (about
+    1 GB for the whole site), not a chosen cap.
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
