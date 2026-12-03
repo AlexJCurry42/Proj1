@@ -26,6 +26,22 @@ const WEB_FADE = { anchorM: GALACTIC_CENTRE_M, fromLog: 21.15, toLog: 21.75 };
  * regions from burning out to white.
  */
 const WEB_LIGHT = 0.45;
+/**
+ * Interim exposure for the web, until the HDR pipeline measures it. The
+ * number of points landing on a pixel grows with the camera distance, so
+ * beyond WEB_EXPOSURE_FULL_M the light per point falls as d^-1.5 (between
+ * the d^-2 of a filled sheet and the d^-1 of thin filaments, chosen by eye
+ * on the first real build): the web keeps its texture when a whole survey
+ * fits on screen, in place of a white blot. Never below WEB_EXPOSURE_FLOOR,
+ * so the surveys still show as a glow around Earth in the widest view.
+ */
+const WEB_EXPOSURE_FULL_M = 1e25;
+const WEB_EXPOSURE_FLOOR = 0.008;
+export const webExposure = (d) => Math.max(WEB_EXPOSURE_FLOOR, Math.min(1, (WEB_EXPOSURE_FULL_M / d) ** 1.5));
+const webFade = (() => {
+  const region = regionFade(WEB_FADE);
+  return (fs) => region(fs) * webExposure(fs.d);
+})();
 
 /** The data layers this scene draws points for: file jobs for any other point layer are not fetched. */
 export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL]);
@@ -38,6 +54,6 @@ export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL]);
 export function createScene(renderer) {
   const layers = createLayerRegistry(renderer);
   layers.add(createEdgeLayer());
-  for (const id of POINT_LAYERS) layers.add(createPointLayer({ id, fade: regionFade(WEB_FADE), light: WEB_LIGHT }));
+  for (const id of POINT_LAYERS) layers.add(createPointLayer({ id, fade: webFade, light: WEB_LIGHT }));
   return { layers, dispose: () => layers.dispose() };
 }
