@@ -12,7 +12,7 @@
 //
 // What a layer chooses: the light of a MEASURED point, as a PointAppearance.
 
-import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK } from './chunks.js';
+import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK, DITHER_CHUNK } from './chunks.js';
 import { CLS_KIND_MASK, CLS_SOURCE_SHIFT, CLS_SOURCE_MASK, SOURCE_SIMULATED, KIND_RED_GALAXY, KIND_QUASAR, CLS_ENV_SHIFT, CLS_ENV_MASK, CLS_ENV_CLASSIFIED } from '../data.js';
 import { KERNEL_OF_SPACING } from '../exposure.js';
 import { NEAR_D } from '../camera.js';
@@ -210,7 +210,8 @@ uniform vec4 uEnvWeight;  // light weights of void, wall, filament, node
 uniform float uRingFromPx; // a simulated sprite this wide (target px) or wider is a hollow ring
 uniform float uCap;       // the brightest a sprite's centre may be (exposure.js pointPeak)
 uniform float uFade;      // the layer's fade times the chunk's arrival fade
-out float vRing;` : ''}
+out float vRing;
+flat out int vSeed;       // the point, for the dither of an 8-bit light buffer` : ''}
 out vec3 vLight;
 float gWidenMag = 0.0;    // rule H8 for a resolved glow: 5 log10(sprite / point)
 ${appearance.simulatedBrightness ? 'float lightLevel(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }' : ''}
@@ -251,6 +252,7 @@ void main() {
   int env = (aPoint.w >> ${CLS_ENV_SHIFT}) & ${CLS_ENV_MASK};
   float envWeight = (aPoint.w & ${CLS_ENV_CLASSIFIED}) != 0 ? uEnvWeight[env] : 1.0;
   vRing = simulated && gl_PointSize >= uRingFromPx ? 1.0 : 0.0;
+  vSeed = gl_VertexID;
   // exposure.js pointPeak: uLight is the exposure times the points this one stands for.
   vLight = light * min(uLight * envWeight / (k * k), uCap) * uFade * slab * kept;` : `vLight = light * uLight * ${appearance.photometric ? '1.0' : 'backgroundFalloff(gl_Position.w)'} * kept;`}
 }
@@ -275,9 +277,11 @@ void main() {
  * point wide enough to have a shape (vRing), a hollow ring carrying the same
  * total light, so the fill never takes a measured galaxy's look close up.
  */
-export const WEB_POINTS_FRAGMENT = `${FRAGMENT_HEAD}
+export const WEB_POINTS_FRAGMENT = `${FRAGMENT_HEAD}${DITHER_CHUNK}
 in vec3 vLight;
 in float vRing;
+flat in int vSeed;
+uniform float uStep;      // the light buffer's step (the rgba8 fallback: 1/255), 0 for half floats
 out vec4 outLight;
 
 void main() {
@@ -288,6 +292,8 @@ void main() {
   // unit disc, a ring of radius 0.65 and width 0.18 holds about 2 pi 0.65 0.18 sqrt(pi).
   float dr = (sqrt(r2) - 0.65) / 0.18;
   float ring = exp(-dr * dr) * 0.7673;
-  outLight = vec4(vLight * (vRing > 0.5 ? ring : exp(-3.0 * r2)), 0.0);
+  vec3 c = vLight * (vRing > 0.5 ? ring : exp(-3.0 * r2));
+  // An 8-bit buffer: dithered to its step (exposure.js ditherToStep), the same draw for the three channels.
+  outLight = vec4(ditherToStep(c, uStep, ditherUniform(gl_FragCoord.xy, vSeed)), 0.0);
 }
 `;

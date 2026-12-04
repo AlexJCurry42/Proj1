@@ -5,7 +5,8 @@
 //
 //   1. The web's points ADD their light into a half-resolution buffer of
 //      half floats (or, where a device cannot render into half floats, an
-//      8-bit buffer scaled down: the "rgba8" fallback).
+//      8-bit buffer scaled down, each write dithered to its step so faint
+//      light is kept on average: the "rgba8" fallback, ditherToStep).
 //   2. Each sprite widens to the projected mean spacing of the points drawn
 //      (kernelPx), carrying 1/k^2 of the light, so total light is conserved.
 //   3. A soft focal slab through the focus weights each point by its depth
@@ -164,6 +165,53 @@ export function statisticOfBytes(bytes, store) {
   let s1 = 0, s2 = 0;
   for (let i = 0; i < bytes.length; i += 4) { const l = bytes[i]; s1 += l; s2 += l * l; }
   return s1 > 0 ? s2 / s1 / 255 / store : null;
+}
+
+/**
+ * The statistic of an rgba8 read-back of a buffer the web WAS drawn into.
+ * An 8-bit target rounds each sprite's light to steps of 1/255 (stored
+ * units) as it adds it, so at a low exposure every sprite can round to
+ * nothing: an empty read then does not mean "no light", only "fainter than
+ * half a step". Taken as "nothing to measure" (null), the exposure held
+ * whatever value it had, and a view entered from a brighter one stayed up
+ * to a hundred times too dark. Here the empty read counts as that half
+ * step, an upper bound on the true statistic: the exposure it calls for is
+ * a lower bound on the right one, so the loop climbs without overshooting
+ * until the light shows, then measures it as usual (or stops at
+ * POINT_LIGHT_MAX, as the half-float path does on a faint view).
+ * @param {Uint8Array} bytes @param {number} store
+ * @returns {number} E[L^2]/E[L] in light units
+ */
+export function statisticOfDrawnBytes(bytes, store) {
+  return statisticOfBytes(bytes, store) ?? RGBA8_HALF_STEP / store;
+}
+/** One step of an 8-bit target, in stored units. */
+export const RGBA8_STEP = 1 / 255;
+/** Half of one 8-bit step, in stored units: what an rgba8 target rounds away. */
+export const RGBA8_HALF_STEP = RGBA8_STEP / 2;
+/**
+ * The step a light buffer's writes are dithered to, from its store (storeScale): an 8-bit step in the rgba8
+ * fallback (store RGBA8_STORE), none for half floats (store 1).
+ * @param {number} store
+ */
+export const storeStep = (store) => (store === RGBA8_STORE ? RGBA8_STEP : 0);
+
+/**
+ * Dithered rounding of one write to a target of `step` (the GLSL twin is in
+ * shaders/points.js and shaders/composite.js): down to a whole number of
+ * steps, plus one step with probability equal to the remainder (`u` uniform
+ * on [0, 1)). The target's own round-to-nearest then keeps it exactly.
+ * Plain rounding adds nothing for any write under half a step, and a wide
+ * web sprite is MOSTLY such writes: in the rgba8 fallback the far scales
+ * lost a third of their light and more, a loss the exposure cannot see
+ * (the light it measures is what survived). Dithered, every write keeps its
+ * light on average, so the 8-bit buffer holds the half-float one's light
+ * plus noise of under one step per write, which the many sprites a pixel
+ * sums average away. Step 0: unchanged (half floats).
+ * @param {number} value @param {number} step @param {number} u
+ */
+export function ditherToStep(value, step, u) {
+  return step > 0 ? Math.floor(value / step + u) * step : value;
 }
 
 /**

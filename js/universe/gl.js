@@ -27,7 +27,7 @@
 import { VERTEX_HEAD } from './shaders/chunks.js';
 import { magLimit, TEN_PC_M } from './handover.js';
 import { SCREEN_VERTEX, LUM_FRAGMENT, ENCODE_FRAGMENT, COMPOSITE_FRAGMENT } from './shaders/composite.js';
-import { lightTargetFormat, storeScale, decodeStatistic, statisticOfBytes, exposureTarget, approachExposure, exposureSettled, POINT_LIGHT_CAP } from './exposure.js';
+import { lightTargetFormat, storeScale, storeStep, decodeStatistic, statisticOfDrawnBytes, exposureTarget, approachExposure, exposureSettled, POINT_LIGHT_CAP } from './exposure.js';
 
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
 /** @typedef {import('../types/map-engine.js').Program} Program */
@@ -247,7 +247,8 @@ export function createRenderer(canvas, { hdrScale = 0.5, kernelCapPx = 8, lightF
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       gl.deleteSync(pending.fence);
       lt.pending = null;
-      const measured = rgba8 ? statisticOfBytes(bytes, storeScale('rgba8')) : decodeStatistic(bytes);
+      // (rgba8: the web was drawn, so an empty read is light rounded away, not darkness: exposure.js.)
+      const measured = rgba8 ? statisticOfDrawnBytes(bytes, storeScale('rgba8')) : decodeStatistic(bytes);
       const target = exposureTarget({ used: pending.used, alpha: pending.alpha, measured });
       if (target != null) {
         exposureState.statistic = /** @type {number} */ (measured) / (pending.used * pending.alpha);
@@ -299,6 +300,7 @@ export function createRenderer(canvas, { hdrScale = 0.5, kernelCapPx = 8, lightF
       gl.bindTexture(gl.TEXTURE_2D, t.light);
       gl.useProgram(lt.lum.handle);
       gl.uniform1i(lt.lum.uniforms.uLight, 0);
+      gl.uniform1f(lt.lum.uniforms.uStep, storeStep(store));
       screenPass(lt.lum);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, lt.pbo);
       if (format === 'rgba8') {

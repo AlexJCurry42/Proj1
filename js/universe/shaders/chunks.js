@@ -37,6 +37,24 @@ export const FRAGMENT_HEAD = `#version 300 es
 precision highp float;
 `;
 
+/**
+ * The dither of a write to an 8-bit light buffer (exposure.js ditherToStep):
+ * a uniform draw on [0, 1) hashed from the pixel and a seed (the point, so
+ * sprites that overlap draw apart), and the rounding it drives.
+ */
+export const DITHER_CHUNK = `
+// Interleaved gradient noise, shifted per seed. In floats: WebKit's GL returned 0 for every pixel
+// from an integer (uint multiply and shift) hash, which left the 8-bit buffer undithered there.
+float ditherUniform(vec2 fragCoord, int seed) {
+  int s = seed & 0xffff;
+  vec2 q = floor(fragCoord) + vec2(float(s % 509) * 5.588238, float((s / 509) % 131) * 7.123457);
+  return fract(52.9829189 * fract(dot(q, vec2(0.06711056, 0.00583715))));
+}
+vec3 ditherToStep(vec3 v, float step, float u) {
+  return step > 0.0 ? floor(v / step + u) * step : v;
+}
+`;
+
 /** Rotation into camera axes, projection, the depth convention, and rule H5. */
 export const FRAME_CHUNK = `
 uniform mat3 uRot;    // world axes -> camera axes (rows: right, up, -forward)

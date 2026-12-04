@@ -3027,6 +3027,45 @@ await test('universe/exposure: the web as light: buffer format and fallback, asi
   // The rgba8 fallback sums on the CPU: two texels of stored 51 and 102 (light 1.6 and 3.2 at 1/8): (1.6^2 + 3.2^2) / 4.8.
   near(E.statisticOfBytes(Uint8Array.from([51, 0, 0, 255, 102, 0, 0, 255, 0, 0, 0, 255]), 1 / 8), (1.6 ** 2 + 3.2 ** 2) / 4.8, 1e-9);
   assert.equal(E.statisticOfBytes(new Uint8Array(16), 1 / 8), null);
+  // A buffer the web was drawn into that reads empty is light rounded away, fainter than half an 8-bit step:
+  // that bound, not "nothing to measure", so the exposure climbs (and never past what the light calls for).
+  near(E.statisticOfDrawnBytes(new Uint8Array(16), 1 / 8), 0.5 / 255 * 8, 1e-12);
+  near(E.statisticOfDrawnBytes(Uint8Array.from([51, 0, 0, 255]), 1 / 8), 1.6, 1e-9, 'light that shows is measured as before');
+  {
+    // The rounding: a sprite whose stored light is under half a step adds nothing to an 8-bit target. A view whose
+    // right exposure is 100 times the current one reads empty; the bound's exposure is above the current one and
+    // at most the right one, and repeating it reaches the light (here the true statistic scales with the exposure).
+    const rightExposure = 0.5, perExposure = E.EXPOSURE_TARGET / rightExposure;
+    let e = rightExposure / 100;
+    for (let i = 0; i < 4; i++) {
+      const stored = perExposure * e * E.RGBA8_STORE;
+      const byte = Math.round(stored * 255);
+      const t = E.exposureTarget({ used: e, alpha: 1, measured: E.statisticOfDrawnBytes(Uint8Array.from([byte, 0, 0, 255]), E.RGBA8_STORE) });
+      assert.ok(t > e * 1.01 || byte > 0, `an empty read raises the exposure: ${e} -> ${t}`);
+      assert.ok(t <= rightExposure * 1.000001 || byte > 0, `and never past the right one: ${t}`);
+      e = t;
+    }
+    near(e, rightExposure, 0.2 * rightExposure, 'the climb reaches the light');
+  }
+  // The dither of an 8-bit write: whole steps, the remainder kept on average. Plain rounding of a write under half
+  // a step adds nothing; dithered, the mean over the draw is the write itself, whatever its size.
+  assert.equal(E.storeStep(E.RGBA8_STORE), 1 / 255);
+  assert.equal(E.storeStep(1), 0, 'half floats are not dithered');
+  assert.equal(E.ditherToStep(0.123, 0, 0.9), 0.123);
+  for (const v of [0.1 / 255, 0.49 / 255, 0.7 / 255, 3.3 / 255, 0.5]) {
+    let mean = 0;
+    const N = 1000;
+    for (let i = 0; i < N; i++) {
+      const q = E.ditherToStep(v, E.RGBA8_STEP, (i + 0.5) / N);
+      assert.ok(Math.abs(q * 255 - Math.round(q * 255)) < 1e-9, `a whole number of steps: ${q * 255}`);
+      assert.ok(q >= v - E.RGBA8_STEP && q <= v + E.RGBA8_STEP, 'within one step of the write');
+      mean += q / N;
+    }
+    near(mean, v, 1e-3 * E.RGBA8_STEP, `the dithered write keeps its light on average: ${v * 255} steps`);
+  }
+  // A wide sprite's edge: 200 overlapping writes of 0.3 of a step are lost to rounding, kept by the dither.
+  assert.equal(200 * Math.round(0.3), 0);
+  near([...Array(200)].reduce((s, _, i) => s + E.ditherToStep(0.3 / 255, E.RGBA8_STEP, ((i * 0.618034) % 1)), 0), 60 / 255, 1.01 / 255);
   // The exposure: the light that puts the statistic at the target, the fade divided out.
   near(E.exposureTarget({ used: 0.5, alpha: 1, measured: 3.2 }), 0.25, 1e-12);
   near(E.exposureTarget({ used: 0.5, alpha: 0.5, measured: 1.6 }), 0.25, 1e-12, 'a half-faded web is not brightened back');

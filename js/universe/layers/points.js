@@ -22,7 +22,7 @@
 import { pointsVertex, POINTS_FRAGMENT, WEB_POINTS_FRAGMENT, WEB_APPEARANCE, RING_FROM_PX } from '../shaders/points.js';
 import { arrivalFade, holeUniform } from '../handover.js';
 import { cutChunks, chunkWant, chunkInView, POINTS_PER_PX2 } from '../chunks.js';
-import { POINT_PX, SLABS, ENV_WEIGHTS, POINT_LIGHT_CAP } from '../exposure.js';
+import { POINT_PX, SLABS, ENV_WEIGHTS, POINT_LIGHT_CAP, storeStep } from '../exposure.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
 /** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
@@ -261,6 +261,8 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
       const perPoint = typeof light === 'function' ? light(fs) : light;
       const base = web ? perPoint * (pass.exposure ?? 0) : perPoint * prepared.alpha;
       if (web) gl.uniform1f(u.uCap, POINT_LIGHT_CAP * (pass.lightStore ?? 1));
+      // An 8-bit light buffer: each write dithered to its step, so faint sprite edges keep their light (exposure.js ditherToStep).
+      if (web) gl.uniform1f(u.uStep ?? null, storeStep(pass.lightStore ?? 1));
       /** @type {HeldSet | null} */
       let bound = null;
       for (const { set: s, chunk: c, index, n } of prepared.items) {

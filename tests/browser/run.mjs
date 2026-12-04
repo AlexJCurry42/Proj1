@@ -3867,6 +3867,57 @@ await scenario('universe map: the Slice switch thins the focal slab and "Real da
   await ctx.close();
 });
 
+await scenario('universe map: the 8-bit fallback matches half-float brightness at every scale, the Solar System to the whole universe', async () => {
+  // Without half-float targets the web's light adds into an 8-bit buffer. Plain rounding dropped every write under
+  // half a step, so a wide sprite's edges, and at a low exposure whole sprites, added nothing: a view entered from
+  // the whole universe kept its exposure (an empty read was taken for an empty view) and the cosmic web at 10^25.75 m
+  // drew an eighth of its light. The bound on the frame's total light (r + g + b over every pixel): 5%. The exposure
+  // settles within EXPOSURE_SETTLED (2%) of its target on either path and the dither's noise averages out over the
+  // frame (Chromium: within 0.4% at every scale); WebKit's half-float statistic reads about 10% under its own 8-bit
+  // one and both of Chromium's at 10^25.75 m and 10^27 m, which the tone map turns into up to 3% of light. Before the
+  // fix the frames differed by 7% (10^27 m), 20% (10^22.75 m) and 87% (10^25.75 m).
+  const BOUND = 0.05;
+  const SCALES = [12.85, 17.3, 20.9, 22.75, 25.75, 27.0];
+  const rows = {};
+  for (const format of ['rgba16f', 'rgba8']) {
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: async (c) => {
+      if (format === 'rgba8') {
+        await c.addInitScript(() => {
+          const get = WebGL2RenderingContext.prototype.getExtension;
+          WebGL2RenderingContext.prototype.getExtension = function (name) { return /color_buffer_(half_)?float/i.test(name) ? null : get.call(this, name); };
+        });
+      }
+    } });
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    // In order from the whole universe the map opens on: each view is entered with the last one's exposure.
+    for (const logD of SCALES) {
+      await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), { focus: [0, 0, 0], logD, yaw: 0.6, pitch: 0.5 });
+      let d;
+      for (let i = 0; i < 200; i++) { d = await universeDebug(page); if (!d.looping && d.workers === 0) break; await page.waitForTimeout(150); }
+      assert(!d.looping && d.workers === 0, `${format}: the view at 10^${logD} m settles: ${JSON.stringify(d.light)}`);
+      const r = await page.evaluate(async () => {
+        const m = await import('./js/universe/mode.js');
+        const img = m.universeReadPixels(null), b = atob(img.data);
+        let sum = 0;
+        for (let i = 0; i < b.length; i += 4) sum += b.charCodeAt(i) + b.charCodeAt(i + 1) + b.charCodeAt(i + 2);
+        return { sum, light: m.universeDebug().light };
+      });
+      assert(r.light?.format === format, `the light buffer is ${format} as asked: ${r.light?.format}`);
+      (rows[logD] ??= {})[format] = { exposure: +r.light.exposure.toPrecision(4), target: +(r.light.target ?? 0).toPrecision(4), statistic: +(r.light.statistic ?? 0).toPrecision(4), sum: r.sum };
+    }
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    await ctx.close();
+  }
+  const off = [];
+  for (const logD of SCALES) {
+    const { rgba16f: h, rgba8: e } = rows[logD];
+    off.push([logD, (e.sum - h.sum) / h.sum]);
+    console.log(`      10^${logD} m: half-float exposure ${h.exposure} (target ${h.target}), light ${h.sum}; 8-bit exposure ${e.exposure} (target ${e.target}), light ${e.sum} (${(100 * off.at(-1)[1]).toFixed(2)}%)`);
+  }
+  for (const [logD, x] of off) assert(Math.abs(x) <= BOUND, `the 8-bit fallback draws 10^${logD} m as bright as half floats, within ${100 * BOUND}%: ${JSON.stringify(rows[logD])}`);
+});
+
 await scenario('universe map: ?universe=1 opens the map on the whole universe, draws the web from meta.json, and returns to the sky', async () => {
   // Without the switch nothing changes: the old row, and not one byte of js/universe/ fetched.
   {

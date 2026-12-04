@@ -9,7 +9,7 @@
 //              (exposure.js decodeStatistic reads it back)
 //   composite  light buffer -> asinh tone map, added over the screen
 
-import { VERTEX_HEAD, FRAGMENT_HEAD } from './chunks.js';
+import { VERTEX_HEAD, FRAGMENT_HEAD, DITHER_CHUNK } from './chunks.js';
 import { TONE_MID, TONE_WHITE, STAT_LOG_RANGE } from '../exposure.js';
 
 /** @param {number} x */
@@ -28,13 +28,16 @@ void main() {
 }
 `;
 
-export const LUM_FRAGMENT = `${FRAGMENT_HEAD}
+export const LUM_FRAGMENT = `${FRAGMENT_HEAD}${DITHER_CHUNK}
 uniform sampler2D uLight;
+uniform float uStep;       // the target's step (the rgba8 fallback: 1/255), 0 for half floats
 in vec2 vUv;
 out vec4 outLum;
 void main() {
   // Bilinear at the centre of a 2 x 2 block of the light buffer: their mean.
   float l = dot(texture(uLight, vUv).rgb, ${LUMINANCE});
+  // An 8-bit target: dithered, so the faint texels the mean makes are not rounded out of the statistic.
+  l = ditherToStep(vec3(l), uStep, ditherUniform(gl_FragCoord.xy, 0)).x;
   outLum = vec4(l, l * l, 0.0, 1.0);
 }
 `;
