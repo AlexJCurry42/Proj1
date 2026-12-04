@@ -95,7 +95,7 @@ function startServer() {
         SRV.log.push({ t: Date.now(), p: asked, q: u.search, cc: req.headers['cache-control'] || '', mode: req.headers['sec-fetch-mode'] || '' });
         if (SRV.log.length > 2000) SRV.log.shift();
         (SRV.queries[asked] ||= []).push(u.search);
-        if (SRV.down) { req.socket.destroy(); return; }
+        if (SRV.down && !SRV.upPaths?.[asked]) { req.socket.destroy(); return; }
         if (SRV.delay[asked]) await new Promise((r) => setTimeout(r, SRV.delay[asked]));
         if (SRV.status[asked]) { res.writeHead(SRV.status[asked], { 'content-type': 'text/html' }); res.end(`<h1>${SRV.status[asked]}</h1>`); return; }
         if (SRV.redirect[asked]) { res.writeHead(302, { location: SRV.redirect[asked] }); res.end(); return; }
@@ -4733,14 +4733,65 @@ await diagnostic('diagnostic: WebKit slow reload', async () => {
     } finally { resetServer(); await ctx.close(); }
   }
   const instant = (src) => src.replace('const NAV_TIMEOUT_MS = 2500;', 'const NAV_TIMEOUT_MS = 0;');
-  await experiment('A reload slow, fresh session', {});
-  await experiment('B reload slow after an offline reload (+3 s)', { offlineFirst: 3000 });
-  await experiment('C reload slow after an offline reload (+20 s)', { offlineFirst: 20000 });
-  await experiment('D reload slow after idle 20 s (no offline)', { idle: 20000 });
-  await experiment('E reload fast after an offline reload (+20 s)', { offlineFirst: 20000, delay: 0 });
-  await experiment('F navigation slow after an offline reload (+20 s)', { offlineFirst: 20000, act: 'goto' });
-  await experiment('G reload slow, timeout 0, after an offline reload (+20 s)', { offlineFirst: 20000, variant: instant });
-  await experiment('H reload slow, timeout 0, fresh session', { variant: instant });
+  if (process.env.SW_DIAG_FIRST === '1') {   // round 1 (run 47259708501): answered
+    await experiment('A reload slow, fresh session', {});
+    await experiment('B reload slow after an offline reload (+3 s)', { offlineFirst: 3000 });
+    await experiment('C reload slow after an offline reload (+20 s)', { offlineFirst: 20000 });
+    await experiment('D reload slow after idle 20 s (no offline)', { idle: 20000 });
+    await experiment('E reload fast after an offline reload (+20 s)', { offlineFirst: 20000, delay: 0 });
+    await experiment('F navigation slow after an offline reload (+20 s)', { offlineFirst: 20000, act: 'goto' });
+    await experiment('G reload slow, timeout 0, after an offline reload (+20 s)', { offlineFirst: 20000, variant: instant });
+    await experiment('H reload slow, timeout 0, fresh session', { variant: instant });
+  }
+  // Round 2: does the page lose its worker after an offline reload, and does
+  // the failing update check of sw.js (offline) decide it? State sampled
+  // while offline, then one fast reload with the server back.
+  const swState = (page) => page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
+    const ctl = navigator.serviceWorker.controller;
+    const ping = ctl ? await new Promise((resolve) => {
+      const ch = new MessageChannel();
+      const t = setTimeout(() => resolve('no answer'), 2000);
+      ch.port1.onmessage = (e) => { clearTimeout(t); resolve(e.data?.version || '?'); };
+      ctl.postMessage({ type: 'dsa-version' }, [ch.port2]);
+    }) : null;
+    const regs = (await navigator.serviceWorker.getRegistrations().catch(() => [])).length;
+    return { ctl: !!ctl, regs, active: reg?.active?.state || null, waiting: reg?.waiting?.state || null, installing: reg?.installing?.state || null, ping };
+  }).catch((err) => `evaluate failed: ${err.message.slice(0, 80)}`);
+  async function lose(label, { swUp = false, offline = true, wait = 20000 }) {
+    const { ctx, page } = await swSession({ swBody: SW_DIAG + SW_SRC });
+    try {
+      const states = [];
+      SRV.log = [];
+      const t0 = Date.now();
+      if (offline) {
+        SRV.down = true;
+        if (swUp) SRV.upPaths = { '/sw.js': true };
+      }
+      await page.reload();
+      await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 }).catch(() => {});
+      for (const at of [0, 5000, 10000, wait]) {
+        await page.waitForTimeout(Math.max(0, at - (Date.now() - t0)));
+        states.push([Math.round((Date.now() - t0) / 1000), await swState(page)]);
+      }
+      SRV.down = false; SRV.upPaths = {};
+      const offlineLog = SRV.log.filter((r) => r.p === '/' || r.p === '/sw.js' || r.p === '/__swlog').map((r) => `${r.t - t0} ${r.p}${r.q.slice(0, 40)}`);
+      SRV.log = [];
+      const t1 = Date.now();
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const n = await navTiming(page);
+      await page.waitForTimeout(1500);
+      const log = SRV.log.filter((r) => r.p === '/' || r.p === '/sw.js' || r.p === '/__swlog')
+        .map((r) => `${r.t - t1} ${r.p}${r.p === '/__swlog' ? ` ${new URLSearchParams(r.q).get('id')} ${new URLSearchParams(r.q).get('ev')}` : r.q}`);
+      const warn = page.__console.filter((l) => /service|worker|sw\.js/i.test(l)).slice(-5);
+      console.log(`      DIAG2 ${ENGINE} ${label}: ${JSON.stringify({ controlledReload: n?.workerStart > 0, states, offlineLog, log, warn })}`);
+    } finally { resetServer(); await ctx.close(); }
+  }
+  for (let i = 1; i <= 3; i++) {
+    await lose(`V1.${i} offline, sw.js unreachable too`, {});
+    await lose(`V2.${i} offline, sw.js still answers`, { swUp: true });
+    await lose(`V0.${i} online throughout`, { offline: false });
+  }
 });
 
 // ---------------------------------------------------------------- done ---
