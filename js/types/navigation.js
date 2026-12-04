@@ -134,8 +134,8 @@
  * @property {() => void} [showObjectLoading]                                            js/detailpanel.js
  * @property {() => void} [closeObject]                                                  js/detailpanel.js
  * @property {() => boolean} [objectShown]                                               js/detailpanel.js
- * @property {(query: string, hooks: { onNetwork?: () => void }) => Promise<SearchOutcome>} [resolveSearch]  js/searchui.js (js/search.js)
- * @property {(where: { raDeg: number, decDeg: number, radiusDeg?: number, fallback?: import('../detailpanel.js').DetailObject }) => Promise<LookupOutcome>} [lookupObject]  js/skytap.js
+ * @property {(query: string, hooks: { onNetwork?: () => void, signal?: AbortSignal }) => Promise<SearchOutcome>} [resolveSearch]  js/searchui.js (js/search.js)
+ * @property {(where: { raDeg: number, decDeg: number, radiusDeg?: number, fallback?: import('../detailpanel.js').DetailObject }, options?: { signal?: AbortSignal }) => Promise<LookupOutcome>} [lookupObject]  js/skytap.js
  * @property {(stop: TourStop, signal: AbortSignal) => Promise<boolean>} [flyTour]       js/tours.js: true when it landed
  * @property {(speed: number) => void} [setPlayback]                                     js/timeui.js: 0 stops
  * @property {(scene: SceneId) => boolean} [sceneAvailable]                              js/layersdock.js

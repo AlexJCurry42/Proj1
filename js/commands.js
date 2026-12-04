@@ -399,7 +399,7 @@ export function createDispatcher(deps = {}) {
       /** @type {import('./types/navigation.js').SearchOutcome} */
       let out;
       try {
-        out = await ports.resolveSearch(p.query, { onNetwork: () => { if (task.current()) o.onNetwork?.(); } });
+        out = await ports.resolveSearch(p.query, { onNetwork: () => { if (task.current()) o.onNetwork?.(); }, signal: task.signal });
       } catch (err) {
         out = { ok: false, code: 'unreachable', reason: "Search can't reach the name service right now. Try a suggestion or coordinates." };
       }
@@ -430,7 +430,7 @@ export function createDispatcher(deps = {}) {
       ports.showObjectLoading?.();
       /** @type {import('./types/navigation.js').LookupOutcome} */
       let out;
-      try { out = await lookup({ raDeg: p.raDeg, decDeg: p.decDeg, radiusDeg: p.radiusDeg, fallback: p.fallback }); }
+      try { out = await lookup({ raDeg: p.raDeg, decDeg: p.decDeg, radiusDeg: p.radiusDeg, fallback: p.fallback }, { signal: task.signal }); }
       catch (err) { out = { ok: false, reason: 'No details are available for that object right now.' }; }
       if (!task.current()) return stopped(task);
       const record = out.ok ? cleanDetail(out.record) : null;

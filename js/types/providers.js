@@ -24,7 +24,7 @@
  */
 
 /**
- * @typedef {'offline' | 'unreachable' | 'missing' | 'rejected' | 'unknown-service'} NetErrorKind
+ * @typedef {'offline' | 'unreachable' | 'missing' | 'rejected' | 'unknown-service' | 'aborted'} NetErrorKind
  * @typedef {Error & { kind: NetErrorKind, status?: number }} NetError
  */
 

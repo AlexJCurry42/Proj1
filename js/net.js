@@ -13,6 +13,38 @@ import { SERVICES } from './services.js';
 
 const DEFAULT_TIMEOUT_MS = 10000;
 
+// ------------------------------------------------------------ aborting ---
+// A lookup that the person has moved on from is aborted by its caller (the
+// command lane's signal, js/commands.js), and that abort must reach the
+// request itself, alongside the request's own timeout. AbortSignal.any does
+// that, but older Safari lacks it, so this does it by hand.
+/**
+ * One signal that aborts when any of `signals` does (with that one's
+ * reason). Call dispose() once the work is done: it removes the listeners
+ * from the sources, so a long-lived source does not collect them.
+ * @param {...(AbortSignal | null | undefined)} signals
+ * @returns {{ signal: AbortSignal, dispose: () => void }}
+ */
+export function combineSignals(...signals) {
+  const ctrl = new AbortController();
+  const sources = signals.filter((s) => s != null);
+  const dispose = () => { for (const s of sources) s.removeEventListener('abort', onAbort); };
+  /** @this {AbortSignal} */
+  function onAbort() { dispose(); ctrl.abort(this.reason); }
+  const already = sources.find((s) => s.aborted);
+  if (already) ctrl.abort(already.reason);
+  else for (const s of sources) s.addEventListener('abort', onAbort);
+  return { signal: ctrl.signal, dispose };
+}
+
+/** True for the rejection of work its caller aborted (not a failure). @param {unknown} err */
+export const isAbort = (err) => /** @type {{ name?: string } | null} */ (err)?.name === 'AbortError';
+
+/** The error thrown for work its caller aborted. @param {AbortSignal} signal */
+function abortedError(signal) {
+  return Object.assign(new Error('aborted by its caller'), { name: 'AbortError', kind: 'aborted', cause: signal.reason });
+}
+
 // ------------------------------------------------------------ failures ---
 // Every error thrown from this module carries `kind`, which callers turn
 // into their own plain wording. Its `message` is for logs only: it is never
@@ -24,6 +56,7 @@ const DEFAULT_TIMEOUT_MS = 10000;
 //   rejected        the service refused the request itself (any other 4xx,
 //                   e.g. 400 for a query it cannot parse)
 //   unknown-service a programming error: no such key in js/services.js
+//   aborted         the caller aborted it (name 'AbortError'): not a failure
 /**
  * @param {NetErrorKind} kind
  * @param {string} message
@@ -117,6 +150,8 @@ const movesOn = (err) => err.status !== 400;
  * Returns { data, mirror, host, empty }. When no mirror answers, throws
  * kind 'unreachable' (or 'offline'); a 400 throws kind 'rejected' at once
  * (unless an earlier mirror already gave an empty answer, which stands).
+ * `signal` aborts the request in flight and throws an AbortError (see
+ * isAbort): no further mirror is tried for work its caller gave up on.
  * @template [T=string]
  * @param {ServiceKey} key
  * @param {(base: string) => string} buildUrl
@@ -125,12 +160,13 @@ const movesOn = (err) => err.status !== 400;
  *   isEmpty?: ((data: T) => boolean) | null,
  *   timeoutMs?: number,
  *   pin?: string | null,
- *   fetchImpl?: typeof fetch | null
+ *   fetchImpl?: typeof fetch | null,
+ *   signal?: AbortSignal | null
  * }} [options]
  * @returns {Promise<MirrorAnswer<T>>}
  */
 export async function fetchFromMirrors(key, buildUrl, {
-  parse = /** @type {(text: string) => T} */ ((t) => t), isEmpty = null, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null
+  parse = /** @type {(text: string) => T} */ ((t) => t), isEmpty = null, timeoutMs = MIRROR_TIMEOUT_MS, pin = null, fetchImpl = null, signal = null
 } = {}) {
   /** @type {typeof fetch} */
   const doFetch = fetchImpl || ((input, init) => fetch(input, init));
@@ -142,10 +178,12 @@ export async function fetchFromMirrors(key, buildUrl, {
   /** @type {MirrorAnswer<T> | null} */
   let emptyAnswer = null;
   for (const mirror of order) {
+    if (signal?.aborted) throw abortedError(signal);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const both = combineSignals(controller.signal, signal);
     try {
-      const res = await doFetch(buildUrl(mirror.url), { signal: controller.signal });
+      const res = await doFetch(buildUrl(mirror.url), { signal: both.signal });
       if (!res.ok) throw netError(res.status === 400 ? 'rejected' : 'unreachable', `HTTP ${res.status}`, { status: res.status });
       const text = await res.text();
       let data;
@@ -160,6 +198,9 @@ export async function fetchFromMirrors(key, buildUrl, {
       if (!pin) stickyMirror.set(key, mirror.url);
       return answer;
     } catch (caught) {
+      // Aborted by the caller: not this mirror's fault, and no reason to
+      // ask the next one.
+      if (signal?.aborted) throw abortedError(signal);
       const e = /** @type {Partial<NetError>} */ (caught);
       // (A DOMException's message is read-only: wrap rather than rewrite.)
       const err = e.kind ? /** @type {NetError} */ (e)
@@ -169,6 +210,7 @@ export async function fetchFromMirrors(key, buildUrl, {
       lastErr = err;
     } finally {
       clearTimeout(timer);
+      both.dispose();
     }
   }
   if (emptyAnswer) {

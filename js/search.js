@@ -3,7 +3,7 @@
 // (js/services.js). resolveQuery is the search.run command's port
 // (js/commands.js): it finds a place and never moves the view itself.
 
-import { fetchFromMirrors } from './net.js';
+import { fetchFromMirrors, isAbort } from './net.js';
 import { findLocalMatch, suggestionCoords } from './suggest.js';
 import { humanObjectType } from './simbad.js';
 import { serviceCredit } from './services.js';
@@ -84,14 +84,15 @@ const sesameHit = (doc) => [...doc.querySelectorAll('Resolver')]
  * The result names the mirror that answered (result.mirror), for the credit.
  * This is the app's NameResolver (js/types/providers.js).
  * @param {string} name
+ * @param {{ signal?: AbortSignal | null }} [options] aborts the lookup (an AbortError)
  * @returns {Promise<import('./types/providers.js').NameResolution>}
  */
-export async function resolveName(name) {
+export async function resolveName(name, { signal = null } = {}) {
   const key = name.trim().toLowerCase();
   if (sesameCache.has(key)) return sesameCache.get(key);
 
   const { data: doc, mirror, empty } = await fetchFromMirrors('sesame', (base) => base + encodeURIComponent(name.trim()),
-    { parse: parseSesameXml, isEmpty: (d) => !sesameHit(d) });
+    { parse: parseSesameXml, isEmpty: (d) => !sesameHit(d), signal });
   if (empty) throw Object.assign(new Error(`"${name}" was not found`), { notFound: true });
 
   const resolver = sesameHit(doc);
@@ -125,11 +126,13 @@ export function getHistory() {
  * `onNetwork` is called when it goes to the network (the "Searching…"
  * state). Never throws and never moves the view: the search.run command
  * (js/commands.js) decides what happens with the answer, and drops it if
- * the person has moved on. Failures come back as one plain sentence.
- * @param {string} rawQuery @param {{ onNetwork?: () => void }} [hooks]
+ * the person has moved on, and aborts `signal` so the request in flight is
+ * cancelled: that rejects with an AbortError, which is not a failure and
+ * gets no sentence). Failures come back as one plain sentence.
+ * @param {string} rawQuery @param {{ onNetwork?: () => void, signal?: AbortSignal | null }} [hooks]
  * @returns {Promise<import('./types/navigation.js').SearchOutcome>}
  */
-export async function resolveQuery(rawQuery, { onNetwork } = {}) {
+export async function resolveQuery(rawQuery, { onNetwork, signal = null } = {}) {
   const query = rawQuery.trim();
   const coords = parseCoordinates(query);
   if (coords) {
@@ -145,8 +148,9 @@ export async function resolveQuery(rawQuery, { onNetwork } = {}) {
   onNetwork?.();
   let result;
   try {
-    result = await resolveName(query);
+    result = await resolveName(query, { signal });
   } catch (err) {
+    if (isAbort(err)) throw err;
     // Exactly ONE message, and never a raw error string.
     if (err.notFound) return { ok: false, code: 'not-found', reason: searchNotFoundMsg(query) };
     if (err.kind === 'offline') return { ok: false, code: 'offline', reason: SEARCH_OFFLINE_MSG };

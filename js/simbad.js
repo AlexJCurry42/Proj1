@@ -2,7 +2,7 @@
 // dictionary and the cone search around a tapped position, through the
 // mirror failover. (Split out of js/ui.js unchanged.)
 
-import { fetchJSON, fetchFromMirrors } from './net.js';
+import { fetchJSON, fetchFromMirrors, isAbort } from './net.js';
 import { tapQueryUrl, parseTapJson, serviceCredit } from './services.js';
 import { showToast } from './toast.js';
 import { parallaxDistance, measurement } from './parallax.js';
@@ -50,8 +50,10 @@ export async function humanObjectType(code) {
  *  catalogue source with a precise position passes a few arcseconds, so the
  *  nearest SIMBAD object is not presented as the thing tapped when it is
  *  merely nearby. No object within the radius throws with `noMatch` set.
- *  @param {unknown} ra @param {unknown} dec @param {number} [radiusDeg] @returns {Promise<SimbadObject>} */
-export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
+ *  `signal` aborts the lookup's requests (it then rejects with an AbortError).
+ *  @param {unknown} ra @param {unknown} dec @param {number} [radiusDeg]
+ *  @param {{ signal?: AbortSignal | null }} [options] @returns {Promise<SimbadObject>} */
+export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02, { signal = null } = {}) {
   // Never let bad inputs reach the ADQL string — "CIRCLE('ICRS', undefined,…)"
   // is a guaranteed HTTP 400 from the TAP parser.
   const raNum = Number(ra), decNum = Number(dec);
@@ -80,7 +82,7 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
   // the CDS host is down. A failure throws with a `kind` (js/net.js); the
   // tap handler has its own fixed wording for it (js/app.js) and never
   // shows the error's message.
-  const { data: json, mirror } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, query), { parse: parseTapJson });
+  const { data: json, mirror } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, query), { parse: parseTapJson, signal });
   const rows = json.data || [];
   if (!rows.length) {
     // Not a failure of the service: nothing catalogued within the radius.
@@ -126,11 +128,15 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
     if (Number.isInteger(oid)) {
       const magQuery = `SELECT V FROM allfluxes WHERE oidref = ${oid}`;
       const { data: magJson } = await fetchFromMirrors('simbadTap', (base) => tapQueryUrl(base, magQuery),
-        { parse: parseTapJson, pin: mirror.url });
+        { parse: parseTapJson, pin: mirror.url, signal });
       const v = /** @type {number | null | undefined} */ (magJson.data?.[0]?.[0]);
       if (v != null) result.mag = v;
     }
-  } catch (err) { /* magnitude is a bonus, never a blocker */ }
+  } catch (err) {
+    // Magnitude is a bonus, never a blocker; but an aborted lookup is not
+    // cached without it.
+    if (isAbort(err)) throw err;
+  }
 
   simbadCache.set(key, result);
   return result;

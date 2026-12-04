@@ -1836,6 +1836,66 @@ await test('net: every failure carries a kind callers can word plainly; unknown 
   resetMirrorState();
 });
 
+await test('net: combineSignals aborts when either source does, and lets go of its sources', async () => {
+  const { combineSignals, isAbort, fetchFromMirrors, resetMirrorState } = await import('../js/net.js');
+  // A source that counts its live abort listeners.
+  const counted = () => {
+    const ctrl = new AbortController();
+    let live = 0;
+    const add = ctrl.signal.addEventListener.bind(ctrl.signal), remove = ctrl.signal.removeEventListener.bind(ctrl.signal);
+    ctrl.signal.addEventListener = (t, fn, o) => { if (t === 'abort') live++; add(t, fn, o); };
+    ctrl.signal.removeEventListener = (t, fn, o) => { if (t === 'abort') live--; remove(t, fn, o); };
+    return { ctrl, live: () => live };
+  };
+  for (const which of [0, 1]) {
+    const a = counted(), b = counted();
+    const both = combineSignals(a.ctrl.signal, b.ctrl.signal);
+    assert.ok(!both.signal.aborted, 'neither source aborted yet');
+    assert.equal(a.live() + b.live(), 2, 'one listener on each source');
+    [a, b][which].ctrl.abort(`why-${which}`);
+    assert.ok(both.signal.aborted, `aborting source ${which} aborts the combined signal`);
+    assert.equal(both.signal.reason, `why-${which}`, 'with that source\'s reason');
+    assert.equal(a.live() + b.live(), 0, 'an abort removes every listener');
+  }
+  {
+    const a = counted(), b = counted();
+    const both = combineSignals(a.ctrl.signal, null, b.ctrl.signal, undefined);
+    both.dispose();
+    assert.equal(a.live() + b.live(), 0, 'dispose() removes every listener');
+    a.ctrl.abort();
+    assert.ok(!both.signal.aborted, 'a disposed combination no longer follows its sources');
+    both.dispose(); // twice is harmless
+  }
+  {
+    const a = new AbortController();
+    a.abort('early');
+    const both = combineSignals(a.signal, new AbortController().signal);
+    assert.ok(both.signal.aborted && both.signal.reason === 'early', 'an already-aborted source aborts at once');
+  }
+  // In fetchFromMirrors: a caller's abort cancels the request in flight
+  // (the timeout still applies too) and never moves on to the next mirror.
+  resetMirrorState();
+  const calls = [];
+  const hang = (url, init) => new Promise((resolve, reject) => {
+    calls.push(url);
+    init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+  });
+  const caller = new AbortController();
+  const p = fetchFromMirrors('simbadTap', (b) => b, { fetchImpl: hang, signal: caller.signal });
+  await Promise.resolve();
+  caller.abort('newer');
+  let err = null;
+  try { await p; } catch (e) { err = e; }
+  assert.ok(isAbort(err) && err.kind === 'aborted', `an aborted lookup rejects with an AbortError, got ${err?.name} ${err?.kind}`);
+  assert.equal(calls.length, 1, 'the next mirror is not asked for a lookup its caller aborted');
+  calls.length = 0;
+  err = null;
+  try { await fetchFromMirrors('simbadTap', (b) => b, { fetchImpl: hang, timeoutMs: 10, signal: new AbortController().signal }); } catch (e) { err = e; }
+  assert.ok(err && err.kind === 'unreachable' && /timed out/.test(err.cause?.message) && calls.length > 1,
+    `a timeout with a live caller signal is still a timeout that moves on: ${err?.kind} ${err?.cause?.message} ${calls.length}`);
+  resetMirrorState();
+});
+
 await test('fetchFromMirrors: an empty answer asks the next mirror; unreachable and not found stay distinct', async () => {
   const { fetchFromMirrors, resetMirrorState } = await import('../js/net.js');
   const { SERVICES } = await import('../js/services.js');

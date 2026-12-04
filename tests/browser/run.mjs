@@ -2167,8 +2167,8 @@ await scenario('search: "Searching…" shows only while the current search is on
   await submit('M31');
   await waitFor(page, () => /Andromeda/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 3000, 'M31 resolved locally');
   assert(!(await busy()), '"Searching…" must clear the moment a local result supersedes the network search');
-  await page.waitForTimeout(7500); // both mirrors have failed by now
-  assert(asked === 2, `premise: the superseded search ran its course (${asked} requests)`);
+  await page.waitForTimeout(7500); // both mirrors would have failed by now
+  assert(asked === 1, `the superseded search is cancelled, so its fallback mirror is never asked (${asked} requests)`);
   assert(!(await busy()), '"Searching…" must not be left on by a superseded search');
   assert((await errorToasts()).length === 0, `a superseded search says nothing: ${JSON.stringify(await errorToasts())}`);
 
@@ -2192,6 +2192,56 @@ await scenario('search: "Searching…" shows only while the current search is on
   const errs = await errorToasts();
   assert(errs.length === 1 && /can.t reach the name service/.test(errs[0].text),
     `one message, for the current search only: ${JSON.stringify(errs)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('search: an overtaken name lookup is cancelled on the network, silently, and the fallback is not asked', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await watchToasts(page);
+  // The first name hangs (then fails, if nobody cancelled it); the second answers at once.
+  const asked = [];
+  await page.route((u) => SESAME_HOST(new URL(u)), async (route) => {
+    const u = new URL(route.request().url());
+    const name = decodeURIComponent(u.search.slice(1));
+    asked.push(name);
+    if (/slow/.test(name)) {
+      await new Promise((r) => setTimeout(r, 8000));
+      await route.abort('connectionrefused').catch(() => { /* cancelled by the page */ });
+      return;
+    }
+    await route.fulfill({ status: 200, headers: CORS, contentType: 'text/xml', body: sesameXml('Xyzzy Second', 150.1, 2.2) })
+      .catch(() => { /* page gone */ });
+  });
+  const failed = [];
+  /** @type {Promise<void>} */
+  const slowFailed = new Promise((resolve) => page.on('requestfailed', (r) => {
+    if (!SESAME_HOST(new URL(r.url()))) return;
+    failed.push({ url: decodeURIComponent(r.url()), why: r.failure()?.errorText || '' });
+    if (/slow/.test(decodeURIComponent(r.url()))) resolve();
+  }));
+  const consoleFrom = page.__console.length;
+  const submit = async (q) => {
+    await page.fill('#search-input', q);
+    await page.press('#search-input', 'Enter');
+  };
+  await submit('zzqq slow');
+  await waitFor(page, () => document.getElementById('search-form').getAttribute('aria-busy') === 'true', null, 3000, '"Searching…" for the slow lookup');
+  assert(asked.length === 1, `premise: the slow lookup is on the network (${JSON.stringify(asked)})`);
+  await submit('zzqq quick');
+  await waitFor(page, () => /Xyzzy Second/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 5000, 'the second answer shown');
+  await waitFor(page, () => document.getElementById('search-form').getAttribute('aria-busy') !== 'true', null, 3000, '"Searching…" cleared');
+  // Cancelled at once, long before the slow server would have given up.
+  await Promise.race([slowFailed, page.waitForTimeout(2000)]);
+  assert(failed.some((f) => /slow/.test(f.url)), `the overtaken request must be cancelled on the network: ${JSON.stringify(failed)}`);
+  await page.waitForTimeout(6500); // past the slow server's own failure, and the fallback's would-be turn
+  const slowAsks = asked.filter((n) => /slow/.test(n)).length;
+  assert(slowAsks === 1, `the fallback server must not be asked for a lookup we cancelled (${JSON.stringify(asked)})`);
+  const errs = (await toasts(page)).filter((t) => /error/.test(t.kind));
+  assert(errs.length === 0, `a cancelled lookup says nothing: ${JSON.stringify(errs)}`);
+  const consoleErrs = page.__console.slice(consoleFrom).filter((l) => /^\[(error|warning)\]/.test(l) && /abort|lookup|search|sesame|zzqq/i.test(l));
+  assert(consoleErrs.length === 0, `a cancelled lookup logs nothing: ${consoleErrs.join(' | ')}`);
+  assert(/Xyzzy Second/.test(await page.textContent('#detail-content h3')), 'the second answer stays shown');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

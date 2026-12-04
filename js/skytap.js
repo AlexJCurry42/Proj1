@@ -5,6 +5,7 @@
 
 import { showToast } from './toast.js';
 import { fetchSimbadNear, humanObjectType } from './simbad.js';
+import { isAbort } from './net.js';
 import { tappedSourceRecord } from './tappedsource.js';
 import { dispatch, installPorts } from './commands.js';
 
@@ -28,12 +29,15 @@ const TAP_NO_DETAILS_MSG = 'No details are available for that object right now.'
  * wrong (nothing in SIMBAD there, SIMBAD unreachable or refusing the query,
  * the device offline), a tapped source's own catalogue record is the honest
  * answer, not an error; without one, the one sentence.
+ * An aborted `signal` (a newer tap, search or close) cancels the request
+ * and rejects with an AbortError: no fallback, no warning.
  * @param {{ raDeg: number, decDeg: number, radiusDeg?: number, fallback?: import('./detailpanel.js').DetailObject }} where
+ * @param {{ signal?: AbortSignal | null }} [options]
  * @returns {Promise<import('./types/navigation.js').LookupOutcome>}
  */
-async function lookupNear({ raDeg, decDeg, radiusDeg, fallback }) {
+async function lookupNear({ raDeg, decDeg, radiusDeg, fallback }, { signal = null } = {}) {
   try {
-    const rec = await fetchSimbadNear(raDeg, decDeg, radiusDeg);
+    const rec = await fetchSimbadNear(raDeg, decDeg, radiusDeg, { signal });
     const typeLabel = await humanObjectType(rec.otype);
     return { ok: true, record: {
       name: rec.name,
@@ -48,6 +52,7 @@ async function lookupNear({ raDeg, decDeg, radiusDeg, fallback }) {
       source: rec.source || 'SIMBAD (CDS Strasbourg), via SIMBAD TAP cone search'
     } };
   } catch (err) {
+    if (isAbort(err)) throw err;
     if (fallback) {
       const noMatch = /** @type {{noMatch?: boolean} | null} */ (err)?.noMatch;
       return { ok: true, record: { ...fallback, source: `${fallback.source}; ${noMatch ? NO_SIMBAD_MATCH : SIMBAD_NOT_CHECKED}` } };
