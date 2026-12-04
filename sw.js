@@ -26,6 +26,13 @@
 //    workflow rewrites without a VERSION bump) — stale-while-revalidate in
 //    DATA_CACHE: the cached copy at once, a fresh one fetched behind it for
 //    next time.
+//  · the map of the universe's data (universe/, DATA-DESIGN A2): files under
+//    a build's own directory, universe/<build>/…, never change under their
+//    URL, so they are CACHE-FIRST in UNIVERSE_CACHE and never revalidated:
+//    a second visit and a new shell version download none of them again.
+//    universe/meta.json, which names the current build, is NETWORK-FIRST
+//    with the cached copy as the offline answer. When a file of a new build
+//    is stored, every entry of another build is deleted (ENGINE-DESIGN 8.4).
 // Everything else goes to the network untouched: other pages, media and
 // Range requests, URLs with a query string, files that are neither shell
 // nor data.
@@ -48,6 +55,8 @@ const DATA_CACHE = 'dsa-data';
 // is shown instead.
 const NAV_TIMEOUT_MS = 2500;
 const LARGE_DATA = ['data/desi_web.bin'];
+// The map's data, kept across deploys and keyed by build: not versioned, not under `dsa-shell-`.
+const UNIVERSE_CACHE = 'dsa-universe';
 const LARGE_MAX_AGE_MS = 24 * 3600 * 1000;
 
 // Everything one VERSION consists of. A change to any of these files needs
@@ -210,6 +219,10 @@ const START_PATHS = paths(['./', 'index.html']);
 const LARGE_PATHS = paths(LARGE_DATA);
 const DATA_PATH = new URL('data/', APP).pathname;
 const isRuntimeData = (url) => url.pathname.startsWith(DATA_PATH) && !SHELL_PATHS.has(url.pathname);
+const UNIVERSE_PATH = new URL('universe/', APP).pathname;
+const UNIVERSE_META = new URL('universe/meta.json', APP).pathname;
+// universe/<build>/<file>: a build directory is named like u-20261204-414e5a1.
+const universeBuildOf = (pathname) => (pathname.startsWith(UNIVERSE_PATH) ? /^([\w.-]+)\//.exec(pathname.slice(UNIVERSE_PATH.length))?.[1] || null : null);
 
 // Cache keys are pathnames throughout: no query string, no fragment, and no
 // request headers for a stored `Vary` to be compared with.
@@ -360,6 +373,42 @@ async function largeData(e, url) {
   return copy;
 }
 
+// ---- the map's data ----
+// A build's file: the stored copy, or the network's, stored whole. Storing a
+// file of a build drops every file of any other build: a new meta.json moved
+// the map on, and old builds never accumulate.
+async function universeFile(e, url) {
+  const copy = await cached(UNIVERSE_CACHE, url.pathname);
+  if (copy) return copy;
+  const res = await fetch(url.pathname);
+  if (complete(res)) {
+    e.waitUntil((async () => {
+      if (!await keep(UNIVERSE_CACHE, url.pathname, res.clone())) return;
+      const build = universeBuildOf(url.pathname);
+      try {
+        const cache = await caches.open(UNIVERSE_CACHE);
+        for (const req of await cache.keys()) {
+          const other = universeBuildOf(new URL(req.url).pathname);
+          if (other && other !== build) await cache.delete(req);
+        }
+      } catch (err) { /* tidied next time */ }
+    })());
+  }
+  return res;
+}
+
+// meta.json: the network's (stored for offline), else the stored copy.
+async function universeMeta(e, url) {
+  try {
+    const res = await fetch(url.pathname, { cache: 'no-cache' });
+    if (complete(res)) e.waitUntil(keep(UNIVERSE_CACHE, url.pathname, res.clone()));
+    if (res.ok) return res;
+    return await cached(UNIVERSE_CACHE, url.pathname) || res;
+  } catch (err) {
+    return await cached(UNIVERSE_CACHE, url.pathname) || Response.error();
+  }
+}
+
 // ---- which strategy answers a request (none: the network, untouched) ----
 function route(req, url) {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return null; // sky data: always live
@@ -370,6 +419,8 @@ function route(req, url) {
   if (url.search) return null;
   if (SHELL_PATHS.has(url.pathname)) return shellFile;
   if (LARGE_PATHS.has(url.pathname)) return largeData;
+  if (url.pathname === UNIVERSE_META) return universeMeta;
+  if (universeBuildOf(url.pathname)) return universeFile;
   if (isRuntimeData(url)) return runtimeData;
   return null;
 }

@@ -82,8 +82,10 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 //            a CDN edge still holding the previous deploy's copy
 // Every response carries an ETag, and a matching If-None-Match gets a 304,
 // the way GitHub Pages answers.
-const SRV = { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {} };
-const resetServer = () => Object.assign(SRV, { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {} });
+//   universeFixture — serve /universe/ from the fixture build (tests/fixtures/universe/), as the
+//            site serves a real build, for requests a page route cannot see (a service worker's)
+const SRV = { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {}, universeFixture: false };
+const resetServer = () => Object.assign(SRV, { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {}, universeFixture: false });
 function startServer() {
   return new Promise((resolve) => {
     const srv = createServer(async (req, res) => {
@@ -103,6 +105,7 @@ function startServer() {
           return;
         }
         if (p === '/' || p === '/engine-test.html') p = '/tests/browser/.cache/engine-test.html';
+        if (SRV.universeFixture && p.startsWith('/universe/')) p = `/tests/fixtures${p}`;
         const file = path.join(ROOT, p);
         // Boundary-safe containment: a bare startsWith(ROOT) also matches a
         // sibling like ROOT + '-secret'. path.relative rejects '..' escapes
@@ -5144,6 +5147,57 @@ async function offlineBand(page, ctx, what, routedBefore) {
     return null;
   }
 }
+
+await scenario('service worker: the map\'s build files are cached by build: a second visit and a new shell version fetch none again; a new build evicts the old', async () => {
+  const { ctx, page } = await swSession();
+  SRV.universeFixture = true;
+  const fixtureMeta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+  const base = fixtureMeta.base;
+  const files = fixtureMeta.files.filter((f) => f.layer.startsWith('web_')).map((f) => `/universe/${base}${f.path}`);
+  // What the map's loader does: meta.json, then the build's files, from a page the worker controls.
+  const fetchAll = (list) => page.evaluate(async (l) => {
+    const out = [];
+    for (const u of ['/universe/meta.json', ...l]) { const r = await fetch(u, u.endsWith('meta.json') ? { cache: 'no-cache' } : {}); out.push([u, r.status, (await r.arrayBuffer()).byteLength]); }
+    return out;
+  }, list);
+  const buildHits = () => Object.entries(SRV.hits).filter(([p]) => p.startsWith(`/universe/${base}`)).reduce((n, [, h]) => n + h, 0);
+  const first = await fetchAll(files);
+  assert(first.every(([, st]) => st === 200), `the build must load: ${JSON.stringify(first)}`);
+  await page.waitForTimeout(500);
+  let c = await swCaches(page);
+  assert(files.every((f) => (c['dsa-universe'] || []).includes(f)), `every build file must be kept: ${JSON.stringify(c['dsa-universe'])}`);
+  assert(!(c[SW_VERSION] || []).some((p) => p.startsWith('/universe/')), 'the map\'s data is not in the shell cache');
+  // A second visit: zero requests for the build's files (meta.json still asks the network: it names the build).
+  for (const k of Object.keys(SRV.hits)) delete SRV.hits[k];
+  await page.reload();
+  await fetchAll(files);
+  assert(buildHits() === 0, `a second visit must fetch no build file: ${JSON.stringify(SRV.hits)}`);
+  assert(SRV.hits['/universe/meta.json'] >= 1, 'meta.json is asked of the network');
+  // A deploy: a new shell version takes over; still zero requests for the build's files.
+  SRV.body['/sw.js'] = SW_SRC.replace(`'${SW_VERSION}'`, `'${SW_VERSION}-next'`);
+  await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update(); });
+  await page.waitForFunction((v) => caches.keys().then((k) => k.includes(v)), `${SW_VERSION}-next`, { timeout: 60000 });
+  await page.waitForFunction(() => navigator.serviceWorker.controller && new Promise((res) => { const ch = new MessageChannel(); ch.port1.onmessage = (e) => res(/-next$/.test(e.data.version)); navigator.serviceWorker.controller.postMessage({ type: 'dsa-version' }, [ch.port2]); }), null, { timeout: 60000 });
+  for (const k of Object.keys(SRV.hits)) delete SRV.hits[k];
+  await fetchAll(files);
+  assert(buildHits() === 0, `a new shell version must fetch no build file again: ${JSON.stringify(SRV.hits)}`);
+  // Offline: meta.json and the build come from the cache.
+  SRV.down = true;
+  const offline = await fetchAll(files);
+  assert(offline.every(([, st]) => st === 200), `offline, the map's data must come from the cache: ${JSON.stringify(offline)}`);
+  SRV.down = false;
+  // A new build: its first file stored drops the old build's files.
+  const next = 'u-29991231-0000000/';
+  SRV.body[`/universe/${next}web_real_t0.upc`] = await readFile(path.join(ROOT, 'tests/fixtures/universe', base, 'web_real_t0.upc'));
+  SRV.body['/universe/meta.json'] = JSON.stringify({ ...fixtureMeta, build: next.slice(0, -1), base: next });
+  await page.evaluate((u) => fetch(u).then((r) => r.arrayBuffer()), `/universe/${next}web_real_t0.upc`);
+  await page.waitForTimeout(800);
+  c = await swCaches(page);
+  const kept = c['dsa-universe'] || [];
+  assert(kept.includes(`/universe/${next}web_real_t0.upc`) && !kept.some((p) => p.startsWith(`/universe/${base}`)), `a new build must evict the old one: ${JSON.stringify(kept)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
 
 await scenario('service worker: offline start, and a slow network falls back to the cached page in seconds', async () => {
   const { ctx, page } = await swSession();
