@@ -2873,19 +2873,23 @@ await test('universe/mode: lazy, behind the development switch, and in step with
   while (queue.length) for (const d of statics(queue.shift())) if (!seen.has(d)) { seen.add(d); queue.push(d); }
   assert.deepEqual([...seen].filter((f) => f.startsWith('js/universe/')), [], 'js/universe/ must load only on entering the map');
   assert.ok(!/universe/.test(read('index.html')), 'index.html must not mention the map before the release is cut');
-  // The one way in is the dock's switch, and only behind the development switch.
+  // The one way in is the map's entry module (js/mapentry.js), only
+  // behind the development switch; the dock's switch opens the map through it.
   const dock = read('js/layersdock.js');
-  assert.match(dock, /universeMap\s*\?\s*await \(await import\('\.\/universe\/mode\.js'\)\)\.setUniverseMap\(v\)\s*:\s*await \(await import\('\.\/cosmos3d\.js'\)\)\.setCosmicWeb\(/);
-  assert.match(dock, /readPref\('universe-dev', false\) === true/);
-  const others = readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js') && f !== 'layersdock.js');
-  for (const f of others) assert.ok(!/universe\/|universe-dev/.test(read(`js/${f}`)), `js/${f} reaches the map outside the development switch`);
+  const entry = read('js/mapentry.js');
+  assert.match(dock, /universeMap\s*\?\s*await openUniverseMap\(v\)\s*:\s*await \(await import\('\.\/cosmos3d\.js'\)\)\.setCosmicWeb\(/);
+  assert.match(entry, /return \(await import\('\.\/universe\/mode\.js'\)\)\.setUniverseMap\(on\);/);
+  assert.match(entry, /readPref\('universe-dev', false\) === true/);
+  assert.match(entry, /export function initUniverseEntry\(dockSwitch\) \{\n  if \(!universeMapEnabled\(\)\) return;/);
+  const others = readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js') && f !== 'mapentry.js');
+  for (const f of others) assert.ok(!/universe\/|universe-dev/.test(read(`js/${f}`)), `js/${f} reaches the map outside its entry module`);
   // Both modes mark sky-only controls through the one list: the data-sky-only attribute in index.html.
   const selector = (src) => src.match(/const SKY_ONLY = '([^']+)';/)?.[1];
   assert.equal(selector(read('js/universe/mode.js')), '[data-sky-only]');
   assert.equal(selector(read('js/cosmos3d.js')), '[data-sky-only]');
   assert.match(read('css/style.css'), /body\.cosmos-on \[data-sky-only\]\{ display: none !important; \}/);
   // The switch is read from the query or from the end of the fragment, where people type it.
-  const { universeAskedIn: askedIn } = await import('../js/prefs.js');
+  const { universeAskedIn: askedIn } = await import('../js/mapentry.js');
   assert.equal(askedIn('?universe=1', ''), '1');
   assert.equal(askedIn('?a=b&universe=0', '#ra=1'), '0');
   assert.equal(askedIn('', '#ra=240.05&dec=-39.3&fov=180&survey=P%2FSPHEREx%2Fcolor?universe=1'), '1');
@@ -2897,7 +2901,7 @@ await test('universe/mode: lazy, behind the development switch, and in step with
   const mode = read('js/universe/mode.js');
   for (const name of ['setUniverseMap', 'universeState', 'showView', 'universeDebug', 'setReleaseGrace']) assert.match(mode, new RegExp(`export (async )?function ${name}\\(`));
   assert.match(mode, /export const UNIVERSE_STATE_EVENT = 'universe:state';/);
-  assert.match(dock, /addEventListener\('universe:state'/);
+  assert.match(entry, /addEventListener\('universe:state'/);
 });
 
 // ------------------------------------------------------------- summary ---

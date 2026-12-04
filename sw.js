@@ -86,7 +86,7 @@ const SHELL = [
   'js/cosmos3d.js',
   'js/desiworker.js', // module Worker: not reachable by the import walk
   // The v119 map (js/universe/), behind the development switch in
-  // js/layersdock.js: what js/universe/mode.js loads.
+  // js/mapentry.js: what js/universe/mode.js loads.
   'js/universe/camera.js',
   'js/universe/data.js',
   'js/universe/geometry.js',
@@ -126,6 +126,7 @@ const SHELL = [
   'js/grid.js',
   'js/guide.js',
   'js/layersdock.js',
+  'js/mapentry.js',
   'js/viewstate.js',
   'js/version.js',
   'js/search.js',

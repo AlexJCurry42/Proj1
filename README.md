@@ -195,6 +195,7 @@ js/services.js        Catalogue service mirrors (SIMBAD, Sesame, VizieR, Gaia ca
 js/net.js             fetchText (timeout + retry) and fetchFromMirrors (failover)
 js/viewstate.js       View mode, zoom floors, permalink, share, arrow-key panning, HUD
 js/layersdock.js      Every layer-dock switch, its lazy loading and consent flows
+js/mapentry.js        The way into the map of the universe: its switch, Sky | Universe, auto-open
 js/dock.js            Layer-dock building blocks: toggles, sections, collapse
 js/cameraowner.js     Who owns the view: gyro, time-lapse and 3-D mode exclude each other
 js/prefs.js           localStorage preferences (one namespace and codec)

@@ -73,6 +73,10 @@ This document maps the moving parts and the boundaries between them.
   `skySession`) instead of being passed them through `js/app.js` or
   reading a global. It only says where they are: taking the view over
   still goes through `js/cameraowner.js`.
+- `js/mapentry.js` is the one way into the map of the universe
+  (`js/universe/`): its development switch (`?universe=1`), the Sky | Universe
+  switch and the automatic opening; the dock's Universe row opens the map
+  through it. When the map is released, this is its public entry.
 - `js/cameraowner.js` makes the three features that take over the view
   (gyro tracking, time-lapse playback, the 3-D mode) mutually exclusive.
 
@@ -337,7 +341,7 @@ Checked today (68 files, the list in `jsconfig.json`):
 - `js/types/`: every contract file (below) and `conformance.js`.
 
 Not yet (errors under the same settings, December 2026): the rest of `js/`
-about 840 (largest: `cosmos3d.js` 169, `spectrum.js` 89, `layersdock.js` 88,
+about 835 (largest: `cosmos3d.js` 169, `spectrum.js` 89, `layersdock.js` 83,
 `searchui.js` 62, `catalogs.js` 55), the rest of `js/universe/` 203 (`mode.js` 115,
 `probe.js` 52, `scale.js` 36), and `sw.js` 34 (a worker: it
 needs the `webworker` library in a configuration of its own). Most are

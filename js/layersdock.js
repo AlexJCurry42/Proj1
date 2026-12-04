@@ -1,6 +1,8 @@
 // Project Planetarium — the layer dock controller: every switch in the left
 // dock, section by section, with its lazy loading, consent flows and count
-// badges. Extracted from app.js, which now only boots and wires.
+// badges. Extracted from app.js, which now only boots and wires. The way
+// into the map of the universe (its development switch, the Sky | Universe
+// switch, the automatic opening) is js/mapentry.js.
 //
 // Layer philosophy: the sky should feel calm on first load. Only the horizon
 // guide starts on (and only where permission already exists); every catalog
@@ -20,59 +22,7 @@ import { addDockSection, addToggle } from './dock.js';
 import { initGridLayer } from './grid.js';
 import { geoPermissionState } from './loccard.js';
 import { setSfxEnabled } from './sound.js';
-import { readPref, writePref, universeAskedIn } from './prefs.js';
-
-// Development switch for the v119 "Map of the universe" (js/universe/). Off
-// for everyone until the release is cut. Opening the app with `?universe=1`
-// turns it on for this browser and opens the map; `?universe=0` turns it off
-// again. While on, the Universe switch below opens the new map INSTEAD of
-// the cosmic web (the two share their chrome and never run in one page).
-// The app's address always ends in a #fragment holding the view, so people
-// type the switch at the very end: `universe=1` is accepted there too,
-// after `?` or `&`. Read once, when this module loads, before the app
-// rewrites the fragment.
-const UNIVERSE_ASKED = universeAskedIn(location.search, location.hash);
-const universeAsked = () => UNIVERSE_ASKED;
-function universeMapEnabled() {
-  const asked = universeAsked();
-  if (asked === '1' || asked === '0') writePref('universe-dev', asked === '1');
-  return readPref('universe-dev', false) === true;
-}
-
-// The owner's entry design for the map (docs/universe/ui, concept B): a
-// "Sky | Universe" switch, two peers. Shown only behind the development
-// switch; the map itself is a lazy import, and the switch keeps in step with
-// it through its 'universe:state' event (also fired when the map is left
-// from inside).
-function addWorldSwitch() {
-  const group = document.createElement('div');
-  group.id = 'world-switch';
-  group.className = 'world-switch glass-panel';
-  group.setAttribute('role', 'radiogroup');
-  group.setAttribute('aria-label', 'World');
-  const option = (text, map) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.setAttribute('role', 'radio');
-    b.setAttribute('aria-checked', String(!map));
-    b.textContent = text;
-    b.addEventListener('click', async () => {
-      try {
-        await (await import('./universe/mode.js')).setUniverseMap(map);
-      } catch (err) {
-        console.error('universe map:', err);
-      }
-    });
-    return b;
-  };
-  const sky = option('Sky', false), universe = option('Universe', true);
-  group.append(sky, universe);
-  document.body.append(group);
-  document.addEventListener('universe:state', (e) => {
-    sky.setAttribute('aria-checked', String(e.detail.state !== 'on'));
-    universe.setAttribute('aria-checked', String(e.detail.state === 'on'));
-  });
-}
+import { universeMapEnabled, openUniverseMap, initUniverseEntry } from './mapentry.js';
 
 /**
  * Build the whole dock. `fadeCatalog(cat, visible)` is the marker
@@ -444,6 +394,8 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   // hands the viewport to js/cosmos3d.js (lazy: module + the 3,000,000-point,
   // ~10 MB dataset load on first flip only, decoded off the main thread).
   // persist:false on purpose: a takeover view must never auto-start a session.
+  // Behind the map's development switch (js/mapentry.js), the switch
+  // opens the map of the universe instead.
   const universeMap = universeMapEnabled();
   const cosmosToggle = addToggle(catalogList, {
     label: universeMap ? 'Map of the universe' : 'Cosmic web 3-D', color: '#5e5ce6', checked: false, persist: false,
@@ -451,7 +403,7 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
       cosmosToggle.setLoading(true);
       try {
         const ok = universeMap
-          ? await (await import('./universe/mode.js')).setUniverseMap(v)
+          ? await openUniverseMap(v)
           : await (await import('./cosmos3d.js')).setCosmicWeb(v, { onExit: () => cosmosToggle.setChecked(false) });
         if (v && !ok) cosmosToggle.setChecked(false);
       } catch (err) {
@@ -461,15 +413,10 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
       }
     }
   });
-  // The map is also left from inside (Escape, "Back to the sky", eviction):
-  // the switch follows the mode's own announcement.
-  if (universeMap) {
-    document.addEventListener('universe:state', (e) => cosmosToggle.setChecked(e.detail.state === 'on'));
-    addWorldSwitch();
-  }
-  if (universeMap && universeAsked() === '1') {
-    import('./universe/mode.js').then((m) => m.setUniverseMap(true)).catch((err) => console.error('universe map:', err));
-  }
+  // With the map's switch on: this switch follows the map (also left from
+  // inside), the Sky | Universe switch, and the map opened when the address
+  // asked for it (js/mapentry.js).
+  initUniverseEntry(cosmosToggle);
 
   // -------------------------------------------------------------- Display ---
   addDockSection(catalogList, 'Display');

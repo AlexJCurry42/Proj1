@@ -290,7 +290,7 @@ The render loop draws only when the pose, the canvas size or the Sun changed, or
 
 **The development switch.** Opening the app once with `?universe=1` stores the preference `dsa-universe-dev` for that browser; `?universe=0` clears it. While it is set, the dock's Universe row is labelled "Map of the universe" and loads `js/universe/mode.js` instead of `js/cosmos3d.js`. Without it nothing changes for anyone and no byte of `js/universe/` is fetched at boot.
 
-Hooks outside `js/universe/`: `js/layersdock.js` (the switch function, the row's label and import, one event listener: 20 lines) and `sw.js` (13 SHELL entries: the modules `mode.js` reaches). Nothing else was edited.
+Hooks outside `js/universe/`: `js/layersdock.js` (the switch function, the row's label and import, one event listener: 20 lines) and `sw.js` (13 SHELL entries: the modules `mode.js` reaches). Nothing else was edited. (Since December 2026 the development switch, the Sky | Universe switch and the automatic opening live in `js/mapentry.js`, the map's one entry; the dock's row opens the map through it.)
 
 At the release cut the lead: removes the switch and `cosmos3d.js`, `desidata.js`, `desiworker.js`, `earth3d.js` and their scenarios; renames nothing (the ids stay); lets the interface stream's entry control replace the dock row.
 
