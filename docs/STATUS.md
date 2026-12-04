@@ -4,7 +4,7 @@ Updated: 4 December 2026, night. Development: `claude/universe-map-v119` (**v132
 
 ## Now
 - Live is v125 (`8525100`, governor fix; pushed on the owner's word, green on "All checks passed"). Live check
-  after the deploy and branch protection on live: see the next chat message / do first if not recorded here.
+  47408819744 on the deployed v125: PASSED. Branch protection: the session's access is refused; owner clicks.
 - Development v132 adds: view hand-over ("Observed sky from Earth"), asteroid belt, idle loop D7, seven-rung
   scale ladder, 400 ms sky/map dissolve, 8-bit exposure fix, tap -> fly -> card. Each proven locally on Chromium and WebKit.
 - CI on development is NOT reliably green: WebKit sky scenarios fail one at a time on the runners:
@@ -20,7 +20,7 @@ Updated: 4 December 2026, night. Development: `claude/universe-map-v119` (**v132
   NEXT: re-dispatch universe-dev.yml script=tools/universe/builders/galaxy.py keep_output=true; then publish.
 
 ## Next items, in order (one or two engineers at a time; briefs as in this chat)
-1. Live check on v125; required check "All checks passed" on live.
+1. (Owner) required check "All checks passed" on live. "Dive to Earth"/"Land" (engineer running).
 2. WebKit CI flakes above (tests/browser/run.mjs sky scenarios; runner starvation or product?).
 3. Read the publish run; re-run galaxy.py; publish stars (also stars_near, stars_bright, localvolume, globes).
 4. Card extras (measured-by, size, Fly here; picking of unnamed points; sky -> card link); "Dive to Earth" / "Land".
