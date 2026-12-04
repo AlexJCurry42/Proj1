@@ -20,8 +20,9 @@ against that specification before the journey resumes.
 | localvolume with the RC3 fill | Built: Andromeda's M_V and size from RC3. Full data run clean (47244519301), not yet published |
 | 3. Milky Way: the model (decision 38) or, as a stopgap only, the schematic | Not started |
 | Andromeda's model (decision 42); the round glow is its stopgap | Model not started; stopgap glow built |
-| 4. Solar System (orbits, planets, small bodies, spacecraft) | Not started. smallbodies and spacecraft builds run, but their writer (solsys_adapter.py) predates the shared format: the SBF1 header shape differs (classes, epoch key, frame text, named fields), so the files are not publishable until it is switched to tools/universe/sbf.py and jsonlayer.py |
-| 5. Earth and Moon globes; the Moon position fix (decision 22) | Not started |
+| The Moon's position (decision 22) | Built: ELP-2000/82 as truncated by Meeus (ch. 47) on TT, IAU 1976 precession to J2000 (js/planets.js). Horizons run 47286279753, 1900-2100: worst 24.8 km in 2000-2050 (was 1,794 km), 65.7 km in 1900-1950; direction within 0.6′ |
+| 4. Solar System (bodies, orbits, small bodies, spacecraft) | Built (fixture-proven): true-size lit spheres at the app clock (radii checked against Horizons, run 47287480640), orbit guides, the Sun as an H8 star, small bodies by Kepler at the clock, spacecraft markers, H2/H3 markers. The builders now write the shared formats; clean runs: smallbodies 47287806311 (85,945 bodies), spacecraft 47287810030 (8 items) |
+| 5. Earth and Moon globes from real imagery | Not started (next: licence and source file verified on a runner first) |
 | 6. Lift-off and landing | Not started; needs js/app.js and js/viewstate.js (other owners) |
 | 7. Ladder, flights (Navigator), "Dive to Earth" | Not started |
 
@@ -30,10 +31,10 @@ against that specification before the journey resumes.
 In this order, each one reviewable push with a fixture scenario and a screenshot looked at; the
 specification's rules apply (MASTER-SPEC 0.1, 3.2, 3.3, 8.2, 14), and the PP-01 and PP-06 ledger
 rows get evidence as each finishes.
-1. **The Moon's position (decision 22).** The full lunar series in js/planets.js, checked against
+1. **The Moon's position (decision 22).** DONE. The full lunar series in js/planets.js, checked against
    JPL Horizons on a runner with the existing ephemeris check (solsys_ephemeris_check.py). A Moon
    globe in the wrong place is worse than none.
-2. **The Solar System scene.** The Sun and the planets as true-size lit spheres at the app clock
+2. **The Solar System scene.** DONE (cards with planet accuracy still to come). The Sun and the planets as true-size lit spheres at the app clock
    (radii re-verified on a runner, with sources), orbits as guides, markers (H2) and collapse (H3).
    Then small bodies and spacecraft, once solsys_adapter.py writes through the shared writers
    (tools/universe/sbf.py, jsonlayer.py) and both builds are rerun on the dev runner.
