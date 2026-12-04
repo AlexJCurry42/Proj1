@@ -1,3 +1,15 @@
+# READ THIS FIRST (4 December 2026, 13:15 UTC): this file is partly out of date
+
+`docs/STATUS.md` is the current state (v124 is LIVE at `8c217a5`). The owner's working rules are decision 51
+in `docs/universe/DECISIONS.md`; his full work list is `docs/handoff/NEXT-CHAT-PROMPT.txt` plus
+`docs/handoff/ADDITIONAL-ITEMS.txt`; paused work is in `docs/handoff/wip/`. Sections 1 to 3 below describe
+the morning of 4 December and are kept for their commands (section 7) and rules (section 6). Changes since:
+the cloud environment to use is "Proj1 (live site + sky tiles)" (it installs Safari's engine by setup script
+and can reach the live site); CI runs in shards (`SHARD=i/n`); one job "All checks passed" is the check to
+require; data files keep their path across publishes (`tools/universe/publish.py`); engineers' commits carry
+their own model's trailer, which the manager rewrites to the session's trailer when cherry-picking.
+The session can push only to the development branch without the owner's word; live was pushed on his word.
+
 # Hand-over: state on 4 December 2026, about 11:50 UTC
 
 Written by the project-manager session when the owner moved to a new chat. Read this first, then
