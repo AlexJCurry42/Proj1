@@ -22,7 +22,10 @@ ESA = tap.TapService("ESA Gaia archive", "https://gea.esac.esa.int/tap-server/ta
 SERVICES = {"irsa": IRSA, "esa": ESA}
 SOURCE_TABLE = {"irsa": "gaia_dr3_source", "esa": "gaiadr3.gaia_source"}
 
-COLUMNS = ("source_id", "ra", "dec", "parallax", "parallax_error", "phot_g_mean_mag", "bp_rp", "ruwe")
+# parallax_over_error is the archive's own value, the one a "parallax_over_error > N" condition
+# selects on; parallax / parallax_error recomputed from the printed columns can differ from it.
+COLUMNS = ("source_id", "ra", "dec", "parallax", "parallax_error", "phot_g_mean_mag", "bp_rp", "ruwe",
+           "parallax_over_error")
 
 # Gaia source_id = HEALPix level-12 nested index x 2^35 + ..., so the top
 # bits are the level-0 pixel (0-11) and the top bits below those the level-1

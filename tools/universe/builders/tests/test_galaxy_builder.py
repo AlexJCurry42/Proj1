@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 from tools.universe.builders import galaxy_mw
+from tools.universe.builders.nearby import gaia
 
 
 def _gaia(n=200, seed=1):
@@ -49,20 +50,30 @@ class ParallaxQualityTest(unittest.TestCase):
             rows["parallax_over_error"] = np.array([20.0, archive])
         return rows
 
-    def test_edge_of_the_cut_passes(self):
-        ok, detail = galaxy_mw.parallax_quality(self._rows(9.9995, archive=10.0001))
-        self.assertTrue(ok, detail)
-        self.assertIn("0 of 2 fail", detail)
-        self.assertTrue(galaxy_mw.parallax_quality(self._rows(9.9995))[0])
+    def test_rounded_ratio_below_ten_passes_on_the_archive_value(self):
+        # The runners' case: parallax/parallax_error from the printed columns is 9.9837 while
+        # the archive's own parallax_over_error, the value the query selected on, is above 10.
+        for archive in (10.0001, 10.02, 12.0):
+            ok, detail = galaxy_mw.parallax_quality(self._rows(9.9837, archive=archive))
+            self.assertTrue(ok, detail)
+            self.assertIn("0 of 2 fail", detail)
+            self.assertIn("smallest recomputed ratio 9.98370", detail)
 
-    def test_ratio_below_the_cut_fails(self):
-        for archive in (None, 10.0001, 9.8):
-            ok, detail = galaxy_mw.parallax_quality(self._rows(9.8, archive=archive))
-            self.assertFalse(ok)
-            self.assertIn("1 of 2 fail, smallest ratio 9.80000", detail)
+    def test_archive_value_at_or_below_the_cut_fails(self):
+        for archive in (10.0, 9.9999, 9.8):
+            ok, detail = galaxy_mw.parallax_quality(self._rows(20.0, archive=archive))
+            self.assertFalse(ok, detail)
+            self.assertIn("1 of 2 fail", detail)
 
-    def test_archive_value_not_above_ten_fails(self):
-        self.assertFalse(galaxy_mw.parallax_quality(self._rows(10.0, archive=10.0))[0])
+    def test_missing_or_non_finite_archive_value_fails(self):
+        for archive in (np.nan, np.inf, -np.inf):
+            ok, detail = galaxy_mw.parallax_quality(self._rows(20.0, archive=archive))
+            self.assertFalse(ok, detail)
+            self.assertIn("1 of 2 fail", detail)
+        ok, detail = galaxy_mw.parallax_quality(self._rows(20.0))   # column not fetched at all
+        self.assertFalse(ok)
+        self.assertIn("2 of 2 fail", detail)
+        self.assertIn("parallax_over_error missing 2", detail)
 
     def test_missing_or_non_positive_error_fails(self):
         for bad in (np.nan, 0.0, -0.1):
@@ -71,8 +82,23 @@ class ParallaxQualityTest(unittest.TestCase):
             ok, detail = galaxy_mw.parallax_quality(rows)
             self.assertFalse(ok)
             self.assertIn("1 of 2 fail", detail)
-        self.assertIn("missing 1", galaxy_mw.parallax_quality({"parallax": np.array([1.0]),
-                                                               "parallax_error": np.array([np.nan])})[1])
+        self.assertIn("parallax_error missing 1", galaxy_mw.parallax_quality(
+            {"parallax": np.array([1.0]), "parallax_error": np.array([np.nan]),
+             "parallax_over_error": np.array([20.0])})[1])
+
+
+class GaiaColumnsTest(unittest.TestCase):
+    def test_the_archive_ratio_is_fetched_and_typed(self):
+        self.assertIn("parallax_over_error", gaia.COLUMNS)
+        self.assertIn("parallax_over_error", gaia.select("irsa", "parallax > 1"))
+        typed = gaia._typed({"source_id": np.array(["4295806720"]), "ra": np.array(["1.5"]),
+                             "dec": np.array(["-2"]), "parallax": np.array(["3.0"]),
+                             "parallax_error": np.array(["0.3005"]), "phot_g_mean_mag": np.array(["9"]),
+                             "bp_rp": np.array([""]), "ruwe": np.array(["1.0"]),
+                             "parallax_over_error": np.array(["10.0012"])})
+        self.assertEqual(typed["parallax_over_error"].dtype, np.float64)
+        self.assertEqual(float(typed["parallax_over_error"][0]), 10.0012)
+        self.assertTrue(galaxy_mw.parallax_quality(typed)[0])
 
 
 if __name__ == "__main__":

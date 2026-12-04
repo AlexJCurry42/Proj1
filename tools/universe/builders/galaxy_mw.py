@@ -30,12 +30,11 @@ from tools.universe.builders.nearby import adapter, gaia, hipparcos, starmath
 
 NEAR_PARALLAX_MAS = 10.0
 QUALITY_WHERE = "parallax_over_error > 10 AND ruwe < 1.4"
-MIN_PARALLAX_OVER_ERROR = 10.0
+MIN_PARALLAX_OVER_ERROR = 10.0   # the "parallax_over_error > 10" of QUALITY_WHERE
 # The archive selects on its stored parallax_over_error (single precision, from unrounded
-# values); parallax and parallax_error come back as printed, so the ratio recomputed here
-# can sit a hair below 10 for stars at the limit. 0.1 percent (ratio >= 9.99) covers the
-# rounding of a few significant digits; a ratio below about 9.9 is a real fault and fails.
-RATIO_TOLERANCE = 1e-3
+# values); parallax and parallax_error come back rounded as printed, so a ratio recomputed
+# from them can sit below 10 for stars at the limit. The check therefore tests
+# the fetched parallax_over_error column itself against the query's threshold, strictly.
 
 
 def gaia_where(g_limit: float) -> str:
@@ -50,32 +49,29 @@ def fetch(g_limit: float, *, cache, services, sample: bool, log) -> tuple[dict, 
 
 
 def parallax_quality(rows: dict) -> tuple[bool, str]:
-    """Check every row meets the selection's parallax_over_error > 10. When the archive's own
-    column is present it must be > 10 and the recomputed parallax/parallax_error must agree with
-    it to RATIO_TOLERANCE; otherwise the recomputed ratio must be >= 10 * (1 - RATIO_TOLERANCE).
-    Returns (pass, detail): failing rows, smallest ratio, missing or non-positive errors."""
+    """Check every row meets the selection's parallax_over_error > 10, on the archive's own
+    parallax_over_error column as fetched: a row fails if that value is missing, not finite or
+    not above MIN_PARALLAX_OVER_ERROR (no tolerance), or if parallax_error is missing or not
+    positive. Rows without the column at all fail. The ratio recomputed from the rounded
+    parallax and parallax_error is reported, not tested.
+    Returns (pass, detail): failing rows, smallest archive value, smallest recomputed ratio,
+    missing or non-positive errors."""
     plx = np.asarray(rows["parallax"], dtype=np.float64)
     err = np.asarray(rows["parallax_error"], dtype=np.float64)
+    n = len(plx)
+    archive = rows.get("parallax_over_error")
+    archive = np.full(n, np.nan) if archive is None else np.asarray(archive, dtype=np.float64)
     bad_err = ~np.isfinite(err) | (err <= 0)
+    with np.errstate(invalid="ignore"):
+        fail = bad_err | ~np.isfinite(archive) | ~(archive > MIN_PARALLAX_OVER_ERROR)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where(bad_err, np.nan, plx / err)
-    fail = bad_err | ~np.isfinite(ratio)
-    archive = rows.get("parallax_over_error")
-    if archive is not None:
-        archive = np.asarray(archive, dtype=np.float64)
-        with np.errstate(invalid="ignore"):
-            fail |= ~(archive > MIN_PARALLAX_OVER_ERROR)
-            fail |= ~(np.abs(ratio - archive) <= RATIO_TOLERANCE * archive)
-        basis = "archive parallax_over_error > 10, recomputed within 0.1 percent of it"
-    else:
-        with np.errstate(invalid="ignore"):
-            fail |= ~(ratio >= MIN_PARALLAX_OVER_ERROR * (1 - RATIO_TOLERANCE))
-        basis = "recomputed parallax/parallax_error >= 9.99 (0.1 percent rounding tolerance)"
-    smallest = f"{np.nanmin(ratio):.5f}" if np.isfinite(ratio).any() else "none"
-    detail = (f"{basis}; {int(fail.sum())} of {len(plx)} fail, smallest ratio {smallest}, "
+    smallest = f"{np.nanmin(archive):.5f}" if np.isfinite(archive).any() else "none"
+    recomputed = f"{np.nanmin(ratio):.5f}" if np.isfinite(ratio).any() else "none"
+    detail = (f"archive parallax_over_error > {MIN_PARALLAX_OVER_ERROR:g}; {int(fail.sum())} of {n} fail, "
+              f"smallest archive value {smallest}, parallax_over_error missing {int((~np.isfinite(archive)).sum())}; "
+              f"smallest recomputed ratio {recomputed} (not tested: rounded columns); "
               f"parallax_error missing {int((~np.isfinite(err)).sum())}, non-positive {int((err <= 0).sum())}")
-    if archive is not None:
-        detail += f", smallest archive value {np.nanmin(archive):.5f}" if np.isfinite(archive).any() else ""
     return not bool(fail.any()), detail
 
 
