@@ -4,13 +4,15 @@
 # gathers the build from (in rising precedence) the build already published
 # in universe/, the kept output of earlier runs, and this run's builders
 # (python -m tools.universe.gather: a layer comes whole from one place, with
-# its credits; every file is restamped to one new content-derived build id),
+# its credits; the build gets one new content-derived id, but a file that
+# did not change keeps its bytes and its path universe/<stamp>/<name>),
 # assembles universe/meta.json (python -m tools.universe.assemble), checks
 # every count and hash in Python and with the app's own JavaScript decoders,
 # and uploads the build as an artifact. With
-# publish = true, a second job commits universe/<build>/ and universe/meta.json
-# to that same branch in ONE commit, removing any previous build directory;
-# it never runs if any check failed. Development builds never touch history.
+# publish = true, a second job commits the new files and universe/meta.json
+# to that same branch in ONE commit, deleting only the files meta.json no
+# longer names (python -m tools.universe.publish); it never runs if any check
+# failed. Development builds never touch history.
 #
 # Push (tools/universe, the decoders or the fixture changed): the foundation's
 # Python tests, the JS round trip on the fixture, and a byte-for-byte check
@@ -211,18 +213,17 @@ jobs:
         with:
           name: universe-build
           path: ${{ runner.temp }}/out
-      - name: Commit universe/<build>/ and universe/meta.json in one commit
+      - name: Commit the changed files under universe/ and universe/meta.json in one commit
         env:
           BUILD: ${{ needs.build.outputs.build }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$BUILD" =~ ^u-[0-9]{8}-[0-9a-f]{7}$ ]] || { echo "::error::bad build id"; exit 2; }
-          git rm -r -q --ignore-unmatch universe
-          mkdir -p universe
-          cp -R "$RUNNER_TEMP/out/$BUILD" "universe/$BUILD"
-          cp "$RUNNER_TEMP/out/meta.json" universe/meta.json
-          git add universe
+          # Adds what meta.json names and universe/ lacks, never rewrites a
+          # published file, deletes only what meta.json no longer names.
+          python3 -m tools.universe.publish "$RUNNER_TEMP/out" universe
+          git add -A universe
           if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "Universe build $BUILD"

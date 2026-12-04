@@ -2,7 +2,7 @@
 
     python -m tools.universe.validate ROOT [--complete] [--forbid-fixture]
 
-ROOT holds meta.json and the build directory it names. Every file is read
+ROOT holds meta.json and the <build>/ folders its paths name. Every file is read
 back and decoded; the manifest must describe exactly what is on disk; a
 simulated point may not sit in a file of measurements, nor the reverse; and
 a handful of objects everyone knows must be where they belong. All problems
@@ -332,18 +332,19 @@ def validate_build(root, *, complete: bool = False, forbid_fixture: bool = False
     if forbid_fixture and meta.get('fixture'):
         problems.append('this is the synthetic test fixture; it must never be published')
 
-    directory = root / meta['base']
-    listed = {e['path']: e for e in meta['files']}
-    on_disk = {p.name for p in directory.iterdir()} if directory.is_dir() else set()
+    # Every file in a root/<stamp>/ folder is named by meta.json, and the
+    # reverse; a file's header names the folder it lives in.
+    listed = {meta_mod.location(meta, e): e for e in meta['files']}
+    on_disk = {f'{p.parent.name}/{p.name}' for p in meta_mod.stamped_files(root)}
     for name in sorted(on_disk - listed.keys()):
-        problems.append(f'{name} is in the build directory but not in meta.json')
+        problems.append(f'{name} is on disk but not in meta.json')
     for name in sorted(listed.keys() - on_disk):
-        problems.append(f'{name} is in meta.json but not in the build directory')
+        problems.append(f'{name} is in meta.json but not on disk')
 
     decoded = {}
     for name in sorted(listed.keys() & on_disk):
         entry = listed[name]
-        path = directory / name
+        path = root / name
         if path.stat().st_size > MAX_FILE_BYTES:
             problems.append(f'{name} is {path.stat().st_size} bytes, over the {MAX_FILE_BYTES}-byte limit')
         image_info = entry if entry['format'] == 'image' else None
@@ -352,12 +353,13 @@ def validate_build(root, *, complete: bool = False, forbid_fixture: bool = False
         except FormatError as err:
             problems.append(f'{name}: {err}')
             continue
+        actual['path'] = entry['path']      # describe_file gives the bare name; the location was matched above
         for key in sorted(set(entry) | set(actual)):
             if entry.get(key) != actual.get(key):
                 problems.append(f'{name}: meta.json says {key} = {entry.get(key)!r}, the file gives {actual.get(key)!r}')
-        if file_build is not None and file_build != build:
-            problems.append(f'{name}: written for build {file_build}, but meta.json is build {build}')
-        decoded[name] = obj
+        if file_build is not None and file_build != path.parent.name:
+            problems.append(f'{name}: written for build {file_build}, but it lives in {path.parent.name}/')
+        decoded[entry['path']] = obj
         if isinstance(obj, upc.PointFile):
             attempt(check_layer_rules, obj)
             attempt(check_sources_credited, obj, entry['credit_ids'])

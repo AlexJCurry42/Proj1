@@ -2907,6 +2907,11 @@ await test('universe/data: meta.json is checked before anything trusts it', () =
   bad((m) => ({ ...m, format: 2 }), /format 2/);
   bad((m) => ({ ...m, base: 'universe/other/' }), /base must be/);
   bad((m) => ({ ...m, base: '../' }), /base must be/);
+  bad((m) => ({ ...m, base: 'u-20270101-0000000/' }), /base must be/);
+  // The stamped form: base "", each path in the folder of the build that first wrote it.
+  const stamped = readMeta(fakeMeta((m) => ({ ...m, base: '', files: m.files.map((f, i) => ({ ...f, path: `${i % 2 ? m.build : 'u-20261204-d444c1e'}/${f.path}` })) })));
+  assert.equal(U.data.planFiles(stamped, { metaUrl: META_URL_FOR_TESTS, tier: 'phone' }).jobs.find((j) => j.id === 'web_real_t0').url,
+    'https://example.test/app/universe/u-20261204-d444c1e/web_real_t0.upc');
   bad((m) => { m.files[0].path = '../../js/app.js'; return m; }, /bad path/);
   bad((m) => { m.files[0].path = 'https://evil.test/x.upc'; return m; }, /bad path/);
   bad((m) => { m.files[1].id = m.files[0].id; return m; }, /duplicate file id/);

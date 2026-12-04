@@ -122,7 +122,8 @@ class Assemble(unittest.TestCase):
             self.assertEqual(summary['files'], 4)
             self.assertTrue((Path(tmp) / 'extras' / 'build.log').is_file())
             meta = json.loads((Path(tmp) / 'meta.json').read_text())
-            self.assertEqual(meta['base'], make_fixture.BUILD + '/')
+            self.assertEqual(meta['base'], '')
+            self.assertTrue(all(f['path'].startswith(make_fixture.BUILD + '/') for f in meta['files']))
             self.assertIn('web_real', meta['nr'])
 
 

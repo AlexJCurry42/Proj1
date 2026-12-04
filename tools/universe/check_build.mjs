@@ -2,7 +2,7 @@
 //
 //     node tools/universe/check_build.mjs ROOT [--forbid-fixture]
 //
-// ROOT holds meta.json and the build directory it names (tests/fixtures/
+// ROOT holds meta.json and the <build>/ folders its paths name (tests/fixtures/
 // universe, or the output of `python -m tools.universe.build`). For every
 // file in the manifest this verifies the size and SHA-256, decodes UPC1 and
 // SBF1 files with js/universe/upc.js and js/universe/sbf.js exactly as the
@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { parseUPC, checkAgainstManifest } from '../../js/universe/upc.js';
 import { parseSBF } from '../../js/universe/sbf.js';
 
+const BUILD = /^u-[0-9]{8}-[0-9a-f]{7}$/;
 const sha256 = (...parts) => {
   const h = createHash('sha256');
   for (const p of parts) h.update(p);
@@ -52,8 +53,10 @@ export function checkBuild(root, { forbidFixture = false } = {}) {
     return { build: null, files: 0, bytes: 0, problems: [`meta.json: ${err.message}`] };
   }
   if (meta.format !== 1) problems.push(`meta.json: format ${meta.format}, expected 1`);
-  if (!/^u-[0-9]{8}-[0-9a-f]{7}$/.test(meta.build) || meta.base !== `${meta.build}/`) {
-    problems.push(`meta.json: build "${meta.build}" and base "${meta.base}" are not a build id and its directory`);
+  // base "": each path is "<stamp>/<name>", the folder of the build that first
+  // wrote the file (the legacy form, base "<build>/" with bare names, still reads).
+  if (!BUILD.test(meta.build) || (meta.base !== '' && meta.base !== `${meta.build}/`)) {
+    problems.push(`meta.json: build "${meta.build}" and base "${meta.base}" are not a build id and "" (or its folder)`);
     return { build: meta.build, files: 0, bytes: 0, problems };
   }
   if (forbidFixture && meta.fixture) problems.push('this is the synthetic test fixture; it must never be published');
@@ -61,18 +64,19 @@ export function checkBuild(root, { forbidFixture = false } = {}) {
     problems.push('meta.json: files is empty');
     return { build: meta.build, files: 0, bytes: 0, problems };
   }
-  const dir = path.join(root, meta.base);
   const listed = new Set();
   let total = 0;
   for (const entry of meta.files) {
-    const name = entry.path;
-    if (typeof name !== 'string' || !/^[a-z][a-z0-9_]*\.(upc|bin|json|jpg|png)$/.test(name) || listed.has(name)) {
-      problems.push(`meta.json: bad or repeated file path ${JSON.stringify(name)}`);
+    const name = typeof entry.path === 'string' ? meta.base + entry.path : null;
+    const m = name && /^(u-[0-9]{8}-[0-9a-f]{7})\/[a-z][a-z0-9_]*\.(upc|bin|json|jpg|png)$/.exec(name);
+    if (!m || listed.has(name)) {
+      problems.push(`meta.json: bad or repeated file path ${JSON.stringify(entry.path)}`);
       continue;
     }
+    const stamp = m[1];
     listed.add(name);
-    if (!existsSync(path.join(dir, name))) { problems.push(`${name}: listed in meta.json but missing`); continue; }
-    const data = readFileSync(path.join(dir, name));
+    if (!existsSync(path.join(root, name))) { problems.push(`${name}: listed in meta.json but missing`); continue; }
+    const data = readFileSync(path.join(root, name));
     total += data.length;
     if (data.length !== entry.bytes) problems.push(`${name}: ${data.length} bytes, meta.json says ${entry.bytes}`);
     if (sha256(data) !== entry.sha256) problems.push(`${name}: SHA-256 differs from meta.json`);
@@ -83,19 +87,19 @@ export function checkBuild(root, { forbidFixture = false } = {}) {
       if (entry.format === 'upc1') {
         const upc = parseUPC(arrayBuffer(data));
         checkAgainstManifest(upc.header, entry);
-        if (upc.header.build !== meta.build) throw new Error(`written for build ${upc.header.build}`);
+        if (upc.header.build !== stamp) throw new Error(`written for build ${upc.header.build}`);
         if (decodedSha256(upc) !== entry.decoded_sha256) throw new Error('decoded points differ from what the pipeline wrote (decoded_sha256)');
       } else if (entry.format === 'sbf1') {
         const sbf = parseSBF(arrayBuffer(data));
         if (sbf.count !== entry.count || sbf.header.layer !== entry.layer) throw new Error('count or layer differs from meta.json');
-        if (sbf.header.build !== meta.build) throw new Error(`written for build ${sbf.header.build}`);
+        if (sbf.header.build !== stamp) throw new Error(`written for build ${sbf.header.build}`);
       } else if (entry.format === 'json') {
         const doc = JSON.parse(data.toString('utf8'));
         if (doc.layer !== entry.layer || doc.count !== entry.count || !Array.isArray(doc.items) || doc.items.length !== entry.count) {
           throw new Error('layer or count differs from meta.json');
         }
         if (doc.simulated !== false || entry.simulated !== false) throw new Error('a JSON layer is never simulated');
-        if (doc.build !== meta.build) throw new Error(`written for build ${doc.build}`);
+        if (doc.build !== stamp) throw new Error(`written for build ${doc.build}`);
       } else if (entry.format !== 'image') {
         throw new Error(`unknown format "${entry.format}"`);
       }
@@ -103,8 +107,11 @@ export function checkBuild(root, { forbidFixture = false } = {}) {
       problems.push(`${name}: ${err.message}`);
     }
   }
-  for (const name of readdirSync(dir)) {
-    if (!listed.has(name)) problems.push(`${name}: in the build directory but not in meta.json`);
+  for (const d of readdirSync(root, { withFileTypes: true })) {
+    if (!d.isDirectory() || !BUILD.test(d.name)) continue;
+    for (const f of readdirSync(path.join(root, d.name))) {
+      if (!listed.has(`${d.name}/${f}`)) problems.push(`${d.name}/${f}: on disk but not in meta.json`);
+    }
   }
   return { build: meta.build, files: meta.files.length, bytes: total, problems };
 }

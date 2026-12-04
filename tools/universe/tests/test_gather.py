@@ -4,6 +4,7 @@ survive a refusing third-party site. No network.
     python -m unittest discover -s tools/universe/tests -t .
 """
 
+import hashlib
 import json
 import shutil
 import tempfile
@@ -13,7 +14,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from tools.universe import gather, jsonlayer, make_fixture, upc
+from tools.universe import assemble, gather, jsonlayer, make_fixture, publish, upc, validate
 from tools.universe._container import FormatError
 
 REPO = Path(__file__).resolve().parents[3]
@@ -53,18 +54,17 @@ class Gather(unittest.TestCase):
         fresh = self.source('fresh', 2, ['clusters.json'], {}, {})       # no credits of its own
         build = self.run_gather([published, run, fresh])
         out = self.tmp / 'out' / build
+        kept = self.tmp / 'out' / make_fixture.BUILD
         self.assertRegex(build, r'^u-20261204-[0-9a-f]{7}$')
         self.assertNotEqual(build, make_fixture.BUILD)
         # web_fill comes whole from the run (one tier), web_real whole from the published build.
-        self.assertTrue((out / 'web_fill_t0.upc').is_file())
-        self.assertFalse((out / 'web_fill_t1.upc').exists())
-        self.assertTrue((out / 'web_real_t4.upc').is_file())
-        # Restamped to the new id, with the build it came from; points unchanged.
-        f = upc.read_upc(out / 'web_fill_t0.upc')
-        self.assertEqual(f.header['build'], build)
-        self.assertEqual(f.header['reused_from'], make_fixture.BUILD)
-        self.assertEqual(f.decoded_sha256(), upc.read_upc(FX / 'web_fill_t0.upc').decoded_sha256())
-        self.assertEqual(jsonlayer.read_layer(out / 'clusters.json')['build'], build)
+        # Each file already names a real build, so it keeps its bytes and its folder (its URL).
+        self.assertTrue((kept / 'web_fill_t0.upc').is_file())
+        self.assertFalse((kept / 'web_fill_t1.upc').exists())
+        self.assertTrue((kept / 'web_real_t4.upc').is_file())
+        for name in ('web_fill_t0.upc', 'web_real_t4.upc', 'clusters.json'):
+            self.assertEqual((kept / name).read_bytes(), (FX / name).read_bytes(), name)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ['manifest-gathered.json'])
         # Credits: the run's own for the fill; the published meta.json's for the rest.
         frag = json.loads((out / 'manifest-gathered.json').read_text())
         self.assertEqual(frag['credits']['simulated'], sim['simulated'])
@@ -101,6 +101,76 @@ class Gather(unittest.TestCase):
         run = self.source('run', 1, ['web_fill_t0.upc'], {}, {})
         with self.assertRaisesRegex(FormatError, 'simulated'):
             self.run_gather([run])
+
+
+class PublishOnlyWhatChanged(unittest.TestCase):
+    """Two publishes in a row, as the build workflow does them (gather,
+    assemble, publish into universe/), where exactly one small layer changed:
+    every other file keeps its path and its bytes, and meta.json names all."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def publish(self, universe, fresh_files, n, date):
+        """One run: the builders wrote `fresh_files` {name: bytes} under the provisional id."""
+        fresh = self.tmp / f'fresh{n}'
+        fresh.mkdir()
+        for name, data in fresh_files.items():
+            (fresh / name).write_bytes(gather.restamp(data, 'json', gather.PROVISIONAL_BUILD))
+        out = self.tmp / f'out{n}'
+        with redirect_stdout(StringIO()):
+            sources = [gather.published_source(universe), gather._scan(gather.Source('this run', 1, fresh), None)]
+            build = gather.gather(out, sources, date=date)
+            assemble.assemble(out, build)
+            report = publish.publish(out, universe)
+        validate.validate_build(universe)
+        return build, report
+
+    @staticmethod
+    def snapshot(universe):
+        return {p.relative_to(universe).as_posix(): p.read_bytes()
+                for p in universe.rglob('*') if p.is_file() and p.name != 'meta.json'}
+
+    def test_one_small_layer_changes_everything_else_stays(self):
+        # The repository's universe/ as published before stamps: base "<build>/", bare names.
+        universe = self.tmp / 'universe'
+        shutil.copytree(FIXTURE, universe)
+        m = json.loads((universe / 'meta.json').read_text())
+        m['base'] = make_fixture.BUILD + '/'
+        for f in m['files']:
+            f['path'] = f['path'].split('/', 1)[1]
+        (universe / 'meta.json').write_text(json.dumps(m))
+        before = self.snapshot(universe)
+        spacecraft = (FX / 'spacecraft.json').read_bytes()
+
+        # 1. The builders rerun spacecraft and get the same data: nothing is added or removed.
+        b1, r1 = self.publish(universe, {'spacecraft.json': spacecraft}, 1, '20261205')
+        self.assertEqual((r1['added'], r1['removed']), ([], []))
+        self.assertEqual(self.snapshot(universe), before)
+        m1 = json.loads((universe / 'meta.json').read_text())
+        self.assertEqual((m1['build'], m1['base']), (b1, ''))
+
+        # 2. Spacecraft changes: one new file, the old one goes, every other file is untouched.
+        changed = spacecraft.replace(b'"Voyager 1"', b'"Voyager One"')
+        self.assertNotEqual(changed, spacecraft)
+        b2, r2 = self.publish(universe, {'spacecraft.json': changed}, 2, '20261206')
+        self.assertNotEqual(b2, b1)
+        self.assertEqual(r2['added'], [f'{b2}/spacecraft.json'])
+        self.assertEqual(r2['removed'], [f'{make_fixture.BUILD}/spacecraft.json'])
+        after = self.snapshot(universe)
+        old = f'{make_fixture.BUILD}/spacecraft.json'
+        self.assertEqual({k: v for k, v in after.items() if k != f'{b2}/spacecraft.json'},
+                         {k: v for k, v in before.items() if k != old})
+        # meta.json names every file on disk, with its bytes and hash, and nothing else.
+        m2 = json.loads((universe / 'meta.json').read_text())
+        self.assertEqual({f['path'] for f in m2['files']}, set(after))
+        for f in m2['files']:
+            self.assertEqual(f['sha256'], hashlib.sha256(after[f['path']]).hexdigest(), f['path'])
+            self.assertEqual(f['bytes'], len(after[f['path']]))
+        self.assertEqual(jsonlayer.read_layer(universe / b2 / 'spacecraft.json')['build'], b2)
 
 
 class RunThatKeptABuild(unittest.TestCase):
