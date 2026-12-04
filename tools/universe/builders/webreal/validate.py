@@ -10,9 +10,9 @@ On the whole catalogue (sampling fraction 1, final positions):
       - Shapley (Abell 3558, RA 201.98, Dec -31.50, z = 0.048): an
         overdensity in a 2 deg circle against a 4-10 deg annulus, enforced only
         where the catalogue covers that sky (southern surveys);
-      - Sloan Great Wall (z ~ 0.073, RA ~ 9h-15h, Dec ~ 0): more of the
-        equatorial strip's galaxies at 300-345 Mpc than the same survey shows
-        in the same RA range further north;
+      - Sloan Great Wall (z ~ 0.073, RA ~ 9h-15h, Dec ~ 0): the equatorial
+        strip's galaxies at 300-345 Mpc stand above the strip's neighbouring
+        45 Mpc ranges (a bump on its smoothly falling radial selection);
   * the fingers-of-God effect on Coma: the radial spread of its members
     before and after compression (reported; the compressed spread must not
     exceed the redshift-space spread).
@@ -28,7 +28,7 @@ COMA = ('Coma', 194.95, 27.98, 0.0231)
 SHAPLEY = ('Shapley (A3558)', 201.98, -31.50, 0.048)
 COMA_MIN_CONTRAST = 5.0
 SHAPLEY_MIN_CONTRAST = 3.0
-SGW_MIN_CONTRAST = 1.3
+SGW_MIN_CONTRAST = 1.2
 LATTICE_MAX_MPC = 32767 * 0.5
 
 
@@ -62,14 +62,16 @@ def coma_contrast(unit: np.ndarray, distance: np.ndarray) -> tuple[float, float,
 
 
 def sloan_great_wall(ra: np.ndarray, dec: np.ndarray, distance: np.ndarray) -> tuple[float, int]:
-    """Share of 250-400 Mpc galaxies at 300-345 Mpc in the equatorial strip
-    (RA 135-225, |Dec| < 6) divided by the same share at Dec 15-45, same RA."""
-    in_ra = (ra > 135) & (ra < 225) & (distance > 250) & (distance < 400)
-    wall = (distance > 300) & (distance < 345)
-    strip = in_ra & (np.abs(dec) < 6)
-    north = in_ra & (dec > 15) & (dec < 45)
-    share = lambda sel: np.count_nonzero(sel & wall) / max(np.count_nonzero(sel), 1)  # noqa: E731
-    return share(strip) / max(share(north), 1e-9), int(np.count_nonzero(strip))
+    """Galaxies of the equatorial strip (RA 135-225, |Dec| < 6) at 300-345 Mpc
+    divided by the mean of the two neighbouring 45 Mpc ranges (255-300 and
+    345-390 Mpc) of the same strip: the wall is a bump on the strip's smoothly
+    falling radial selection. (A first version compared the strip with the sky
+    at Dec 15-45, whose survey depth differs; run 47248924621 gave 0.92.)"""
+    strip = (ra > 135) & (ra < 225) & (np.abs(dec) < 6)
+    d = distance[strip]
+    wall = np.count_nonzero((d > 300) & (d < 345))
+    sides = 0.5 * (np.count_nonzero((d > 255) & (d < 300)) + np.count_nonzero((d > 345) & (d < 390)))
+    return wall / max(sides, 1.0), int(wall)
 
 
 def fog_effect(unit: np.ndarray, before: np.ndarray, after: np.ndarray, compressed: np.ndarray,
@@ -123,9 +125,9 @@ def run_checks(cat, xyz: np.ndarray, distance: np.ndarray, sample: bool,
           f'{SHAPLEY_MIN_CONTRAST} where covered)', enforce=covered and not sample)
     ratio, strip = sloan_great_wall(cat.ra, cat.dec, distance)
     check(ratio > SGW_MIN_CONTRAST,
-          f'Sloan Great Wall: share of 250-400 Mpc galaxies at 300-345 Mpc in RA 135-225, '
-          f'|Dec| < 6 is {ratio:.2f} x that at Dec 15-45 ({strip} galaxies in the strip; need > '
-          f'{SGW_MIN_CONTRAST})', enforce=not sample)
+          f'Sloan Great Wall: {strip} galaxies at 300-345 Mpc in RA 135-225, |Dec| < 6, '
+          f'{ratio:.2f} x the mean of the neighbouring 45 Mpc ranges (need > {SGW_MIN_CONTRAST})',
+          enforce=not sample)
     if redshift_distance is not None and compressed is not None and compressed.any():
         effect = fog_effect(unit, redshift_distance, distance, compressed, *COMA[1:])
         info['coma_fog'] = effect
