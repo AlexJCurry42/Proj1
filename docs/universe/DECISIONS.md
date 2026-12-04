@@ -116,6 +116,19 @@ document's recommendation differs from a decision here, this file wins.
       modules with no build step and no framework.
     - "Enforce successful required checks before merging and deploying,
       rather than relying on a documented release process alone."
+28. **The master specification governs the project** from 4 December 2026
+    (ten workstreams PP-01 to PP-10, the working protocol, the definition of
+    done). Progress against it is kept in docs/ROADMAP-IMPLEMENTATION.md.
+    Where it conflicts with an earlier decision here, the conflict is listed
+    in that ledger (O1 to O12) until the owner rules.
+29. **Releases: the project manager deploys on their own judgement** (owner,
+    4 December 2026, after the specification's "no deployment without
+    approval" was raised: "Continue to push to live on your own judgment").
+    This settles ledger item O3. The project manager's rule for using that
+    judgement: every required check green on the exact commit on both
+    browser engines before the live branch moves, the checks that run on the
+    live branch afterwards read to the end, and a live-site check after each
+    deployment.
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
