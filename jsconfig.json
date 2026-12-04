@@ -77,6 +77,8 @@
     "js/observer.js",
     "js/planets.js",
     "js/cameraowner.js",
+    "js/navstate.js",
+    "js/types/navigation.js",
     "js/types/globals.d.ts",
     "js/types/sky-engine.js",
     "js/overlay.js",

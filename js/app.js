@@ -34,7 +34,8 @@ import { initSkyNow } from './skynow.js';
 import { onTimeChange } from './clock.js';
 import { getOverlay } from './overlay.js';
 import { initTimeSky } from './timesky.js';
-import { parseViewHash, nudgeUntilPressed, initViewState } from './viewstate.js';
+import { nudgeUntilPressed, initViewState } from './viewstate.js';
+import { parseLink, dropLink, initAddress } from './navstate.js';
 import { initLayersDock } from './layersdock.js';
 import { overrides } from './testhooks.js';
 import { boot, initDebugConsole, showFatalError } from './startup.js';
@@ -82,8 +83,9 @@ async function main() {
   // layer is always all-sky). All of it is the pure function in
   // js/bootband.js, where the unit suite walks every historical install
   // state through it. The link is parsed BEFORE anything can touch the hash:
-  // a first visit is usually a shared link, and it must survive.
-  let linkedView = parseViewHash();
+  // a first visit is usually a shared link, and it must survive. (The link
+  // reader, js/navstate.js, checks and bounds every value in it.)
+  let linkedView = parseLink(location.hash);
   const band = bootBand({
     band: readPref('band', null),
     spectrum: readPref('spectrum', null),
@@ -92,13 +94,13 @@ async function main() {
     rail7: readPref('rail7', false),
     rail8: readPref('rail8', false),
     default2mass: readPref('default2mass', false)
-  }, linkedView?.survey ?? null);
+  }, linkedView?.surveyId ?? null);
   for (const [k, v] of Object.entries(band.writes)) writePref(k, v);
   if (band.dropHash) {
     // Only for an install from before the unstick shipped that still has a
     // saved band: the hash may be the very thing pinning a black sky.
     linkedView = null;
-    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    if (location.hash) dropLink();
   }
   const initialSpectrum = band.spectrum;
   // The survey the engine's constructor puts in the BASE layer: always an
@@ -111,7 +113,7 @@ async function main() {
   // where the sky wraps around you and the view can open past 180°).
   // Ongoing view-mode state lives in js/viewstate.js; boot only needs the
   // starting values for the engine's constructor.
-  const viewMode = linkedView?.view || readPref('viewmode', 'globe');
+  const viewMode = (linkedView?.projection === 'STG' ? 'inside' : null) || readPref('viewmode', 'globe');
 
   // ----------------------------------------------------------- Sky engine ---
   // The engine, the boot cover's milestones and the lost-context banner
@@ -135,8 +137,8 @@ async function main() {
   onTimeChange(() => { try { getOverlay(aladin).wake(); } catch (err) { /* pre-init tick */ } });
 
   if (linkedView) {
-    aladin.gotoRaDec(linkedView.ra, linkedView.dec);
-    if (linkedView.fov) aladin.setFoV(linkedView.fov);
+    aladin.gotoRaDec(linkedView.raDeg, linkedView.decDeg);
+    if (linkedView.fovDeg) aladin.setFoV(linkedView.fovDeg);
   } else {
     aladin.gotoRaDec(SGR_A_STAR.ra, SGR_A_STAR.dec);
   }
@@ -255,6 +257,8 @@ async function main() {
   // The sky's engine and controllers, for modules that need them later
   // (js/skysession.js): the one place they are handed over.
   provideSky({ aladin, onZoom, onPosition, spectrum, view });
+  // From here the address follows the view (js/navstate.js).
+  initAddress();
 
   // Everything interactive is wired. This marks the chrome ready; the boot
   // screen actually lifts once the sky has also begun to paint (bootbar.js),

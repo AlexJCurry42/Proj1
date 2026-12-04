@@ -15,7 +15,17 @@
  * @property {import('./skyengine.js').ViewEventSubscribe} onZoom      field of view changed
  * @property {import('./skyengine.js').ViewEventSubscribe} onPosition  view centre changed
  * @property {import('./types/controllers.js').Rail} spectrum     the image rail
- * @property {{updateHash: () => void, applyFovLimits: () => void}} view  the view-state controller (js/viewstate.js)
+ * @property {SkyViewController} view  the view-state controller (js/viewstate.js)
+ */
+
+/**
+ * What js/viewstate.js offers: the address write (js/navstate.js), the zoom
+ * floor, and the globe or inside view.
+ * @typedef {Object} SkyViewController
+ * @property {() => void} updateHash      write the address once the view rests
+ * @property {() => void} applyFovLimits
+ * @property {() => 'globe' | 'inside'} viewMode
+ * @property {(mode: 'globe' | 'inside', opts?: {announce?: boolean}) => void} setViewMode
  */
 
 /**

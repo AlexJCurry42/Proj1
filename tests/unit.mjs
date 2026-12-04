@@ -3156,6 +3156,231 @@ await test('parallax: a tapped Gaia source follows the same rule, under both col
   assert.equal(src({ Source: null }), null, 'no id: not a catalogue source record');
 });
 
+// ----------------------------------------------- navigation state (2.2) ---
+// js/navstate.js: the one ViewState, its links and its history entries
+// (docs/how-it-works/navigation.md). DOM-free, so all of it runs here.
+
+// The link reader every release up to v123 shipped (js/viewstate.js
+// parseViewHash), kept verbatim as the reference the new reader must match.
+function legacyParseViewHash(hash) {
+  try {
+    const p = new URLSearchParams(hash.slice(1));
+    const ra = parseFloat(p.get('ra'));
+    const dec = parseFloat(p.get('dec'));
+    const fov = parseFloat(p.get('fov'));
+    if (!Number.isFinite(ra) || !Number.isFinite(dec)) return null;
+    return {
+      ra: ((ra % 360) + 360) % 360,
+      dec: Math.min(90, Math.max(-90, dec)),
+      fov: Number.isFinite(fov) ? Math.min(320, Math.max(0.02, fov)) : null,
+      survey: p.get('survey'),
+      view: p.get('view') === 'inside' ? 'inside' : null
+    };
+  } catch (err) { return null; }
+}
+
+await test('navigation state: every legacy link opens exactly as it did (position, zoom, band, projection)', async () => {
+  const { parseLink } = await import('../js/navstate.js');
+  const { bootBand } = await import('../js/bootband.js');
+  const { SURVEYS } = await import('../js/surveys.js');
+  const enc = encodeURIComponent;
+  const links = [
+    ...SURVEYS.map((s) => `#ra=83.82200&dec=-5.39100&fov=12.000&survey=${enc(s.id)}`),
+    ...SURVEYS.map((s) => `#ra=10.68470&dec=41.26900&fov=1.500&survey=${enc(s.id)}&view=inside`),
+    `#ra=266.41683&dec=-29.00781&fov=60.000&survey=${enc('P/NVSS')}`,           // a band that left the rail
+    `#ra=266.41683&dec=-29.00781&fov=60.000&survey=${enc('P/Fermi/color')}`,
+    `#ra=266.41683&dec=-29.00781&fov=60.000&survey=${enc('P/Not/a/band')}`,     // unknown
+    '#ra=12.5&dec=-30.25&survey=P%2F2MASS%2Fcolor',                             // no fov
+    '#ra=12.5&dec=-30.25',                                                      // no fov, no band
+    '#ra=-10&dec=95&fov=0.001',                                                  // wrapped and clamped
+    '#ra=720.5&dec=-120&fov=999&view=globe',
+    '#ra=359.999999&dec=0&fov=320',
+    '#ra=0&dec=0&fov=60&survey=&view=inside',                                    // empty band
+    '#dec=10&fov=3', '#ra=10', '#', '', '#survey=P%2FGaia%2Fcolor',              // not a link: Sgr A*
+    '#ra=83.822&dec=-5.391&fov=12&survey=P%2FGaia%2Fcolor&universe=1',           // the map switch typed at the end
+    '#ra=1e2&dec=-2.5e1&fov=1E1'
+  ];
+  for (const h of links) {
+    const old = legacyParseViewHash(h);
+    const got = parseLink(h);
+    if (!old) { assert.equal(got, null, `${h}: not a link before, not a link now`); continue; }
+    assert.ok(got, `${h}: a link before must stay a link`);
+    assert.equal(got.raDeg, old.ra, `${h}: ra`);
+    assert.equal(got.decDeg, old.dec, `${h}: dec`);
+    assert.equal(got.fovDeg, old.fov, `${h}: fov`);
+    assert.equal(got.projection, old.view === 'inside' ? 'STG' : null, `${h}: view`);
+    // The band is allow-listed, and opens on exactly what it opened on before.
+    const before = bootBand({ unstick104: true, default2mass: true }, old.survey ?? null);
+    const after = bootBand({ unstick104: true, default2mass: true }, got.surveyId);
+    assert.deepEqual([after.railId, after.baseId, after.dropHash], [before.railId, before.baseId, before.dropHash], `${h}: the band it opens on`);
+    const stuck = bootBand({ band: 'P/DSS2/color' }, got.surveyId);
+    assert.equal(stuck.dropHash, bootBand({ band: 'P/DSS2/color' }, old.survey ?? null).dropHash, `${h}: the old unstick erase still applies the same way`);
+    assert.ok(got.surveyId === null || SURVEYS.some((s) => s.id === got.surveyId), `${h}: only a band on the rail comes out`);
+    assert.equal(got.linkVersion, 0, `${h}: a link without v is a legacy link`);
+  }
+});
+
+await test('navigation state: malformed, oversized and hostile links are refused or bounded, never thrown', async () => {
+  const { parseLink, MAX_LINK_LENGTH } = await import('../js/navstate.js');
+  for (const h of ['#ra=abc&dec=1', '#ra=NaN&dec=1', '#ra=Infinity&dec=1', '#ra=1e999&dec=1', '#ra=1&dec=-Infinity',
+    '#ra=12abc&dec=1', '#ra=0x10&dec=1', '#ra= 1&dec=1', '#ra=1&dec=1.2.3', '#ra=&dec=', '#ra=1%00&dec=2']) {
+    assert.equal(parseLink(h), null, `${h} is not a usable position`);
+  }
+  for (const v of [null, undefined, 42, {}, ['#ra=1&dec=2']]) assert.equal(parseLink(/** @type {any} */ (v)), null, `${String(v)} is not a link`);
+  const long = `#ra=1&dec=2&fov=3&survey=P%2FGaia%2Fcolor&pad=${'x'.repeat(MAX_LINK_LENGTH)}`;
+  assert.equal(parseLink(long), null, 'an over-long address is not read at all');
+  assert.equal(parseLink(`#ra=${'1'.repeat(40)}&dec=2`), null, 'an over-long number is refused');
+  for (const bad of [['java', 'script:alert(1)'].join(''), '<script>alert(1)</script>', 'x'.repeat(500), '../../etc', 'P/Gaia/color\u0000']) {
+    const got = parseLink(`#ra=1&dec=2&survey=${encodeURIComponent(bad)}`);
+    assert.equal(got?.surveyId, 'P/2MASS/color', `${JSON.stringify(bad).slice(0, 40)}: an unknown band opens on the default band`);
+  }
+  const extra = parseLink('#__proto__=1&constructor=2&ra=1&dec=2&lat=37.77&lon=-122.42&obs=1&t=2020-01-01T00:00:00Z&sel=M31&scene=cosmic-web&v=1');
+  assert.deepEqual(Object.keys(extra).sort(), ['decDeg', 'fovDeg', 'linkVersion', 'projection', 'raDeg', 'surveyId'], 'unknown keys are ignored, never copied');
+  assert.equal(extra.linkVersion, 1);
+  assert.equal(Object.getPrototypeOf(extra), Object.prototype, 'no prototype pollution');
+  assert.equal(parseLink('#ra=1&dec=2&v=abc').linkVersion, 0, 'a nonsense version is a legacy link');
+  assert.equal(parseLink('#ra=1&dec=2&v=7').raDeg, 1, 'a newer version is read for the fields it shares');
+  assert.equal(parseLink('#ra=1&dec=2&ra=5').raDeg, 1, 'a repeated key: the first one counts, as before');
+});
+
+await test('navigation state: a link round-trips, is the old format plus v=1, and never carries the observer', async () => {
+  const { encodeLink, parseLink, VIEW_SCHEMA } = await import('../js/navstate.js');
+  assert.equal(VIEW_SCHEMA, 1);
+  const state = {
+    schemaVersion: 1, scene: 'sky', timeUtc: '2031-05-04T03:02:01.000Z',
+    sky: { raDeg: 83.8221234, decDeg: -5.3911234, fovDeg: 12.34567, projection: 'STG' },
+    surveyId: 'P/PanSTARRS/DR1/color-z-zg-g', selection: { id: null, name: 'Orion Nebula', raDeg: 83.82, decDeg: -5.39 },
+    lat: 37.77, lon: -122.42, observer: { lat: 37.77, lon: -122.42 }
+  };
+  const h = encodeLink(/** @type {any} */ (state));
+  // The writer before (js/viewstate.js currentViewUrl), plus the version key at the end.
+  const old = `#ra=${(83.8221234).toFixed(5)}&dec=${(-5.3911234).toFixed(5)}&fov=${(12.34567).toFixed(3)}&survey=${encodeURIComponent(state.surveyId)}&view=inside`;
+  assert.equal(h, `${old}&v=1`);
+  assert.deepEqual([...new URLSearchParams(h.slice(1)).keys()], ['ra', 'dec', 'fov', 'survey', 'view', 'v'], 'nothing but the view goes in a link');
+  assert.ok(!/37\.77|122\.42|lat|lon|Orion|2031/.test(h), 'no observer, selection or time in a link');
+  const back = parseLink(h);
+  near(back.raDeg, 83.82212, 1e-9); near(back.decDeg, -5.39112, 1e-9); near(back.fovDeg, 12.346, 1e-9);
+  assert.equal(back.surveyId, state.surveyId);
+  assert.equal(back.projection, 'STG');
+  assert.equal(back.linkVersion, 1);
+  const globe = encodeLink(/** @type {any} */ ({ ...state, sky: { ...state.sky, projection: 'SIN' } }));
+  assert.ok(!globe.includes('view='), 'the globe view is the default and is not written');
+  assert.equal(encodeLink(/** @type {any} */ ({ ...state, sky: null })), '', 'no sky, no link');
+  // Every state the reader accepts, the writer writes and the reader reads back.
+  for (const [ra, dec, fov] of [[0, -90, 0.02], [359.999994, 90, 320], [180, 0, 60]]) {
+    const s = { ...state, sky: { raDeg: ra, decDeg: dec, fovDeg: fov, projection: 'SIN' } };
+    const p = parseLink(encodeLink(/** @type {any} */ (s)));
+    assert.ok(p && Math.abs(wrap180(p.raDeg - ra)) < 1e-5 && Math.abs(p.decDeg - dec) < 1e-5 && Math.abs(p.fovDeg - fov) < 1e-3, `round trip at ${ra}, ${dec}, ${fov}`);
+  }
+});
+
+await test('navigation state: a state is checked field by field; anything else is dropped', async () => {
+  const { validateViewState } = await import('../js/navstate.js');
+  const good = {
+    schemaVersion: 1, scene: 'sky', timeUtc: null,
+    sky: { raDeg: 10, decDeg: 20, fovDeg: 30, projection: 'SIN' },
+    surveyId: 'P/Gaia/color', selection: { id: null, name: 'M31', raDeg: 10.68, decDeg: 41.27 }
+  };
+  assert.deepEqual(validateViewState(good), good);
+  assert.deepEqual(validateViewState({ ...good, junk: 1, sky: { ...good.sky, extra: 2 } }), good, 'unknown fields are dropped');
+  assert.deepEqual(validateViewState({ ...good, timeUtc: '2031-05-04T03:02:01.000Z' }).timeUtc, '2031-05-04T03:02:01.000Z');
+  assert.deepEqual(validateViewState({ ...good, sky: null, surveyId: null, selection: null }).sky, null, 'no sky is a valid state');
+  for (const [what, bad] of [
+    ['scene', { ...good, scene: 'mars' }],
+    ['schema', { ...good, schemaVersion: 2 }],
+    ['ra', { ...good, sky: { ...good.sky, raDeg: NaN } }],
+    ['dec', { ...good, sky: { ...good.sky, decDeg: 95 } }],
+    ['fov', { ...good, sky: { ...good.sky, fovDeg: 0 } }],
+    ['projection', { ...good, sky: { ...good.sky, projection: 'TAN' } }],
+    ['survey', { ...good, surveyId: 'P/NVSS' }],
+    ['time', { ...good, timeUtc: 'yesterday' }],
+    ['time not UTC', { ...good, timeUtc: '2031-05-04T03:02:01+02:00' }],
+    ['selection name', { ...good, selection: { ...good.selection, name: 'x'.repeat(5000) } }],
+    ['selection position', { ...good, selection: { ...good.selection, decDeg: -91 } }],
+    ['not an object', 'state'], ['null', null]
+  ]) assert.equal(validateViewState(/** @type {any} */ (bad)), null, `${what}: refused`);
+});
+
+await test('navigation state: read from the modules that own each piece, never kept as a copy', async () => {
+  const { readViewState } = await import('../js/navstate.js');
+  const sky = {
+    aladin: { getRaDec: () => [370.5, 45], getFov: () => [12, 12] },
+    spectrum: { nearestSurveyId: () => 'P/DSS2/color' },
+    view: { viewMode: () => 'inside' }
+  };
+  const now = new Date('2031-05-04T03:02:01Z');
+  const rec = { name: 'Andromeda Galaxy', typeLabel: 'Galaxy', ra: 10.6847, dec: 41.269 };
+  const s = readViewState({ sky: /** @type {any} */ (sky), owner: null, now, shifted: true, record: rec });
+  assert.deepEqual(s, {
+    schemaVersion: 1, scene: 'sky', timeUtc: '2031-05-04T03:02:01.000Z',
+    sky: { raDeg: 10.5, decDeg: 45, fovDeg: 12, projection: 'STG' },
+    surveyId: 'P/DSS2/color',
+    selection: { id: null, name: 'Andromeda Galaxy', raDeg: 10.6847, decDeg: 41.269 }
+  });
+  assert.equal(readViewState({ sky: null, owner: 'cosmos', now, shifted: false, record: null }).scene, 'cosmic-web');
+  assert.equal(readViewState({ sky: null, owner: 'universe', now, shifted: false, record: null }).scene, 'universe-map');
+  assert.equal(readViewState({ sky: null, owner: 'gyro', now, shifted: false, record: null }).scene, 'sky', 'gyro and playback move the sky; the scene is still the sky');
+  const none = readViewState({ sky: null, owner: null, now, shifted: false, record: null });
+  assert.deepEqual([none.sky, none.surveyId, none.timeUtc, none.selection], [null, null, null, null]);
+  const broken = { ...sky, aladin: { getRaDec: () => { throw new Error('mid-init'); }, getFov: () => [1] } };
+  assert.equal(readViewState({ sky: /** @type {any} */ (broken), owner: null, now, shifted: false, record: null }).sky, null, 'an engine that cannot answer yet reads as no sky');
+  assert.equal(readViewState({ sky: /** @type {any} */ (sky), owner: null, now, shifted: false, record: { name: 'x', ra: NaN, dec: 1 } }).selection, null, 'a record without a position is not a selection');
+});
+
+await test('navigation state: changes are announced from the existing subscriptions', async () => {
+  const { watchViewSources } = await import('../js/navstate.js');
+  const subs = { zoom: [], position: [], doc: [] };
+  const session = { onZoom: (fn) => subs.zoom.push(fn), onPosition: (fn) => subs.position.push(fn) };
+  let notes = 0;
+  const stop = watchViewSources(() => notes++, {
+    whenSky: (fn) => fn(/** @type {any} */ (session)),
+    onTimeChange,
+    listen: (type, fn) => subs.doc.push([type, fn])
+  });
+  subs.zoom[0](); subs.position[0]();
+  assert.equal(notes, 2, 'the sky engine\'s zoom and position events');
+  setAppTime(new Date(Date.now() + 3600e3));
+  assert.equal(notes, 3, 'the app clock');
+  setAppTime(null);
+  assert.deepEqual(subs.doc.map(([t]) => t), ['universe:state'], 'the map announces its own state');
+  subs.doc[0][1]();
+  assert.equal(notes, 5);
+  stop();
+  setAppTime(new Date(Date.now() + 7200e3));
+  setAppTime(null);
+  assert.equal(notes, 5, 'unsubscribed from the clock');
+});
+
+await test('navigation state: a history entry comes back checked; a foreign or missing one falls back to the address', async () => {
+  const { historyTarget, cleanDetail } = await import('../js/navstate.js');
+  const view = {
+    schemaVersion: 1, scene: 'sky', timeUtc: '2031-05-04T03:02:01.000Z',
+    sky: { raDeg: 10, decDeg: 20, fovDeg: 30, projection: 'STG' },
+    surveyId: 'P/Gaia/color', selection: { id: null, name: 'M31', raDeg: 10.68, decDeg: 41.27 }
+  };
+  const detail = { name: 'M31', typeLabel: 'Galaxy', ra: 10.68, dec: 41.27, extraRows: [['Mass', '1e12']], render: { type: 'star', title: null, params: { temp: 5800 } } };
+  const t = historyTarget({ nav: 1, view, detail }, '#ra=1&dec=2');
+  assert.deepEqual(t, {
+    scene: 'sky', sky: { raDeg: 10, decDeg: 20, fovDeg: 30 }, projection: 'STG', surveyId: 'P/Gaia/color', selection: detail
+  }, 'our own entry: everything but the clock (Back never moves time)');
+  assert.equal(historyTarget({ nav: 1, view: { ...view, selection: null }, detail: null }, '').selection, null, 'no selection then: the panel closes');
+  const fromHash = historyTarget(null, '#ra=83.822&dec=-5.391&fov=12&survey=P%2FGaia%2Fcolor');
+  assert.deepEqual(fromHash, { sky: { raDeg: 83.822, decDeg: -5.391, fovDeg: 12 }, surveyId: 'P/Gaia/color' },
+    'an entry without our state (an edited address, an older version): only what the link says');
+  assert.ok(!('selection' in fromHash) && !('scene' in fromHash) && !('projection' in fromHash), 'and leaves the rest alone');
+  assert.deepEqual(historyTarget({ nav: 1, view: { ...view, scene: 'mars' } }, '#ra=1&dec=2').sky, { raDeg: 1, decDeg: 2, fovDeg: null }, 'a damaged entry falls back to the address');
+  assert.equal(historyTarget({ some: 'other app' }, '#nothing'), null);
+  // A display record from history is plain data, bounded.
+  const hostile = JSON.parse('{"name":"x","ra":1,"dec":2,"__proto__":{"polluted":1},"constructor":{"x":1},"extraRows":[["a","b"]]}');
+  const clean = cleanDetail({ ...hostile, fn: () => 1, typeLabel: 'y'.repeat(5000), aliases: Array(500).fill('a') });
+  assert.equal(/** @type {any} */ ({}).polluted, undefined);
+  assert.ok(clean && !('fn' in clean) && !Object.keys(clean).includes('constructor') && clean.typeLabel === undefined && clean.aliases.length <= 50);
+  assert.deepEqual(clean.extraRows, [['a', 'b']]);
+  assert.equal(cleanDetail({ name: 'x', ra: NaN, dec: 1 }), null, 'a record needs a position');
+  assert.equal(cleanDetail({ name: 'x', ra: 1, dec: 200 }), null);
+  assert.equal(cleanDetail('M31'), null);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

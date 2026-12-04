@@ -1,8 +1,8 @@
 // Project Planetarium — view-state controller: the globe/inside view mode
 // (projection + FoV caps), the per-survey zoom floor with its ease-out,
-// the shareable permalink hash, the share button, the floating zoom
-// buttons, arrow-key panning, the search placeholder's phone-width fit and
-// the coordinates HUD. Everything here answers one question —
+// the share button, the floating zoom buttons, arrow-key panning, the
+// search placeholder's phone-width fit and the coordinates HUD. (The link
+// itself, and the address it lives in, are js/navstate.js's.) Everything here answers one question —
 // "what is the camera allowed to show, and how do we describe it?" —
 // extracted from app.js, which now only boots and wires.
 
@@ -11,28 +11,11 @@ import { toSexagesimalRA, toSexagesimalDec } from './coordformat.js';
 import { SURVEYS, STOP } from './spectrum.js';
 import { readPref, writePref } from './prefs.js';
 import { motionOK } from './motion.js';
+import { scheduleAddressWrite, writeAddress } from './navstate.js';
 
 function debounce(fn, ms) {
   let t = null;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
-}
-
-/** Parse a shared-view URL hash (#ra=…&dec=…&fov=…&survey=…&view=…). */
-export function parseViewHash() {
-  try {
-    const p = new URLSearchParams(location.hash.slice(1));
-    const ra = parseFloat(p.get('ra'));
-    const dec = parseFloat(p.get('dec'));
-    const fov = parseFloat(p.get('fov'));
-    if (!Number.isFinite(ra) || !Number.isFinite(dec)) return null;
-    return {
-      ra: ((ra % 360) + 360) % 360,
-      dec: Math.min(90, Math.max(-90, dec)),
-      fov: Number.isFinite(fov) ? Math.min(320, Math.max(0.02, fov)) : null,
-      survey: p.get('survey'),
-      view: p.get('view') === 'inside' ? 'inside' : null
-    };
-  } catch (err) { return null; }
 }
 
 /** First-discovery nudge: the button breathes until pressed once, ever. */
@@ -87,24 +70,14 @@ export function initViewState(aladin, { onZoom, onPosition, initialViewMode, spe
     requestAnimationFrame(step);
   }
 
-  // Keep the URL hash in sync with the view (debounced, replaceState so the
-  // back button isn't spammed) — every view is a shareable permalink.
-  function currentViewUrl() {
-    try {
-      const [ra, dec] = aladin.getRaDec();
-      const fov = aladin.getFov()[0];
-      const view = viewMode === 'inside' ? '&view=inside' : '';
-      const hash = `#ra=${ra.toFixed(5)}&dec=${dec.toFixed(5)}&fov=${fov.toFixed(3)}&survey=${encodeURIComponent(spectrum().nearestSurveyId())}${view}`;
-      return location.origin + location.pathname + hash;
-    } catch (err) { return location.href; }
-  }
-  const updateHash = debounce(() => history.replaceState(null, '', currentViewUrl()), 400);
-  onZoom(updateHash);
-  onPosition(updateHash);
+  // Every view is a shareable permalink: js/navstate.js keeps the address
+  // following the view (replaced while it pans, never adding history), and
+  // the share button writes it at once.
+  const updateHash = scheduleAddressWrite;
 
   document.getElementById('share-btn')?.addEventListener('click', async () => {
-    const url = currentViewUrl();
-    history.replaceState(null, '', url);
+    writeAddress();
+    const url = location.href;
     if (navigator.share) {
       try { await navigator.share({ title: 'Project Planetarium', url }); return; }
       catch (err) { if (err.name === 'AbortError') return; }
@@ -205,5 +178,10 @@ export function initViewState(aladin, { onZoom, onPosition, initialViewMode, spe
     showToast('These are the view center’s sky coordinates: Right Ascension (the sky’s longitude, measured in hours-minutes-seconds) and Declination (its latitude, in degrees). Flip on the Coordinate grid layer to see these lines drawn on the sky.', 'info', 12000);
   });
 
-  return { applyFovLimits, updateHash };
+  return {
+    applyFovLimits, updateHash,
+    /** @returns {'globe' | 'inside'} */
+    viewMode: () => viewMode,
+    setViewMode: applyViewMode
+  };
 }
