@@ -4505,6 +4505,155 @@ await scenario('universe map: tapping an object flies to it and opens its card: 
   await ctx.close();
 });
 
+await scenario('universe map: Dive to Earth and Land: one flight to the Earth view from anywhere, then the same button lands in the sky; an open card closes; any input stops a dive; instant with animations off; clear of every control', async () => {
+  // DIVE_SHOTS=<dir>: the phone pictures for the owner (the button offering the dive, then Land).
+  const SHOTS = process.env.DIVE_SHOTS;
+  const PHONE = { width: 390, height: 844 };
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', geolocation: false, viewport: PHONE, beforeGoto: routeUniverseFixture });
+  await cosmosOn(page);
+  await navHooks(page);
+  await page.evaluate(async () => {
+    window.__um = await import('./js/universe/mode.js');
+    window.__uc = await import('./js/universe/camera.js');
+    window.__nav.motion = await import('/js/motion.js');
+  });
+  const dbg = () => page.evaluate(() => window.__um.universeDebug());
+  const RUNG = await page.evaluate(() => window.__uc.VIEWS.earth.logD);
+  const WHOLE = await page.evaluate(() => ({ ...window.__uc.VIEWS.whole }));
+  const button = () => page.evaluate(() => {
+    const b = document.getElementById('universe-home');
+    return { text: b.textContent, aria: b.getAttribute('aria-label') || '', title: b.title, action: b.dataset.action, tag: b.tagName, tab: b.tabIndex,
+      inert: !!b.closest('[inert]'), shown: b.getClientRects().length > 0 && getComputedStyle(b).visibility !== 'hidden' };
+  });
+  const offers = async (label) => {
+    await page.waitForFunction((l) => document.getElementById('universe-home').textContent === l, label, { timeout: 10000 });
+    const b = await button();
+    assert(b.shown && b.tag === 'BUTTON' && b.tab >= 0 && !b.inert, `the Earth button is a reachable button on screen: ${JSON.stringify(b)}`);
+    assert(b.aria.startsWith(label) && b.aria.length > label.length && b.title, `its accessible name starts with "${label}" and says more: ${JSON.stringify(b)}`);
+    assert(b.action === (label === 'Land' ? 'land' : 'dive'), `its state: ${JSON.stringify(b)}`);
+    return b;
+  };
+  const arrived = async () => {
+    await page.waitForFunction(() => !window.__um.universeDebug().ladder.flying, null, { timeout: 20000 });
+    return dbg();
+  };
+  const atEarthView = (d, what) => {
+    assert(Math.abs(d.view.logD - RUNG) <= 0.01 && d.view.focus.every((x) => x === 0), `${what}: the dive arrives at the Earth view, focus Earth: ${JSON.stringify(d.view)}`);
+  };
+  // The button against every other control (the scale ladder scenario's check), at the three sizes.
+  const clear = () => page.evaluate(() => {
+    const me = document.getElementById('universe-home');
+    const r = me.getBoundingClientRect();
+    const hit = (b) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
+    const covered = [...document.querySelectorAll('button, a[href], input, select, [role="button"], [role="radio"], [role="slider"], [tabindex], #universe-readout, #view-label, #cosmos-legend, #universe-ladder, #universe-card')]
+      .filter((c) => c !== me && !c.contains(me) && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && !c.closest('#universe-marks') && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && getComputedStyle(c).display !== 'none' && hit(c.getBoundingClientRect()))
+      .map((c) => c.id || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 20));
+    return { covered, onScreen: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && r.width > 0 };
+  });
+  const checkAllSizes = async (where) => {
+    for (const vp of [{ width: 320, height: 640 }, { width: 768, height: 1024 }, { width: 1280, height: 800 }]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(300);
+      const c = await clear();
+      assert(c.onScreen, `${where} at ${vp.width}x${vp.height}: the Earth button is on screen`);
+      assert(c.covered.length === 0, `${where} at ${vp.width}x${vp.height}: the Earth button overlaps ${c.covered.join(', ')}`);
+    }
+    await page.setViewportSize(PHONE);
+    await page.waitForTimeout(300);
+  };
+
+  // 1. The whole universe: the one Earth button offers the dive ("Centre on Earth" is gone); clear of everything, legend open and closed.
+  await offers('Dive to Earth');
+  assert(await page.evaluate(() => ![...document.querySelectorAll('button')].some((b) => /Centre on Earth/.test(b.textContent))), 'no "Centre on Earth" button besides it');
+  assert(await page.evaluate(() => document.getElementById('cosmos-legend').style.display === 'block'), 'the legend is open on entry');
+  await checkAllSizes('the dive, legend open');
+  await page.click('#cosmos-legend .legend-close');
+  await checkAllSizes('the dive, legend closed');
+  if (SHOTS) { await page.mouse.move(5, 300); await page.waitForTimeout(300); await page.screenshot({ path: `${SHOTS}/dive-far.png` }); }
+
+  // 2. From the whole universe, by keyboard: Enter on the button dives; at the Earth view it reads "Land".
+  await page.focus('#universe-home');
+  await page.keyboard.press('Enter');
+  assert((await dbg()).ladder.flying, 'Enter starts the dive');
+  let d = await arrived();
+  atEarthView(d, 'from the whole universe');
+  await offers('Land');
+  await checkAllSizes('Land');
+  if (SHOTS) { await page.mouse.move(5, 300); await page.waitForTimeout(500); await page.screenshot({ path: `${SHOTS}/dive-land.png` }); }
+
+  // 3. Land: the map leaves through the dissolve and the hand-over, and the sky is on screen.
+  await page.click('#universe-home');
+  await page.waitForFunction(() => !document.body.classList.contains('universe-on') && window.__nav.owner.viewOwner() === null &&
+    getComputedStyle(document.getElementById('cosmos-canvas')).display === 'none', null, { timeout: 10000 });
+  d = await dbg();
+  assert(d.state === 'off' && !(await visible(page, '#universe-home')), `Land ends in the sky with the map closed: ${d.state}`);
+  assert(await page.evaluate(() => document.getElementById('view-label').textContent) === 'Observed sky from Earth', 'the label says the sky is seen from Earth');
+
+  // 4. From a focus on Andromeda with its card open: the card closes as the dive starts, which arrives at the Earth view.
+  await page.click('#world-switch button:last-child');
+  await cosmosOn(page);
+  await page.waitForFunction(() => document.getElementById('view-label').textContent === '3D map', null, { timeout: 10000 });
+  await page.evaluate(() => window.__um.universeSetView({ focus: [0, 0, 0], logD: 22.6, yaw: 2.6, pitch: 0.3 }));
+  let m31 = null;
+  for (let i = 0; i < 80 && !m31; i++) { m31 = (await dbg()).marks.find((k) => k.id === 'lvdb:m31'); if (!m31) await page.waitForTimeout(250); }
+  assert(m31, 'Andromeda is named');
+  const o = await page.evaluate(() => { const b = document.getElementById('cosmos-canvas').getBoundingClientRect(); return { x: b.left, y: b.top }; });
+  await page.mouse.click(m31.x + o.x + 2, m31.y + o.y);
+  d = await arrived();
+  assert(d.card.open && d.card.id === 'lvdb:m31' && Math.hypot(...d.view.focus) > 1e22, `focused on Andromeda with its card open: ${JSON.stringify(d.card)}`);
+  await offers('Dive to Earth');
+  await page.click('#universe-home');
+  d = await dbg();
+  assert(!d.card.open && d.ladder.flying, `the card closes as the dive starts: ${JSON.stringify(d.card)}`);
+  d = await arrived();
+  atEarthView(d, 'from Andromeda');
+  await offers('Land');
+
+  // 5. Any input stops a dive where it is, and the button offers the dive again.
+  const canvasPoint = { x: 120, y: 420 };
+  const stops = [
+    ['the wheel', async () => { await page.mouse.move(canvasPoint.x, canvasPoint.y); await page.mouse.wheel(0, 1); }],
+    ['an arrow key', async () => { await page.keyboard.press('ArrowLeft'); }],
+    ['a pointer press', async () => { await page.mouse.move(canvasPoint.x, canvasPoint.y); await page.mouse.down(); await page.mouse.up(); }]
+  ];
+  for (const [what, act] of stops) {
+    await page.evaluate((v) => window.__um.universeSetView(v), WHOLE);
+    await offers('Dive to Earth');
+    await page.click('#universe-home');
+    await page.waitForFunction(() => window.__um.universeDebug().view.logD < 26, null, { timeout: 10000 });
+    assert((await dbg()).ladder.flying, `a dive is in progress before ${what}`);
+    await act();
+    const at = await dbg();
+    assert(!at.ladder.flying, `${what} stops the dive`);
+    await page.waitForTimeout(600);
+    const later = await dbg();
+    assert(Math.abs(later.view.logD - at.view.logD) < 0.05 && later.view.logD > RUNG + 1, `${what}: the camera stays where the dive stopped (${at.view.logD} then ${later.view.logD})`);
+    await offers('Dive to Earth');
+  }
+  await page.keyboard.press('Escape');   // a card the pointer press may have opened
+  if ((await dbg()).state !== 'on') {
+    await page.click('#world-switch button:last-child');
+    await cosmosOn(page);
+  }
+
+  // 6. Animations off: the dive and the landing are instant.
+  await page.evaluate(() => window.__nav.motion.setAnimationsEnabled(false));
+  await page.evaluate((v) => window.__um.universeSetView(v), WHOLE);
+  await offers('Dive to Earth');
+  await page.click('#universe-home');
+  d = await dbg();
+  assert(!d.ladder.flying, 'animations off: no flight');
+  atEarthView(d, 'animations off');
+  await offers('Land');
+  await page.evaluate(() => { window.__ev = []; document.addEventListener('universe:dissolve', (e) => window.__ev.push(`${e.detail.to}:${e.detail.phase}`)); });
+  await page.click('#universe-home');
+  const instant = await page.evaluate(() => ({ state: window.__um.universeDebug().state, ev: window.__ev, canvas: getComputedStyle(document.getElementById('cosmos-canvas')).display }));
+  assert(instant.state === 'off' && JSON.stringify(instant.ev) === '["sky:mid","sky:end"]' && instant.canvas === 'none', `animations off: Land is instant: ${JSON.stringify(instant)}`);
+  await page.evaluate(() => window.__nav.motion.setAnimationsEnabled(true));
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('universe map: lift-off and landing: sky and map dissolve over 400 ms, both on screen mid-way, ending as the instant switch ends; instant with animations off; an input mid-way completes the switch', async () => {
   // LIFTOFF_SHOTS=<dir>: three frames of lift-off for the owner (start, middle, end).
   const SHOTS = process.env.LIFTOFF_SHOTS;

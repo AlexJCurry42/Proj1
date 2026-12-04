@@ -41,8 +41,9 @@ import { acquireView, releaseView } from '../cameraowner.js';
 import { appNow, onTimeChange } from '../clock.js';
 import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
+import { cachedObserver } from '../observer.js';
 import { createRenderer } from './gl.js';
-import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan } from './camera.js';
+import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan, earthButton, atEarthView, diveTarget } from './camera.js';
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
@@ -232,12 +233,13 @@ function buildChrome() {
   infoBtn.setAttribute('aria-controls', 'cosmos-legend');
   infoBtn.setAttribute('aria-expanded', 'false');
   infoBtn.addEventListener('click', () => { if (legendOpen()) hideLegend(); else setLegend(true, true); });
-  // Zooming about the cursor moves the focus; this puts Earth back at the
-  // centre at the same scale.
-  homeBtn = el('button', { id: 'universe-home', className: 'glass-btn', textContent: 'Centre on Earth' });
+  // The always-visible Earth button (decision 5): "Dive to Earth" from
+  // anywhere, "Land" once at the Earth view (JOURNEY 4; camera.js earthButton).
+  homeBtn = el('button', { id: 'universe-home', type: 'button', className: 'glass-btn' });
   Object.assign(homeBtn.style, { display: 'none', position: 'fixed', zIndex: '46', width: 'auto', height: '36px', padding: '0 14px',
     fontSize: '13px', fontWeight: '600', left: 'calc(12px + var(--safe-left))', bottom: 'calc(12px + var(--safe-bottom))' });
-  homeBtn.addEventListener('click', () => { flights.stop(); camera.set({ focus: VIEWS.earth.focus }); invalidate(); });
+  homeBtn.addEventListener('click', onEarthButton);
+  showEarthButton(camera.view());
   readout = el('div', { id: 'universe-readout', className: 'glass-panel' });
   // Below the switch and the view label under it ("3D map", js/mapentry.js).
   readout.setAttribute('role', 'status');
@@ -393,6 +395,45 @@ function showLadder(logD) {
   }
   // In rows from the top, for the stylesheet (it places the dot whether or not the ladder is on screen now).
   ladderMarker.style.setProperty('--ladder-row', String(r.length - 1 - pos));
+}
+
+// ---- "Dive to Earth" and "Land" (JOURNEY 4, decision 5) ----
+// The dive is one flight of the map's one flight path, from wherever the
+// camera is, to the Earth view with the observer's place facing you; any
+// input stops it where it is, and the button offers the dive again. At the
+// Earth view the same button lands: the exit every way out takes (the
+// dissolve and the hand-over). With Animations off both are instant.
+let earthAction = '';
+
+/** Set the button's words for the camera's view (each frame drawn; only a change touches the DOM). @param {import('../types/map-engine.js').View} view */
+function showEarthButton(view) {
+  const b = earthButton(view, flights.flying());
+  if (b.action === earthAction) return;
+  earthAction = b.action;
+  homeBtn.textContent = b.label;
+  homeBtn.title = b.title;
+  homeBtn.setAttribute('aria-label', b.aria);
+  homeBtn.dataset.action = b.action;
+}
+
+function onEarthButton() {
+  if (!active) return;
+  if (earthButton(camera.view(), flights.flying()).action === 'land') {
+    flights.stop();
+    exit('user');
+  } else {
+    diveToEarth();
+  }
+}
+
+/** One flight to the Earth view; a dive already under way carries on. */
+function diveToEarth() {
+  const to = flights.target();
+  if (to && atEarthView(/** @type {import('../types/map-engine.js').View} */ (to)) && to.focus?.every((x) => x === 0)) return;
+  closeCard();
+  noteExploring();
+  flights.flyTo(diveTarget(camera.view(), cachedObserver(), appNow()), { instant: !active });
+  invalidate();
 }
 
 // ---- the hand-over with the sky ----
@@ -743,6 +784,7 @@ function frame() {
     updateNotes(lastFs);
     showReadout(lastFs);
     showLadder(lastFs.logD);
+    showEarthButton(v);
   }
   if (dirty) raf = requestAnimationFrame(frame);
   else lastFrameMs = 0;
@@ -987,13 +1029,13 @@ export function universeState() {
 
 /**
  * Go to a named view: 'whole' (the whole observable universe, pulled all
- * the way back: where the first entry starts) or 'earth' (the dive to the
- * globe). It jumps until the navigation stream's flights land; the call
- * and its meaning do not change then.
+ * the way back: where the first entry starts; a jump) or 'earth' (the dive
+ * to the globe: the "Dive to Earth" flight, instant with Animations off).
  * @param {'whole'|'earth'} name
  */
 export function showView(name) {
   if (!VIEWS[name]) throw new Error(`unknown view "${name}"`);
+  if (name === 'earth') { diveToEarth(); return; }
   flights.stop();
   camera.set(VIEWS[name]);
   noteExploring();
@@ -1032,6 +1074,7 @@ export function universeDebug() {
     demand,
     dissolve: dissolve ? { to: dissolve.to, map: Number(canvas?.style.opacity), mid: dissolve.mid } : null,
     ladder: { current: ladderCurrent, flying: flights.flying(), target: flights.target()?.logD ?? null },
+    earthButton: homeBtn ? { action: homeBtn.dataset.action ?? '', label: homeBtn.textContent, aria: homeBtn.getAttribute('aria-label') ?? '' } : null,
     card: { open: cardOpen(), id: cardOf?.id ?? null, title: cardTitle?.textContent ?? '', text: cardBody?.textContent ?? '', sky: !!cardSky && !cardSky.hidden },
     marks: marks ? marks.shown() : [],
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,

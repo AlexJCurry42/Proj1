@@ -19,7 +19,7 @@
 // are the navigation stream's (the Input interface in js/types/map-engine.js).
 
 import { EARTH_RADIUS_M, EDGE_RADIUS_M } from './units.js';
-import { raDecToVec, vecToRaDec } from '../astro.js';
+import { raDecToVec, vecToRaDec, zenithRaDec } from '../astro.js';
 
 /** @typedef {import('../types/map-engine.js').Vec3} Vec3 */
 /** @typedef {import('../types/map-engine.js').View} View */
@@ -416,6 +416,57 @@ export function createNavigator(camera, { now = () => performance.now(), animate
     flying: () => !!flight,
     target: () => flight && flight.to
   };
+}
+
+// ---- "Dive to Earth" and "Land" (JOURNEY 4; decision 5's Earth button) ----
+// One button, always on screen in the map. Away from the Earth view it dives
+// there with one flight (the navigator's, from wherever the camera is); at
+// the Earth view it reads "Land" and lands in the sky. Pure; mode.js wires it.
+
+/**
+ * How near the Earth view still counts as being at it: within 0.05 of its
+ * log distance (12%) with the focus within 1% of that distance of Earth's
+ * centre. A flight there ends exactly on it; the band lets a small pinch or a
+ * nudge after arriving keep "Land" on offer.
+ */
+export const EARTH_VIEW_BAND = Object.freeze({ logD: 0.05, focusFrac: 0.01 });
+
+/** True when the camera is at the Earth view (EARTH_VIEW_BAND). @param {View} view */
+export function atEarthView(view) {
+  return Math.abs(view.logD - VIEWS.earth.logD) <= EARTH_VIEW_BAND.logD &&
+    Math.hypot(...view.focus) <= EARTH_VIEW_BAND.focusFrac * 10 ** VIEWS.earth.logD;
+}
+
+/**
+ * What the Earth button offers for a camera view: "Land" at the Earth view
+ * with no flight under way, otherwise "Dive to Earth" (also mid-flight: a
+ * dive offers "Land" once it has arrived; a press during another flight turns
+ * it into the dive). `title` says what a press does; `aria` is the accessible
+ * name (it starts with the visible label).
+ * @param {View} view
+ * @param {boolean} [flying]  a flight is under way
+ * @returns {{action: 'dive' | 'land', label: string, title: string, aria: string}}
+ */
+export function earthButton(view, flying = false) {
+  if (!flying && atEarthView(view)) return { action: 'land', label: 'Land', title: 'Land in the sky, seen from Earth', aria: 'Land: leave the map for the sky seen from Earth' };
+  return { action: 'dive', label: 'Dive to Earth', title: 'Fly down to Earth from here', aria: 'Dive to Earth: fly down to Earth from here' };
+}
+
+/**
+ * Where the dive ends: the Earth view with L facing you (JOURNEY 4): the
+ * observer's place on Earth (rounded, as the sky has it) under the eye at
+ * the app clock; without a location, the side of Earth the camera already
+ * faces (the landing's own fallback for L).
+ * @param {View} view  the camera now
+ * @param {{lat: number, lon: number} | null} observer
+ * @param {Date} date  the app clock
+ * @returns {View}
+ */
+export function diveTarget(view, observer, date) {
+  if (!observer) return { focus: [...EARTH], logD: VIEWS.earth.logD, yaw: view.yaw, pitch: view.pitch };
+  const z = zenithRaDec(observer.lat, observer.lon, date);
+  const { yaw, pitch } = anglesOf(raDecToVec(z.ra, z.dec));
+  return { focus: [...EARTH], logD: VIEWS.earth.logD, yaw, pitch: clamp(pitch, -PITCH_LIMIT_RAD, PITCH_LIMIT_RAD) };
 }
 
 // The navigation stream's interfaces (Navigator, AttachInput) are in

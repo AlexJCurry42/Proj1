@@ -2548,6 +2548,63 @@ await test('universe/camera: a flight lands exactly on its target along the van 
   assert.equal(still.step(0), false);
 });
 
+await test('universe/camera: the Earth button reads "Dive to Earth" away from the Earth view (and mid-dive) and "Land" at it; the dive ends there with L facing you', async () => {
+  const { earthButton, atEarthView, diveTarget, createCamera, createNavigator, VIEWS, EARTH_VIEW_BAND } = U.camera;
+  const { raDecToVec, zenithRaDec } = await import('../js/astro.js');
+  const DIVE = { action: 'dive', label: 'Dive to Earth' }, LAND = { action: 'land', label: 'Land' };
+  const pick = (/** @type {any} */ b) => ({ action: b.action, label: b.label });
+  const rung = U.scale.SCALE_RUNGS[0].logD;
+  assert.equal(VIEWS.earth.logD, rung, 'the Earth view is the "Earth\'s surface" rung');
+  // Mid-flight at the Earth view (a flight leaving it, or a dive's last frames): still the dive, until settled.
+  assert.deepEqual(pick(earthButton(VIEWS.earth, true)), DIVE);
+  // Far, at every scale, focus Earth: the dive.
+  for (const r of U.scale.SCALE_RUNGS.slice(1)) assert.deepEqual(pick(earthButton({ ...VIEWS.earth, logD: r.logD })), DIVE, r.name);
+  assert.deepEqual(pick(earthButton(VIEWS.whole)), DIVE, 'the whole universe');
+  // A focus elsewhere (Andromeda, 2.4e22 m), even at the Earth view's distance: the dive.
+  const M31 = [1.9e22, 0.9e22, 1.1e22];
+  assert.deepEqual(pick(earthButton({ focus: M31, logD: 21.5, yaw: 1, pitch: 0.2 })), DIVE);
+  assert.deepEqual(pick(earthButton({ focus: M31, logD: rung, yaw: 1, pitch: 0.2 })), DIVE);
+  // At the Earth view, any side: Land; inside its band too; just outside it, the dive.
+  for (const [yaw, pitch] of [[0.6, 0.3], [-2, -1.2], [3, 1.4]]) assert.deepEqual(pick(earthButton({ focus: [0, 0, 0], logD: rung, yaw, pitch })), LAND);
+  assert.deepEqual(pick(earthButton({ focus: [1e4, 0, 0], logD: rung + 0.04, yaw: 0, pitch: 0 })), LAND);
+  assert.deepEqual(pick(earthButton({ focus: [0, 0, 0], logD: rung + EARTH_VIEW_BAND.logD + 0.01, yaw: 0, pitch: 0 })), DIVE);
+  assert.deepEqual(pick(earthButton({ focus: [0, 0, 0], logD: rung - EARTH_VIEW_BAND.logD - 0.01, yaw: 0, pitch: 0 })), DIVE);
+  assert.deepEqual(pick(earthButton({ focus: [0, 0.02 * 10 ** rung, 0], logD: rung, yaw: 0, pitch: 0 })), DIVE);
+  // Labelled: the accessible name starts with the visible words and changes with them; a title says what a press does.
+  for (const b of [earthButton(VIEWS.whole), earthButton(VIEWS.earth)]) assert.ok(b.aria.startsWith(b.label) && b.aria.length > b.label.length && b.title.length > 0, JSON.stringify(b));
+  assert.notEqual(earthButton(VIEWS.whole).aria, earthButton(VIEWS.earth).aria);
+  // A dive from Andromeda: "Dive to Earth" all the way (mid-flight too), "Land" on arrival at the rung, focus Earth.
+  const date = new Date('2026-12-04T20:00:00Z');
+  const observer = { lat: 51.5, lon: -0.1 };
+  const cam = createCamera({ focus: M31, logD: 21.5, yaw: 1, pitch: 0.2 });
+  const nav = createNavigator(cam);
+  const { done } = nav.flyTo(diveTarget(cam.view(), observer, date));
+  let t = 0, steps = 0;
+  while (nav.step(t)) { assert.deepEqual(pick(earthButton(cam.view(), nav.flying())), DIVE, `mid-dive at ${cam.view().logD}`); t += 16; steps++; }
+  assert.equal(nav.flying(), false);
+  assert.ok(steps > 30 && t <= 7000 + 16, `one flight of up to 7 s: ${t} ms`);
+  assert.equal(await done, true);
+  assert.deepEqual([...cam.view().focus], [0, 0, 0]);
+  assert.ok(Math.abs(cam.view().logD - rung) <= 0.01 && atEarthView(cam.view()));
+  assert.deepEqual(pick(earthButton(cam.view())), LAND);
+  // L facing you: the eye is straight above the observer's place at that instant.
+  const z = zenithRaDec(observer.lat, observer.lon, date), L = raDecToVec(z.ra, z.dec);
+  const v = cam.view(), back = [Math.cos(v.pitch) * Math.cos(v.yaw), Math.cos(v.pitch) * Math.sin(v.yaw), Math.sin(v.pitch)];
+  near(back[0] * L[0] + back[1] * L[1] + back[2] * L[2], 1, 1e-12, 'the eye is over L');
+  // Without a location, the side of Earth already facing the camera stays facing it.
+  const keep = diveTarget({ focus: M31, logD: 21.5, yaw: 1, pitch: 0.2 }, null, date);
+  assert.deepEqual([keep.yaw, keep.pitch, keep.logD, ...keep.focus], [1, 0.2, rung, 0, 0, 0]);
+  // Stopped mid-dive, the button offers the dive again; with animations off the dive is a jump.
+  const cam2 = createCamera(VIEWS.whole), nav2 = createNavigator(cam2);
+  nav2.flyTo(diveTarget(cam2.view(), null, date));
+  nav2.step(0); nav2.step(1500);
+  nav2.stop();
+  assert.deepEqual(pick(earthButton(cam2.view())), DIVE, `stopped at ${cam2.view().logD}`);
+  const cam3 = createCamera(VIEWS.whole);
+  createNavigator(cam3, { animate: () => false }).flyTo(diveTarget(cam3.view(), null, date));
+  assert.deepEqual(pick(earthButton(cam3.view())), LAND);
+});
+
 await test('universe/camera: the frame is orthonormal, north is up, and the focus sits at the centre at depth 1', () => {
   const { frameState, project, sizePx, metresPerPx, screenRay, FOV_SHORT_SIDE_DEG, NEAR_D } = U.camera;
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
