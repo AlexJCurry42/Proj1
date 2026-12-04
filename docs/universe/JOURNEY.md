@@ -3,7 +3,37 @@
 Design for decision 26 (owner's words in DECISIONS.md). Read with DECISIONS.md
 (it wins), ENGINE-DESIGN.md 2.4 (hand-over rules H1 to H7), 3 (camera), 7
 (time), and FORMATS.md. Status: approved by the project manager (with the
-rulings recorded in section 8); being built in the order of section 7.
+rulings recorded in section 8). **Paused on 4 December 2026** by the owner's
+master specification, whose order of work puts shared foundations (one
+application state, typed commands, a scene coordinator and renderer
+adapters, the sky-to-map hand-over) first. This design is to be re-read
+against that specification before the journey resumes.
+
+## Build status (where the work stopped)
+
+| Item (section 7) | State |
+|---|---|
+| H7 (`holeUniform`), H8, H9, names that follow visibility | Built, normative (section 1), unit tests plus a GPU twin test (vertex shader output captured) |
+| 1. Local Group layer | Built: js/universe/localgroup.js, GALAXY_APPEARANCE; fixture scenario passes; checked on the real build u-20261204-0e0e04b |
+| 2. Nearby stars (stars_near) | Built: STAR_APPEARANCE, bubble fade (H4). Full data run clean (47218120465), not yet published when work stopped |
+| 2b. Naked-eye stand-in (stars_bright) | Built: builder, contract layer, BRIGHT_STAR_APPEARANCE. Full data run clean (47245653685), not yet published |
+| localvolume with the RC3 fill | Built: Andromeda's M_V and size from RC3. Full data run clean (47244519301), not yet published |
+| 3. Milky Way schematic | Not started |
+| 4. Solar System (orbits, planets, small bodies, spacecraft) | Not started. smallbodies and spacecraft builds run, but their writer (solsys_adapter.py) predates the shared format: the SBF1 header shape differs (classes, epoch key, frame text, named fields), so the files are not publishable until it is switched to tools/universe/sbf.py and jsonlayer.py |
+| 5. Earth and Moon globes; the Moon position fix (decision 22) | Not started |
+| 6. Lift-off and landing | Not started; needs js/app.js and js/viewstate.js (other owners) |
+| 7. Ladder, flights (Navigator), "Dive to Earth" | Not started |
+
+Known open points for whoever resumes:
+- The H8 exposure curve (`EXPOSURE_CURVE`) was set on the fixture. The fixture's stars are synthetic and five times
+  sparser than the real ones, so re-check it once stars_near and stars_bright are in a build.
+- On the real build the 13 Mpc Local Volume sphere (H7) reads as *emptier* than the surveys around it at
+  10^24.3 m, not denser. Compare count densities inside and outside 13 Mpc and tune the H9 census before calling
+  the T5 hand-over finished.
+- Galaxies are round glows (shape and orientation not drawn). The shared sprite's Gaussian is cut at exp(-3),
+  visible on very large glows (the LMC close up). Globular clusters in localvolume are drawn as amber galaxy points.
+- Tests may serve another data folder via `UNIVERSE_DATA_DIR` (tests/browser/run.mjs; never set in CI). That is how
+  the real build was looked at here.
 
 ## 0. The idea in five lines
 
