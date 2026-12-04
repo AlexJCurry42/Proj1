@@ -25,13 +25,11 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 ## Next items, in order (one or two engineers at a time)
 1. v125 (governor) green -> owner's word -> live -> turn on the required check "All checks passed".
 2. Star-data check fix, re-run, publish. Read the web+fill build; publish.
-3. Resume: view hand-over, asteroid belt, idle loop. Then the scale ladder, lift-off/landing dissolve.
+3. Lift-off/landing dissolve (engineer running); 8-bit exposure (engineer running); tap -> fly -> card (decision 17).
 4. Map interaction; public switch-on (needs way home, real stars, scale ladder); spec phases 2 to 8.
 
 ## Done today (merged)
-- Safari's engine in the workspace + setup script; WebKit 4 shards, Chromium 3; stamp only in meta.json;
-  completeness map kept to 4 March 2027; view label; zenith-share note; overtaken lookups aborted; items 6 and
-  20 checked (hold); fill tiers redesigned (0.01 tier, fill stops at 0.10); test-fault fixes for v124.
+- Governor (v125), star-data check, view hand-over, asteroid belt, fill cross-fade, idle loop D7, scale ladder.
 
 ## Waiting on the owner
 - Delete branch `data-refresh/47274451659-1` (approved; the session's access cannot delete branches).
