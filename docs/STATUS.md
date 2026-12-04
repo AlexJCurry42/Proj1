@@ -6,7 +6,7 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 - Live is v124 (`8c217a5`), with the known governor fault behind `?universe=1`. Second live check 47343610143
   PASSED on both engines (the first failure was the runner).
 - v125 candidate `8525100` (governor fix only): "All checks passed" is GREEN (run 47346606376, both engines).
-  Needs the owner's word to push live; then protection (NOT on yet). Development is v129 (view hand-over, asteroid belt, idle loop D7, scale ladder).
+  Needs the owner's word to push live; then protection (NOT on yet). Development is v130 (+ hand-over, belt, idle loop, ladder, 400 ms sky/map dissolve).
 
 ## In hand
 - Scale ladder merged (seven rungs, flights in camera.js; pictures sent to the owner). Open: legend hides the
@@ -25,7 +25,8 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 ## Next items, in order (one or two engineers at a time)
 1. v125 (governor) green -> owner's word -> live -> turn on the required check "All checks passed".
 2. Star-data check fix, re-run, publish. Read the web+fill build; publish.
-3. Lift-off/landing dissolve (engineer running); 8-bit exposure (engineer running); tap -> fly -> card (decision 17).
+3. 8-bit exposure (engineer running); tap -> fly -> card (decision 17); the 2.5 s lift-off flight, over-pull and
+   pinch-to-land (need View fovDeg, eye to 10 m, js/viewstate.js, js/app.js, a skylink module); "Dive to Earth".
 4. Map interaction; public switch-on (needs way home, real stars, scale ladder); spec phases 2 to 8.
 
 ## Done today (merged)
