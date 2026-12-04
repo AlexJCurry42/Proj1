@@ -88,6 +88,17 @@ def classify(xyz: np.ndarray, coverage: density.Coverage, expected: str = 'smoot
         f = np.bincount(result.code[sel], minlength=4) / max(int(sel.sum()), 1)
         by_completeness.append({'completeness': [lo, hi], 'tagged': int(sel.sum()),
                                 'void_wall_filament_node': [round(float(x), 4) for x in f]})
+    # Evidence for step edges at shell boundaries (the fill engineer's warning):
+    # fractions of classified galaxies near the inner edge, the middle and the
+    # outer edge of their shells, all classified shells together.
+    r = np.sqrt(np.einsum('ij,ij->i', xyz, xyz))
+    k = np.clip(shell, 0, k_count - 1)
+    t = (r - edges[k]) / (edges[k + 1] - edges[k])
+    by_position = {}
+    for name, lo, hi in (('inner_15%', 0.0, 0.15), ('middle_70%', 0.15, 0.85), ('outer_15%', 0.85, 1.0)):
+        sel = result.classified & (t >= lo) & (t < hi)
+        f = np.bincount(result.code[sel], minlength=4) / max(int(sel.sum()), 1)
+        by_position[name] = [round(float(x), 4) for x in f]
     classified_shells = np.flatnonzero(result.shell_classified)
     report = {
         'expected_density': expected, 'min_completeness': min_completeness,
@@ -96,7 +107,7 @@ def classify(xyz: np.ndarray, coverage: density.Coverage, expected: str = 'smoot
         'point_fractions_all': [round(float(x), 4) for x in
                                 np.bincount(result.code[result.classified], minlength=4)
                                 / max(int(result.classified.sum()), 1)],
-        'by_completeness': by_completeness, 'bands': [list(map(float, b)) for b in result.bands],
+        'by_completeness': by_completeness, 'by_position_in_shell': by_position, 'bands': [list(map(float, b)) for b in result.bands],
         'smoothing_mpc': result.smoothing_mpc.tolist(), 'threshold': result.threshold.tolist(),
         'volume_fractions': result.volume_fractions.tolist(),
     }

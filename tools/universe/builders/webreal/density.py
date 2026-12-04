@@ -9,7 +9,7 @@ measured voids and into shot-noise holes):
      has one footprint and one radial selection.
   2. Angular weight w_p(pixel): the population's counts projected through its
      whole depth on HEALPix NSIDE 64, smoothed with a Gaussian of FWHM
-     `smoothing_fwhm_deg` (at least 2 degrees; wider for sparse populations so
+     `smoothing_fwhm_deg` (at least 1 degree; wider for sparse populations so
      the map is not shot noise), divided by the population's interior level
      and capped at 1. It carries the footprint, never the structure inside it
      (structure averages out over the full depth).
@@ -38,7 +38,10 @@ import numpy as np
 
 NSIDE = 64
 NPIX = 12 * NSIDE * NSIDE
-MIN_FWHM_DEG = 2.0
+# 1 deg (about one NSIDE 64 pixel): with 2 deg the dense DESI and SDSS maps leaked
+# into partly covered pixels, so real counts there were 8-17% below the model and
+# 18% above it in the best-covered sky (run 47252271400, coverage summary).
+MIN_FWHM_DEG = 1.0
 # A population's smoothing beam must hold at least this many objects on
 # average, so its angular map's Poisson noise is at most 1/sqrt(100) = 10%
 # before saturation (and much less after the cap at the interior level).

@@ -142,39 +142,60 @@ def compress(unit: np.ndarray, distance: np.ndarray, label: np.ndarray) -> tuple
 # Clusters placed at their measured (redshift-independent) distance, from
 # DATA-DESIGN.md 7.2: Virgo (M87; surface-brightness fluctuations, Mei et al.
 # 2007, ApJ 655, 144) and Fornax (NGC 1399; Blakeslee et al. 2009, ApJ 694,
-# 556). Members: the friends-of-friends group with the most galaxies within
-# ANCHOR_RADIUS_DEG of the centre and redshift distance below ANCHOR_MAX_MPC.
-ANCHORS = (('Virgo', 187.706, 12.391, 16.5), ('Fornax', 54.62, -35.45, 20.0))
+# 556). Members:
+#   * Virgo: Mould et al. (2000, Table A1, verified) own Virgo core, every
+#     galaxy within 10 deg of the centre with Local Group frame velocity
+#     -600 to 2,300 km/s. (Run 47252271400 used the largest friends-of-friends
+#     group near M87 instead: 183 galaxies at a mean 10.7 Mpc, a fragment of
+#     a cluster whose large velocity dispersion breaks the linking apart.)
+#   * Fornax: the friends-of-friends group with the most galaxies within
+#     ANCHOR_RADIUS_DEG of the centre and redshift distance below
+#     ANCHOR_MAX_MPC (75 galaxies at a mean 19.3 Mpc in the same run).
+# Each entry: name, RA, Dec, measured distance (Mpc), core (radius deg,
+# v_LG min, v_LG max) or None for the group rule.
+ANCHORS = (('Virgo', 187.706, 12.391, 16.5, (10.0, -600.0, 2300.0)),
+           ('Fornax', 54.62, -35.45, 20.0, None))
 ANCHOR_RADIUS_DEG = 2.0
 ANCHOR_MAX_MPC = 40.0
 
 
-def anchor_named_clusters(unit: np.ndarray, distance: np.ndarray,
-                          label: np.ndarray) -> tuple[np.ndarray, list[dict]]:
-    """Move the ANCHORS' groups to their measured distances, in place.
+def anchor_named_clusters(unit: np.ndarray, distance: np.ndarray, label: np.ndarray,
+                          v_lg: np.ndarray | None = None,
+                          eligible: np.ndarray | None = None) -> tuple[np.ndarray, list[dict]]:
+    """Move the ANCHORS' members to their measured distances, in place.
 
-    Returns (anchored flag per point, report). A cluster whose group is not
-    found (outside the catalogue's sky) is reported and left alone.
+    `v_lg` (Local Group frame velocity, km/s) and `eligible` (galaxies that
+    may be grouped) are needed for a core rule. Returns (anchored flag per
+    point, report). A cluster with no members in the catalogue is reported
+    and left alone.
     """
     anchored = np.zeros(len(distance), dtype=bool)
     report = []
-    for name, ra, dec, target in ANCHORS:
+    for name, ra, dec, target, core in ANCHORS:
         r, d = np.radians(ra), np.radians(dec)
         centre = np.array([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])
-        near = ((unit @ centre > np.cos(np.radians(ANCHOR_RADIUS_DEG))) & (distance < ANCHOR_MAX_MPC)
-                & (label >= 0))
-        if not near.any():
-            report.append({'cluster': name, 'found': False})
+        cos_sep = unit @ centre
+        if core is not None and v_lg is not None:
+            radius, v_lo, v_hi = core
+            members = (cos_sep > np.cos(np.radians(radius))) & (v_lg > v_lo) & (v_lg < v_hi)
+            if eligible is not None:
+                members &= eligible
+            rule = f'Mould et al. 2000 core: {radius} deg, v_LG {v_lo:.0f} to {v_hi:.0f} km/s'
+        else:
+            near = ((cos_sep > np.cos(np.radians(ANCHOR_RADIUS_DEG))) & (distance < ANCHOR_MAX_MPC)
+                    & (label >= 0))
+            members = (label == np.bincount(label[near]).argmax()) if near.any() else near
+            rule = 'largest friends-of-friends group near the centre'
+        if not members.any():
+            report.append({'cluster': name, 'found': False, 'rule': rule})
             continue
-        group = np.bincount(label[near]).argmax()
-        members = label == group
         before = float(distance[members].mean())
         spread_before = float(distance[members].std())
         new = anchor_cluster(unit, distance, members, target)
         distance[members] = new[members]
         anchored |= members
-        report.append({'cluster': name, 'found': True, 'members': int(members.sum()),
-                       'mean_redshift_distance_mpc': round(before, 2),
+        report.append({'cluster': name, 'found': True, 'rule': rule, 'members': int(members.sum()),
+                       'mean_distance_before_mpc': round(before, 2),
                        'radial_rms_before_mpc': round(spread_before, 2),
                        'radial_rms_after_mpc': round(float(distance[members].std()), 2),
                        'placed_at_mpc': target})

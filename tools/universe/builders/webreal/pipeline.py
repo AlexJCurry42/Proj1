@@ -120,7 +120,10 @@ def group_stage(cat: Catalog, unit: np.ndarray, distance: np.ndarray, coverage: 
     moved[eligible] = moved_e
     label = np.full(len(distance), -1, dtype=np.int64)
     label[eligible] = groups.label
-    anchored, anchor_report = fog.anchor_named_clusters(unit, new, label)
+    v_lg = corrections.C_KMS * cat.z + corrections.lg_velocity_offset(unit)
+    is_eligible = np.zeros(len(distance), dtype=bool)
+    is_eligible[eligible] = True
+    anchored, anchor_report = fog.anchor_named_clusters(unit, new, label, v_lg=v_lg, eligible=is_eligible)
     moved |= anchored
     report = {'eligible': int(len(eligible)), 'groups': groups.n_groups, 'members': groups.n_members,
               'largest': groups.largest, 'compressed': int(moved.sum()),
