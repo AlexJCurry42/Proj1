@@ -6,18 +6,20 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 - Live is v124 (`8c217a5`), with the known governor fault behind `?universe=1`. Second live check 47343610143
   PASSED on both engines (the first failure was the runner).
 - v125 candidate `8525100` (governor fix only): "All checks passed" is GREEN (run 47346606376, both engines).
-  Needs the owner's word to push live; then protection. Development is v127 (view hand-over, asteroid belt).
+  Needs the owner's word to push live; then protection. Development is v128 (view hand-over, asteroid belt, idle loop D7).
 - Branch protection on live is NOT on. Pages source is still "branch".
 
-## Paused, saved as patches in `docs/handoff/wip/` (README there has each next step)
-- idle loop (D7). Seen, not yet an item: in 8-bit mode exposure at logD 22.75/24.67 measures 0.003-0.025 vs 40.
+## In hand
+- Scale ladder (engineer running; pictures to the owner). All four paused patches are merged.
+- Not yet items: 8-bit exposure at logD 22.75/24.67 measures 0.003-0.025 vs 40; viewer's own idle loop
+  (aladin.js, 40-80 lines as a third patch, medium-high risk); resize/rotation redraw has no browser test.
 
 ## Data builds on the runners
 - Star data: check now reads the archive's `parallax_over_error` (strictly > 10, merged `4e2a09c`); full
   galaxy.py run dispatched on universe-dev.yml (keep_output) on 4 Dec; not yet read; then publish.
-- Web + fill run 47340057382 FAILED: web fine (8 files, 89.5 MB; tiers 1.1, 4.0, 4.9, 9.3, 9.3, 9.3, 25.8,
-  25.8 MB); fill's clumpiness gate fails at 400-550 Mpc (ratio 0.815, needs 0.85); other gates pass. Phone
-  first-open size is not printed. No publish until the fill passes (engineer item).
+- Web + fill run 47340057382 FAILED the fill's clumpiness gate at 400-550 Mpc (0.815, needs 0.85); web fine
+  (8 files, 89.5 MB). Fixed in `b63d6b1` (cross-fade of two independent layers lost variance); rebuild
+  dispatched 4 Dec (publish=false), not yet read; it now prints the phone first-open size. Then publish.
 
 ## Next items, in order (one or two engineers at a time)
 1. v125 (governor) green -> owner's word -> live -> turn on the required check "All checks passed".
