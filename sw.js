@@ -66,6 +66,8 @@ const SHELL = [
   'js/watchdog.js',
   'js/skytap.js',
   'js/skysession.js',
+  'js/tappedsource.js',
+  'js/parallax.js',
   'js/astro.js',
   'js/blackholes.js',
   'js/catalogs.js',

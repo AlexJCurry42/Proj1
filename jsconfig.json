@@ -34,6 +34,8 @@
     "js/ui.js",
     "js/skysession.js",
     "js/skytap.js",
+    "js/tappedsource.js",
+    "js/parallax.js",
     "js/watchdog.js",
     "js/skyengine.js",
     "js/startup.js",

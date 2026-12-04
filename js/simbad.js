@@ -5,12 +5,18 @@
 import { fetchJSON, fetchFromMirrors } from './net.js';
 import { tapQueryUrl, parseTapJson, serviceCredit } from './services.js';
 import { showToast } from './toast.js';
+import { parallaxDistance, measurement } from './parallax.js';
 
 /** @type {Record<string, string> | null} */
 let objectTypesDict = null;
 /**
  * What the detail panel shows for a SIMBAD object.
- * @typedef {{name: string, otype: string, ra: number, dec: number, distancePc: number | null,
+ * `distance` is what the parallax supports (js/parallax.js): a distance, or
+ * why there is none. The parallax and its error are kept as given (null
+ * when SIMBAD has none, never 0).
+ * @typedef {{name: string, otype: string, ra: number, dec: number,
+ *   parallaxMas: number | null, parallaxErrorMas: number | null,
+ *   distance: import('./parallax.js').ParallaxDistance,
  *   spType: string | null, mag: number | null, source: string}} SimbadObject
  */
 /** @type {Map<string, SimbadObject>} */
@@ -64,7 +70,7 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
   // own TAP examples use. (Magnitude is skipped deliberately; the compound
   // flux join this replaced was 400-ing on the strict grammar.)
   const query =
-    `SELECT TOP 1 oid, main_id, otype, ra, dec, plx_value, sp_type, ` +
+    `SELECT TOP 1 oid, main_id, otype, ra, dec, plx_value, plx_err, sp_type, ` +
     `DISTANCE(POINT('ICRS', ra, dec), POINT('ICRS', ${raQ}, ${decQ})) AS dist ` +
     `FROM basic ` +
     `WHERE CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', ${raQ}, ${decQ}, ${radiusDeg})) = 1 ` +
@@ -88,13 +94,22 @@ export async function fetchSimbadNear(ra, dec, radiusDeg = 0.02) {
   /** A cell of the answer: TAP-JSON values are untyped. @param {string} name @returns {any} */
   const get = (name) => row[cols.indexOf(name)];
 
+  // A column the answer lacks (an older mirror's schema) is missing, not 0.
+  /** @param {string} name */
+  const cell = (name) => (cols.includes(name) ? get(name) : null);
+  const parallaxMas = measurement(cell('plx_value'));
+  const parallaxErrorMas = measurement(cell('plx_err'));
+
   /** @type {SimbadObject} */
   const result = {
     name: get('main_id'),
     otype: get('otype'),
     ra: get('ra'),
     dec: get('dec'),
-    distancePc: get('plx_value') ? 1000 / get('plx_value') : null,
+    parallaxMas,
+    parallaxErrorMas,
+    // Inverted only where the parallax supports it (js/parallax.js).
+    distance: parallaxDistance(parallaxMas, parallaxErrorMas),
     spType: get('sp_type') || null,
     mag: null,
     // The credit names the server that actually answered.

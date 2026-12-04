@@ -5,6 +5,7 @@
 import { showToast } from './toast.js';
 import { renderDetailPanel, showDetailLoading, closeDetailPanel, currentDetailEpoch } from './detailpanel.js';
 import { fetchSimbadNear, humanObjectType } from './simbad.js';
+import { tappedSourceRecord } from './tappedsource.js';
 
 // A tapped catalogue source is matched to SIMBAD within this radius (5"):
 // generous for Gaia's 2016 epoch against SIMBAD's J2000 positions for all
@@ -20,46 +21,6 @@ const PRECISE_TAP_RADIUS_DEG = 5 / 3600;
 const NO_SIMBAD_MATCH = 'no SIMBAD object within 5″ of this position';
 const SIMBAD_NOT_CHECKED = 'SIMBAD could not be checked for a match just now';
 const TAP_NO_DETAILS_MSG = 'No details are available for that object right now.';
-
-/** The tapped source's own record, for a hit on a catalogue that carries a
- *  precise position (the Gaia DR3 progressive catalogue, under VizieR's or
- *  the Gaia archive's column names); null for anything else. The tap handler
- *  completes its `source` line (NO_SIMBAD_MATCH or SIMBAD_NOT_CHECKED). */
-/**
- * @param {import('./types/sky-engine.js').SkySource | null} object
- * @returns {import('./detailpanel.js').DetailObject | null}
- */
-function tappedSourceRecord(object) {
-  const d = object?.data || {};
-  /** @param {string[]} keys */
-  const pick = (...keys) => keys.map((k) => d[k]).find((v) => v != null && v !== '');
-  /** @param {string[]} keys */
-  const num = (...keys) => { const v = Number(pick(...keys)); return Number.isFinite(v) ? v : null; };
-  const id = pick('Source', 'source_id', 'SOURCE_ID', 'DR3Name');
-  const ra = num('RA_ICRS', 'ra', 'RAJ2000') ?? (Number.isFinite(Number(object?.ra)) ? Number(object?.ra) : null);
-  const dec = num('DE_ICRS', 'dec', 'DEJ2000') ?? (Number.isFinite(Number(object?.dec)) ? Number(object?.dec) : null);
-  if (id == null || ra == null || dec == null) return null;
-  const catName = String(object?.catalog?.name || 'Gaia DR3');
-  const name = /^Gaia/i.test(String(id)) ? String(id) : `${/^Gaia DR\d$/.test(catName) ? catName : 'Gaia DR3'} ${id}`;
-  const g = num('Gmag', 'phot_g_mean_mag');
-  const plx = num('Plx', 'parallax');
-  const ePlx = num('e_Plx', 'parallax_error');
-  // Parallax inverted only where it is measured well (better than 20 %).
-  const goodPlx = plx != null && plx > 0 && (ePlx == null || plx / ePlx >= 5);
-  /** @type {[string, unknown][]} */
-  const rows = [];
-  const bp = num('BPmag', 'phot_bp_mean_mag'), rp = num('RPmag', 'phot_rp_mean_mag');
-  if (bp != null && rp != null) rows.push(['BP − RP colour', (bp - rp).toFixed(2)]);
-  return {
-    name,
-    typeLabel: 'Star (Gaia catalogue source)',
-    ra, dec,
-    mag: g != null ? `${g.toFixed(2)} (Gaia G)` : null,
-    distanceText: goodPlx ? `${(1000 / plx).toFixed(1)} pc (from parallax)` : null,
-    extraRows: rows,
-    source: `${catName} catalogue (ESA/Gaia/DPAC, via CDS)`
-  };
-}
 
 /** @param {import('./types/sky-engine.js').SkyEngine} aladin */
 export function initSkyTap(aladin) {
@@ -108,7 +69,8 @@ export function initSkyTap(aladin) {
         dec: rec.dec,
         mag: rec.mag,
         spType: rec.spType,
-        distanceText: rec.distancePc ? `${rec.distancePc.toFixed(1)} pc (from parallax)` : null,
+        // What the parallax supports: a distance, or why there is none (js/parallax.js).
+        distanceText: rec.distance.text,
         // The lookup names the mirror that actually answered.
         source: rec.source || 'SIMBAD (CDS Strasbourg), via SIMBAD TAP cone search'
       });
