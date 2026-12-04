@@ -490,14 +490,18 @@ CREDITS = {
         "text": "Small-body orbits: NASA/JPL Small-Body Database (Solar System Dynamics Group, "
                 "Jet Propulsion Laboratory, California Institute of Technology).",
         "url": "https://ssd.jpl.nasa.gov/tools/sbdb_query.html",
+        "license": "U.S. Government work (NASA/JPL-Caltech); no copyright restriction, credit requested",
     },
     "jpl_horizons": {
         "short": "JPL Horizons",
         "text": "Giorgini, J. D. and the JPL Solar System Dynamics Group, NASA/JPL Horizons On-Line "
                 "Ephemeris System, https://ssd.jpl.nasa.gov/horizons/.",
         "url": "https://ssd.jpl.nasa.gov/horizons/",
+        "license": "U.S. Government work (NASA/JPL-Caltech); no copyright restriction, credit requested",
     },
 }
+ACCURACY = ("Computed from each body's measured orbit; good to a fraction of a degree near the date of the orbit, "
+            "less for bodies whose orbit is poorly known or that pass close to a planet.")
 LICENSE = "U.S. Government work (NASA/JPL-Caltech); no copyright restriction, credit requested"
 
 
@@ -515,32 +519,37 @@ def selection_text() -> str:
 
 def build_header(ordered: list[Body], epoch: float, retrieved: str, quant: dict, accuracy: dict,
                  quality: dict) -> dict:
+    """The SBF1 header (FORMATS.md 3, tools/universe/sbf.py): the defined fields
+    with their defined shapes, and this builder's notes as top-level extras
+    (nested objects may hold only their defined fields, U2)."""
+    from tools.universe import sbf
     counts = Counter(b.file_class for b in ordered)
-    class_table, start = {}, 0
-    for cls in sorted(classes.CLASS_NAMES):
-        class_table[str(cls)] = {"name": classes.CLASS_NAMES[cls], "start": start, "count": counts[cls],
-                                 "approximate": cls in classes.APPROXIMATE_CLASSES}
-        start += counts[cls]
-    named = [{"index": index, "name": body.showcase.name, "designation": body.pdes,
-              "dynamical_class": classes.CLASS_NAMES[body.dyn_class], "why": body.showcase.why}
-             for index, body in enumerate(ordered) if body.showcase]
+    named = [{"index": index, "name": body.showcase.name} for index, body in enumerate(ordered) if body.showcase]
+    named_details = [{"index": index, "designation": body.pdes, "dynamical_class": classes.CLASS_NAMES[body.dyn_class],
+                      "why": body.showcase.why} for index, body in enumerate(ordered) if body.showcase]
     return {
         "layer": "smallbodies",
-        "epoch_jd": epoch,
-        "time_scale": "TDB",
+        "count": len(ordered),
+        "epoch_tdb_jd": epoch,
         "unit": "AU",
-        "frame": "ecliptic J2000 (IAU 1976 obliquity 84381.448 arcsec)",
+        "frame": adapter.SBF_FRAME,
         "origin": "heliocentre",
-        "classes": class_table,
-        "class_note": CLASS_NOTE,
+        "classes": [{"id": i, "key": key, "count": counts[i]} for i, key in enumerate(sbf.CLASSES)],
         "named": named,
-        "selection": selection_text(),
-        "mean_motion": "n [deg/day] = 0.9856076686 / a^1.5 (a in AU)",
+        "simulated": False,
         "source": f"NASA/JPL Small-Body Database Query API, retrieved {retrieved}; "
                   "showcase bodies osculating at another epoch from JPL Horizons",
         "license": LICENSE,
         "credit_ids": ["jpl_sbdb", "jpl_horizons"],
         "build": adapter.build_id(),
+        "frame_note": "J2000 ecliptic, IAU 1976 obliquity 84381.448 arcsec (JPL's)",
+        "time_scale": "TDB",
+        "class_names": {str(c): name for c, name in sorted(classes.CLASS_NAMES.items())},
+        "approximate_classes": sorted(sbf.CLASSES[c] for c in classes.APPROXIMATE_CLASSES),
+        "class_note": CLASS_NOTE,
+        "named_details": named_details,
+        "selection": selection_text(),
+        "mean_motion": "n [deg/day] = 0.9856076686 / a^1.5 (a in AU)",
         "orbit_quality": quality,
         "quantisation_error": quant,
         "two_body_error": accuracy,
@@ -641,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
                                    extras={"epoch_jd": epoch, "class_note": CLASS_NOTE,
                                            "approximate_classes": sorted(classes.CLASS_NAMES[c] for c in
                                                                          classes.APPROXIMATE_CLASSES)})
-    adapter.write_manifest_fragment("smallbodies", files=[entry], credits=CREDITS)
+    adapter.write_manifest_fragment("smallbodies", files=[entry], credits=CREDITS, accuracy={"smallbodies": ACCURACY})
     log(f"    {path.name}: {len(ordered)} bodies, {len(blob):,} bytes, sha256 {entry['sha256'][:16]}")
     lap("done")
     return 0

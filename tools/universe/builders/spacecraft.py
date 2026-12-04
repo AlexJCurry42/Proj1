@@ -232,8 +232,10 @@ CREDITS = {
         "text": "Giorgini, J. D. and the JPL Solar System Dynamics Group, NASA/JPL Horizons On-Line "
                 "Ephemeris System, https://ssd.jpl.nasa.gov/horizons/.",
         "url": "https://ssd.jpl.nasa.gov/horizons/",
+        "license": "U.S. Government work (NASA/JPL-Caltech); no copyright restriction, credit requested",
     },
 }
+ACCURACY = "From NASA's published trajectories, extended in a straight line from the last update."
 LICENSE = "U.S. Government work (NASA/JPL-Caltech); no copyright restriction, credit requested"
 
 
@@ -312,14 +314,14 @@ def main(argv: list[str] | None = None) -> int:
                     "note": "measured against JPL Horizons for every item, both directions in time"}})
     out = adapter.out_dir()
     path = out / "spacecraft.json"
-    adapter.write_json(path, doc)
+    adapter.write_layer_json(path, doc)
     adapter.write_json(out / "spacecraft_accuracy.json", {
         "epoch_tdb_jd": epoch, "sample": args.sample,
         "linear_extrapolation_error_au": {tid: {f"{o:+g}": e for o, e in sorted(by.items())}
                                           for tid, by in errors.items()}})
     entry = adapter.manifest_entry(path, file_id="spacecraft", layer="spacecraft", fmt="json", count=len(items),
                                    unit="AU", origin="heliocentre", license=LICENSE, credit_ids=["jpl_horizons"])
-    adapter.write_manifest_fragment("spacecraft", files=[entry], credits=CREDITS)
+    adapter.write_manifest_fragment("spacecraft", files=[entry], credits=CREDITS, accuracy={"spacecraft": ACCURACY})
     log(f"    {path.name}: {len(items)} items, {entry['bytes']:,} bytes, sha256 {entry['sha256'][:16]}")
     log(f"  [{time.monotonic() - started:6.1f} s] done")
     return 0
