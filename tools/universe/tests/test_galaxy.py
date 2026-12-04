@@ -1,10 +1,15 @@
 """The galaxy-model layers' foundation: HEALPix regions, the region writer,
 the manifest and validator rules, and the galaxy fixture's determinism."""
 
+import contextlib
 import filecmp
+import io
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -129,6 +134,59 @@ class GalaxyFrameChecksTest(unittest.TestCase):
         turn = np.eye(3) + np.sin(0.7) * k + (1 - np.cos(0.7)) * k @ k   # 40 degrees about the line of sight
         self._fails(andromeda_stars=c + (self.pos['andromeda_stars'] - c) @ turn.T,
                     andromeda_sim=c + (self.pos['andromeda_sim'] - c) @ turn.T)
+
+
+class GalaxySkipTest(unittest.TestCase):
+    """galaxy.py --skip m31 writes the Milky Way layers only and its manifest fragment
+    names nothing of Andromeda; without it both galaxies are built. The fetches are
+    replaced by the fixture's SYNTHETIC layer writers (no network)."""
+
+    def _run(self, argv):
+        from tools.universe import make_fixture_galaxy as fx
+        from tools.universe.builders import galaxy
+        build = 'u-20261204-0000000'
+        called = []
+
+        def fake(name, writer, result=dict):
+            def run(report, *args, out, **kwargs):
+                called.append(name)
+                entries = writer(out, build)
+                return result(entries=entries) if result is dict else entries
+            return run
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'UNIVERSE_OUT': tmp}), \
+                mock.patch.object(galaxy, 'build_milkyway_stars', fake('mw', fx._milkyway_stars)), \
+                mock.patch.object(galaxy, 'build_milkyway_sim', fake('mw_sim', fx._milkyway_sim, list)), \
+                mock.patch.object(galaxy, 'build_andromeda_stars', fake('m31', fx._andromeda_stars)), \
+                mock.patch.object(galaxy, 'build_andromeda_sim', fake('m31_sim', fx._andromeda_sim, list)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(galaxy.main(argv), 0)
+            fragment = json.loads((Path(tmp) / 'manifest-galaxy.json').read_text(encoding='utf-8'))
+            written = sorted(p.name for p in Path(tmp).rglob('*.upc'))
+        return called, fragment, written
+
+    def test_skip_m31_builds_the_milky_way_only(self):
+        called, fragment, written = self._run(['--skip', 'm31'])
+        self.assertEqual(called, ['mw', 'mw_sim'])
+        self.assertEqual({f['layer'] for f in fragment['files']}, {'milkyway_stars', 'milkyway_sim'})
+        self.assertTrue(written)
+        self.assertFalse([name for name in written if 'andromeda' in name])
+        self.assertEqual(set(fragment['accuracy']), {'milkyway_stars', 'milkyway_sim'})
+        self.assertNotIn('phat', fragment['credits'])
+        self.assertNotIn('Andromeda', json.dumps(fragment['credits']))
+        self.assertEqual(fragment['notes']['skipped']['m31']['layers'], ['andromeda_stars', 'andromeda_sim'])
+
+    def test_default_builds_both(self):
+        called, fragment, written = self._run([])
+        self.assertEqual(sorted(called), ['m31', 'm31_sim', 'mw', 'mw_sim'])
+        self.assertEqual({f['layer'] for f in fragment['files']},
+                         {'milkyway_stars', 'milkyway_sim', 'andromeda_stars', 'andromeda_sim'})
+        self.assertTrue([name for name in written if 'andromeda' in name])
+        self.assertIn('phat', fragment['credits'])
+        self.assertIn('Andromeda', fragment['credits']['galaxy_models']['text'])
+        self.assertEqual(len(fragment['accuracy']), 4)
+        self.assertNotIn('notes', fragment)
 
 
 class GalaxyFixtureTest(unittest.TestCase):

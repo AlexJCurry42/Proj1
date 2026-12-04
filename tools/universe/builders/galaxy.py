@@ -12,6 +12,13 @@ manifest fragment (manifest-galaxy.json) for gather/assemble:
 
   python tools/universe/builders/galaxy.py --sample      (one sky patch, small counts)
   python tools/universe/builders/galaxy.py               (the full build)
+  python tools/universe/builders/galaxy.py --skip m31    (the Milky Way layers only)
+
+--skip m31 is the caller's explicit choice to leave Andromeda out (e.g. while
+its survey's server does not answer): andromeda_stars and andromeda_sim are
+not built, not written and not named in the manifest fragment, and neither
+are their credits or accuracy sentences; the fragment's notes say what was
+skipped. Without it a failed Andromeda fetch still stops the whole build.
 
 Counts (decision 23: about one million real stars, the rest simulated) are
 the constants below; more real stars later = a larger REAL count, the same
@@ -89,12 +96,13 @@ CREDITS["simulated"] = {
     "url": None,
     "license": "CC0-1.0",
 }
+MODELS_MW = ("Simulated stars of the Milky Way drawn from the stellar discs and bulge of McMillan 2017 (MNRAS 465, 76) "
+             "as implemented in galpy (Bovy 2015, ApJS 216, 29), placed with astropy's Galactocentric frame")
+MODELS_M31 = ("Andromeda's from its measured PHAT stars, oriented by RC3 (de Vaucouleurs et al. 1991) and placed at the "
+              "Local Volume Database distance (Pace 2025; Savino et al. 2022)")
 CREDITS["galaxy_models"] = {
     "short": "Galaxy models",
-    "text": ("Simulated stars of the Milky Way drawn from the stellar discs and bulge of McMillan 2017 (MNRAS 465, 76) "
-             "as implemented in galpy (Bovy 2015, ApJS 216, 29), placed with astropy's Galactocentric frame; "
-             "Andromeda's from its measured PHAT stars, oriented by RC3 (de Vaucouleurs et al. 1991) and placed at the "
-             "Local Volume Database distance (Pace 2025; Savino et al. 2022)."),
+    "text": f"{MODELS_MW}; {MODELS_M31}.",
     "url": None,
     "license": "CC0-1.0",
 }
@@ -111,6 +119,28 @@ ACCURACY = {
 }
 # Known naked-eye stars that belong to stars_bright and must not be repeated here (H7).
 NAKED_EYE = {"Rigel": (78.6345, -8.2016), "Deneb": (310.3580, 45.2803), "Antares": (247.3519, -26.4320)}
+
+
+# What --skip leaves out: its layers and the credits only they use.
+SKIPPABLE = {"m31": {"name": "Andromeda (M31)", "layers": ("andromeda_stars", "andromeda_sim"), "credits": ("phat",)}}
+
+
+def manifest_parts(skip) -> tuple[dict, dict, dict | None]:
+    """Credits, accuracy sentences and notes of the fragment, with nothing of a skipped galaxy."""
+    credits = {k: dict(v) for k, v in CREDITS.items()}
+    accuracy = dict(ACCURACY)
+    skipped = {}
+    for key in sorted(set(skip)):
+        what = SKIPPABLE[key]
+        for cid in what["credits"]:
+            credits.pop(cid, None)
+        for layer in what["layers"]:
+            accuracy.pop(layer, None)
+        skipped[key] = {"galaxy": what["name"], "layers": list(what["layers"]),
+                        "why": f"left out on request (--skip {key}); no file of these layers is written"}
+    if "m31" in skipped:
+        credits["galaxy_models"]["text"] = f"{MODELS_MW}."
+    return credits, accuracy, ({"skipped": skipped} if skipped else None)
 
 
 def mw_centre() -> tuple:
@@ -336,14 +366,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sample", action="store_true", help="one sky patch and small counts")
     parser.add_argument("--gaia-service", choices=sorted(gaia.SERVICES), action="append",
                         help="Gaia services to try in order (default: irsa, then esa)")
+    parser.add_argument("--skip", choices=sorted(SKIPPABLE), action="append", default=[],
+                        help="leave a galaxy out on purpose: m31 builds the Milky Way layers only")
     args = parser.parse_args(argv)
+    skip = sorted(set(args.skip))
     out = adapter.out_dir()
-    report = Report("galaxy layers" + (" (sample)" if args.sample else ""))
+    report = Report("galaxy layers" + (" (sample)" if args.sample else "")
+                    + "".join(f" (skipping {SKIPPABLE[k]['name']})" for k in skip))
+    for key in skip:
+        report.stage(f"skipped on request (--skip {key})", ", ".join(SKIPPABLE[key]["layers"]) + ": not built")
     mw = build_milkyway_stars(report, sample=args.sample, services=args.gaia_service or ["irsa", "esa"], out=out)
-    m31 = build_andromeda_stars(report, sample=args.sample, out=out)
-    layers = {"milkyway_stars": mw["entries"], "andromeda_stars": m31["entries"],
-              "milkyway_sim": build_milkyway_sim(report, mw, sample=args.sample, out=out),
-              "andromeda_sim": build_andromeda_sim(report, m31, sample=args.sample, out=out)}
+    layers = {"milkyway_stars": mw["entries"],
+              "milkyway_sim": build_milkyway_sim(report, mw, sample=args.sample, out=out)}
+    if "m31" not in skip:
+        m31 = build_andromeda_stars(report, sample=args.sample, out=out)
+        layers["andromeda_stars"] = m31["entries"]
+        layers["andromeda_sim"] = build_andromeda_sim(report, m31, sample=args.sample, out=out)
     entries = [dict(e, layer=layer) for layer, mine in layers.items() for e in mine]
     total = sum(e["bytes"] for e in entries)
     t0 = [e for e in entries if e["tier"] == 0]
@@ -351,16 +389,17 @@ def main(argv: list[str] | None = None) -> int:
     for layer, mine in layers.items():
         report.stage(layer, f"{len(mine)} files, {sum(e['count'] for e in mine):,} points, "
                      f"{sum(e['bytes'] for e in mine):,} bytes")
-    report.stage("all four layers", f"{len(entries)} files, {total:,} bytes; real stars {real:,}; tier 0 "
+    report.stage(f"all {len(layers)} layers", f"{len(entries)} files, {total:,} bytes; real stars {real:,}; tier 0 "
                  f"{sum(e['count'] for e in t0):,} points, {sum(e['bytes'] for e in t0):,} bytes")
     report.check("within the size budget", total <= GALAXY_BUDGET["bytes"], f"{total:,} bytes")
     report.check("real stars within the budget", real <= GALAXY_BUDGET["real_stars"], f"{real:,}")
     report.check("tier 0 within budget", sum(e["bytes"] for e in t0) <= GALAXY_BUDGET["tier0_bytes"]
                  and sum(e["count"] for e in t0) <= GALAXY_BUDGET["tier0_points"])
     report.gate()
+    credits, accuracy, notes = manifest_parts(skip)
     adapter.write_manifest_fragment(
         out, "galaxy", files=[{k: e[k] for k in ("layer", "path", "tier", "region", "count", "bytes", "sha256")}
-                              for e in entries], credits=CREDITS, accuracy=ACCURACY)
+                              for e in entries], credits=credits, accuracy=accuracy, notes=notes)
     return 0
 
 
