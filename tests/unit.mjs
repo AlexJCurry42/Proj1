@@ -3995,6 +3995,27 @@ await test('commands: time, band, projection, tours and scenes each go through t
   releaseView('flight');
 });
 
+await test('commands: a search flight lands exactly on its target even when the engine\'s glide stops short; a stopped one stays put', async () => {
+  const { flyTo } = await import('../js/commands.js');
+  const v = { ra: 0, dec: 0, fov: 60 };
+  // An engine whose glide, when the flight's time is up, is still a little short of the target
+  // (a slow frame on a loaded machine): the flight must not record that as its landing.
+  const engine = {
+    getRaDec: () => [v.ra, v.dec], getFov: () => [v.fov],
+    gotoRaDec: (ra, dec) => { v.ra = ra; v.dec = dec; },
+    setFoV: (f) => { v.fov = f; },
+    animateToRaDec: (ra, dec) => { v.ra = ra * 0.999; v.dec = dec * 0.999; }
+  };
+  assert.equal(await flyTo(/** @type {any} */ (engine), 83.8221, -5.3911, 0.8, { animate: true }), true);
+  assert.deepEqual([v.ra, v.dec, v.fov], [83.8221, -5.3911, 0.8], 'landed exactly where it was sent');
+  const ctrl = new AbortController();
+  const p = flyTo(/** @type {any} */ (engine), 10, 10, 2, { animate: true, signal: ctrl.signal });
+  ctrl.abort('manual');
+  assert.equal(await p, false);
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.ok(Math.abs(v.ra - 9.99) < 1e-9 && v.fov === 0.8, `a stopped flight neither lands nor zooms afterwards: ${JSON.stringify(v)}`);
+});
+
 await test('commands: view.apply restores scene, band, projection, selection and view through the same commands, skipping what already matches', async () => {
   const { createDispatcher } = await import('../js/commands.js');
   const { releaseView } = await import('../js/cameraowner.js');

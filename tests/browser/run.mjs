@@ -2143,7 +2143,12 @@ await scenario('navigation: Back and Forward restore the view and the selection;
   assert(Math.abs(back1.fov - panned.fov) / panned.fov < 0.01, `Back restores the zoom too: ${back1.fov} vs ${panned.fov}`);
   assert(back1.entries === atM42.entries, 'Back never adds history');
   await page.evaluate(() => history.forward());
-  await settledAt(page, M42, 0.01, 'Forward to M42');
+  // On a timeout, say what the entry held and where the view is (WebKit CI diagnosis).
+  await settledAt(page, M42, 0.01, 'Forward to M42').catch(async (err) => {
+    const d = await page.evaluate(() => ({ entry: history.state?.view?.sky ?? null, owner: window.__nav.owner.viewOwner(),
+      at: [...window.__aladin.getRaDec(), window.__aladin.getFov()[0]] })).catch(() => null);
+    throw new Error(`${err.message}; entry ${JSON.stringify(d)}`);
+  });
   await waitFor(page, () => /Orion/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 3000, 'Forward brings the M42 panel back');
   await page.evaluate(() => history.go(-2));
   await settledAt(page, SGR, 0.01, 'Back to the start (Sgr A*)');
@@ -4408,9 +4413,28 @@ await scenario('watchdog: after the user\'s band became the base, a sky with no 
     .catch(() => { throw new Error('DSS2 never became the only layer'); });
   // Something outside the rail removes the last layer: black. The watchdog
   // must notice and put a sky back.
-  await page.evaluate(() => { const a = window.__aladin; a.removeImageLayer(a.getStackLayers()[0]); });
+  // Diagnosis for a WebKit CI failure: the rail's base state as the
+  // watchdog reads it, every half second after the layer is removed.
+  await page.evaluate(async () => {
+    const { skySession } = await import('/js/skysession.js');
+    const rail = skySession().spectrum;
+    window.__wd = [];
+    const t0 = performance.now();
+    const sample = () => {
+      const b = rail.baseState();
+      window.__wd.push([Math.round(performance.now() - t0), b.layerCount, b.live, b.attemptFailed, b.canSeeTiles, String(b.url || '').replace(/^https:\/\//, '').slice(0, 40)]);
+      if (window.__wd.length < 70) setTimeout(sample, 500);
+    };
+    const a = window.__aladin;
+    window.__wdBefore = { stack: a.getStackLayers(), base: rail.baseState() };
+    a.removeImageLayer(a.getStackLayers()[0]);
+    sample();
+  });
   await page.waitForFunction(() => window.__aladin.getStackLayers().length >= 1, null, { timeout: 30000 })
-    .catch(() => { throw new Error('a sky with no image layer was never rescued'); });
+    .catch(async () => {
+      const d = await page.evaluate(() => ({ before: window.__wdBefore, samples: window.__wd.filter((x, k) => k % 4 === 0) })).catch(() => null);
+      throw new Error(`a sky with no image layer was never rescued; ${JSON.stringify(d)}`);
+    });
   const got = await skyBand(page);
   await page.waitForTimeout(3000);
   const after = await skyBand(page);

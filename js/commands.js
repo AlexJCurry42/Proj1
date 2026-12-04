@@ -232,7 +232,10 @@ export function flyTo(aladin, ra, dec, fovDeg, { animate = motionOK(), signal } 
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', stop);
-      try { aladin.setFoV(fovDeg); } catch (err) { /* engine hiccup */ }
+      // Land exactly where it was sent, as the tours' arc does: the engine's
+      // glide can still be a frame short on a loaded machine, and the entry
+      // recorded at landing (Back and Forward) must be the target itself.
+      try { aladin.gotoRaDec(ra, dec); aladin.setFoV(fovDeg); } catch (err) { /* engine hiccup */ }
       resolve(true);
     }, SEARCH_FLIGHT_MS);
     signal?.addEventListener('abort', stop, { once: true });
