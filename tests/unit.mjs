@@ -214,6 +214,19 @@ await test('Moon: distance inside the real perigee–apogee envelope, dec inside
   }
 });
 
+await test('Moon: the full ELP-2000/82 series reproduces Meeus example 47.a; time runs on TT', async () => {
+  const P = await import('../js/planets.js');
+  // Meeus, Astronomical Algorithms (2nd ed.), example 47.a: 1992 April 12, 0h TD = JDE 2448724.5.
+  const m = P.moonEclipticOfDate(2448724.5);
+  near(m.lambda, 133.162655, 2e-6, 'geocentric longitude, mean equinox of date');
+  near(m.beta, -3.229126, 2e-6, 'geocentric latitude');
+  near(m.distanceKm, 368409.7, 0.1, 'distance between the centres');
+  // TT - UTC: 32.184 s plus the leap seconds in force (37 since 2017 January 1).
+  assert.equal(P.ttMinusUtcSeconds(new Date('2026-12-04T00:00:00Z')), 69.184);
+  assert.equal(P.ttMinusUtcSeconds(new Date('1990-06-01T00:00:00Z')), 57.184);
+  assert.equal(P.ttMinusUtcSeconds(new Date('2016-12-31T23:59:59Z')), 68.184);
+});
+
 await test('Moon: moves ~13°/day against the stars (sanity of the of-date → J2000 fix)', () => {
   const a = computeMoonPosition(new Date('2026-07-11T00:00:00Z'));
   const b = computeMoonPosition(new Date('2026-07-12T00:00:00Z'));

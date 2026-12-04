@@ -163,55 +163,160 @@ export function computeSunPosition(date = new Date()) {
   return { ra, dec, distanceAu: Math.sqrt(e.x * e.x + e.y * e.y + e.z * e.z) };
 }
 
+// ---- the Moon: ELP-2000/82 as truncated by Meeus (decision 22) ----
+//
+// Meeus, "Astronomical Algorithms" (2nd ed., 1998), chapter 47: the 60
+// largest periodic terms of Chapront's ELP-2000/82 lunar theory for
+// longitude and distance (table 47.A) and the 60 largest for latitude (table
+// 47.B), plus the additive terms of Venus, Jupiter and the Earth's
+// flattening. Meeus quotes 10" in longitude and 4" in latitude; the data
+// builders' ephemeris check against JPL Horizons (solsys_ephemeris_check.py)
+// measures it. The series gives geometric
+// coordinates referred to the mean equinox and ecliptic of DATE, in TT; they
+// are rotated to J2000 equatorial (ICRS to well under an arcsecond) by the
+// IAU 1976 precession, and the date is put on TT first: the Moon moves about
+// half an arcsecond a second, so UTC's ~69 s offset alone would be ~35".
+
+// D, M, M', F multipliers; longitude (1e-6 deg) and distance (1e-3 km) coefficients. Table 47.A.
+const MOON_LR = [
+  [0, 0, 1, 0, 6288774, -20905355], [2, 0, -1, 0, 1274027, -3699111], [2, 0, 0, 0, 658314, -2955968],
+  [0, 0, 2, 0, 213618, -569925], [0, 1, 0, 0, -185116, 48888], [0, 0, 0, 2, -114332, -3149],
+  [2, 0, -2, 0, 58793, 246158], [2, -1, -1, 0, 57066, -152138], [2, 0, 1, 0, 53322, -170733],
+  [2, -1, 0, 0, 45758, -204586], [0, 1, -1, 0, -40923, -129620], [1, 0, 0, 0, -34720, 108743],
+  [0, 1, 1, 0, -30383, 104755], [2, 0, 0, -2, 15327, 10321], [0, 0, 1, 2, -12528, 0],
+  [0, 0, 1, -2, 10980, 79661], [4, 0, -1, 0, 10675, -34782], [0, 0, 3, 0, 10034, -23210],
+  [4, 0, -2, 0, 8548, -21636], [2, 1, -1, 0, -7888, 24208], [2, 1, 0, 0, -6766, 30824],
+  [1, 0, -1, 0, -5163, -8379], [1, 1, 0, 0, 4987, -16675], [2, -1, 1, 0, 4036, -12831],
+  [2, 0, 2, 0, 3994, -10445], [4, 0, 0, 0, 3861, -11650], [2, 0, -3, 0, 3665, 14403],
+  [0, 1, -2, 0, -2689, -7003], [2, 0, -1, 2, -2602, 0], [2, -1, -2, 0, 2390, 10056],
+  [1, 0, 1, 0, -2348, 6322], [2, -2, 0, 0, 2236, -9884], [0, 1, 2, 0, -2120, 5751],
+  [0, 2, 0, 0, -2069, 0], [2, -2, -1, 0, 2048, -4950], [2, 0, 1, -2, -1773, 4130],
+  [2, 0, 0, 2, -1595, 0], [4, -1, -1, 0, 1215, -3958], [0, 0, 2, 2, -1110, 0],
+  [3, 0, -1, 0, -892, 3258], [2, 1, 1, 0, -810, 2616], [4, -1, -2, 0, 759, -1897],
+  [0, 2, -1, 0, -713, -2117], [2, 2, -1, 0, -700, 2354], [2, 1, -2, 0, 691, 0],
+  [2, -1, 0, -2, 596, 0], [4, 0, 1, 0, 549, -1423], [0, 0, 4, 0, 537, -1117],
+  [4, -1, 0, 0, 520, -1571], [1, 0, -2, 0, -487, -1739], [2, 1, 0, -2, -399, 0],
+  [0, 0, 2, -2, -381, -4421], [1, 1, 1, 0, 351, 0], [3, 0, -2, 0, -340, 0],
+  [4, 0, -3, 0, 330, 0], [2, -1, 2, 0, 327, 0], [0, 2, 1, 0, -323, 1165],
+  [1, 1, -1, 0, 299, 0], [2, 0, 3, 0, 294, 0], [2, 0, -1, -2, 0, 8752]
+];
+// D, M, M', F multipliers; latitude (1e-6 deg) coefficients. Table 47.B.
+const MOON_B = [
+  [0, 0, 0, 1, 5128122], [0, 0, 1, 1, 280602], [0, 0, 1, -1, 277693], [2, 0, 0, -1, 173237],
+  [2, 0, -1, 1, 55413], [2, 0, -1, -1, 46271], [2, 0, 0, 1, 32573], [0, 0, 2, 1, 17198],
+  [2, 0, 1, -1, 9266], [0, 0, 2, -1, 8822], [2, -1, 0, -1, 8216], [2, 0, -2, -1, 4324],
+  [2, 0, 1, 1, 4200], [2, 1, 0, -1, -3359], [2, -1, -1, 1, 2463], [2, -1, 0, 1, 2211],
+  [2, -1, -1, -1, 2065], [0, 1, -1, -1, -1870], [4, 0, -1, -1, 1828], [0, 1, 0, 1, -1794],
+  [0, 0, 0, 3, -1749], [0, 1, -1, 1, -1565], [1, 0, 0, 1, -1491], [0, 1, 1, 1, -1475],
+  [0, 1, 1, -1, -1410], [0, 1, 0, -1, -1344], [1, 0, 0, -1, -1335], [0, 0, 3, 1, 1107],
+  [4, 0, 0, -1, 1021], [4, 0, -1, 1, 833], [0, 0, 1, -3, 777], [4, 0, -2, 1, 671],
+  [2, 0, 0, -3, 607], [2, 0, 2, -1, 596], [2, -1, 1, -1, 491], [2, 0, -2, 1, -451],
+  [0, 0, 3, -1, 439], [2, 0, 2, 1, 422], [2, 0, -3, -1, 421], [2, 1, -1, 1, -366],
+  [2, 1, 0, 1, -351], [4, 0, 0, 1, 331], [2, -1, 1, 1, 315], [2, -2, 0, -1, 302],
+  [0, 0, 1, 3, -283], [2, 1, 1, -1, -229], [1, 1, 0, -1, 223], [1, 1, 0, 1, 223],
+  [0, 1, -2, -1, -220], [2, 1, -1, -1, -220], [1, 0, 1, 1, -185], [2, -1, -2, -1, 181],
+  [0, 1, 2, 1, -177], [4, 0, -2, -1, 176], [4, -1, -1, -1, 166], [1, 0, 1, -1, -164],
+  [4, 0, 1, -1, 132], [1, 0, -1, -1, -119], [4, -1, 0, -1, 115], [2, -2, 0, 1, 107]
+];
+
+// UTC dates from which TAI - UTC took each value (IERS Bulletin C): leap seconds since 1972.
+/** @type {[number, number][]} */
+const LEAP_SECONDS = /** @type {[string, number][]} */ ([
+  ['1972-01-01', 10], ['1972-07-01', 11], ['1973-01-01', 12], ['1974-01-01', 13], ['1975-01-01', 14],
+  ['1976-01-01', 15], ['1977-01-01', 16], ['1978-01-01', 17], ['1979-01-01', 18], ['1980-01-01', 19],
+  ['1981-07-01', 20], ['1982-07-01', 21], ['1983-07-01', 22], ['1985-07-01', 23], ['1988-01-01', 24],
+  ['1990-01-01', 25], ['1991-01-01', 26], ['1992-07-01', 27], ['1993-07-01', 28], ['1994-07-01', 29],
+  ['1996-01-01', 30], ['1997-07-01', 31], ['1999-01-01', 32], ['2006-01-01', 33], ['2009-01-01', 34],
+  ['2012-07-01', 35], ['2015-07-01', 36], ['2017-01-01', 37]
+]).map(([d, s]) => [Date.parse(`${d}T00:00:00Z`), Number(s)]);
+
 /**
- * Geocentric Moon position from the Astronomical Almanac's low-precision
- * lunar formulae (page D22): accurate to ~0.3° in longitude / ~0.2° in
- * latitude for 1900-2100 — fine for plotting a marker, and labeled as
- * approximate in the UI. Note this is GEOCENTRIC: because the Moon is so
- * close, its apparent position from a spot on Earth's surface can differ
- * by up to ~1° (parallax).
+ * TT - UTC in seconds at `date`: 32.184 s plus TAI - UTC. Before 1972 (no
+ * leap seconds) it is taken as 42.184 s, the 1972 value; the true offset
+ * then (Delta T) was smaller by up to ~40 s, which moves the Moon by up to 20".
+ * @param {Date} date
+ */
+export function ttMinusUtcSeconds(date) {
+  const t = date.getTime();
+  let tai = LEAP_SECONDS[0][1];
+  for (const [from, s] of LEAP_SECONDS) if (t >= from) tai = s;
+  return 32.184 + tai;
+}
+
+/**
+ * The Moon's geocentric ecliptic coordinates, mean equinox and ecliptic of
+ * date (no nutation), and its distance between centres, at Julian
+ * Ephemeris Day `jde` (TT). Meeus chapter 47.
+ * @param {number} jde
+ * @returns {{lambda: number, beta: number, distanceKm: number}}  degrees, degrees, km
+ */
+export function moonEclipticOfDate(jde) {
+  const T = (jde - 2451545.0) / 36525;
+  const T2 = T * T, T3 = T2 * T, T4 = T3 * T;
+  const Lp = 218.3164477 + 481267.88123421 * T - 0.0015786 * T2 + T3 / 538841 - T4 / 65194000;
+  const D = 297.8501921 + 445267.1114034 * T - 0.0018819 * T2 + T3 / 545868 - T4 / 113065000;
+  const M = 357.5291092 + 35999.0502909 * T - 0.0001536 * T2 + T3 / 24490000;
+  const Mp = 134.9633964 + 477198.8675055 * T + 0.0087414 * T2 + T3 / 69699 - T4 / 14712000;
+  const F = 93.2720950 + 483202.0175233 * T - 0.0036539 * T2 - T3 / 3526000 + T4 / 863310000;
+  const A1 = 119.75 + 131.849 * T, A2 = 53.09 + 479264.290 * T, A3 = 313.45 + 481266.484 * T;
+  const E = 1 - 0.002516 * T - 0.0000074 * T2;
+  /** @param {number} d */
+  const sin = (d) => Math.sin(d * DEG2RAD);
+  /** @param {number} d */
+  const cos = (d) => Math.cos(d * DEG2RAD);
+  /** @param {number} m */
+  const ecc = (m) => (m === 0 ? 1 : Math.abs(m) === 1 ? E : E * E);
+  let sl = 0, sr = 0, sb = 0;
+  for (const [d, m, mp, f, l, r] of MOON_LR) {
+    const arg = d * D + m * M + mp * Mp + f * F;
+    sl += l * ecc(m) * sin(arg);
+    sr += r * ecc(m) * cos(arg);
+  }
+  for (const [d, m, mp, f, b] of MOON_B) sb += b * ecc(m) * sin(d * D + m * M + mp * Mp + f * F);
+  sl += 3958 * sin(A1) + 1962 * sin(Lp - F) + 318 * sin(A2);
+  sb += -2235 * sin(Lp) + 382 * sin(A3) + 175 * sin(A1 - F) + 175 * sin(A1 + F) + 127 * sin(Lp - Mp) - 115 * sin(Lp + Mp);
+  const lambda = (((Lp + sl / 1e6) % 360) + 360) % 360;
+  return { lambda, beta: sb / 1e6, distanceKm: 385000.56 + sr / 1000 };
+}
+
+/**
+ * A unit vector in the mean equator and equinox of date, carried to J2000
+ * (IAU 1976 precession, Lieske et al. 1977; Meeus 21.2 and 21.3).
+ * @param {number[]} v @param {number} T  Julian centuries of TT from J2000
+ */
+function precessOfDateToJ2000(v, T) {
+  const as = DEG2RAD / 3600;
+  const zeta = (2306.2181 * T + 0.30188 * T * T + 0.017998 * T * T * T) * as;
+  const z = (2306.2181 * T + 1.09468 * T * T + 0.018203 * T * T * T) * as;
+  const theta = (2004.3109 * T - 0.42665 * T * T - 0.041833 * T * T * T) * as;
+  // v_date = P v_J2000 with P = R3(-z) R2(theta) R3(-zeta); date -> J2000 is P transposed.
+  const cs = Math.cos(zeta), ss = Math.sin(zeta), cz = Math.cos(z), sz = Math.sin(z), ct = Math.cos(theta), st = Math.sin(theta);
+  const P = [
+    [cs * ct * cz - ss * sz, -ss * ct * cz - cs * sz, -st * cz],
+    [cs * ct * sz + ss * cz, -ss * ct * sz + cs * cz, -st * sz],
+    [cs * st, -ss * st, ct]
+  ];
+  return [0, 1, 2].map((j) => P[0][j] * v[0] + P[1][j] * v[1] + P[2][j] * v[2]);
+}
+
+/**
+ * The Moon's geocentric position at `date` (UTC): J2000 equatorial RA and
+ * Dec (degrees) and the distance between the centres of Earth and Moon (km).
+ * Geometric, without light time (1.3 s), aberration or nutation, like the
+ * planets here. ELP-2000/82 as truncated by Meeus; see above.
+ * @param {Date} [date]
  */
 export function computeMoonPosition(date = new Date()) {
-  const T = centuriesSinceJ2000(date);
-  /** @param {number} d */
-  const s = (d) => Math.sin(d * DEG2RAD);
-  /** @param {number} d */
-  const c = (d) => Math.cos(d * DEG2RAD);
-
-  // Ecliptic longitude (deg)
-  const lambda = 218.32 + 481267.883 * T
-    + 6.29 * s(134.9 + 477198.85 * T)
-    - 1.27 * s(259.2 - 413335.38 * T)
-    + 0.66 * s(235.7 + 890534.23 * T)
-    + 0.21 * s(269.9 + 954397.70 * T)
-    - 0.19 * s(357.5 + 35999.05 * T)
-    - 0.11 * s(186.6 + 966404.05 * T);
-
-  // Ecliptic latitude (deg)
-  const beta = 5.13 * s(93.3 + 483202.03 * T)
-    + 0.28 * s(228.2 + 960400.87 * T)
-    - 0.28 * s(318.3 + 6003.18 * T)
-    - 0.17 * s(217.6 - 407332.20 * T);
-
-  // Horizontal parallax (deg) -> distance in km
-  const pi = 0.9508
-    + 0.0518 * c(134.9 + 477198.85 * T)
-    + 0.0095 * c(259.2 - 413335.38 * T)
-    + 0.0078 * c(235.7 + 890534.23 * T)
-    + 0.0028 * c(269.9 + 954397.70 * T);
-  const distanceKm = 6378.14 / Math.sin(pi * DEG2RAD);
-
-  // The Almanac series yields ecliptic-of-DATE coordinates, but the app
-  // works in J2000/ICRS like everything else on the sky. Rotate the longitude
-  // back by the accumulated general precession (5029.1"/century): without
-  // this the marker leads the real Moon by ~0.4° by the mid-2020s — more
-  // than a full Moon diameter (measured against a VSOP87-class ephemeris).
-  const lambdaJ2000 = lambda - 1.3969713 * T;
-
-  // Ecliptic lon/lat -> unit rectangular -> equatorial RA/Dec
-  const x = c(beta) * c(lambdaJ2000);
-  const y = c(beta) * s(lambdaJ2000);
-  const z = s(beta);
-  const { ra, dec } = eclipticToEquatorial(x, y, z);
+  const jde = date.getTime() / 86400000 + 2440587.5 + ttMinusUtcSeconds(date) / 86400;
+  const T = (jde - 2451545.0) / 36525;
+  const { lambda, beta, distanceKm } = moonEclipticOfDate(jde);
+  // Mean obliquity of date (IAU 1980; Meeus 22.2), then the ecliptic of date to the equator of date.
+  const eps = (84381.448 - 46.8150 * T - 0.00059 * T * T + 0.001813 * T * T * T) / 3600 * DEG2RAD;
+  const l = lambda * DEG2RAD, b = beta * DEG2RAD;
+  const x = Math.cos(b) * Math.cos(l), y = Math.cos(b) * Math.sin(l), z = Math.sin(b);
+  const v = precessOfDateToJ2000([x, y * Math.cos(eps) - z * Math.sin(eps), y * Math.sin(eps) + z * Math.cos(eps)], T);
+  let ra = Math.atan2(v[1], v[0]) * RAD2DEG;
+  if (ra < 0) ra += 360;
+  const dec = Math.asin(Math.max(-1, Math.min(1, v[2]))) * RAD2DEG;
   return { ra, dec, distanceKm };
 }

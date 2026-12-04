@@ -2,8 +2,8 @@
 """How accurate is the app's own ephemeris? js/planets.js against JPL Horizons, 1900-2100.
 
 The map's engine reuses js/planets.js (JPL's "Keplerian Elements for Approximate
-Positions of the Major Planets", Standish; and the Astronomical Almanac's
-low-precision Moon) for the Sun, the planets, Pluto and the Moon. This script
+Positions of the Major Planets", Standish; and, since decision 22, the
+ELP-2000/82 Moon truncated by Meeus, chapter 47) for the Sun, the planets, Pluto and the Moon. This script
 measures that code, unmodified, against Horizons' numerically integrated
 ephemeris, and writes the numbers the report and the app's accuracy text use.
 
