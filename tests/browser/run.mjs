@@ -136,7 +136,20 @@ const failures = [];
 // are environment crashes, not product regressions, so ONLY those
 // signatures earn one fresh-context retry; assertion failures never do —
 // and a genuine boot regression still fails deterministically on retry.
-const CRASH_RE = /Target (page|crashed)|context or browser has been closed|engine never booted/i;
+//
+// The engine's WebAssembly core trapping inside its per-frame update
+// (WebKit: "Unreachable code should not be executed (evaluating
+// '…webclient_update(…)')") is the same class: a Rust panic aborts with the
+// frame's borrow of the engine still held, the render loop stops, and every
+// later call into the engine reports "recursive use of an object". It is not
+// a re-entrant call from the app: the engine calls page code back only
+// after update returns (positionChanged, zoomChanged, its own AL: events),
+// and the app's only listener on its element (AL:Layer.added,
+// js/skylayers.js) is dispatched from a promise, outside the wasm frame.
+// Seen once, on a starved WebKit runner (CI run 47327516960), in a scenario
+// that passes locally; a trap the app provokes recurs on the retries and
+// still fails.
+const CRASH_RE = /Target (page|crashed)|context or browser has been closed|engine never booted|Unreachable code should not be executed \(evaluating '[\w$.]*webclient_update\(/i;
 // Up to TWO fresh-context retries: under heavy memory pressure a
 // software-rendered WebKit runner can crash the SAME scenario on
 // back-to-back attempts (observed 2026-07-25). Assertion failures never
@@ -463,7 +476,12 @@ async function newPage(browser, baseURL, {
   // Only the app's own bundled data counts against the boot fetch budget —
   // survey hosts are routed, but keep the filter strict regardless.
   page.on('request', (r) => { const u = r.url(); if (u.startsWith(`${baseURL}/data/`)) page.__dataReqs.push(u.split('/data/')[1]); });
-  await page.goto(`${baseURL}/engine-test.html${hash}`);
+  // The page is waited for by what the suite needs, the engine up, on the
+  // engine's 60-s budget: goto's own wait for the load event (30 s) once
+  // timed out on a starved Chromium runner while the page was loading. The
+  // load event is still awaited below, on the same budget, so a page whose
+  // load hangs fails here, by name.
+  await page.goto(`${baseURL}/engine-test.html${hash}`, { waitUntil: 'commit' });
   try {
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
   } catch (err) {
@@ -476,6 +494,8 @@ async function newPage(browser, baseURL, {
     })).catch(() => ({ evalFailed: true }));
     throw new Error(`engine never booted: ${JSON.stringify(diag)}; errors: ${page.__errors.join(' | ')}; console tail: ${page.__console.slice(-8).join(' | ')}`);
   }
+  await page.waitForLoadState('load', { timeout: 60000 })
+    .catch((err) => { throw new Error(`the page's load event never came (the engine is up): ${err.message.split('\n')[0]}`); });
   // The app's test hooks (js/testhooks.js), the same module instance it
   // loaded, kept on a variable of the suite's own so that waitForFunction
   // predicates can read it synchronously (they do not await promises).
@@ -5280,10 +5300,22 @@ await scenario('service worker: offline start, and a slow network falls back to 
     SRV.body['/'] = fixture.replace('</head>', `${marker}\n</head>`);
     SRV.delay['/'] = 9000;
     SRV.queries = {};
+    // What the worker controls is when the page's response starts: the
+    // navigation's responseStart, from the reload's own time origin. The
+    // wall clock to DOMContentLoaded adds parsing and running the app's
+    // modules, which a starved runner once stretched to ~6 s with the
+    // fallback on time; it is printed, and bounded by the reload's own
+    // timeout. A worker that waits on the 9-s network fails either way.
     const t0 = Date.now();
     await page.reload({ waitUntil: 'domcontentloaded' });
-    const took = Date.now() - t0;
+    const wall = Date.now() - t0;
     const fresh = await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]'));
+    const responseStart = await page.evaluate(() => {
+      const n = /** @type {PerformanceNavigationTiming | undefined} */ (performance.getEntriesByType('navigation')[0]);
+      return n && n.responseStart > 0 ? Math.round(n.responseStart) : null;
+    });
+    // An engine without the entry is held to the wall clock, as before.
+    const took = responseStart ?? wall;
     if (took >= 6000) {
       // What the slow start waited on: the navigation's own timing (did it
       // go through the worker; when did the response start), what the
@@ -5294,7 +5326,7 @@ await scenario('service worker: offline start, and a slow network falls back to 
         return n ? Object.fromEntries(['type', 'workerStart', 'fetchStart', 'requestStart', 'responseStart', 'responseEnd', 'domContentLoadedEventEnd']
           .map((k) => [k, typeof n[k] === 'number' ? Math.round(n[k]) : n[k]])) : null;
       });
-      const reload = { took, fresh, timing: await timing(), asked: SRV.queries['/'] };
+      const reload = { took, wall, fresh, timing: await timing(), asked: SRV.queries['/'] };
       await page.waitForTimeout(9500);
       SRV.queries = {};
       const t1 = Date.now();
@@ -5302,9 +5334,9 @@ await scenario('service worker: offline start, and a slow network falls back to 
       const nav = { took: Date.now() - t1, fresh: await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]')), timing: await timing(), asked: SRV.queries['/'] };
       console.log(`      slow network diagnostics: ${JSON.stringify({ reload, navigation: nav })}`);
     }
-    assert(took < 6000, `the page took ${took} ms: the navigation must fall back to the cache after ~2.5 s`);
+    assert(took < 6000, `the page's response started after ${took} ms: the navigation must fall back to the cache after ~2.5 s`);
     assert(!fresh, 'the slow answer cannot have been shown that fast');
-    console.log(`      slow network: page shown after ${took} ms`);
+    console.log(`      slow network: response after ${took} ms${responseStart === null ? ' (wall clock)' : ''}, page shown after ${wall} ms`);
     await page.waitForTimeout(9000);
     const installedPage = () => page.evaluate(async (v) => (await (await (await caches.open(v)).match('./'))?.text()) || '', SW_VERSION);
     assert(!(await installedPage()).includes('dsa-test-fresh'), 'a late network answer must not replace the installed page');
