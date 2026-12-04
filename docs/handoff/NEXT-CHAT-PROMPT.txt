@@ -1,0 +1,256 @@
+Prompt for the new chat: Project Planetarium,
+everything still to fix, refine, add, and everything
+deferred
+You are taking over as project manager of "Project Planetarium" (repository
+AlexJCurry42/Proj1): a static web app in plain ES modules with no build step, served by
+GitHub Pages, with a sky viewer and a WebGL2 3-D "Map of the universe", plus a Python
+data pipeline that runs on GitHub's runners. A previous chat ran this project and handed
+over on 4 December 2026. Nothing is lost: all work is pushed.
+
+
+Start here
+ 1. Work on the branch claude/universe-map-v119 (development). The live branch is
+    claude/deep-sky-atlas-81s2ak (default branch; GitHub Pages deploys every push to
+   it).
+ 2. Read, in this order: docs/HANDOFF.md (state, commands, quirks),
+    docs/universe/DECISIONS.md (my decisions 1 to 47; they win over everything),
+    docs/MASTER-SPEC.md (the governing specification, ten workstreams PP-01 to PP-10),
+    docs/ROADMAP-IMPLEMENTATION.md (progress ledger, 297 rows marked E done, P partial,
+   M missing, B blocked).
+ 3. Engineers' running notes, briefs and scripts from the previous chat are in
+    docs/handoff/ . The old chat's subagents cannot be resumed: start new ones from
+   those briefs and notes.
+ 4. First housekeeping: add decisions 48 to 50 to docs/universe/DECISIONS.md (they are
+   written out in docs/HANDOFF.md section 5).
+
+
+How I want this run
+   You are the project manager and stay the manager. Engineers are subagents in their own
+   git worktrees. At most three at a time; work that gates the next release goes first.
+   Usage matters. The last chat spent most of its usage re-reading very large contexts on
+   every tool call and reloading context after waits longer than five minutes. So: short,
+   sharply scoped assignments; an engineer hands back instead of waiting on a 35-minute
+   CI run; batch shell steps into one call; read excerpts, not whole large files; do not let
+  your own context grow huge. Use a cheaper model for routine work (watching builds,
+  repairing tests, documents) if you judge it safe.
+  Paperwork (ledger rows, guides, pictures, reports) once per release, not per item. Tests
+  and proof on Safari's engine stay per item.
+  Ask for my input early on anything about looks, with pictures, and let me steer. Ask me
+  real decisions as multiple choice. Do not ask about things you can decide.
+  Releases go live on your judgment, but only when both browser engines are green on
+  the exact commit. After pushing live, read the live-branch run to the end and run the
+  live-site check.
+  Rules that never bend: push only to the two branches above; never force-push (one
+  approved exception below, and ask me again at that moment); no pull request unless I
+  ask; never send my email address anywhere; a server that refuses a request is
+  respected, not worked around; simulated data is always labelled and never described as
+  measured; a number not checked against its source is left out; the hidden Easter egg in
+   js/timeui.js is never touched; the README promise "no accounts, no backend, no
+  tracking, ever" is absolute; animations stay on regardless of the OS reduce-motion
+  setting.
+
+
+
+
+A. Fix now (these block release v124; live is still v123)
+1. "Forward" does not restore the view on Safari's engine. Scenario "navigation: Back
+  and Forward restore the view and the selection; pans never add history" fails on WebKit
+  with "Forward to M42: timed out" (Checks run 47297470238, commit a75ea1e). Find out
+  whether it is a real fault on iPhone or a test that assumes Chrome. A follow-up commit
+   0a69146 (search flights land exactly on target, plus diagnostics) has never completed a
+  WebKit run.
+2. "A sky with no image layer is rescued" fails on Safari's engine (same run; "never
+  rescued; first tile 5702 ms"). It passed there before the navigation work. Decide:
+  regression from the navigation changes, or a slow runner. Show which.
+3. The renderer and staged loading have never run on Safari's engine. Commits
+   8274910 to 5392038 . Read the WebKit job of Checks run 47326315079 or a later run on
+  the head and fix what it shows (half-float buffers, exposure read-back, decode workers,
+  the new cache route in sw.js ).
+4. Get Safari's engine running locally so every Safari question stops costing a 35-minute
+  round trip: the two download hosts are allowed in the "Default" cloud environment;
+  reinstall with the two commands in docs/HANDOFF.md section 7, then run the browser
+  suite with BROWSER_ENGINE=webkit . It installed and launched once in the old chat; the
+    suite itself was never run on it.
+ 5. Then release v124: one green run on both engines on the head; node tools/shell-
+    lock.mjs --force (v124 was never deployed); unit, lint, type check; push; green on that
+    exact commit; fast-forward live; read the live run; run "Live check".
+ 6. Two slow-runner flakes seen once on Chrome's engine (a 30-second page-load timeout
+    in "phone layout: dock rows never truncate their labels"; a 6-second reload in "service
+    worker: offline start"): make them robust or show they are runner noise.
+
+
+B. Finish and refine (work that is started)
+Data
+
+ 1. Milky Way and Andromeda star data (decisions 23, 38, 42, 43): about one million real
+    stars across both galaxies (Gaia DR3 for the Milky Way, the Hubble PHAT survey for
+    Andromeda), the rest simulated and labelled, Andromeda's depth marked as modelled,
+    pipeline able to add more real stars later. Contract, fixture, builder and validation are
+    pushed; a sample run tripped a rounding check that is fixed in 3e5f1dd . Next: full run on
+    runners, review, publish. Brief and note in docs/handoff/ .
+ 2. Stop every data publish from adding about 130 MB to the repository (decision 46):
+    an unchanged layer must keep the same bytes at the same address. Not started. Brief:
+    docs/handoff/briefs/BRIEF-fill2.md . The new dsa-universe cache in sw.js and
+    the readers in js/universe/data.js must agree with whatever scheme is chosen.
+ 3. Rebuild the simulated fill (decision 45) against the real completeness map, split at the
+    measured web's tier edges, with a light first tier so a phone's first open of the map is
+    about 12 MB (it is 31.2 MB today, 20.3 MB of it the fill). The completeness map sits in
+    the artifact of run 47260637072, which expires 7 December 2026 at 03:51 UTC.
+    Preserve it first.
+ 4. Remove old data builds from git history (decision 46): only after item 2, with nobody
+    pushing, and only after telling me exactly which branches get rewritten and getting my
+    go-ahead then.
+
+Map engine and renderer
+5. Show me pictures of the web's new look (after-renderer, with and without Slice, at phone
+size, at four scales) and let me steer: brightness, grain, how visible the simulated fill is,
+whether Slice is on by default.
+6. Region loading for the galaxy layers: files chosen by where the eye is, nearest first; each
+real region loaded with its simulated twin (requests in docs/universe/JOURNEY.md , "For the
+renderer stream").
+7. js/universe/layers/bodies.js must not count drawn++ when pass.depthOnly is set.
+8. Renderer leftovers: red-light mode done in the composite instead of a CSS filter; a lower
+per-point cap for the 8-bit fallback (faint light rounds away); "Real data only" raising detail
+on capable devices; remembering the chosen tier and budget per device; evicting higher
+tiers when zooming back out; navigator.storage.persist() on desktop; a "Loading
+galaxies… x of y MB" indicator; the 400-frame no-pop sweep test; the occasional Chrome
+warning about the exposure read-back.
+9. Map look and truthfulness: the 13 Mpc Local Volume sphere reads emptier than the web
+around it (tune rule H9); a Milky Way stand-in until its star data is published (today only a
+marker); galaxy shapes; sprite edge; globular clusters' own style; once real star data exists,
+look at the Milky Way from outside and from the Sun's neighbourhood, and Andromeda
+face-on and from Earth, and show me.
+10. Planet accuracy statement shown where the planets are (Saturn up to 8.0 million km,
+Jupiter 1.9 million km, 1900 to 2100); the Moon's libration is not modelled (legend says so).
+
+Navigation
+11. Switch the "centre ID" scenario to object.select and stop exporting
+renderDetailPanel .
+12. Abort overtaken search and tap lookups on the network instead of ignoring their
+answers.
+13. Decide with me: should links carry time, selection and scene (today only view and
+band)? Should sharing a zenith-centred view warn that it reveals latitude?
+14. Behaviour change to confirm with me: a flight (search, tour, Sky Now) now stops time-
+lapse playback and gyro tracking.
+
+Sky app
+15. Defect D7: the sky keeps about 40 animation frames a second while idle (ledger 11.4-8:
+no continuous frame loop, worker or network activity when idle).
+16. About 1,190 type errors in modules not yet in jsconfig.json ; keep splitting large
+modules and removing window globals (my engineering-standards request).
+17. Startup leftovers: device motion not probed; saved "sound on" gives no sound in the
+low-capability mode; the search pill is cramped at 320 px; landscape rail.
+18. Data pipeline leftovers: Sloan Great Wall as an enforced check; acknowledgement texts
+for SDSS; DESI quasar redshift limit (kept at 3.5); region index and per-point id sidecar; the
+CI path filter lost when checks were unified (the browser suite now runs on builder-only
+pushes).
+
+
+C. Add (not started), in the order I decided: looks, the way
+home, depth, release
+The way between sky and map (PP-01; decisions 25, 40)
+
+ 1. The always-visible label "Observed sky" / "3D map".
+ 2. Lift-off and landing: continuous travel between the sky and the map with an explicit
+   dissolve; the map opens where the sky was looking; leaving the map lands the sky on
+   what the map was centred on, restoring survey and view; "from Earth" label; objects
+   known only by direction stay directions, and that is explained.
+ 3. From the sky, when "Show me something cool" has just flown to an object, or the sky is
+   zoomed on a famous object, galaxy or cluster, switching to Universe opens the map
+   located and zoomed on it so its position relative to Earth is readable.
+ 4. The scale ladder as the zoom control, exactly my seven scales: Earth's surface, Solar
+   System, nearby star systems, Milky Way, Local Group, cosmic web, observable universe.
+   "Dive to Earth". Flights between rungs are continuous and stop when I touch.
+ 5. Scene coordinator states (idle, preparing, ready, transitioning, active, failed); view state
+   schema 2 with a 3-D camera; 30 enter and exit cycles measured.
+
+Map interaction
+6. Tap an object: fly to it, show a card, offer "see it in the sky". Logical selection and picking
+with stable ids.
+7. Small map menu holding Animations, "Real data only" and Slice (the layers panel stays
+hidden in the map).
+8. Unit toggle (light-years by default; parsecs and others as a setting) through one central
+unit formatter.
+9. Lookback overlay ("its light left … ago"), optional, off by default.
+10. Disputed giant structures included and marked "debated".
+11. Earth, Moon and major nearby galaxies as well-built 3-D models accurate in shape and
+colour (Earth and Moon are done; the galaxies depend on B1).
+
+Public switch-on of the map
+12. After the way home works: the Sky | Universe switch for everyone, a tour step that
+introduces it, and the map replaces the old cosmic web (decision 37).
+
+Remaining specification workstreams (ledger rows marked M)
+13. PP-03 object profiles: one canonical object record with stable ids across search,
+markers, tours and 3-D; expandable profile (Overview, Science, Observations, Visibility,
+Related); type-specific sections; source drawer; on-demand enrichment with abort;
+comparisons with explicit scaling; "show in sky / in 3-D".
+14. PP-02 shell: semantic navigation (Explore, Search, Layers, Compare, Tours, Tonight,
+About); token stylesheet migrated in steps; visual snapshot tests; five first-time testers.
+15. PP-05 multi-wavelength compare (the signature feature): compare mode with
+swipe, optional split and blend; both layers sharing frame, centre and field, aligned within 1
+to 2 px; why each survey looks different; no-coverage hatch; save and share a comparison
+by link; educational presets; new bands one at a time behind a flag.
+16. PP-06 scale and realism: physical and illustrative scale modes clearly labelled; honest
+size comparisons; exaggerations labelled; labels that survive export, tours, profiles and 3-D.
+17. PP-04 tours: a "Discover" gallery; seven tours (Our cosmic address, Orion and the birth
+of stars, Lifecycle of stars, Black holes, Exoplanets, Looking back in time, Tonight's sky);
+each stop with camera move, caption, optional narration, questions, profiles; pause,
+resume, next, previous, cancel, manual override; offline captions; tour links that reopen a
+stop.
+18. PP-07 tonight planner: twilight windows, Moon phase and rise and set; offline
+geometric windows and altitude chart; transparent ranking with reasons; saved list, share
+without location, calendar export; weather and light pollution only through vetted, licensed
+providers or shown as unavailable.
+19. PP-08 helper: offline and deterministic only (decision 39): intent parser to typed
+commands, action palette, curated cited retrieval, safe handling of ambiguity and hostile
+input, 50-prompt benchmark. No online assistant.
+20. PP-09 reliability and licensing: docs/LICENSE-AUDIT.md with one row per
+dependency, asset, dataset, API and survey; scientific QA report with references and
+tolerances; data-flow inventory; a repeatable performance job with thresholds (shell usable
+in 2.5 s warm and 5 s cold; first tile in 8 s; input to frame under 100 ms at the 95th
+percentile; 3-D at 60 fps desktop and at least 30 fps mobile); real-device evidence.
+21. PP-10 product: a light marketing page apart from the app with real captures; original
+brand kit; quick start and first-five-minutes presets; re-run the guide from settings.
+
+
+D. Deferred (decided to wait; do not start without asking)
+   Constrained reconstructions of the local universe (Manticore, Cosmicflows-4), filament
+   spines, void catalogues, 3-D time controls in the map.
+   Cosmic microwave background texture on the edge sphere (two labelled spheres only
+   for now).
+   A static 2-D sky image for devices without WebGL2.
+   Online assistant, telemetry, accounts, paid tiers: dropped by the README promise, not
+   deferred.
+   Name, domain and trademark checks; interviews and demand evidence; anything about
+   revenue.
+   The Easter-egg track's licence is unresolved and blocks any commercial use until I settle
+   it.
+
+
+E. Waiting on me (remind me, do not work around)
+   Two repository settings that make the release gate binding: Pages source = GitHub
+   Actions; branch protection on the live branch requiring the five checks. With the first
+    one set, a private preview of the development branch for my iPhone becomes possible:
+    propose it.
+    iPhone checks: start in airplane mode; reload on a slow connection; the map stays
+    drawn while idle; Back and Forward once v124 is live.
+    My list of what must be in the map's public switch-on, so everything else waits. Ask me
+    for it as multiple choice.
+    Final legal and terms decisions (ledger 11.2-8).
+
+
+Definition of done for every item
+Works in the existing app (behind a flag where fitting); clear loading, empty, unsupported,
+error, stale and offline states; keyboard, touch and responsive; sources, units, frames and
+uncertainty shown; inputs validated, resources bounded, cleanup, no leaks; deterministic
+tests and browser scenarios pass on both engines, with real-device gaps recorded; old
+links, data formats and the service worker still work; licences and privacy met; rollback by
+flag or by the previous release. Never report something as verified unless you read the run
+that proves it.
+
+
+First reply I want from you
+A short status after reading the hand-over: what you confirmed, what you will do first, and
+any decision you need from me as multiple choice. Then start on section A.
+
