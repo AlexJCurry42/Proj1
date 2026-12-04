@@ -14,9 +14,9 @@
 // integer lattices. Everything the GPU then handles is measured from the
 // eye, in units of d, so it is of order 1 near whatever is being looked at.
 //
-// This module holds the camera's STATE and its maths. Flights, momentum and
-// gestures are the navigation stream's (the Navigator and Input interfaces
-// at the end of the file); nothing here moves on its own.
+// This module holds the camera's STATE and its maths, and the flights
+// (createNavigator, driven by the mode's render loop). Momentum and gestures
+// are the navigation stream's (the Input interface in js/types/map-engine.js).
 
 import { EARTH_RADIUS_M, EDGE_RADIUS_M } from './units.js';
 import { raDecToVec, vecToRaDec } from '../astro.js';
@@ -260,6 +260,161 @@ export function createCamera(view = VIEWS.whole) {
     },
     /** The frame state for the current pose: see frameState(). */
     frameState: (viewport, at) => frameState({ focus, logD, yaw, pitch }, viewport, at)
+  };
+}
+
+// ---- flights ----
+// The one flight path of the map (the Navigator of js/types/map-engine.js):
+// the scale ladder flies with it, and so will the Earth button, double-tap
+// and the journey. The mode's render loop drives it through step().
+//
+// THE PATH (ENGINE-DESIGN.md 3.3): van Wijk & Nuij (2003), rho = 1.42. In
+// "zoom and pan" space the optimal path zooms out while it pans and zooms in
+// as it arrives, so crossing 20 decades takes seconds, not a crawl. The view
+// width w is the camera distance d (the field of view is fixed). The closed
+// form loses precision near the far end of a long trip, so each half of the
+// path is evaluated from its own end: the second half is the reverse path
+// run backwards, and arrival is exact.
+//
+// Time: duration = clamp(0.35 S + 0.6, 0.9, 7) seconds for a path of length
+// S, eased with smoothstep. Yaw and pitch, if the target gives them, turn
+// the short way round on the same easing. Any input stops a flight where it
+// is (stop()); with animations off (js/motion.js) a flight is a jump.
+
+const RHO = 1.42;
+const RHO2 = RHO * RHO;
+const LN10 = Math.LN10;
+
+/** @typedef {import('../types/map-engine.js').Navigator} Navigator */
+
+/** log(cosh x) without overflow. @param {number} x */
+const logCosh = (x) => { const a = Math.abs(x); return a + Math.log1p(Math.exp(-2 * a)) - Math.LN2; };
+
+/**
+ * One end of a van Wijk-Nuij path: the pan distance u and the log10 width
+ * at path length s from the end whose width is w0, toward the other end.
+ * @param {number} w0 @param {number} w1 @param {number} u1 pan distance between the ends
+ */
+function halfPath(w0, w1, u1) {
+  const b0 = (w1 * w1 - w0 * w0 + RHO2 * RHO2 * u1 * u1) / (2 * w0 * RHO2 * u1);
+  // r0 = ln(-b0 + sqrt(b0^2 + 1)) = -asinh(b0), without the cancellation.
+  const r0 = -Math.asinh(b0);
+  const lc0 = logCosh(r0), lw0 = Math.log10(w0);
+  return {
+    r0,
+    /** @param {number} s */
+    at(s) {
+      const x = RHO * s + r0;
+      // u = w0/rho^2 (cosh r0 tanh x - sinh r0) = w0/rho^2 sinh(rho s) / cosh x
+      const u = w0 / RHO2 * Math.sinh(RHO * s) / Math.exp(logCosh(x));
+      return { u, logW: lw0 + (lc0 - logCosh(x)) / LN10 };
+    }
+  };
+}
+
+/**
+ * The path from (c0, w0) to (c1, w1): its length S and, for s in [0, S],
+ * the fraction of the pan done (from the nearer end) and log10 of the width.
+ * @param {readonly number[]} c0 @param {number} logW0 @param {readonly number[]} c1 @param {number} logW1
+ */
+export function flightPath(c0, logW0, c1, logW1) {
+  const u1 = Math.hypot(c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]);
+  const w0 = 10 ** logW0, w1 = 10 ** logW1;
+  // A pan far below either width is no pan: a pure zoom, w = w0 e^(k rho s).
+  if (!(u1 > 1e-9 * Math.max(w0, w1))) {
+    const S = Math.abs(logW1 - logW0) * LN10 / RHO;
+    return {
+      S,
+      /** @param {number} s */
+      at: (s) => ({ fromEnd: false, t: S ? s / S : 1, logW: S ? logW0 + (logW1 - logW0) * s / S : logW1 })
+    };
+  }
+  const fwd = halfPath(w0, w1, u1), rev = halfPath(w1, w0, u1);
+  const r1 = -Math.asinh((w1 * w1 - w0 * w0 - RHO2 * RHO2 * u1 * u1) / (2 * w1 * RHO2 * u1));
+  const S = (r1 - fwd.r0) / RHO;
+  return {
+    S,
+    /** @param {number} s  `t` is the pan done measured from the start (fromEnd false) or still to go (fromEnd true) */
+    at(s) {
+      if (s <= S / 2) { const p = fwd.at(s); return { fromEnd: false, t: p.u / u1, logW: p.logW }; }
+      const p = rev.at(S - s);
+      return { fromEnd: true, t: p.u / u1, logW: p.logW };
+    }
+  };
+}
+
+/** Seconds a flight of path length S takes. @param {number} S */
+export const flightSeconds = (S) => Math.min(7, Math.max(0.9, 0.35 * S + 0.6));
+
+/** @param {number} x */
+const smoothstep = (x) => x * x * (3 - 2 * x);
+/** The short way from angle a to angle b. @param {number} a @param {number} b */
+const turn = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
+
+/**
+ * @param {Camera} camera
+ * @param {{now?: () => number, animate?: () => boolean}} [opts]  `animate` false makes every flight a jump (the Animations switch)
+ * @returns {Navigator & {flying: () => boolean, target: () => Partial<View> | null}}
+ */
+export function createNavigator(camera, { now = () => performance.now(), animate = () => true } = {}) {
+  /** @type {null | {to: View, path: ReturnType<typeof flightPath>, from: View, ms: number, t0: number | null, resolve: (ok: boolean) => void}} */
+  let flight = null;
+
+  /** @param {boolean} arrived */
+  const end = (arrived) => {
+    const f = flight;
+    flight = null;
+    f?.resolve(arrived);
+  };
+
+  /** @param {number} f fraction of the time, 0..1 */
+  function place(f) {
+    const { from, to, path } = /** @type {NonNullable<typeof flight>} */ (flight);
+    const e = smoothstep(f);
+    const p = path.at(e * path.S);
+    const [a, b] = p.fromEnd ? [to.focus, from.focus] : [from.focus, to.focus];
+    camera.set({
+      focus: [a[0] + (b[0] - a[0]) * p.t, a[1] + (b[1] - a[1]) * p.t, a[2] + (b[2] - a[2]) * p.t],
+      logD: p.logW,
+      yaw: from.yaw + turn(from.yaw, to.yaw) * e,
+      pitch: from.pitch + (to.pitch - from.pitch) * e
+    });
+  }
+
+  return {
+    flyTo(view, { instant = false } = {}) {
+      end(false);
+      const from = camera.view();
+      /** @type {View} */
+      const to = { focus: view.focus ? [...view.focus] : [...from.focus], logD: view.logD ?? from.logD, yaw: view.yaw ?? from.yaw, pitch: view.pitch ?? from.pitch };
+      /** @type {(ok: boolean) => void} */
+      let resolve = () => {};
+      const done = new Promise((r) => { resolve = r; });
+      if (instant || !animate()) {
+        camera.set(to);
+        resolve(true);
+        return { done, cancel: () => {} };
+      }
+      const path = flightPath(from.focus, from.logD, to.focus, to.logD);
+      const mine = { to, path, from, ms: flightSeconds(path.S) * 1000, t0: null, resolve };
+      flight = mine;
+      return { done, cancel: () => { if (flight === mine) end(false); } };
+    },
+    step(nowMs = now()) {
+      if (!flight) return false;
+      flight.t0 ??= nowMs;
+      const f = (nowMs - flight.t0) / flight.ms;
+      if (f >= 1) {
+        camera.set(flight.to);
+        end(true);
+        return false;
+      }
+      place(Math.max(0, f));
+      return true;
+    },
+    stop() { end(false); },
+    flying: () => !!flight,
+    target: () => flight && flight.to
   };
 }
 

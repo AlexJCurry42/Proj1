@@ -227,36 +227,42 @@ export function readoutLines({ focusDistanceM, viewAcrossM, eyeDistanceM = 0, na
   return [first, cosmology ? `Its light left ${yearsText(cosmology.lookbackYearsAt(focusDistanceM))} ago` : ''];
 }
 
-// ---- the scale rail ----
+// ---- the scale ladder ----
 
 /**
- * The ten named scales of the rail (ENGINE-DESIGN 4.1), each with the camera
- * distance (log10 metres) a tap on its rung flies to, focus Earth.
+ * The scale ladder, the map's zoom control (owner decision 19): exactly the
+ * owner's seven scales, in the owner's words, one rung each (JOURNEY.md 2;
+ * this replaces the ten rungs of ENGINE-DESIGN 4.1, as decision 19 and the
+ * owner's list say). `logD` is the camera distance (log10 metres) a tap
+ * flies to, focus Earth. "Earth's surface" is the sky view itself: its rung
+ * flies to the Earth view (focus Earth, 30,000 km out) and lands in the sky
+ * (`lands`); that distance is also where it is marked in the map.
  */
 export const SCALE_RUNGS = Object.freeze([
-  { id: 'earth', name: 'Earth', logD: 7.35 },
-  { id: 'moon', name: 'Moon’s orbit', logD: 9.05 },
+  { id: 'earth-surface', name: "Earth's surface", logD: Math.log10(3e7), lands: true },
   { id: 'solar-system', name: 'Solar System', logD: 12.85 },
-  { id: 'nearest-stars', name: 'Nearest stars', logD: 16.85 },
-  { id: 'milky-way', name: 'Milky Way', logD: 20.75 },
+  { id: 'nearby-stars', name: 'Nearby star systems', logD: 17.3 },
+  { id: 'milky-way', name: 'Milky Way', logD: 20.9 },
   { id: 'local-group', name: 'Local Group', logD: 22.75 },
-  { id: 'virgo-laniakea', name: 'Virgo & Laniakea', logD: 24.2 },
   { id: 'cosmic-web', name: 'Cosmic web', logD: 25.75 },
-  { id: 'most-distant', name: 'Most distant', logD: 26.45 },
-  { id: 'edge', name: 'The edge', logD: 27.0 }
-].map(Object.freeze));
+  { id: 'observable-universe', name: 'Observable universe', logD: 27.0 }
+].map((r) => Object.freeze({ lands: false, ...r })));
 
-/** The rail's ends, log10 metres: a little beyond the first and last rung. */
+/** The ladder's ends, log10 metres: a little beyond the first and last rung. */
 export const RAIL_LOG_MIN = 6.9, RAIL_LOG_MAX = 27.25;
 
-/** Where a camera distance sits on the rail: 0 at its near end, 1 at its far end. */
+/** Where a camera distance sits on the ladder: 0 at its near end, 1 at its far end. */
 export function railFraction(logD) {
   return Math.max(0, Math.min(1, (logD - RAIL_LOG_MIN) / (RAIL_LOG_MAX - RAIL_LOG_MIN)));
 }
 
-/** The rung whose scale is nearest the camera's (the name shown beside the marker). */
+/**
+ * The rung whose scale is nearest the camera's: the one the ladder marks as
+ * current. Exactly half-way between two rungs, the farther one.
+ * @param {number} logD
+ */
 export function nearestRung(logD) {
-  return SCALE_RUNGS.reduce((best, r) => (Math.abs(r.logD - logD) < Math.abs(best.logD - logD) ? r : best));
+  return SCALE_RUNGS.reduce((best, r) => (Math.abs(r.logD - logD) <= Math.abs(best.logD - logD) ? r : best));
 }
 
 // ---- reference rings ----

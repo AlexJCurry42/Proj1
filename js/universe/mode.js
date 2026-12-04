@@ -39,7 +39,7 @@ import { appNow, onTimeChange } from '../clock.js';
 import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
 import { createRenderer } from './gl.js';
-import { createCamera, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan } from './camera.js';
+import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan } from './camera.js';
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
@@ -49,7 +49,8 @@ import { createFetchLoader } from './loader.js';
 import { createDecodePool, decodeWorkersAlive } from './decodepool.js';
 import { attachInput } from './input.js';
 import { createMarkerOverlay, markersFromEnvelope, FIXED_MARKERS } from './markers.js';
-import { readoutLines, distanceText, createCosmology } from './scale.js';
+import { readoutLines, distanceText, createCosmology, SCALE_RUNGS, nearestRung } from './scale.js';
+import { motionOK } from '../motion.js';
 import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
 
 /** The event every entry control listens for. detail: { state: 'off'|'on', reason }. */
@@ -83,6 +84,10 @@ let active = false;
 let sliceBtn = null, realOnlyBtn = null;
 let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null, solarNote = null;
 let webNote = null, galaxyNote = null;
+// The scale ladder (decision 19): its panel, its rung buttons by id, the gold dot.
+let ladder = null, ladderMarker = null, ladderCurrent = '';
+/** @type {Map<string, HTMLButtonElement>} */
+const rungButtons = new Map();
 /** The fill has loaded; "Real data only" is on (then nothing simulated is drawn or explained). */
 let fillReady = false, realOnly = false;
 // The GPU session: built per visit, released after the grace period.
@@ -97,6 +102,8 @@ let releaseTimer = null;
 const releasedCanvases = new WeakSet();   // a release we asked for is not a failure
 // The camera outlives the GPU session: a later entry resumes the view.
 const camera = createCamera(VIEWS.whole);
+// The map's one flight path (camera.js createNavigator): the ladder flies with it. Any input stops it where it is.
+const flights = createNavigator(camera, { animate: motionOK });
 let sunM = [0, 0, 0];            // the Sun from Earth at the app clock, metres
 let stopClock = null;
 let raf = null, dirty = false, lastFs = null, lastViewKey = '';
@@ -133,6 +140,8 @@ function setLegend(open, pinned = false) {
   legend.style.display = open ? 'block' : 'none';
   legendPinned = open && pinned;
   infoBtn.setAttribute('aria-expanded', String(open));
+  // On a narrow screen the open legend fills the space the scale ladder uses: the ladder steps aside until it closes (style.css).
+  document.body.classList.toggle('universe-legend-open', open);
 }
 function hideLegend() {
   setLegend(false);
@@ -200,13 +209,76 @@ function buildChrome() {
   homeBtn = el('button', { id: 'universe-home', className: 'glass-btn', textContent: 'Centre on Earth' });
   Object.assign(homeBtn.style, { display: 'none', position: 'fixed', zIndex: '46', width: 'auto', height: '36px', padding: '0 14px',
     fontSize: '13px', fontWeight: '600', left: 'calc(12px + var(--safe-left))', bottom: 'calc(12px + var(--safe-bottom))' });
-  homeBtn.addEventListener('click', () => { camera.set({ focus: VIEWS.earth.focus }); invalidate(); });
+  homeBtn.addEventListener('click', () => { flights.stop(); camera.set({ focus: VIEWS.earth.focus }); invalidate(); });
   readout = el('div', { id: 'universe-readout', className: 'glass-panel' });
   // Below the switch and the view label under it ("3D map", js/mapentry.js).
   readout.setAttribute('role', 'status');
   Object.assign(readout.style, { display: 'none', position: 'fixed', zIndex: '46', top: 'calc(86px + var(--safe-top))', left: 'calc(12px + var(--safe-left))',
     padding: '6px 10px', fontSize: '12px', lineHeight: '1.45', maxWidth: 'calc(100vw - 24px)', pointerEvents: 'none' });
-  document.body.append(legend, infoBtn, exitBtn, homeBtn, readout);
+  buildLadder();
+  document.body.append(legend, infoBtn, exitBtn, homeBtn, readout, ladder);
+}
+
+// ---- the scale ladder ----
+// The owner's seven scales (scale.js SCALE_RUNGS), the farthest at the top.
+// One tap is one flight to that rung's distance, focus Earth (JOURNEY 4,
+// "Ladder."); "Earth's surface" flies to the Earth view and lands in the
+// sky. The rung nearest the live zoom is marked as the camera moves, by
+// flight, pinch, wheel or keys (frame() calls showLadder).
+function buildLadder() {
+  const list = document.createElement('ol');
+  for (const rung of [...SCALE_RUNGS].reverse()) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'ladder-rung', textContent: rung.name });
+    b.dataset.rung = rung.id;
+    b.title = rung.lands ? 'Fly down to Earth and land in the sky' : `Fly to the ${rung.name} scale`;
+    b.addEventListener('click', () => flyToRung(rung));
+    rungButtons.set(rung.id, b);
+    const li = document.createElement('li');
+    li.append(b);
+    list.append(li);
+  }
+  ladderMarker = Object.assign(document.createElement('span'), { className: 'ladder-marker' });
+  ladderMarker.setAttribute('aria-hidden', 'true');
+  const track = Object.assign(document.createElement('div'), { className: 'ladder-track' });
+  track.append(list, ladderMarker);
+  ladder = Object.assign(document.createElement('nav'), { id: 'universe-ladder', className: 'glass-panel' });
+  ladder.setAttribute('aria-label', 'Scale ladder: fly to a scale');
+  ladder.append(track);
+}
+
+/** @param {typeof SCALE_RUNGS[number]} rung */
+function flyToRung(rung) {
+  noteExploring();
+  const { done } = flights.flyTo({ focus: VIEWS.earth.focus, logD: rung.logD });
+  invalidate();
+  if (rung.lands) void done.then((arrived) => { if (arrived && active) exit('user'); });
+}
+
+/** One rung nearer (-1) or farther (+1) than the current one, or than the rung being flown to. @param {number} by */
+function stepRung(by) {
+  const at = flights.target()?.logD ?? camera.view().logD;
+  const i = SCALE_RUNGS.indexOf(nearestRung(at)) + by;
+  if (i >= 0 && i < SCALE_RUNGS.length) flyToRung(SCALE_RUNGS[i]);
+}
+
+/** Mark the rung nearest the camera's distance and move the gold dot to it. @param {number} logD */
+function showLadder(logD) {
+  const current = nearestRung(logD).id;
+  if (current !== ladderCurrent) {
+    rungButtons.get(ladderCurrent)?.removeAttribute('aria-current');
+    rungButtons.get(current)?.setAttribute('aria-current', 'true');
+    ladderCurrent = current;
+  }
+  // Rung k (0: Earth's surface) is drawn k places up from the bottom; between rungs the dot moves in log distance.
+  const r = SCALE_RUNGS;
+  let pos = 0;
+  if (logD >= r[r.length - 1].logD) pos = r.length - 1;
+  else if (logD > r[0].logD) {
+    const k = r.findIndex((x) => x.logD > logD) - 1;
+    pos = k + (logD - r[k].logD) / (r[k + 1].logD - r[k].logD);
+  }
+  // In rows from the top, for the stylesheet (it places the dot whether or not the ladder is on screen now).
+  ladderMarker.style.setProperty('--ladder-row', String(r.length - 1 - pos));
 }
 
 // ---- the hand-over with the sky ----
@@ -274,7 +346,7 @@ function startSession() {
   canvas = c;
   governor = createGovernor(tier);
   marks = createMarkerOverlay(document.body);
-  input = attachInput(c, camera, { viewport: () => renderer.viewport(), wake: invalidate, onExplore: noteExploring });
+  input = attachInput(c, camera, { navigator: flights, viewport: () => renderer.viewport(), wake: invalidate, onExplore: noteExploring });
   startData();
 }
 
@@ -438,6 +510,8 @@ function frame() {
   if (!active || !renderer) return;
   const now = performance.now();
   if (frameDelayMs) while (performance.now() - now < frameDelayMs) { /* a slow frame, on purpose */ }
+  // A flight moves the camera first: this frame draws where it is now.
+  const flying = flights.step(now);
   const v = camera.view();
   const viewKey = `${v.focus},${v.logD},${v.yaw},${v.pitch}`;
   if (dirty || viewKey !== lastViewKey) {
@@ -451,10 +525,11 @@ function frame() {
     stats.frames++;
     webDemand();
     // A moving frame draws to the moving budget; the frame after it, at rest, draws the full one.
-    dirty = plan.animating || moving;
+    dirty = plan.animating || moving || flying;
     stats.markers = marks.update(lastFs);
     updateNotes(lastFs);
     showReadout(lastFs);
+    showLadder(lastFs.logD);
   }
   if (dirty) raf = requestAnimationFrame(frame);
   else lastFrameMs = 0;
@@ -535,6 +610,8 @@ const onKey = (e) => {
   let zoom = 0, turn = null;
   switch (e.key) {
     case '/': break;
+    case 'PageUp': stepRung(1); e.preventDefault(); e.stopImmediatePropagation(); return;
+    case 'PageDown': stepRung(-1); e.preventDefault(); e.stopImmediatePropagation(); return;
     case '+': case '=': zoom = 1 / KEY_ZOOM_FACTOR; break;
     case '-': case '_': zoom = KEY_ZOOM_FACTOR; break;
     case 'ArrowLeft': if (scrolls()) return; turn = [1, 0]; break;
@@ -545,6 +622,7 @@ const onKey = (e) => {
   }
   e.preventDefault();
   e.stopImmediatePropagation();
+  flights.stop();
   if (zoom) {
     const viewport = renderer.viewport();
     camera.zoomAt(viewport.cssW / 2, viewport.cssH / 2, zoom, viewport);
@@ -599,6 +677,7 @@ function enter(handoff) {
   infoBtn.style.display = 'flex';
   homeBtn.style.display = 'flex';
   readout.style.display = 'block';
+  ladder.style.display = 'block';
   marks.show(true);
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onResize);
@@ -624,6 +703,7 @@ function enter(handoff) {
 function exit(reason) {
   if (!active) return;
   active = false;
+  flights.stop();
   handback = landingPlan(camera.view().focus, opened);
   releaseView('universe');
   if (raf != null) cancelAnimationFrame(raf);
@@ -633,7 +713,7 @@ function exit(reason) {
   document.removeEventListener('keydown', onKey, true);
   window.removeEventListener('resize', onResize);
   // Focus must not be stranded on a control that is about to disappear.
-  const hadFocus = [exitBtn, infoBtn, homeBtn, legend].some((el) => el.contains(document.activeElement));
+  const hadFocus = [exitBtn, infoBtn, homeBtn, legend, ladder].some((el) => el.contains(document.activeElement));
   document.body.classList.remove('cosmos-on', 'universe-on');
   setSkyControlsInert(false);
   if (canvas) {
@@ -648,6 +728,7 @@ function exit(reason) {
   infoBtn.style.display = 'none';
   homeBtn.style.display = 'none';
   readout.style.display = 'none';
+  ladder.style.display = 'none';
   marks?.show(false);
   if (hadFocus) document.getElementById('aladin-lite-div')?.focus({ preventScroll: true });
   clearTimeout(releaseTimer);
@@ -694,6 +775,7 @@ export function universeState() {
  */
 export function showView(name) {
   if (!VIEWS[name]) throw new Error(`unknown view "${name}"`);
+  flights.stop();
   camera.set(VIEWS[name]);
   noteExploring();
   invalidate();
@@ -729,6 +811,7 @@ export function universeDebug() {
     switches: { slice, realOnly },
     budget: governor ? { ...governor.budget({ moving: false }), moving: governor.budget({ moving: true }).points, scale: governor.scale?.() ?? 1 } : null,
     demand,
+    ladder: { current: ladderCurrent, flying: flights.flying(), target: flights.target()?.logD ?? null },
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
     ...stats
   };
@@ -740,6 +823,7 @@ export function universeDebug() {
  * @param {Partial<import('../types/map-engine.js').View>} view
  */
 export function universeSetView(view) {
+  flights.stop();
   camera.set(view);
   invalidate();
 }

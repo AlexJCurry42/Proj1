@@ -3,6 +3,7 @@
 // mouse button orbits about the focus, a pinch or the wheel zooms about the
 // point under the fingers or cursor. Momentum, pan, double-tap and fly-to
 // are the navigation stream's (js/types/map-engine.js: Navigator, AttachInput).
+// Any touch, click or wheel stops a flight in progress where it is.
 
 /** Radians of orbit per CSS pixel of drag. */
 const ORBIT_RAD_PER_PX = 0.005;
@@ -14,10 +15,11 @@ const WHEEL_LINE_PX = 16;
 /**
  * @param {HTMLCanvasElement} canvas
  * @param {import('../types/map-engine.js').Camera} camera
- * @param {{viewport:() => import('../types/map-engine.js').Viewport, wake:() => void, onExplore:() => void}} hooks
+ * @param {{viewport:() => import('../types/map-engine.js').Viewport, wake:() => void, onExplore:() => void,
+ *          navigator?: {stop: () => void}}} hooks
  * @returns {{detach:() => void}}
  */
-export function attachInput(canvas, camera, { viewport, wake, onExplore }) {
+export function attachInput(canvas, camera, { viewport, wake, onExplore, navigator: flights }) {
   const pointers = new Map();   // pointerId -> {x, y} in canvas CSS px
   /** @param {MouseEvent} e */
   const local = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
@@ -30,6 +32,7 @@ export function attachInput(canvas, camera, { viewport, wake, onExplore }) {
   const down = (e) => {
     canvas.setPointerCapture?.(e.pointerId);
     pointers.set(e.pointerId, local(e));
+    flights?.stop();
     onExplore();
   };
   /** @param {PointerEvent} e */
@@ -55,6 +58,7 @@ export function attachInput(canvas, camera, { viewport, wake, onExplore }) {
   /** @param {WheelEvent} e */
   const wheel = (e) => {
     e.preventDefault();
+    flights?.stop();
     const px = e.deltaY * (e.deltaMode === 1 ? WHEEL_LINE_PX : 1);
     const at = local(e);
     camera.zoomAt(at.x, at.y, Math.exp(px * WHEEL_ZOOM_PER_PX), viewport());

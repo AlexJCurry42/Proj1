@@ -2426,13 +2426,12 @@ await test('universe/scale: scale bar, rail rungs, reference rings, anchors and 
   assert.deepEqual(scaleBar(18.5e3), { px: 2e6 / 18.5e3, text: '2,000 km' });
   assert.equal(scaleBar(LY_M / 100).text, '1 light-year');
 
-  assert.deepEqual(SCALE_RUNGS.map((r) => `${r.name} ${r.logD}`), ['Earth 7.35', 'Moon’s orbit 9.05', 'Solar System 12.85',
-    'Nearest stars 16.85', 'Milky Way 20.75', 'Local Group 22.75', 'Virgo & Laniakea 24.2', 'Cosmic web 25.75', 'Most distant 26.45', 'The edge 27']);
+  // The rungs themselves: the scale ladder's test below.
   assert.ok(SCALE_RUNGS.every((r) => r.logD > RAIL_LOG_MIN && r.logD < RAIL_LOG_MAX));
   assert.equal(railFraction(RAIL_LOG_MIN), 0);
   assert.equal(railFraction(40), 1);
   assert.equal(nearestRung(12).name, 'Solar System');
-  assert.equal(nearestRung(U.camera.LOG_D_MAX).name, 'The edge');
+  assert.equal(nearestRung(U.camera.LOG_D_MAX).name, 'Observable universe');
 
   assert.deepEqual(REFERENCE_RINGS.map((r) => r.text), ['10,000 km', '100,000 km', 'Moon 384,400 km', '1 million km',
     '1 AU', '10 AU', '100 AU', '1,000 AU', '10,000 AU',
@@ -2451,6 +2450,102 @@ await test('universe/scale: scale bar, rail rungs, reference rings, anchors and 
 
   assert.equal(shownForText(new Date('2027-03-04T14:00:00Z'), 'UTC'), 'Planets shown for 4 March 2027 14:00');
   assert.equal(shownForText(new Date('2027-12-31T23:05:00Z'), 'UTC'), 'Planets shown for 31 December 2027 23:05');
+});
+
+await test('universe/scale: the scale ladder is the owner\'s seven scales with JOURNEY.md 2\'s distances; the current rung is the nearest', () => {
+  const { SCALE_RUNGS, nearestRung } = U.scale;
+  // The table of JOURNEY.md section 2, read from the document itself.
+  const doc = readFileSync(new URL('../docs/universe/JOURNEY.md', import.meta.url), 'utf8');
+  const section = doc.slice(doc.indexOf('## 2. The seven scales'), doc.indexOf('## 3.'));
+  const rows = section.split('\n').filter((l) => /^\| [A-Z]/.test(l) && !/^\| Rung/.test(l)).map((l) => l.split('|').map((c) => c.trim()));
+  assert.equal(rows.length, 7);
+  assert.deepEqual(SCALE_RUNGS.map((r) => r.name), rows.map((r) => r[1]));
+  // The owner's words (NEXT-CHAT-PROMPT item 4), in order.
+  assert.deepEqual(SCALE_RUNGS.map((r) => r.name.toLowerCase()),
+    ["earth's surface", 'solar system', 'nearby star systems', 'milky way', 'local group', 'cosmic web', 'observable universe']);
+  for (const [i, r] of SCALE_RUNGS.entries()) {
+    const cell = rows[i][2];
+    if (cell === '(the sky view)') {
+      // The sky view is not a map distance: the rung flies to the Earth view (focus Earth, 30,000 km) and lands.
+      assert.ok(r.lands, `${r.name} lands in the sky`);
+      assert.equal(r.logD, U.camera.VIEWS.earth.logD);
+    } else {
+      assert.ok(!r.lands, `${r.name} stays in the map`);
+      assert.equal(r.logD, Number(cell.split(' ')[0]), `${r.name}: ${cell}`);
+    }
+    assert.doesNotMatch(r.name, /parsec|pc\b/i);
+  }
+  // Which rung is current: on each rung, between rungs (nearest in log distance; the midpoint goes out), beyond the ends.
+  for (const r of SCALE_RUNGS) assert.equal(nearestRung(r.logD).id, r.id, `on ${r.name}`);
+  const at = (/** @type {number} */ logD) => nearestRung(logD).name;
+  assert.equal(at(9), "Earth's surface");
+  assert.equal(at(11), 'Solar System');
+  assert.equal(at(15), 'Solar System');
+  assert.equal(at(15.1), 'Nearby star systems');
+  assert.equal(at((17.3 + 20.9) / 2), 'Milky Way');
+  assert.equal(at(21.8), 'Milky Way');
+  assert.equal(at(21.9), 'Local Group');
+  assert.equal(at(24.3), 'Cosmic web');
+  assert.equal(at(26.4), 'Observable universe');
+  assert.equal(at(6.5), "Earth's surface");
+  assert.equal(at(U.camera.LOG_D_MIN_EARTH), "Earth's surface");
+  assert.equal(at(U.camera.LOG_D_MAX), 'Observable universe');
+  assert.equal(at(40), 'Observable universe');
+});
+
+await test('universe/camera: a flight lands exactly on its target along the van Wijk-Nuij path, in 0.9 to 7 s; stop() leaves it where it is', async () => {
+  const { createNavigator, flightPath, flightSeconds } = U.camera;
+  const { createCamera, VIEWS } = U.camera;
+  // Every ladder flight from every rung: arrival is exact, the time is the design's, the zoom never leaves the two ends' range by more than the path's lift.
+  const rungs = U.scale.SCALE_RUNGS;
+  for (const a of rungs) {
+    for (const b of rungs) {
+      const cam = createCamera({ ...VIEWS.whole, logD: a.logD });
+      const nav = createNavigator(cam);
+      const { done } = nav.flyTo({ focus: [0, 0, 0], logD: b.logD });
+      let t = 0;
+      const seen = [];
+      while (nav.step(t)) { seen.push(cam.view().logD); t += 16; }
+      assert.equal(await done, true);
+      assert.equal(cam.view().logD, b.logD, `${a.name} -> ${b.name}`);
+      const secs = flightSeconds(flightPath([0, 0, 0], a.logD, [0, 0, 0], b.logD).S);
+      assert.ok(Math.abs(t / 1000 - secs) < 0.02 && secs >= 0.9 && secs <= 7, `${a.name} -> ${b.name}: ${t} ms`);
+      // A pure zoom is monotonic in log distance.
+      for (let i = 1; i < seen.length; i++) assert.ok((seen[i] - seen[i - 1]) * (b.logD - a.logD) >= -1e-12);
+    }
+  }
+  // A flight with a pan (from a focus 1 Mpc away to Earth) zooms out on the way and lands exactly on Earth.
+  const cam = createCamera({ focus: [3.0857e22, 0, 0], logD: 21, yaw: 0.2, pitch: 0.1 });
+  const nav = createNavigator(cam);
+  const flight = nav.flyTo({ focus: [0, 0, 0], logD: 12.85 });
+  let t = 0, top = -Infinity;
+  while (nav.step(t)) { top = Math.max(top, cam.view().logD); t += 16; }
+  assert.equal(await flight.done, true);
+  assert.deepEqual([...cam.view().focus], [0, 0, 0]);
+  assert.equal(cam.view().logD, 12.85);
+  assert.ok(top > 21.5, `the path rises above both ends: ${top}`);
+  assert.ok(Math.abs(cam.view().yaw - 0.2) < 1e-12 && Math.abs(cam.view().pitch - 0.1) < 1e-12, 'the orientation is kept');
+  // stop(): the camera stays where the flight had it, and done says false.
+  const nav2 = createNavigator(cam);
+  const f2 = nav2.flyTo({ logD: 27 });
+  nav2.step(0); nav2.step(1000);
+  const mid = cam.view().logD;
+  assert.ok(mid > 12.85 && mid < 27, `mid-flight at ${mid}`);
+  nav2.stop();
+  assert.equal(nav2.step(2000), false);
+  assert.equal(cam.view().logD, mid);
+  assert.equal(await f2.done, false);
+  // A new flight replaces one in progress; with animations off a flight is a jump.
+  const f3 = nav2.flyTo({ logD: 20 });
+  const f4 = nav2.flyTo({ logD: 22 });
+  assert.equal(await f3.done, false);
+  while (nav2.step(t)) t += 16;
+  assert.equal(await f4.done, true);
+  const still = createNavigator(cam, { animate: () => false });
+  const f5 = still.flyTo({ logD: 17.3 });
+  assert.equal(cam.view().logD, 17.3);
+  assert.equal(await f5.done, true);
+  assert.equal(still.step(0), false);
 });
 
 await test('universe/camera: the frame is orthonormal, north is up, and the focus sits at the centre at depth 1', () => {

@@ -4019,6 +4019,207 @@ await scenario('universe map: the label "Observed sky" | "3D map" names the view
   await ctx.close();
 });
 
+await scenario('universe map: the scale ladder: the owner\'s seven scales, one tap flies to each rung\'s distance, the marked rung follows the camera, any input pauses a flight, clear of every control', async () => {
+  // Without ?universe=1 the public sky has no ladder.
+  {
+    const { ctx, page } = await newPage(browser, baseURL);
+    assert(await page.evaluate(() => !document.getElementById('universe-ladder')), 'without ?universe=1 there is no scale ladder');
+    await ctx.close();
+  }
+  // LADDER_SHOTS=<dir>: the phone pictures for the owner (nearest, middle and farthest rung).
+  const SHOTS = process.env.LADDER_SHOTS;
+  const PHONE = { width: 390, height: 844 };
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: PHONE, beforeGoto: routeUniverseFixture });
+  await cosmosOn(page);
+  await page.evaluate(async () => {
+    window.__um = await import('./js/universe/mode.js');
+    window.__us = await import('./js/universe/scale.js');
+  });
+  const dbg = () => page.evaluate(() => { const d = window.__um.universeDebug(); return { state: d.state, view: d.view, ladder: d.ladder }; });
+  const RUNGS = await page.evaluate(() => window.__us.SCALE_RUNGS.map((r) => ({ ...r })));
+  const rungOf = (id) => RUNGS.find((r) => r.id === id);
+  // Seven rungs, farthest at the top, in the owner's words; a labelled group of buttons, every one keyboard reachable.
+  const shape = await page.evaluate(() => {
+    const nav = document.getElementById('universe-ladder');
+    const buttons = [...nav.querySelectorAll('button')];
+    return {
+      label: nav.getAttribute('aria-label'), tag: nav.tagName,
+      names: buttons.map((b) => b.textContent), ids: buttons.map((b) => b.dataset.rung),
+      focusable: buttons.every((b) => b.tabIndex >= 0 && !b.closest('[inert]') && !b.disabled),
+      titled: buttons.every((b) => b.title.length > 0)
+    };
+  });
+  assert(shape.tag === 'NAV' && /scale/i.test(shape.label || ''), `the ladder is a labelled navigation group: ${JSON.stringify(shape)}`);
+  assert(JSON.stringify(shape.names) === JSON.stringify(['Observable universe', 'Cosmic web', 'Local Group', 'Milky Way', 'Nearby star systems', 'Solar System', "Earth's surface"]),
+    `the seven rungs, farthest at the top: ${shape.names.join(' | ')}`);
+  assert(shape.names.every((n) => !/parsec|\bpc\b|\d/.test(n)), 'plain words, no parsecs and no numbers');
+  assert(shape.focusable && shape.titled, `every rung is a reachable, described button: ${JSON.stringify(shape)}`);
+  // The map opens on the whole universe: its rung is marked.
+  let d = await dbg();
+  assert(d.ladder.current === 'observable-universe', `the opening view marks "Observable universe": ${JSON.stringify(d.ladder)}`);
+
+  // Clear of every other control (the view label scenario's check), with the legend open and closed, at its three sizes.
+  const clear = () => page.evaluate(() => {
+    const lad = document.getElementById('universe-ladder');
+    const r = lad.getBoundingClientRect();
+    const hit = (b) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
+    const covered = [...document.querySelectorAll('button, a[href], input, select, [role="button"], [role="radio"], [role="slider"], [tabindex], #universe-readout, #view-label, #cosmos-legend')]
+      .filter((c) => !lad.contains(c) && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && hit(c.getBoundingClientRect()))
+      .map((c) => c.id || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 20));
+    // Earth sits at the centre of the opening views: the ladder never covers it.
+    const e = window.__um.universeDebug().earth;
+    return { covered, onEarth: !!e && e.x >= r.left && e.x <= r.right && e.y >= r.top && e.y <= r.bottom, shown: lad.getClientRects().length > 0, onScreen: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && r.width > 0,
+      legend: document.getElementById('cosmos-legend').style.display === 'block' };
+  });
+  const sizes = [{ width: 320, height: 640 }, { width: 768, height: 1024 }, { width: 1280, height: 800 }];
+  const checkAllSizes = async (where) => {
+    for (const vp of sizes) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(300);
+      const c = await clear();
+      // A narrow screen has no room beside the open legend: the ladder steps aside until the legend is put away.
+      if (c.legend && vp.width <= 580) { assert(!c.shown, `${where} at ${vp.width}x${vp.height} the ladder steps aside for the open legend`); continue; }
+      assert(c.shown && c.onScreen, `${where} at ${vp.width}x${vp.height} the ladder is on screen`);
+      assert(c.covered.length === 0, `${where} at ${vp.width}x${vp.height} the ladder overlaps: ${c.covered.join(', ')}`);
+      assert(!c.onEarth, `${where} at ${vp.width}x${vp.height} the ladder covers Earth`);
+    }
+    await page.setViewportSize(PHONE);
+    await page.waitForTimeout(300);
+  };
+  assert((await clear()).legend, 'the legend is open on entry');
+  await checkAllSizes('with the legend open');
+  // Where both fit, a tap on the ladder puts the automatically opened legend away, as any exploring does.
+  await page.setViewportSize(sizes[2]);
+  await page.waitForTimeout(300);
+  await page.click('#universe-ladder [data-rung="local-group"]');
+  assert(!(await clear()).legend, 'a tap on the ladder puts the automatically opened legend away');
+  await page.waitForFunction(() => !window.__um.universeDebug().ladder.flying, null, { timeout: 20000 });
+  await page.setViewportSize(PHONE);
+  await page.waitForTimeout(300);
+
+  /** Tap a rung and wait for its flight to end. */
+  const fly = async (id) => {
+    await page.click(`#universe-ladder [data-rung="${id}"]`);
+    await page.waitForFunction(() => !window.__um.universeDebug().ladder.flying, null, { timeout: 20000 });
+    return dbg();
+  };
+  // Each rung in the map: the camera lands at its distance (+-0.01), focus Earth, and that rung is the marked one.
+  for (const id of ['solar-system', 'nearby-stars', 'milky-way', 'local-group', 'cosmic-web', 'observable-universe']) {
+    d = await fly(id);
+    const want = rungOf(id).logD;
+    assert(Math.abs(d.view.logD - want) <= 0.01, `"${rungOf(id).name}" lands at ${want}: ${d.view.logD}`);
+    assert(d.view.focus.every((x) => x === 0), `"${rungOf(id).name}" is seen with Earth at the focus: ${d.view.focus}`);
+    assert(d.ladder.current === id, `"${rungOf(id).name}" is marked on arrival: ${d.ladder.current}`);
+    assert(await page.evaluate((r) => document.querySelector(`[data-rung="${r}"]`).getAttribute('aria-current') === 'true' &&
+      document.querySelectorAll('#universe-ladder [aria-current]').length === 1, id), `only "${id}" carries aria-current`);
+    if (SHOTS) await page.mouse.move(5, 300);
+    if (SHOTS && id === 'milky-way') await page.screenshot({ path: path.join(SHOTS, 'rung-mid.png') });
+    if (SHOTS && id === 'observable-universe') await page.screenshot({ path: path.join(SHOTS, 'rung-far.png') });
+  }
+  await checkAllSizes('with the legend closed');
+
+  // The marked rung follows the camera along a flight: sampled every frame, always the nearest rung, through every rung on the way down.
+  await page.evaluate(() => {
+    window.__marks = [];
+    let flew = false;
+    const t0 = performance.now();
+    const tick = () => {
+      const d = window.__um.universeDebug();
+      flew ||= d.ladder.flying;
+      window.__marks.push([d.view.logD, d.ladder.current, window.__us.nearestRung(d.view.logD).id]);
+      if ((d.ladder.flying || !flew) && performance.now() - t0 < 20000) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await fly('solar-system');
+  await page.waitForTimeout(200);
+  const marks = await page.evaluate(() => window.__marks);
+  // A frame's sample may be one frame behind the draw: compare each mark with the nearest rung of the frame before or its own.
+  const wrong = marks.filter(([, cur, want], i) => cur !== want && cur !== marks[i - 1]?.[2]);
+  assert(wrong.length === 0, `the marked rung is the nearest one through the flight: ${JSON.stringify(wrong.slice(0, 5))}`);
+  const visited = [...new Set(marks.map((m) => m[1]))];
+  assert(JSON.stringify(visited) === JSON.stringify(['observable-universe', 'cosmic-web', 'local-group', 'milky-way', 'nearby-stars', 'solar-system']),
+    `the mark steps down every rung on the way: ${visited.join(' > ')}`);
+  // The gold dot sits on the marked rung once the flight has landed.
+  const dot = await page.evaluate(() => {
+    const m = document.querySelector('#universe-ladder .ladder-marker').getBoundingClientRect();
+    const b = document.querySelector('#universe-ladder [aria-current="true"]').getBoundingClientRect();
+    return Math.abs((m.top + m.bottom) / 2 - (b.top + b.bottom) / 2);
+  });
+  assert(dot < 1, `the gold dot is level with the marked rung: ${dot} px off`);
+  if (SHOTS) {
+    // The nearest rung, "Earth's surface", lands in the sky: its picture is the map at the Earth view it flies through, the rung marked.
+    await page.evaluate(() => window.__um.universeSetView({ focus: [0, 0, 0], logD: Math.log10(3e7) }));
+    await page.waitForFunction(() => window.__um.universeDebug().ladder.current === 'earth-surface', null, { timeout: 5000 });
+    await page.mouse.move(5, 300);
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(SHOTS, 'rung-near.png') });
+    await page.evaluate(() => window.__um.universeSetView({ focus: [0, 0, 0], logD: 12.85 }));
+  }
+
+  // Pinch and wheel zoom move the mark too.
+  const canvasPoint = { x: 120, y: 420 };
+  await page.mouse.move(canvasPoint.x, canvasPoint.y);
+  for (let i = 0; i < 40 && (await dbg()).ladder.current === 'solar-system'; i++) {
+    await page.mouse.wheel(0, 600);
+    await page.waitForTimeout(60);
+  }
+  d = await dbg();
+  const nearest = await page.evaluate((x) => window.__us.nearestRung(x).id, d.view.logD);
+  assert(d.ladder.current === 'nearby-stars' && nearest === 'nearby-stars', `zooming out with the wheel marks the next rung: ${d.view.logD} ${d.ladder.current}`);
+
+  // Any input pauses a flight in progress, where it is: a touch (pointer down), the wheel, a key.
+  const pauses = [
+    ['a pointer press', async () => { await page.mouse.move(canvasPoint.x, canvasPoint.y); await page.mouse.down(); await page.mouse.up(); }],
+    ['the wheel', async () => { await page.mouse.move(canvasPoint.x, canvasPoint.y); await page.mouse.wheel(0, 1); }],
+    ['an arrow key', async () => { await page.focus('#universe-ladder [data-rung="milky-way"]'); await page.keyboard.press('ArrowLeft'); }]
+  ];
+  for (const [what, act] of pauses) {
+    await fly('solar-system');
+    await page.click('#universe-ladder [data-rung="observable-universe"]');
+    await page.waitForFunction(() => window.__um.universeDebug().view.logD > 15, null, { timeout: 10000 });
+    assert((await dbg()).ladder.flying, `a flight is in progress before ${what}`);
+    await act();
+    const at = await dbg();
+    assert(!at.ladder.flying, `${what} pauses the flight`);
+    await page.waitForTimeout(600);
+    const later = await dbg();
+    assert(Math.abs(later.view.logD - at.view.logD) < 0.05 && later.view.logD < 26.5, `${what}: the camera stays where the flight paused (${at.view.logD} then ${later.view.logD})`);
+  }
+
+  // The keyboard: Tab reaches the rungs; Enter on a rung flies there; PageUp / PageDown step a rung out / in.
+  await page.evaluate(() => document.activeElement?.blur());
+  let tabs = 0;
+  for (; tabs < 60 && !(await page.evaluate(() => !!document.activeElement?.closest('#universe-ladder'))); tabs++) await page.keyboard.press('Tab');
+  assert(tabs < 60, 'Tab reaches the scale ladder');
+  await page.focus('#universe-ladder [data-rung="milky-way"]');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !window.__um.universeDebug().ladder.flying, null, { timeout: 20000 });
+  d = await dbg();
+  assert(Math.abs(d.view.logD - 20.9) <= 0.01 && d.ladder.current === 'milky-way', `Enter on "Milky Way" flies there: ${d.view.logD}`);
+  await page.keyboard.press('PageUp');
+  await page.waitForFunction(() => !window.__um.universeDebug().ladder.flying, null, { timeout: 20000 });
+  d = await dbg();
+  assert(Math.abs(d.view.logD - 22.75) <= 0.01 && d.ladder.current === 'local-group', `PageUp steps out to "Local Group": ${d.view.logD}`);
+  await page.keyboard.press('PageDown');
+  await page.waitForFunction(() => !window.__um.universeDebug().ladder.flying, null, { timeout: 20000 });
+  d = await dbg();
+  assert(Math.abs(d.view.logD - 20.9) <= 0.01 && d.ladder.current === 'milky-way', `PageDown steps back to "Milky Way": ${d.view.logD}`);
+
+  // "Earth's surface": the flight comes down to the Earth view and lands in the sky.
+  await page.evaluate(() => {
+    window.__landedAt = null;
+    document.addEventListener('universe:state', (e) => { window.__landedAt ??= [e.detail.state, window.__um.universeDebug().view.logD]; });
+  });
+  await page.click('#universe-ladder [data-rung="earth-surface"]');
+  await page.waitForFunction(() => window.__landedAt, null, { timeout: 20000 });
+  const landed = await page.evaluate(() => window.__landedAt);
+  assert(landed[0] === 'off' && Math.abs(landed[1] - rungOf('earth-surface').logD) <= 0.01, `"Earth's surface" lands in the sky from the Earth view: ${JSON.stringify(landed)}`);
+  assert(!(await visible(page, '#universe-ladder')), 'the ladder leaves with the map');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('universe map: the Sky | Universe switch hands the subject over: the map opens on the sky\'s object or along its centre, the sky lands back on it', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', geolocation: false, beforeGoto: routeUniverseFixture });
   // ?universe=1 opens the map; back to the sky first, where this begins.

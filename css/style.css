@@ -1618,6 +1618,45 @@ body.universe-on #layer-dock{ display: none; }
    the readout stays clear below. */
 body.universe-on #cosmos-exit{ display: none !important; }
 body.universe-on .world-switch{ top: calc(8px + var(--safe-top)); }
+/* The scale ladder (decision 19): the owner's seven scales as the map's
+   zoom control, on the right edge, Earth at the bottom and the edge of the
+   observable universe at the top. The gold dot follows the live zoom along
+   the track; the nearest rung's name is lit beside it. */
+#universe-ladder{
+  display: none; position: fixed; z-index: 46;
+  right: calc(12px + var(--safe-right));
+  top: 50%; transform: translateY(-50%);
+  padding: 4px; border-radius: 18px;
+  --rung-h: 30px;
+}
+/* A narrow screen has no room beside the open legend (it spans the width
+   and most of the height): the ladder steps aside until the legend is put
+   away, which the first touch on the map or the ladder's own keys do. */
+@media (max-width: 580px){
+  /* Low on the right, above the legend control: Earth, at the centre of the screen, stays clear. */
+  #universe-ladder{ top: auto; transform: none; bottom: calc(58px + var(--safe-bottom)); }
+  body.universe-legend-open #universe-ladder{ display: none !important; }
+}
+#universe-ladder .ladder-track{ position: relative; padding-left: 12px; }
+#universe-ladder ol{ list-style: none; margin: 0; padding: 0; }
+#universe-ladder .ladder-track::before{
+  content: ""; position: absolute; left: 7px; top: calc(var(--rung-h) / 2); bottom: calc(var(--rung-h) / 2); width: 1px;
+  background: var(--hairline-strong);
+}
+#universe-ladder .ladder-rung{
+  display: block; width: 100%; height: var(--rung-h); padding: 0 10px 0 8px;
+  border: 0; border-radius: 999px; background: transparent; cursor: pointer;
+  font: 600 12px var(--font); text-align: left; white-space: nowrap;
+  color: var(--text-secondary);
+}
+#universe-ladder .ladder-rung:hover{ color: var(--text-primary); }
+#universe-ladder .ladder-rung[aria-current="true"]{ color: var(--yellow); background: rgba(255, 255, 255, 0.1); }
+#universe-ladder .ladder-marker{
+  position: absolute; left: 4px; width: 7px; height: 7px; margin-top: -3.5px;
+  top: calc((var(--ladder-row, 0) + 0.5) * var(--rung-h));
+  border-radius: 50%; pointer-events: none;
+  background: var(--yellow); box-shadow: 0 0 6px var(--yellow);
+}
 body.redlight #universe-marks{ filter: grayscale(1) brightness(0.6) sepia(1) saturate(20) hue-rotate(-35deg); }
 body.cosmos-on #aladin-lite-div, body.cosmos-on #overlay-canvas{ visibility: hidden; }
 /* Sky-only controls (marked data-sky-only in index.html, the one list) act
