@@ -1584,6 +1584,54 @@ await scenario('link: a first visit opens exactly the shared view', async () => 
   await ctx.close();
 });
 
+// Owner's decision 52: a link to the view straight overhead carries the
+// sharer's latitude. Sharing it says so — once per browser, never blocking.
+await scenario('share: a zenith-centred view notes the latitude once; the link is still copied', async () => {
+  const { ctx, page } = await newPage(browser, baseURL);
+  await page.evaluate(async () => {
+    window.__observerModule = await import('/js/observer.js');
+    window.__astroModule = await import('/js/astro.js');
+    window.__clockModule = await import('/js/clock.js');
+    // Deterministic copy path on both engines: no share sheet, a recording clipboard.
+    Object.defineProperty(navigator, 'share', { value: undefined, configurable: true });
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (t) => { window.__copied.push(t); } }, configurable: true });
+  });
+  await page.waitForFunction(() => !!window.__observerModule.cachedObserver(), null, { timeout: 15000 });
+  const NOTE = 'This link shows roughly how far north or south you are.';
+  const share = async (where) => {
+    await page.evaluate((w) => {
+      const o = window.__observerModule.cachedObserver();
+      const z = window.__astroModule.zenithRaDec(o.lat, o.lon, window.__clockModule.appNow());
+      window.__aladin.gotoRaDec(z.ra, w === 'zenith' ? z.dec : Math.max(-80, Math.min(80, z.dec - 20)));
+    }, where);
+    await page.waitForTimeout(300);
+    const before = await page.evaluate(() => window.__copied.length);
+    await page.focus('#share-btn');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction((n) => window.__copied.length > n && !!document.querySelector('#toast-container .toast-msg'), before, { timeout: 5000 });
+    return page.evaluate(() => ({
+      url: window.__copied[window.__copied.length - 1],
+      toast: [...document.querySelectorAll('#toast-container .toast-msg')].pop().textContent,
+      live: document.getElementById('toast-container').getAttribute('aria-live')
+    }));
+  };
+  const first = await share('zenith');
+  assert(first.toast.includes(NOTE), `first zenith share must carry the note, got "${first.toast}"`);
+  assert(/copied/i.test(first.toast), `the link is still copied: "${first.toast}"`);
+  assert(/#.*ra=/.test(first.url) || /[?#]/.test(first.url), `a link was produced: ${first.url}`);
+  assert(first.live === 'polite', `the note is announced (aria-live=${first.live})`);
+  assert(await page.evaluate(() => localStorage.getItem('dsa-zenithsharenote') === 'true'), 'remembered in prefs');
+  const second = await share('zenith');
+  assert(!second.toast.includes(NOTE) && /copied/i.test(second.toast), `second share: no note, got "${second.toast}"`);
+  // A fresh browser profile, away from the zenith: no note either.
+  await page.evaluate(() => localStorage.removeItem('dsa-zenithsharenote'));
+  const away = await share('away');
+  assert(!away.toast.includes(NOTE) && /copied/i.test(away.toast), `non-zenith view: no note, got "${away.toast}"`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('rail: walks all 9 stops by keyboard — name, hash, layer URL and colour agree', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
   await openRail(page);

@@ -1741,6 +1741,34 @@ await test('privacy: no user-visible text claims the location never leaves the d
     'About must say the view centre can reveal your approximate location');
 });
 
+await test('privacy: a zenith-centred view is recognised for its location and time', async () => {
+  const { isZenithCentred, ZENITH_SHARE_NOTE } = await import('../js/observer.js');
+  const { zenithRaDec, gmstDeg } = await import('../js/astro.js');
+  assert.equal(ZENITH_SHARE_NOTE, 'This link shows roughly how far north or south you are.');
+  const when = new Date('2026-03-20T04:00:00Z');
+  const here = { lat: 37.8, lon: -122.4 };
+  const z = zenithRaDec(here.lat, here.lon, when);
+  assert.equal(isZenithCentred(z.ra, z.dec, here, when), true, 'the zenith itself');
+  assert.equal(isZenithCentred(z.ra, z.dec + 1.5, here, when), true, '1.5° away still counts');
+  assert.equal(isZenithCentred(z.ra, z.dec + 3, here, when), false, '3° north is not the zenith');
+  assert.equal(isZenithCentred(z.ra + 3 / Math.cos(z.dec * Math.PI / 180), z.dec, here, when), false, '3° east is not the zenith');
+  assert.equal(isZenithCentred(z.ra, z.dec, null, when), false, 'no location, no note');
+  assert.equal(isZenithCentred(z.ra, z.dec, undefined, when), false, 'no location, no note');
+  assert.equal(isZenithCentred(z.ra, z.dec, here, new Date(when.getTime() + 3600e3)), false, 'an hour later the zenith has moved on');
+  // Across the 0h/24h wrap: a longitude that puts local sidereal time at 0.5°.
+  const lon = ((0.5 - gmstDeg(when)) % 360 + 540) % 360 - 180;
+  const wrapObs = { lat: 10, lon };
+  assert.ok(Math.abs(zenithRaDec(10, lon, when).ra - 0.5) < 1e-6);
+  assert.equal(isZenithCentred(359.5, 10, wrapObs, when), true, 'RA 23h58m is 1° from a zenith at RA 0h02m');
+  assert.equal(isZenithCentred(357, 10, wrapObs, when), false, '3.5° across the wrap is not');
+  // Near the poles RA hardly matters: any RA at Dec 89° is within 2° of a zenith at 89.9°.
+  const polar = { lat: 89.9, lon: 0 };
+  for (const ra of [0, 90, 180, 270]) assert.equal(isZenithCentred(ra, 89, polar, when), true, `RA ${ra} at Dec 89 near the north pole`);
+  assert.equal(isZenithCentred(0, 86, polar, when), false, 'Dec 86 is ~4° from a zenith at 89.9');
+  assert.equal(isZenithCentred(123, -89.5, { lat: -89.9, lon: 45 }, when), true, 'south pole');
+  assert.equal(isZenithCentred(123, 89.5, { lat: -89.9, lon: 45 }, when), false, 'the other pole');
+});
+
 await test('search: a local name wins only when it cannot be a truncated designation', async () => {
   // The suggestion index reads the bundled data files through fetch().
   const savedFetch = globalThis.fetch;

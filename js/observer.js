@@ -13,6 +13,8 @@
 // times and the zenith move by at most ~0.05°, and the ISS's topocentric
 // position by under a degree near the zenith.
 
+import { zenithRaDec, angularSepDeg, raDecToVec } from './astro.js';
+
 /** Decimal places kept from a device location (1 → 0.1°, about 11 km). */
 export const LOCATION_DECIMALS = 1;
 
@@ -25,6 +27,28 @@ export const LOCATION_DECIMALS = 1;
 /** A rounded observer position, degrees. @typedef {Readonly<{lat: number, lon: number}>} Observer */
 
 export const LOCATION_PRIVACY_NOTE = 'Your location is rounded to about 11 km on this device and is never stored or sent as a location, but while Sky Now points the view straight up, catalogue lookups and shared links reveal roughly where you are.';
+
+/** The one-time note when a shared link would carry the sharer's latitude
+ *  (js/viewstate.js shows it with the share, once per browser). */
+export const ZENITH_SHARE_NOTE = 'This link shows roughly how far north or south you are.';
+
+/** How close to the zenith (degrees) a view centre counts as "pointing straight up". */
+export const ZENITH_SHARE_RADIUS = 2;
+
+/**
+ * Is a view centred (within ZENITH_SHARE_RADIUS) on this observer's zenith
+ * at this time? Then its declination is the observer's latitude, so a link
+ * to it says roughly where they are. False with no observer.
+ * @param {number} raDeg @param {number} decDeg
+ * @param {{lat: number, lon: number} | null | undefined} observer
+ * @param {Date} [date]
+ */
+export function isZenithCentred(raDeg, decDeg, observer, date = new Date()) {
+  if (!observer || !Number.isFinite(observer.lat) || !Number.isFinite(observer.lon)) return false;
+  if (!Number.isFinite(raDeg) || !Number.isFinite(decDeg)) return false;
+  const z = zenithRaDec(observer.lat, observer.lon, date);
+  return angularSepDeg(raDecToVec(raDeg, decDeg), raDecToVec(z.ra, z.dec)) <= ZENITH_SHARE_RADIUS;
+}
 
 /** Round a coordinate to LOCATION_DECIMALS places, never returning -0. @param {unknown} deg */
 export function coarsen(deg) {

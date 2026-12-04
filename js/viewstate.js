@@ -13,6 +13,8 @@ import { readPref, writePref } from './prefs.js';
 import { motionOK } from './motion.js';
 import { scheduleAddressWrite, writeAddress } from './navstate.js';
 import { manualInput } from './cameraowner.js';
+import { cachedObserver, isZenithCentred, ZENITH_SHARE_NOTE } from './observer.js';
+import { appNow } from './clock.js';
 
 function debounce(fn, ms) {
   let t = null;
@@ -76,18 +78,35 @@ export function initViewState(aladin, { onZoom, onPosition, initialViewMode, spe
   // the share button writes it at once.
   const updateHash = scheduleAddressWrite;
 
+  /** True (and remembered, so only the first time ever) when the view is
+   *  centred on the cached location's zenith at the displayed time. */
+  function zenithShareNote() {
+    if (readPref('zenithsharenote', false) === true) return false;
+    const observer = cachedObserver();
+    if (!observer) return false;
+    let ra, dec;
+    try { [ra, dec] = aladin.getRaDec(); } catch (err) { return false; }
+    if (!isZenithCentred(ra, dec, observer, appNow())) return false;
+    writePref('zenithsharenote', true);
+    return true;
+  }
+
   document.getElementById('share-btn')?.addEventListener('click', async () => {
     writeAddress();
     const url = location.href;
+    // A view centred on the person's own zenith carries their latitude in
+    // the link: say so once per browser, with the share (never a block).
+    const note = zenithShareNote() ? ZENITH_SHARE_NOTE : '';
     if (navigator.share) {
+      if (note) showToast(note, 'info', 8000);
       try { await navigator.share({ title: 'Project Planetarium', url }); return; }
       catch (err) { if (err.name === 'AbortError') return; }
     }
     try {
       await navigator.clipboard.writeText(url);
-      showToast('Link to this view copied to clipboard.', 'info');
+      showToast(note ? `Link to this view copied to clipboard. ${note}` : 'Link to this view copied to clipboard.', 'info', note ? 9000 : 6000);
     } catch (err) {
-      showToast(url, 'info', 12000);
+      showToast(note ? `${note} ${url}` : url, 'info', 12000);
     }
   });
 
