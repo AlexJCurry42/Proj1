@@ -1086,6 +1086,16 @@ body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after{
 
   .brand-name{ display: none; }
   #brand-btn{ width: 40px; padding: 0; }
+}
+/* The narrowest phones (320 to 374 px): the one-line label pushed the
+   red-light button off the screen (D5). The same words may wrap onto two
+   lines here, in smaller type, so every control stays on screen. The label's
+   one breakable space is between "Show me" and "something cool"; above this
+   width the button keeps its one-line nowrap layout. */
+@media (max-width: 374px){
+  #cool-btn{ flex-shrink: 1; min-width: 0; white-space: normal; font-size: 11px; line-height: 1.15; padding: 0 9px; text-align: left; }
+}
+@media (max-width: 640px){
 
   #layer-dock{
     /* Wide enough that the longest row ("Horizon & compass" + its count)

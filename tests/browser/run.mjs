@@ -3431,6 +3431,46 @@ await scenario('engine logo: hidden and never a tab stop; Aladin Lite credited i
   await ctx.close();
 });
 
+// Every control of the top and bottom bars must be on screen and answer a
+// tap at its own centre, down to the narrowest phone the app supports (D5:
+// at 320 px the red-light button sat at x 338 to 374, off the screen).
+await scenario('narrow phones: every top-bar and bottom-bar control is on screen and tappable, 320 to 390 px', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { viewport: { width: 320, height: 568 }, settle: 1000 });
+  const problems = [];
+  for (const [w, h] of [[320, 568], [360, 740], [375, 667], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.waitForTimeout(300);
+    const bad = await page.evaluate(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('#top-bar button, #bottom-bar button, #search-input')) {
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (!r.width) continue;
+        const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        if (r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight) out.push(`${el.id} off screen [${Math.round(r.left)}, ${Math.round(r.right)}]`);
+        else if (!(hit === el || el.contains(hit))) out.push(`${el.id} covered by ${hit?.id || hit?.className}`);
+      }
+      const ids = [...document.querySelectorAll('#top-bar button, #bottom-bar button')].filter((b) => getComputedStyle(b).display !== 'none').map((b) => b.id);
+      return { out, ids };
+    });
+    if (bad.out.length) problems.push(`${w} px: ${bad.out.join('; ')}`);
+    for (const id of ['redlight-toggle', 'cool-btn', 'share-btn', 'brand-btn', 'view-toggle']) {
+      assert(bad.ids.includes(id), `${w} px: ${id} must stay offered (got ${bad.ids.join(', ')})`);
+    }
+  }
+  assert(problems.length === 0, problems.join(' | '));
+  // A real tap on the red-light button at 320 px.
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.waitForTimeout(300);
+  await page.click('#redlight-toggle', { timeout: 3000 });
+  assert(await page.evaluate(() => document.body.classList.contains('redlight')), 'the red-light button must work at 320 px');
+  await page.click('#redlight-toggle', { timeout: 3000 });
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 // ---- startup without a graphics capability (master specification 11.1) ----
 // A launch flag does NOT remove WebGL2 from this Chromium (--disable-es3-apis
 // leaves it on: docs/BASELINE.md 3, case B), so the capability is taken away
