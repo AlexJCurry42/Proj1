@@ -6,8 +6,7 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 - Live is v124 (`8c217a5`), with the known governor fault behind `?universe=1`. Second live check 47343610143
   PASSED on both engines (the first failure was the runner).
 - v125 candidate `8525100` (governor fix only): "All checks passed" is GREEN (run 47346606376, both engines).
-  Needs the owner's word to push live; then protection. Development is v128 (view hand-over, asteroid belt, idle loop D7).
-- Branch protection on live is NOT on. Pages source is still "branch".
+  Needs the owner's word to push live; then protection (NOT on yet). Development is v128 (view hand-over, asteroid belt, idle loop D7).
 
 ## In hand
 - Scale ladder (engineer running; pictures to the owner). All four paused patches are merged.
