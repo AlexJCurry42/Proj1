@@ -16,6 +16,8 @@
 // Parsecs never appear on screen (owner decision).
 
 import { M_PER_KM, AU_M, LY_M, MPC_M, C_M_PER_S, JULIAN_YEAR_S, EARTH_RADIUS_M, EDGE_RADIUS_M, unitMetres } from './units.js';
+import { bodyById } from './bodies.js';
+import { EARTH_FOCUS_M } from './camera.js';
 
 const MILLION = 1e6, BILLION = 1e9;
 
@@ -312,4 +314,84 @@ export function shownForText(date, timeZone = undefined) {
     day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone
   }).formatToParts(date).map((p) => [p.type, p.value]));
   return `Planets shown for ${parts.day} ${parts.month} ${parts.year} ${parts.hour}:${parts.minute}`;
+}
+
+// ---- the card (owner's decision 17; ENGINE-DESIGN 6.4, JOURNEY 5) ----
+// What a tapped thing is, how far it is from Earth (the unit ladder, never
+// parsecs), and whether its position is measured, modelled or simulated.
+// Every line comes from the map's own files: what they do not hold is not said.
+
+/** What each kind of thing is, in plain words: by marker kind, then (for JSON layers) by the item's own kind. */
+const KIND_WORDS = Object.freeze({
+  earth: 'Our home planet', sun: 'Our star', spacecraft: 'Spacecraft', stars_named: 'Star', clusters: 'Galaxy cluster',
+  structures: 'Large-scale structure', simulated: 'Simulated galaxy', milkyway: 'Our galaxy, marked at its centre', galaxy: 'Galaxy',
+  planet: 'Planet', dwarf_planet: 'Dwarf planet', moon: "Earth's moon",
+  spiral: 'Spiral galaxy', elliptical: 'Elliptical galaxy', irregular: 'Irregular galaxy', dwarf_irregular: 'Dwarf irregular galaxy',
+  dwarf_spheroidal: 'Dwarf spheroidal galaxy', ultra_faint: 'Ultra-faint dwarf galaxy', globular_cluster: 'Globular star cluster',
+  cluster: 'Galaxy cluster', supercluster: 'Supercluster', quasar: 'Quasar', 'gamma-ray burst': 'Gamma-ray burst', localvolume: 'Galaxy',
+  landmarks: 'Landmark'
+});
+
+/**
+ * What a card says about a named thing.
+ * @param {import('./markers.js').Marker | {id: string, name?: string, kind: 'simulated', origin?: string, posM?: readonly number[]}} marker  `simulated`: a point of the simulated fill
+ * @param {{kind?: string, z?: number, z_kind?: string, dist_method?: string | null, status?: string} | null} info  the item's record in its JSON layer, if any
+ * @param {{posM: readonly number[], cosmology?: ReturnType<typeof createCosmology> | null, accuracy?: Record<string, string> | null}} at
+ *        posM: where it is now, metres from Earth's centre; accuracy: meta.json's line per layer
+ * @returns {{title: string, what: string, distance: string[], redshift: string | null,
+ *            status: 'measured'|'modelled'|'simulated', statusLine: string, accuracy: string | null, inSky: boolean}}
+ */
+export function objectCard(marker, info, { posM, cosmology = undefined, accuracy = null }) {
+  const kind = marker.kind;
+  const body = kind === 'planet' || kind === 'sun' ? bodyById(marker.id.replace(/^body:/, '')) : undefined;
+  const words = /** @type {Record<string, string>} */ (KIND_WORDS);
+  const what = (body && words[body.kind === 'star' ? 'sun' : body.kind]) || (kind === 'galaxy' && words.milkyway) || (info?.kind && words[info.kind]) || words[kind] || 'Object';
+  const r = Math.hypot(posM[0], posM[1], posM[2]);
+  const home = kind === 'earth';
+  const distance = kind === 'simulated' ? []
+    : home ? ['Every distance on this map is measured from Earth.']
+      : readoutLines({ focusDistanceM: r, viewAcrossM: 0, cosmology: cosmology ?? null }).filter(Boolean);
+  /** @type {'measured'|'modelled'|'simulated'} */
+  let status = 'measured';
+  let statusLine = '';
+  let layer = kind;
+  if (kind === 'simulated') {
+    status = 'simulated';
+    statusLine = 'Simulated: what the standard cosmological model predicts is statistically here. Not a real galaxy; its position is random.';
+    layer = 'web_fill';
+  } else if (home) {
+    statusLine = 'Measured: its picture is real, from satellites; it turns with the app clock.';
+    layer = 'earth_color';
+  } else if (body) {
+    status = 'modelled';
+    statusLine = 'Modelled: its position at the time shown is computed from its orbit (checked against NASA JPL); its size is measured.';
+    layer = '';
+  } else if (kind === 'spacecraft') {
+    statusLine = 'Measured: tracked by radio from Earth.';
+  } else if (kind === 'galaxy') {
+    statusLine = 'Measured: the direction and distance of its centre. Its shape on this map is drawn from a model.';
+    layer = '';
+  } else if (kind === 'localvolume') {
+    statusLine = 'Measured: its distance comes from its own stars, not from its redshift.';
+  } else if (kind === 'stars_named') {
+    statusLine = 'Measured: its distance comes from its parallax.';
+  } else if (kind === 'structures' && (info?.status === 'schematic' || info?.status === 'model-derived')) {
+    status = 'modelled';
+    statusLine = info.status === 'schematic' ? 'Modelled: drawn from theory; nobody has seen it.' : 'Modelled: inferred from galaxy motions; its boundary depends on the model.';
+  } else if (info?.dist_method && !/^redshift/i.test(info.dist_method)) {
+    statusLine = `Measured: its direction, and its distance from ${info.dist_method}.`;
+  } else {
+    statusLine = 'Measured: its direction and redshift. Its distance is computed from the redshift with the Planck 2018 cosmology.';
+  }
+  return {
+    title: marker.name || what,
+    what,
+    distance,
+    redshift: info ? redshiftText(info.z, info.z_kind) : null,
+    status,
+    statusLine,
+    accuracy: (layer && accuracy?.[layer]) || null,
+    // A thing with a direction from Earth can be seen in the sky; Earth itself, and a simulated point, cannot.
+    inSky: kind !== 'simulated' && r > EARTH_FOCUS_M
+  };
 }

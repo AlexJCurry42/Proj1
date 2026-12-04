@@ -52,7 +52,7 @@ import { createFetchLoader } from './loader.js';
 import { createDecodePool, decodeWorkersAlive } from './decodepool.js';
 import { attachInput } from './input.js';
 import { createMarkerOverlay, markersFromEnvelope, FIXED_MARKERS } from './markers.js';
-import { readoutLines, distanceText, createCosmology, SCALE_RUNGS, nearestRung } from './scale.js';
+import { readoutLines, distanceText, createCosmology, SCALE_RUNGS, nearestRung, objectCard } from './scale.js';
 import { motionOK } from '../motion.js';
 import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
 import { skyMapDissolve } from './handover.js';
@@ -95,6 +95,14 @@ let active = false;
 let sliceBtn = null, realOnlyBtn = null;
 let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null, solarNote = null;
 let webNote = null, galaxyNote = null;
+// The card of a tapped thing (decision 17): its panel, its parts, what it is about, and the marker it was opened from by key.
+let card = null, cardTitle = null, cardBody = null, cardSky = null;
+/** @type {{id: string, posM: number[]} | null} */
+let cardOf = null;
+/** @type {HTMLElement | null} */
+let cardOpener = null;
+/** A tapped body is framed at this many of its radii. */
+const CARD_FRAME_RADII = 5;
 // The scale ladder (decision 19): its panel, its rung buttons by id, the gold dot.
 let ladder = null, ladderMarker = null, ladderCurrent = '';
 /** @type {Map<string, HTMLButtonElement>} */
@@ -127,6 +135,10 @@ let madeInert = [];
 const objectSets = new Map();
 /** @type {Map<string, string[]>} */
 const otherNames = new Map();
+/** The cards' facts from the JSON layers' items, by id (kind, measured redshift, how the distance was found). @type {Map<string, any>} */
+const itemInfo = new Map();
+/** meta.json's accuracy line per layer, once it has loaded. @type {Record<string, string> | null} */
+let metaAccuracy = null;
 /** @type {import('./camera.js').SkyHandoff | null} */
 let openedFrom = null;
 /** @type {import('./camera.js').OpeningPlan | null} */
@@ -151,6 +163,8 @@ function announce(state, reason) {
 let legendSeen = false, legendPinned = false;
 const legendOpen = () => !!legend && legend.style.display === 'block';
 function setLegend(open, pinned = false) {
+  // The legend and a card share the bottom of a phone: one at a time.
+  if (open) closeCard();
   legend.style.display = open ? 'block' : 'none';
   legendPinned = open && pinned;
   infoBtn.setAttribute('aria-expanded', String(open));
@@ -230,7 +244,93 @@ function buildChrome() {
   Object.assign(readout.style, { display: 'none', position: 'fixed', zIndex: '46', top: 'calc(86px + var(--safe-top))', left: 'calc(12px + var(--safe-left))',
     padding: '6px 10px', fontSize: '12px', lineHeight: '1.45', maxWidth: 'calc(100vw - 24px)', pointerEvents: 'none' });
   buildLadder();
-  document.body.append(legend, infoBtn, exitBtn, homeBtn, readout, ladder);
+  buildCard();
+  document.body.append(legend, infoBtn, exitBtn, homeBtn, readout, ladder, card);
+}
+
+// ---- the card (decision 17) ----
+// A tap on a named thing (or Enter on its name) flies there and opens its
+// card: what it is, how far from Earth, whether its place is measured,
+// modelled or simulated (scale.js objectCard), and "See it in the sky",
+// which leaves the map and lands the sky on it through the hand-over. A tap
+// on empty space closes it; so does Escape, before a second one leaves.
+function buildCard() {
+  card = Object.assign(document.createElement('section'), { id: 'universe-card', className: 'glass-panel', tabIndex: -1 });
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'false');
+  card.setAttribute('aria-labelledby', 'universe-card-title');
+  card.setAttribute('aria-describedby', 'universe-card-body');
+  cardTitle = Object.assign(document.createElement('h2'), { id: 'universe-card-title' });
+  cardBody = Object.assign(document.createElement('div'), { id: 'universe-card-body' });
+  cardSky = Object.assign(document.createElement('button'), { type: 'button', className: 'glass-btn card-sky', textContent: 'See it in the sky' });
+  cardSky.addEventListener('click', seeInSky);
+  const close = Object.assign(document.createElement('button'), { type: 'button', className: 'legend-close', innerHTML: ICON_X });
+  close.setAttribute('aria-label', 'Close the card');
+  close.addEventListener('click', () => closeCard());
+  const actions = Object.assign(document.createElement('div'), { className: 'card-actions' });
+  actions.append(cardSky);
+  card.append(cardTitle, cardBody, actions, close);
+  makeDismissable(card, () => closeCard());
+}
+
+const cardOpen = () => !!card && card.style.display === 'block';
+
+/** Open the card of a marker and fly to it with the map's one flight path. @param {import('./markers.js').Marker} marker */
+function openCard(marker) {
+  if (!active) return;
+  const o = marker.origin === 'geocentre' ? [0, 0, 0] : sunM;
+  const posM = [o[0] + marker.posM[0], o[1] + marker.posM[1], o[2] + marker.posM[2]];
+  const c = objectCard(marker, itemInfo.get(marker.id) ?? null, { posM, cosmology, accuracy: metaAccuracy });
+  if (legendOpen()) hideLegend();
+  cardOf = { id: marker.id, posM };
+  const active0 = document.activeElement;
+  cardOpener = active0 instanceof HTMLElement && active0.closest('#universe-marks') ? active0 : null;
+  cardTitle.textContent = c.title;
+  const line = (/** @type {string} */ text, /** @type {string} */ cls) => Object.assign(document.createElement('p'), { textContent: text, className: cls });
+  const status = line(c.statusLine, 'card-status');
+  status.dataset.status = c.status;
+  cardBody.replaceChildren(line(c.what, 'card-what'), ...c.distance.map((t) => line(t, 'card-distance')),
+    ...(c.redshift ? [line(c.redshift, 'card-distance')] : []), status, ...(c.accuracy ? [line(c.accuracy, 'card-accuracy')] : []));
+  cardSky.hidden = !c.inSky;
+  card.style.transform = '';
+  card.style.opacity = '';
+  card.style.display = 'block';
+  document.body.classList.add('universe-card-open');
+  flights.flyTo({ focus: posM, ...(marker.radiusM ? { logD: Math.log10(marker.radiusM * CARD_FRAME_RADII) } : {}) });
+  invalidate();
+  card.focus({ preventScroll: true });
+}
+
+/** Close the card; focus that was in it goes back to the name it was opened from. */
+function closeCard() {
+  if (!cardOpen()) return;
+  const hadFocus = card.contains(document.activeElement);
+  card.style.display = 'none';
+  document.body.classList.remove('universe-card-open');
+  cardOf = null;
+  if (hadFocus) {
+    if (cardOpener?.isConnected && cardOpener.style.display !== 'none') cardOpener.focus({ preventScroll: true });
+    else /** @type {HTMLElement} */ (document.activeElement)?.blur?.();
+  }
+  cardOpener = null;
+}
+
+/** "See it in the sky": centre the map on the thing (the flight ends there) and leave; the hand-over lands the sky on it. */
+function seeInSky() {
+  if (!cardOf) return;
+  const { posM } = cardOf;
+  closeCard();
+  flights.stop();
+  camera.set({ focus: posM });
+  exit('user');
+}
+
+/** A tap on the canvas: the named thing under it opens its card; empty space closes the card. @param {number} x @param {number} y */
+function onTap(x, y) {
+  if (!active || !lastFs || !marks) return;
+  const hit = marks.pick(lastFs, x, y);
+  if (hit) openCard(hit);
+  else closeCard();
 }
 
 // ---- the scale ladder ----
@@ -359,8 +459,8 @@ function startSession() {
   }
   canvas = c;
   governor = createGovernor(tier);
-  marks = createMarkerOverlay(document.body);
-  input = attachInput(c, camera, { navigator: flights, viewport: () => renderer.viewport(), wake: invalidate, onExplore: noteExploring });
+  marks = createMarkerOverlay(document.body, { onActivate: openCard });
+  input = attachInput(c, camera, { navigator: flights, viewport: () => renderer.viewport(), wake: invalidate, onExplore: noteExploring, onTap });
   startData();
 }
 
@@ -385,6 +485,7 @@ async function startData() {
   }
   if (renderer !== mine) return;   // the session ended while meta.json was in flight
   try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
+  metaAccuracy = meta.accuracy && typeof meta.accuracy === 'object' ? /** @type {Record<string, string>} */ (meta.accuracy) : null;
   const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...SCENE_OTHER_LAYERS, ...MARKER_LAYERS];
   const wanted = new Set(order);
   const { jobs } = planFiles(meta, { metaUrl, tier, layerOrder: order });
@@ -410,7 +511,11 @@ async function startData() {
         setDataNote(`Some data could not be drawn (${job.layer}).`);
       }
     } else if (job.format === 'json') {
-      for (const it of data?.items || []) if (it && typeof it.id === 'string') otherNames.set(it.id, [it.name, ...(it.names || [])].filter((n) => typeof n === 'string'));
+      for (const it of data?.items || []) {
+        if (!it || typeof it.id !== 'string') continue;
+        otherNames.set(it.id, [it.name, ...(it.names || [])].filter((n) => typeof n === 'string'));
+        itemInfo.set(it.id, { kind: it.kind, z: it.z, z_kind: it.z_kind, dist_method: it.dist_method, status: it.status });
+      }
       setMarks(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
       if (job.layer === SPACECRAFT) updateSun();
     } else if (job.format === 'sbf1') {
@@ -706,6 +811,8 @@ const onKey = (e) => {
   if (e.key === 'Escape') {
     if (higherOpen()) return;
     e.stopImmediatePropagation();
+    // The card first; only a second Escape leaves the map.
+    if (cardOpen()) { closeCard(); return; }
     exit('user');
     return;
   }
@@ -829,7 +936,8 @@ function exit(reason) {
   document.removeEventListener('keydown', onKey, true);
   window.removeEventListener('resize', onResize);
   // Focus must not be stranded on a control that is about to disappear.
-  const hadFocus = [exitBtn, infoBtn, homeBtn, legend, ladder].some((el) => el.contains(document.activeElement));
+  const hadFocus = [exitBtn, infoBtn, homeBtn, legend, ladder, card, document.getElementById('universe-marks')].some((el) => el?.contains(document.activeElement));
+  closeCard();
   document.body.classList.remove('cosmos-on', 'universe-on');
   setSkyControlsInert(false);
   setLegend(false);
@@ -924,6 +1032,8 @@ export function universeDebug() {
     demand,
     dissolve: dissolve ? { to: dissolve.to, map: Number(canvas?.style.opacity), mid: dissolve.mid } : null,
     ladder: { current: ladderCurrent, flying: flights.flying(), target: flights.target()?.logD ?? null },
+    card: { open: cardOpen(), id: cardOf?.id ?? null, title: cardTitle?.textContent ?? '', text: cardBody?.textContent ?? '', sky: !!cardSky && !cardSky.hidden },
+    marks: marks ? marks.shown() : [],
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
     ...stats
   };

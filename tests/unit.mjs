@@ -2877,6 +2877,79 @@ await test('universe/markers: a name whose dot sits under another name\'s text m
   assert.deepEqual(M.placeMarkers(fs, [earth, twin]).map((x) => x.marker.name), ['Earth']);
 });
 
+await test('universe/input: a tap is one pointer, barely moved, quickly released; a drag or a pinch never is', async () => {
+  const I = await import('../js/universe/input.js');
+  assert.ok(I.isTap({ travelPx: 0, ms: 120, pointers: 1 }), 'a still, quick press');
+  assert.ok(I.isTap({ travelPx: I.TAP_SLOP_PX, ms: I.TAP_MAX_MS, pointers: 1 }), 'a finger\'s jitter, at the limits');
+  assert.ok(!I.isTap({ travelPx: I.TAP_SLOP_PX + 1, ms: 120, pointers: 1 }), 'a drag');
+  assert.ok(!I.isTap({ travelPx: 40, ms: 300, pointers: 1 }), 'a long drag');
+  assert.ok(!I.isTap({ travelPx: 0, ms: 120, pointers: 2 }), 'a pinch, even a still one');
+  assert.ok(!I.isTap({ travelPx: 0, ms: I.TAP_MAX_MS + 1, pointers: 1 }), 'a long press');
+  assert.ok(!I.isTap({ travelPx: 0, ms: 120, pointers: 1, cancelled: true }), 'a cancelled press or another mouse button');
+});
+
+await test('universe/markers: a tap picks the named dot or name under it, a body by its disc, nothing in empty space', async () => {
+  const M = await import('../js/universe/markers.js');
+  const earth = M.FIXED_MARKERS.find((x) => x.id === 'home:earth');
+  const moon = { id: 'body:moon', name: 'Moon', kind: 'planet', origin: 'geocentre', posM: [0, 0, 3.844e8], radiusM: 1.737e6, parentId: 'home:earth' };
+  const fs = U.camera.frameState({ focus: [0, 0, 0], logD: 9.05, yaw: 0.6, pitch: 0.3 }, PHONE_VIEW);
+  const placed = M.placeMarkers(fs, [earth, moon]);
+  const m = placed.find((p) => p.marker.id === 'body:moon');
+  assert.ok(m, 'the Moon is named in this view');
+  assert.equal(M.pickMarker(fs, [earth, moon], placed, m.x + 5, m.y - 4)?.id, 'body:moon', 'beside the Moon\'s dot');
+  assert.equal(M.pickMarker(fs, [earth, moon], placed, m.box.x + m.box.w - 2, m.box.y + 8)?.id, 'body:moon', 'on its name');
+  assert.equal(M.pickMarker(fs, [earth, moon], placed, 20, 20), null, 'empty space');
+  // Close up, Earth's marker has given way to its globe (H2): a tap on the disc is still on Earth.
+  const near = U.camera.frameState({ focus: [0, 0, 0], logD: 7.5, yaw: 0.6, pitch: 0.3 }, PHONE_VIEW);
+  assert.equal(M.pickMarker(near, [earth], M.placeMarkers(near, [earth]), 195 + 60, 422 - 40)?.id, 'home:earth', 'a tap on the globe');
+});
+
+await test('universe/scale: a card says what a thing is, how far in the unit ladder, and whether it is measured, modelled or simulated', async () => {
+  const S = await import('../js/universe/scale.js');
+  const M = await import('../js/universe/markers.js');
+  const { MPC_M } = U.units;
+  const noParsecs = (c) => assert.ok(!/parsec|\bpc\b|kpc|Mpc/i.test(JSON.stringify(c)), `no parsecs: ${JSON.stringify(c)}`);
+  // Measured: Andromeda, a Local Volume galaxy (its distance from its own stars).
+  const m31 = { id: 'lvdb:m_031', name: 'Andromeda Galaxy (M31)', kind: 'localvolume', origin: 'SSB', posM: [0.6 * MPC_M, 0.11 * MPC_M, 0.53 * MPC_M] };
+  const a = S.objectCard(m31, { kind: 'spiral' }, { posM: m31.posM, accuracy: { localvolume: 'Distances are measured from the galaxies\' own stars.' } });
+  assert.deepEqual([a.title, a.what, a.status], ['Andromeda Galaxy (M31)', 'Spiral galaxy', 'measured']);
+  assert.deepEqual(a.distance, ['2.6 million light-years from Earth', 'Its light left 2.6 million years ago']);
+  assert.match(a.statusLine, /^Measured: its distance comes from its own stars/);
+  assert.equal(a.accuracy, 'Distances are measured from the galaxies\' own stars.');
+  assert.equal(a.inSky, true, 'Andromeda can be seen in the sky');
+  noParsecs(a);
+  // Modelled: the Moon, computed from its orbit at the clock.
+  const moon = { id: 'body:moon', name: 'Moon', kind: 'planet', origin: 'geocentre', posM: [0, 0, 3.844e8], radiusM: 1.737e6 };
+  const b = S.objectCard(moon, null, { posM: moon.posM });
+  assert.deepEqual([b.title, b.what, b.status], ['Moon', "Earth's moon", 'modelled']);
+  assert.deepEqual(b.distance, ['384,400 km from Earth', 'Light takes 1.3 seconds']);
+  assert.match(b.statusLine, /^Modelled: its position at the time shown is computed from its orbit/);
+  assert.equal(b.inSky, true);
+  assert.equal(S.objectCard({ id: 'body:jupiter', name: 'Jupiter', kind: 'planet', origin: 'geocentre', posM: [6e11, 0, 0] }, null, { posM: [6e11, 0, 0] }).what, 'Planet');
+  assert.equal(S.objectCard({ id: 'body:sun', name: 'Sun', kind: 'sun', origin: 'geocentre', posM: [1.5e11, 0, 0] }, null, { posM: [1.5e11, 0, 0] }).what, 'Our star');
+  // Simulated: a point of the fill, never a catalogue-like card.
+  const c = S.objectCard({ id: 'fill', kind: 'simulated' }, null, { posM: [1e25, 0, 0] });
+  assert.equal(c.status, 'simulated');
+  assert.match(c.statusLine, /^Simulated: .*Not a real galaxy/);
+  assert.deepEqual(c.distance, [], 'no distance for a random position');
+  assert.equal(c.inSky, false, 'nothing real to see in the sky');
+  // "See it in the sky": absent for Earth (no direction from Earth), present for the Milky Way's centre.
+  const earth = M.FIXED_MARKERS.find((x) => x.id === 'home:earth');
+  const e = S.objectCard(earth, null, { posM: [0, 0, 0] });
+  assert.equal(e.inSky, false, 'Earth has no direction in the sky');
+  assert.deepEqual(e.distance, ['Every distance on this map is measured from Earth.']);
+  const mw = M.FIXED_MARKERS.find((x) => x.id === 'galaxy:milky-way');
+  const w = S.objectCard(mw, null, { posM: mw.posM });
+  assert.deepEqual([w.what, w.distance[0], w.inSky], ['Our galaxy, marked at its centre', '26,700 light-years from Earth', true]);
+  // A landmark: direction and redshift measured, distance computed; a redshift only with how it was measured.
+  const land = { id: 'gn-z11', name: 'GN-z11', kind: 'landmarks', origin: 'SSB', posM: [9000 * MPC_M, 0, 0] };
+  const l = S.objectCard(land, { kind: 'galaxy', z: 10.6, z_kind: 'spectroscopic' }, { posM: land.posM });
+  assert.deepEqual([l.what, l.redshift], ['Galaxy', 'Redshift 10.6 (spectroscopic)']);
+  assert.match(l.statusLine, /computed from the redshift/);
+  assert.equal(S.objectCard(land, { kind: 'galaxy', z: 10.6, z_kind: 'unrecorded' }, { posM: land.posM }).redshift, null, 'no kind, no redshift');
+  noParsecs(l);
+});
+
 await test('universe/smallbodies: Kepler motion at the clock, on the lattice; spacecraft extended in a straight line', async () => {
   const SB = await import('../js/universe/smallbodies.js');
   const { AU_M } = U.units;

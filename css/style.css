@@ -841,7 +841,7 @@ input[type="range"]::-moz-range-thumb{
    .glass-btn::after: an invisible centred pseudo-element at least 44 px each
    way (a tap on it is a tap on its button). Nothing visible changes. */
 .toast .toast-close, #ui-guide .guide-skip{ position: relative; }
-:is(.toast .toast-close, #cosmos-legend .legend-close, #ui-guide .guide-skip)::after{
+:is(.toast .toast-close, #cosmos-legend .legend-close, #universe-card .legend-close, #ui-guide .guide-skip)::after{
   content: ""; position: absolute; left: 50%; top: 50%;
   width: max(100%, 44px); height: max(100%, 44px);
   transform: translate(-50%, -50%);
@@ -1003,7 +1003,7 @@ body.redlight #ui-guide .guide-dots span{ background: rgba(255, 69, 58, 0.25); }
 body.redlight #ui-guide .guide-dots span.on{ background: var(--blue); }
 body.redlight :is(#ui-guide .guide-next, .btn-primary, .skip-link){ color: #1c0303; }
 body.redlight #shortcuts-sheet kbd{ background: rgba(255, 69, 58, 0.12); border-color: rgba(255, 69, 58, 0.3); }
-body.redlight :is(.toast .toast-close, #cosmos-legend .legend-close){ background: rgba(255, 69, 58, 0.12); }
+body.redlight :is(.toast .toast-close, #cosmos-legend .legend-close, #universe-card .legend-close){ background: rgba(255, 69, 58, 0.12); }
 body.redlight .sheet-grabber::after{ background: rgba(255, 69, 58, 0.35); }
 body.redlight select option{ background-color: #1c0303; color: #ff6b60; }
 body.redlight .boot-fill{ background: #a83a32; }
@@ -1720,7 +1720,7 @@ body.cosmos-on [data-sky-only]{ display: none !important; }
 body.cosmos-legend-open #toast-container{ bottom: calc(var(--cosmos-legend-clear, 0px) + 8px); }
 /* Same dismissal contract as every other notification: an ✕ (toast-style,
    quiet until touched) — and the card itself swipes away. */
-#cosmos-legend .legend-close{
+:is(#cosmos-legend, #universe-card) .legend-close{
   position: absolute; top: 8px; right: 8px;
   width: 22px; height: 22px;
   display: grid; place-items: center;
@@ -1729,5 +1729,36 @@ body.cosmos-legend-open #toast-container{ bottom: calc(var(--cosmos-legend-clear
   color: var(--text-tertiary); cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
-#cosmos-legend .legend-close:hover{ background: rgba(255, 255, 255, 0.18); color: var(--text-primary); }
-#cosmos-legend .legend-close .icon{ width: 10px; height: 10px; stroke-width: 2.4; }
+:is(#cosmos-legend, #universe-card) .legend-close:hover{ background: rgba(255, 255, 255, 0.18); color: var(--text-primary); }
+:is(#cosmos-legend, #universe-card) .legend-close .icon{ width: 10px; height: 10px; stroke-width: 2.4; }
+/* The card of a tapped object (decision 17; js/universe/mode.js): a sheet
+   along the bottom of a phone, above the Earth and legend controls, and a
+   side card at the lower left on anything larger, clear of the readout above
+   it and of the ladder on the right. It and the legend are never open
+   together; on a narrow screen the ladder steps aside while it is open. */
+#universe-card{
+  display: none; position: fixed; z-index: 47;
+  left: calc(12px + var(--safe-left));
+  bottom: calc(58px + var(--safe-bottom));
+  width: min(340px, calc(100vw - 24px - var(--safe-left) - var(--safe-right)));
+  max-height: calc(100vh - 290px - var(--safe-top) - var(--safe-bottom)); overflow-y: auto;
+  padding: 10px 34px 12px 14px; /* right inset clears the ✕ */
+  font-size: 12.5px; line-height: 1.4; color: var(--text-secondary);
+}
+#universe-card:focus{ outline: none; }
+#universe-card:focus-visible{ outline: 2px solid var(--hairline-strong); outline-offset: 2px; }
+#universe-card h2{ margin: 0; font-size: 15px; font-weight: 700; color: var(--text-primary); }
+#universe-card p{ margin: 3px 0 0; }
+#universe-card .card-what{ color: var(--text-primary); }
+#universe-card .card-status{ margin-top: 6px; color: var(--text-primary); }
+#universe-card .card-accuracy{ color: var(--text-tertiary); font-size: 11px; }
+#universe-card .card-actions{ margin-top: 10px; }
+#universe-card .card-sky{ width: auto; height: 36px; padding: 0 14px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+#universe-card .card-sky[hidden]{ display: none; }
+@media (max-width: 580px){
+  #universe-card{ right: calc(12px + var(--safe-right)); width: auto; }
+  body.universe-card-open #universe-ladder{ display: none !important; }
+}
+/* A name on the map is a button for the keyboard: it shows where focus is. */
+#universe-marks .universe-mark:focus{ outline: none; }
+#universe-marks .universe-mark:focus-visible{ outline: 2px solid currentColor; outline-offset: 2px; border-radius: 4px; }

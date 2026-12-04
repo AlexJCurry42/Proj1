@@ -11,7 +11,7 @@
 
 import { project, sizePx } from './camera.js';
 import { unitMetres, KPC_M, EARTH_RADIUS_M } from './units.js';
-import { apparentLight, magLimit, censusWeight, markerAlpha, childAlpha, smoothstep, MIN_FADE_DECADES } from './handover.js';
+import { apparentLight, magLimit, censusWeight, markerAlpha, childAlpha, smoothstep, MIN_FADE_DECADES, MARKER_GONE_PX } from './handover.js';
 
 /** A marker with a known brightness is named only while it draws at least this light (rule H8). */
 export const NAME_MIN_LIGHT = 0.12;
@@ -155,31 +155,90 @@ export function placeMarkers(fs, markers) {
   return placed;
 }
 
-/** The overlay: pooled elements, redrawn by the mode after each frame. @param {HTMLElement} parent */
-export function createMarkerOverlay(parent) {
+// ---- picking: what a tap is on ----
+/** A tap this close to a named dot (CSS px) is on it: about a finger's width. */
+export const TAP_RADIUS_PX = 22;
+
+/**
+ * The named thing under a tap, or null for empty space: a placed marker whose
+ * dot is within TAP_RADIUS_PX or whose name is under the tap (the nearest
+ * dot wins), else a body whose disc on screen holds the tap (the nearest
+ * one: its marker has given way to the disc, rule H2).
+ * @param {FrameState} fs @param {readonly Marker[]} markers every marker
+ * @param {readonly {marker: Marker, x: number, y: number, box: {x: number, y: number, w: number, h: number}}[]} placed those shown (placeMarkers)
+ * @param {number} x @param {number} y  CSS px from the canvas's top left
+ * @returns {Marker | null}
+ */
+export function pickMarker(fs, markers, placed, x, y) {
+  /** @type {Marker | null} */
+  let best = null;
+  let bestPx = Infinity;
+  for (const p of placed) {
+    const px = Math.hypot(p.x - x, p.y - y);
+    const onName = x >= p.box.x - 4 && x <= p.box.x + p.box.w + 4 && y >= p.box.y - 4 && y <= p.box.y + p.box.h + 4;
+    if ((px <= TAP_RADIUS_PX || onName) && px < bestPx) { best = p.marker; bestPx = px; }
+  }
+  if (best) return best;
+  let nearest = Infinity;
+  for (const mk of markers) {
+    if (!mk.radiusM) continue;
+    const o = fs.origins[mk.origin];
+    const p = project(fs, [o[0] + mk.posM[0], o[1] + mk.posM[1], o[2] + mk.posM[2]]);
+    if (!p || p.w >= nearest || (p.w > SCENE_DEPTH && mk.kind !== 'earth')) continue;
+    if (Math.hypot(p.x - x, p.y - y) <= Math.max(sizePx(fs, mk.radiusM, p.w), MARKER_GONE_PX / 2)) { best = mk; nearest = p.w; }
+  }
+  return best;
+}
+
+/**
+ * The overlay: one element per marker shown, redrawn by the mode after each
+ * frame. Each name is a button for the keyboard (Enter or Space: `onActivate`,
+ * which opens its card); the overlay never takes a touch, the canvas's taps
+ * are picked with pickMarker.
+ * @param {HTMLElement} parent @param {{onActivate?: (marker: Marker) => void}} [hooks]
+ */
+export function createMarkerOverlay(parent, { onActivate } = {}) {
   const root = document.createElement('div');
   root.id = 'universe-marks';
-  root.setAttribute('aria-hidden', 'true');
+  root.setAttribute('role', 'group');
+  root.setAttribute('aria-label', 'Named objects in view');
   Object.assign(root.style, { position: 'fixed', inset: '0', zIndex: '31', pointerEvents: 'none', overflow: 'hidden', display: 'none' });
   parent.append(root);
-  /** @type {HTMLDivElement[]} */
-  const pool = [];
+  /** Elements by marker id, so a focused name stays on its own object while the view moves. @type {Map<string, HTMLDivElement>} */
+  const byId = new Map();
+  /** @type {Map<string, Marker>} the marker each element stands for */
+  const markerOf = new Map();
   /** @type {Map<string, readonly Marker[]>} */
   const sets = new Map([['fixed', FIXED_MARKERS]]);
-  /** @param {number} i */
-  const element = (i) => {
-    if (!pool[i]) {
-      const el = document.createElement('div');
+  /** @type {ReturnType<typeof placeMarkers>} */
+  let shownNow = [];
+  /** @param {Marker} mk */
+  const element = (mk) => {
+    let el = byId.get(mk.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.id = mk.id;
+      el.tabIndex = 0;
+      el.className = 'universe-mark';
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-haspopup', 'dialog');
       Object.assign(el.style, { position: 'absolute', left: '0', top: '0', whiteSpace: 'nowrap', font: '600 11.5px/16px system-ui, sans-serif',
         textShadow: '0 0 3px #000, 0 0 6px #000', display: 'flex', alignItems: 'center', gap: '4px' });
       const dot = document.createElement('span');
       Object.assign(dot.style, { width: `${DOT_PX}px`, height: `${DOT_PX}px`, borderRadius: '50%', border: '1.5px solid currentColor', boxSizing: 'border-box' });
       el.append(dot, document.createElement('span'));
       root.append(el);
-      pool[i] = el;
+      byId.set(mk.id, el);
     }
-    return pool[i];
+    return el;
   };
+  root.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const mk = markerOf.get(/** @type {HTMLElement} */ (e.target).dataset?.id ?? '');
+    if (!mk) return;
+    e.preventDefault();
+    onActivate?.(mk);
+  });
   return {
     /** Replace the markers of one source (a JSON layer id). */
     /** @param {string} source @param {readonly Marker[]} markers */
@@ -189,8 +248,12 @@ export function createMarkerOverlay(parent) {
     /** @param {FrameState} fs */
     update(fs) {
       const shown = placeMarkers(fs, [...sets.values()].flat());
-      shown.forEach(({ marker, x, y, alpha, side }, i) => {
-        const el = element(i);
+      shownNow = shown;
+      const live = new Set();
+      shown.forEach(({ marker, x, y, alpha, side }) => {
+        const el = element(marker);
+        live.add(marker.id);
+        markerOf.set(marker.id, marker);
         el.style.display = 'flex';
         // On the left the text comes first and the element ends at the dot's right edge.
         el.style.flexDirection = side === 'left' ? 'row-reverse' : 'row';
@@ -202,11 +265,18 @@ export function createMarkerOverlay(parent) {
         el.style.transform = side === 'left'
           ? `translate(${(x + DOT_PX / 2).toFixed(1)}px, ${(y - LABEL_H / 2).toFixed(1)}px) translateX(-100%)`
           : `translate(${(x - DOT_PX / 2).toFixed(1)}px, ${(y - LABEL_H / 2 + lift).toFixed(1)}px)`;
-        /** @type {ChildNode} */ (el.lastChild).textContent = marker.name;
+        const text = /** @type {ChildNode} */ (el.lastChild);
+        if (text.textContent !== marker.name) text.textContent = marker.name;
       });
-      for (let i = shown.length; i < pool.length; i++) pool[i].style.display = 'none';
+      for (const [id, el] of byId) if (!live.has(id)) el.style.display = 'none';
       return shown.length;
     },
+    /** The named thing under a tap at canvas CSS px (x, y) in the frame `fs`, or null. @param {FrameState} fs @param {number} x @param {number} y */
+    pick: (fs, x, y) => pickMarker(fs, [...sets.values()].flat(), shownNow, x, y),
+    /** A marker's element, if it has been shown. @param {string} id */
+    elementOf: (id) => byId.get(id) || null,
+    /** The markers shown in the last frame, where their dots are (canvas CSS px). */
+    shown: () => shownNow.map(({ marker, x, y }) => ({ id: marker.id, name: marker.name, x, y })),
     dispose() { root.remove(); }
   };
 }

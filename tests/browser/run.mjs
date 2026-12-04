@@ -4021,8 +4021,9 @@ await scenario('universe map: the label "Observed sky" | "3D map" names the view
     const cs = getComputedStyle(el);
     const hit = (b) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
     const covered = [...document.querySelectorAll('button, a[href], input, select, [role="button"], [role="radio"], [role="slider"], [tabindex], #universe-readout')]
-      // The sky and the map themselves fill the screen: everything sits on them.
-      .filter((c) => c !== el && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && hit(c.getBoundingClientRect()))
+      // The sky and the map themselves fill the screen: everything sits on them. The map's names (buttons for the
+      // keyboard since the card) ride on the world and pass under every panel, as they always have.
+      .filter((c) => c !== el && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && !c.closest('#universe-marks') && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && hit(c.getBoundingClientRect()))
       .map((c) => c.id || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 20));
     return { text: el.textContent, live: el.getAttribute('aria-live'), role: el.getAttribute('role'), focusable: el.tabIndex >= 0 || !!el.querySelector('[tabindex], button, a'),
       shown: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0, covered, color: cs.color };
@@ -4115,7 +4116,8 @@ await scenario('universe map: the scale ladder: the owner\'s seven scales, one t
     const r = lad.getBoundingClientRect();
     const hit = (b) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
     const covered = [...document.querySelectorAll('button, a[href], input, select, [role="button"], [role="radio"], [role="slider"], [tabindex], #universe-readout, #view-label, #cosmos-legend')]
-      .filter((c) => !lad.contains(c) && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && hit(c.getBoundingClientRect()))
+      // The map's names ride on the world and pass under every panel (keyboard buttons since the card).
+      .filter((c) => !lad.contains(c) && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && !c.closest('#universe-marks') && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && hit(c.getBoundingClientRect()))
       .map((c) => c.id || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 20));
     // Earth sits at the centre of the opening views: the ladder never covers it.
     const e = window.__um.universeDebug().earth;
@@ -4340,6 +4342,151 @@ await scenario('universe map: the Sky | Universe switch hands the subject over: 
   await skyBack();
   const again = await skyState();
   assert(sepDeg(again, wide) < 1e-4 && Math.abs(again.fov / wide.fov - 1) < 1e-3 && again.surveyId === wide.surveyId, `back to the same view: ${JSON.stringify(wide)} -> ${JSON.stringify(again)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: tapping an object flies to it and opens its card: what it is, how far, measured or modelled; "See it in the sky" lands the sky on it; empty space and Escape close it first; a drag opens nothing; clear of every control', async () => {
+  // CARD_SHOTS=<dir>: the phone pictures for the owner (a planet's card, a galaxy's card).
+  const SHOTS = process.env.CARD_SHOTS;
+  const PHONE = { width: 390, height: 844 };
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', geolocation: false, viewport: PHONE, beforeGoto: routeUniverseFixture });
+  await cosmosOn(page);
+  await navHooks(page);
+  await page.evaluate(async () => {
+    window.__um = await import('./js/universe/mode.js');
+    window.__nav.state = await import('/js/navstate.js');
+  });
+  const dbg = () => page.evaluate(() => window.__um.universeDebug());
+  const radec = (v) => { const r = Math.hypot(...v); return { ra: ((Math.atan2(v[1], v[0]) * 180 / Math.PI) + 360) % 360, dec: Math.asin(v[2] / r) * 180 / Math.PI }; };
+  // Put the camera somewhere and wait until one of `ids` is named on screen: its dot, in page px.
+  const named = async (ids, view) => {
+    await page.evaluate((v) => window.__um.universeSetView(v), view);
+    let d;
+    for (let i = 0; i < 80; i++) {
+      d = await dbg();
+      const m = ids.map((id) => d.marks.find((k) => k.id === id)).find(Boolean);
+      if (m) {
+        const o = await page.evaluate(() => { const b = document.getElementById('cosmos-canvas').getBoundingClientRect(); return { x: b.left, y: b.top }; });
+        return { ...m, px: m.x + o.x, py: m.y + o.y };
+      }
+      await page.waitForTimeout(250);
+    }
+    throw new Error(`none of ${ids.join(', ')} is named at ${JSON.stringify(view)}: ${JSON.stringify(d.marks.map((k) => k.id))}`);
+  };
+  const arrived = async () => {
+    let d;
+    for (let i = 0; i < 60; i++) { d = await dbg(); if (!d.ladder.flying) return d; await page.waitForTimeout(250); }
+    throw new Error(`the flight never arrived: ${JSON.stringify(d.view)}`);
+  };
+  // The card against every other control (the scale ladder scenario's check), and on screen.
+  const cardClear = () => page.evaluate(() => {
+    const card = document.getElementById('universe-card');
+    const r = card.getBoundingClientRect();
+    const hit = (b) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
+    const covered = [...document.querySelectorAll('button, a[href], input, select, [role="button"], [role="radio"], [role="slider"], [tabindex], #universe-readout, #view-label, #cosmos-legend, #universe-ladder')]
+      .filter((c) => !card.contains(c) && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && !c.closest('#universe-marks') && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && hit(c.getBoundingClientRect()))
+      .map((c) => c.id || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 20));
+    return { covered, shown: card.style.display === 'block', onScreen: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && r.width > 0 };
+  });
+  const PLANETS = ['body:jupiter', 'body:mars', 'body:venus', 'body:saturn', 'body:mercury'];
+  const SOLAR = { focus: [0, 0, 0], logD: 12.3, yaw: 0.6, pitch: 0.3 };
+
+  // 1. A planet: a tap on its name flies to it and opens its card at once.
+  let m = await named(PLANETS, SOLAR);
+  await page.mouse.click(m.px + 2, m.py);
+  let d = await dbg();
+  assert(d.card.open && d.card.id === m.id && d.card.title === m.name, `the tap opens ${m.name}'s card: ${JSON.stringify(d.card)}`);
+  d = await arrived();
+  const radiusM = { 'body:jupiter': 69911e3, 'body:mars': 3389.5e3, 'body:venus': 6051.8e3, 'body:saturn': 58232e3, 'body:mercury': 2439.4e3 }[m.id];
+  assert(Math.hypot(...d.view.focus) > 3e10 && Math.abs(d.view.logD - Math.log10(5 * radiusM)) < 0.01, `the flight arrives on ${m.name}, framed at five radii: ${JSON.stringify(d.view)}`);
+  assert(d.card.open && /Planet/.test(d.card.text) && /(million km|AU) from Earth/.test(d.card.text) && /Light takes/.test(d.card.text), `what it is and how far: ${d.card.text}`);
+  assert(/Modelled: its position at the time shown is computed from its orbit/.test(d.card.text), `a planet's place is modelled: ${d.card.text}`);
+  assert(!/parsec|\bpc\b/i.test(d.card.text), `no parsecs: ${d.card.text}`);
+  assert(d.card.sky && await visible(page, '#universe-card .card-sky'), 'a planet can be seen in the sky');
+  const a11y = await page.evaluate(() => {
+    const card = document.getElementById('universe-card');
+    return { role: card.getAttribute('role'), label: document.getElementById(card.getAttribute('aria-labelledby'))?.textContent, focused: card.contains(document.activeElement),
+      close: card.querySelector('.legend-close')?.getAttribute('aria-label'), sky: card.querySelector('.card-sky')?.tagName };
+  });
+  assert(a11y.role === 'dialog' && a11y.label === m.name && a11y.focused && /Close/.test(a11y.close || '') && a11y.sky === 'BUTTON', `a labelled dialog that takes focus, with buttons: ${JSON.stringify(a11y)}`);
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/card-planet.png` });
+  // Clear of every control at the three sizes, and on the phone.
+  for (const vp of [{ width: 320, height: 640 }, { width: 768, height: 1024 }, { width: 1280, height: 800 }, PHONE]) {
+    await page.setViewportSize(vp);
+    await page.waitForTimeout(300);
+    const c = await cardClear();
+    assert(c.shown && c.onScreen, `${vp.width}x${vp.height}: the card is on screen: ${JSON.stringify(c)}`);
+    assert(c.covered.length === 0, `${vp.width}x${vp.height}: the card overlaps ${c.covered.join(', ')}`);
+  }
+
+  // 2. A tap on empty space closes it; the map stays.
+  d = await dbg();
+  const empty = [[PHONE.width / 2, 250], [60, 330], [PHONE.width - 60, 330]].find(([x, y]) => d.marks.every((k) => Math.hypot(k.x - x, k.y - y) > 60));
+  await page.mouse.click(empty[0], empty[1]);
+  d = await dbg();
+  assert(!d.card.open && d.state === 'on', `a tap on empty space closes the card, in the map: ${JSON.stringify(d.card)}`);
+
+  // 3. Escape closes the card first; only a second Escape leaves the map. (A tap on the globe itself opens its card too.)
+  await page.mouse.click(PHONE.width / 2, PHONE.height / 2);
+  d = await dbg();
+  assert(d.card.open && d.card.id === m.id, `a tap on ${m.name}'s disc opens its card: ${JSON.stringify(d.card)}`);
+  await page.keyboard.press('Escape');
+  d = await dbg();
+  assert(!d.card.open && d.state === 'on', `the first Escape closes the card and stays in the map: ${JSON.stringify({ card: d.card, state: d.state })}`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.body.classList.contains('universe-on'), null, { timeout: 10000 });
+  await page.click('#world-switch button:last-child');
+  await cosmosOn(page);
+  await page.waitForFunction(() => document.getElementById('view-label').textContent === '3D map', null, { timeout: 10000 });
+
+  // 4. A drag that starts on a name turns the view and opens nothing.
+  m = await named(PLANETS, SOLAR);
+  const yaw0 = (await dbg()).view.yaw;
+  await page.mouse.move(m.px + 2, m.py);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) await page.mouse.move(m.px + 2 + i * 10, m.py);
+  await page.mouse.up();
+  d = await dbg();
+  assert(!d.card.open && Math.abs(d.view.yaw - yaw0) > 0.1, `a drag turns the view and opens no card: ${JSON.stringify({ card: d.card, yaw0, yaw: d.view.yaw })}`);
+
+  // 5. The keyboard: a name is a button; Enter opens its card, Escape closes it and gives focus back to the name.
+  m = await named(PLANETS, SOLAR);
+  await page.evaluate((id) => document.querySelector(`#universe-marks [data-id="${id}"]`).focus(), m.id);
+  const nameButton = await page.evaluate(() => ({ role: document.activeElement.getAttribute('role'), tab: document.activeElement.tabIndex, name: document.activeElement.textContent }));
+  assert(nameButton.role === 'button' && nameButton.tab === 0 && nameButton.name === m.name, `a name on the map is a reachable button: ${JSON.stringify(nameButton)}`);
+  await page.keyboard.press('Enter');
+  d = await dbg();
+  assert(d.card.open && d.card.id === m.id && await page.evaluate(() => document.getElementById('universe-card').contains(document.activeElement)), `Enter opens the card and focus moves into it: ${JSON.stringify(d.card)}`);
+  await page.keyboard.press('Escape');
+  d = await dbg();
+  assert(!d.card.open && d.state === 'on' && await page.evaluate((id) => document.activeElement?.dataset?.id === id, m.id), 'Escape closes it and focus goes back to the name');
+  await arrived();
+
+  // 6. Earth: its card has no "See it in the sky" (it has no direction from Earth).
+  m = await named(['home:earth'], { focus: [0, 0, 0], logD: 9.05, yaw: 0.6, pitch: 0.3 });
+  await page.mouse.click(m.px, m.py);
+  d = await dbg();
+  assert(d.card.open && d.card.title === 'Earth' && !d.card.sky && !(await visible(page, '#universe-card .card-sky')), `Earth's card, without "See it in the sky": ${JSON.stringify(d.card)}`);
+  assert(/Every distance on this map is measured from Earth/.test(d.card.text), `Earth's card: ${d.card.text}`);
+  await page.keyboard.press('Escape');
+  await arrived();
+
+  // 7. A galaxy: Andromeda, measured; "See it in the sky" leaves the map and lands the sky on it.
+  m = await named(['lvdb:m31'], { focus: [0, 0, 0], logD: 22.6, yaw: 2.6, pitch: 0.3 });
+  await page.mouse.click(m.px + 2, m.py);
+  d = await arrived();
+  assert(d.card.open && d.card.id === 'lvdb:m31' && /Spiral galaxy/.test(d.card.text) && /million light-years from Earth/.test(d.card.text), `Andromeda's card: ${d.card.text}`);
+  assert(/Measured: its distance comes from its own stars/.test(d.card.text), `a Local Group galaxy is measured: ${d.card.text}`);
+  assert((await cardClear()).covered.length === 0, 'the galaxy card is clear of every control');
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/card-galaxy.png` });
+  const at = radec(d.view.focus);
+  await page.click('#universe-card .card-sky');
+  await page.waitForFunction(() => !document.body.classList.contains('universe-on') && window.__nav.owner.viewOwner() === null, null, { timeout: 10000 });
+  await page.waitForTimeout(300);
+  const sky = await page.evaluate(() => { const v = window.__nav.state.getViewState(); return { ra: v.sky.raDeg, dec: v.sky.decDeg }; });
+  assert(sepDeg(sky, at) < 0.05, `the sky lands on Andromeda: ${JSON.stringify(sky)} vs ${JSON.stringify(at)}`);
+  assert(await page.evaluate(() => document.getElementById('view-label').textContent) === 'Observed sky from Earth', 'the sky is said to be seen from Earth');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });
