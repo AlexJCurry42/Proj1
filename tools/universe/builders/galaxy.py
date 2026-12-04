@@ -139,7 +139,9 @@ def build_milkyway_stars(report: Report, *, sample: bool, services, out) -> dict
     report.check("star count in range", lo <= n <= hi, f"{n:,} in [{lo:,}, {hi:,}]")
     report.check("every star beyond 100 pc", bool(s["dist"].min() >= 100.0), f"min {s['dist'].min():.2f} pc")
     report.check("every parallax better than 10 percent", bool((rows["parallax"] >= 9.999 * rows["parallax_error"]).all()))
-    report.check("every RUWE below 1.4", bool((rows["ruwe"] < 1.4).all()))
+    # The service applied ruwe < 1.4 exactly; its CSV prints values rounded, so 1.39996 reads as 1.4.
+    report.check("every RUWE below 1.4 (as printed)", bool((rows["ruwe"] <= 1.4).all()),
+                 f"max {np.nanmax(rows['ruwe']):.5f}, missing {int(np.isnan(rows['ruwe']).sum())}")
     scale = GALAXY_SCALES["abs_g"]
     inside = (s["abs_g"] >= scale["min"]) & (s["abs_g"] <= scale["max"])
     report.check("every M_G inside the abs_g block", bool(inside.all()), f"{int((~inside).sum())} outside")
