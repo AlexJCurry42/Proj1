@@ -48,7 +48,11 @@ jobs:
     # running a single test. The browser the suite drives and the OS it drives
     # it on are one pinned pair; bump them together, deliberately.
     runs-on: ubuntu-24.04
-    timeout-minutes: 35   # WebKit runs the full suite in about 20 minutes
+    # WebKit: install about 1 minute, suite about 15 (84 scenarios). The
+    # install has its own limit below: on 4 December an Ubuntu mirror took
+    # over 33 minutes to serve WebKit's system packages and the release's
+    # WebKit job was cancelled before the suite started.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,10 +66,23 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ matrix.engine }}-${{ hashFiles('.github/workflows/browser-tests.yml') }}
+      # The system packages the engine needs (apt), kept between runs so a
+      # slow Ubuntu mirror is not on the path of every run: apt finds them
+      # already downloaded and fetches only what changed.
+      - name: Cache the engine's system packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt-debs
+          key: apt-debs-${{ runner.os }}-${{ matrix.engine }}-${{ hashFiles('.github/workflows/browser-tests.yml') }}
       - name: Install Playwright + ${{ matrix.engine }} (pinned — the version the suite is verified against)
+        timeout-minutes: 15
         run: |
           npm i --no-save playwright@1.56.1
+          if compgen -G "$HOME/apt-debs/*.deb" > /dev/null; then sudo cp "$HOME"/apt-debs/*.deb /var/cache/apt/archives/; fi
           npx playwright install --with-deps ${{ matrix.engine }}
+          mkdir -p "$HOME/apt-debs"
+          cp /var/cache/apt/archives/*.deb "$HOME/apt-debs/" 2>/dev/null || true
+          echo "system packages kept for the next run: $(ls "$HOME/apt-debs" | wc -l)"
       - name: Run browser regression suite (${{ matrix.engine }})
         env:
           BROWSER_ENGINE: ${{ matrix.engine }}

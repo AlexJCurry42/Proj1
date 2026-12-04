@@ -4430,7 +4430,9 @@ await scenario('service worker: offline start, and a slow network falls back to 
     const fixture = await readFile(path.join(CACHE, 'engine-test.html'), 'utf8');
     SRV.body['/'] = fixture.replace('</head>', `${marker}\n</head>`);
     SRV.delay['/'] = 9000;
+    const before = await page.evaluate(async () => ({ ctl: !!navigator.serviceWorker.controller, regs: (await navigator.serviceWorker.getRegistrations()).length }));
     SRV.queries = {};
+    SRV.log = [];
     const t0 = Date.now();
     await page.reload({ waitUntil: 'domcontentloaded' });
     const took = Date.now() - t0;
@@ -4445,7 +4447,7 @@ await scenario('service worker: offline start, and a slow network falls back to 
         return n ? Object.fromEntries(['type', 'workerStart', 'fetchStart', 'requestStart', 'responseStart', 'responseEnd', 'domContentLoadedEventEnd']
           .map((k) => [k, typeof n[k] === 'number' ? Math.round(n[k]) : n[k]])) : null;
       });
-      const reload = { took, fresh, timing: await timing(), asked: SRV.queries['/'] };
+      const reload = { took, fresh, before, versionedRequests: SRV.log.filter((r) => r.q.startsWith('?v=')).length, timing: await timing(), asked: SRV.queries['/'] };
       await page.waitForTimeout(9500);
       SRV.queries = {};
       const t1 = Date.now();
@@ -4706,16 +4708,24 @@ await diagnostic('diagnostic: WebKit slow reload', async () => {
     const n = performance.getEntriesByType('navigation')[0];
     return n ? { type: n.type, workerStart: Math.round(n.workerStart), responseStart: Math.round(n.responseStart) } : null;
   });
-  async function experiment(label, { variant = (src) => src, offlineFirst = 0, act = 'reload', delay = 9000, idle = 0 }) {
-    const { ctx, page } = await swSession({ swBody: SW_DIAG + variant(SW_SRC) });
+  async function experiment(label, { variant = (src) => src, offlineFirst = 0, act = 'reload', delay = 9000, idle = 0, shim = true, band = false, shots = false }) {
+    const { ctx, page } = await swSession({ swBody: shim ? SW_DIAG + variant(SW_SRC) : null });
     try {
       if (offlineFirst) {
         SRV.down = true;
+        const routed = ctx.__skyRouted;
         await page.reload();
         await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 }).catch(() => {});
-        await page.waitForTimeout(offlineFirst);
+        if (band) await offlineBand(page, ctx, `${label}: `, routed).catch((err) => console.log(`      ${label}: ${err.message}`));
+        else if (shots) {
+          for (const t = Date.now(); Date.now() - t < offlineFirst;) { await page.screenshot(); await page.waitForTimeout(250); }
+        } else await page.waitForTimeout(offlineFirst);
         SRV.down = false;
       }
+      const before = await page.evaluate(async () => ({
+        ctl: !!navigator.serviceWorker.controller,
+        regs: (await navigator.serviceWorker.getRegistrations()).length
+      })).catch((err) => err.message.slice(0, 60));
       if (idle) await page.waitForTimeout(idle);
       SRV.body['/'] = fixture.replace('</head>', `${marker}\n</head>`);
       if (delay) SRV.delay['/'] = delay;
@@ -4727,9 +4737,10 @@ await diagnostic('diagnostic: WebKit slow reload', async () => {
       const fresh = await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]'));
       const timing = await navTiming(page);
       await page.waitForTimeout(Math.max(500, delay + 500 - took));
+      const installs = SRV.log.filter((r) => r.q.startsWith('?v=')).length;
       const log = SRV.log.filter((r) => r.p === '/' || r.p === '/__swlog' || r.p === '/sw.js')
         .map((r) => `${r.t - t0} ${r.p}${r.p === '/__swlog' ? ` ${new URLSearchParams(r.q).get('id')} ${new URLSearchParams(r.q).get('ev')}` : `${r.q} [${r.cc}|${r.mode}]`}`);
-      console.log(`      DIAG ${ENGINE} ${label}: ${JSON.stringify({ took, fresh, timing, log })}`);
+      console.log(`      DIAG ${ENGINE} ${label}: ${JSON.stringify({ took, fresh, timing, before, versionedRequests: installs, log })}`);
     } finally { resetServer(); await ctx.close(); }
   }
   const instant = (src) => src.replace('const NAV_TIMEOUT_MS = 2500;', 'const NAV_TIMEOUT_MS = 0;');
@@ -4787,7 +4798,14 @@ await diagnostic('diagnostic: WebKit slow reload', async () => {
       console.log(`      DIAG2 ${ENGINE} ${label}: ${JSON.stringify({ controlledReload: n?.workerStart > 0, states, offlineLog, log, warn })}`);
     } finally { resetServer(); await ctx.close(); }
   }
-  for (let i = 1; i <= 3; i++) {
+  // Round 3: the failing scenario's own history, piece by piece.
+  for (let i = 1; i <= 2; i++) {
+    await experiment(`I${i} as C, the real sw.js (no hook)`, { offlineFirst: 20000, shim: false });
+    await experiment(`J${i} as C, screenshots every 250 ms while offline`, { offlineFirst: 20000, shots: true });
+    await experiment(`K${i} as C, the scenario's offlineBand while offline`, { offlineFirst: 20000, band: true });
+    await experiment(`L${i} as K, the real sw.js (no hook)`, { offlineFirst: 20000, band: true, shim: false });
+  }
+  for (let i = 1; i <= 3 && process.env.SW_DIAG_SECOND === '1'; i++) {   // round 2 (run 47261063683): answered
     await lose(`V1.${i} offline, sw.js unreachable too`, {});
     await lose(`V2.${i} offline, sw.js still answers`, { swUp: true });
     await lose(`V0.${i} online throughout`, { offline: false });
