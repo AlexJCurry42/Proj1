@@ -161,11 +161,60 @@ def probe_papers() -> None:
             "\n".join(lines[:400]))
 
 
+S2_BATCH = "https://api.semanticscholar.org/graph/v1/paper/batch?fields=title,year,venue,journal,externalIds,abstract"
+# arXiv answered 429 in run 47291251978 and is not asked again; these are read
+# from Semantic Scholar's API (abstracts only) in ONE request.
+S2_PAPERS = ["arXiv:" + i for i in PAPERS] + [
+    "arXiv:0909.3846",    # Chemin, Carignan & Foster 2009, M31 H I kinematics
+    "arXiv:0912.4133",    # Corbelli et al. 2010, M31 rotation curve
+]
+
+
+def probe_abstracts() -> None:
+    import json
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(S2_BATCH, data=json.dumps({"ids": S2_PAPERS}).encode(),
+                                     headers={"User-Agent": net.USER_AGENT, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            raw = response.read(5_000_000)
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        say("Semantic Scholar batch", f"FAILED (not retried): {e}")
+        return
+    for ident, paper in zip(S2_PAPERS, json.loads(raw)):
+        if not paper:
+            say(ident, "not found")
+            continue
+        say(f"{ident}: {paper.get('title')} ({paper.get('year')}; {paper.get('journal')})",
+            paper.get("abstract") or "(no abstract)")
+
+
+def probe_phat_columns() -> None:
+    cols = tap_try(DATALAB, "Data Lab: phat_v2.phot_mod columns",
+                   "SELECT column_name, datatype, description FROM TAP_SCHEMA.columns "
+                   "WHERE table_name = 'phat_v2.phot_mod'", show=20000)
+    del cols
+    for limit in ("20", "21", "22"):
+        tap_try(DATALAB, f"Data Lab: phat_v2.phot_mod COUNT with f814w_vega < {limit}",
+                f"SELECT COUNT(*) AS n FROM phat_v2.phot_mod WHERE f814w_vega < {limit}")
+    tap_try(DATALAB, "Data Lab: phat_v2.phot_mod brightest 5 in F814W",
+            "SELECT TOP 5 ra, dec, f475w_vega, f814w_vega FROM phat_v2.phot_mod ORDER BY f814w_vega", show=2000)
+    tap_try(DATALAB, "Data Lab: gaia_dr3 tables",
+            "SELECT table_name FROM TAP_SCHEMA.tables WHERE schema_name = 'gaia_dr3'")
+    from tools.universe.builders.nearby import hipparcos
+    tap_try(hipparcos.HEASARC, "HEASARC rc3 columns",
+            "SELECT column_name, description FROM TAP_SCHEMA.columns WHERE table_name = 'rc3'", show=8000)
+    tap_try(hipparcos.HEASARC, "HEASARC rc3: NGC 224",
+            "SELECT * FROM rc3 WHERE name LIKE 'NGC 224%' OR name LIKE 'NGC  224%'", show=4000)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", default="gaia,phat,simbad,papers")
     args = parser.parse_args(argv)
-    steps = {"gaia": probe_gaia, "phat": probe_phat, "simbad": probe_simbad, "papers": probe_papers}
+    steps = {"gaia": probe_gaia, "phat": probe_phat, "simbad": probe_simbad, "papers": probe_papers,
+             "abstracts": probe_abstracts, "phatcols": probe_phat_columns}
     for name in args.only.split(","):
         steps[name]()
     return 0
