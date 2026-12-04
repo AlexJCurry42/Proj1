@@ -100,7 +100,7 @@ def milkyway(n_points: int, real: dict, *, g_limit: float, reach_pc: float, seed
 
 COVER_ORDER = 11             # 1.7 arcmin cells
 RING_PC = 500.0
-MIN_COVER = 0.02
+MIN_COVER = 0.10           # below this the ring's density rests on too few stars
 
 
 def _sky_cells(xyz):
