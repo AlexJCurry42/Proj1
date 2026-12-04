@@ -3755,24 +3755,44 @@ await scenario('touch targets: toast ✕, legend ✕ and tour Skip answer across
   await ctx.close();
 });
 
-await scenario('sound effects: gestures tick, boot is silent, checkbox mutes', async () => {
+// Sound effects are OFF for a new visitor (owner's decision 32): one switch
+// turns them on and the choice is remembered (the dock's saved layers,
+// 'dsa-layers', key "Sound effects"); a saved choice, on or off, is kept
+// exactly; nothing plays before a deliberate action. (The Easter egg in
+// js/timeui.js has its own audio and its own trigger, untouched.)
+await scenario('sound effects: off for a new visitor, one switch turns them on and it is remembered; boot is silent', async () => {
   const { ctx, page } = await newPage(browser, baseURL);
   const sfx = () => page.evaluate(async () => (await import('/js/testhooks.js')).facts.sfx);
-  // Boot fires programmatic toggles — none of them may make a sound.
   assert((await sfx()) === 0, 'boot must be silent');
+  assert((await rowState(page, 'Sound effects')).checked === false, 'a new visitor starts with sound effects off');
   // A REAL pointer gesture unlocks audio (synthetic .click() does not).
   await page.click('#dock-collapse');
   await page.waitForTimeout(120);
   await page.click('#dock-collapse');
   await page.waitForTimeout(120);
-  // Two gesture toggles (the first click also unlocks the AudioContext).
   await flipRow(page, 'Coordinate grid');
   await page.waitForTimeout(150);
   await flipRow(page, 'Coordinate grid');
   await page.waitForTimeout(150);
-  const afterTicks = await sfx();
-  assert(afterTicks >= 1, `gesture toggles should tick (count ${afterTicks})`);
-  // Mute via the Sound effects checkbox: later gestures stay silent.
+  assert((await sfx()) === 0, `no sound while sound effects are off by default (count ${await sfx()})`);
+  // One switch turns them on, and it is saved.
+  await flipRow(page, 'Sound effects');
+  await page.waitForTimeout(150);
+  assert(await page.evaluate(() => JSON.parse(localStorage.getItem('dsa-layers') || '{}')['Sound effects'] === true),
+    'turning sound effects on must be remembered');
+  await flipRow(page, 'Coordinate grid');
+  await page.waitForTimeout(150);
+  const ticks = await sfx();
+  assert(ticks >= 1, `gesture toggles tick once sound effects are on (count ${ticks})`);
+  // Remembered: the next visit starts with them on, and boot is still silent.
+  await page.reload();
+  await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 });
+  await page.waitForTimeout(1500);
+  assert((await rowState(page, 'Sound effects')).checked === true, 'the saved choice must be kept on the next visit');
+  assert((await sfx()) === 0, 'boot must be silent with sound effects on');
+  // Switched off again: later gestures stay silent.
+  await page.click('#dock-collapse');
+  await page.waitForTimeout(120);
   await flipRow(page, 'Sound effects');
   await page.waitForTimeout(150);
   const muted = await sfx();
@@ -4194,8 +4214,15 @@ await scenario('sound: no audio context while muted; the context sleeps when idl
     `switching sound effects on must create the audio context in that same tap: ${JSON.stringify(enabled)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
-  // On: a tick, then sleep, then wake.
-  ({ ctx, page } = await newPage(browser, baseURL, { beforeGoto: spyAudio }));
+  // Saved ON (a person who chose sound before the default changed keeps it):
+  // a tick, then sleep, then wake.
+  ({ ctx, page } = await newPage(browser, baseURL, {
+    beforeGoto: async (c) => {
+      await spyAudio(c);
+      await c.addInitScript(() => { try { localStorage.setItem('dsa-layers', JSON.stringify({ 'Sound effects': true })); } catch (e) { /* private */ } });
+    }
+  }));
+  assert((await rowState(page, 'Sound effects')).checked === true, 'a saved "on" must stay on');
   await page.click('#dock-collapse');
   await page.waitForTimeout(120);
   await flipRow(page, 'Coordinate grid');

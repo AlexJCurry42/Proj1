@@ -21,7 +21,9 @@ let ctx = null;
 let master = null;
 /** @type {AudioBuffer | null} */
 let noiseBuf = null;
-let enabled = true;
+// Off until the person turns sound effects on (the dock applies their saved
+// choice at start: js/layersdock.js). Owner's decision 32: off by default.
+let enabled = false;
 
 // The audio hardware is only kept awake while something is (or was just)
 // playing. A running AudioContext holds the phone's audio output open —

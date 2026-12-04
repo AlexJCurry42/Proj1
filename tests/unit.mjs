@@ -3040,6 +3040,19 @@ await test('3-D legends: a measured direction and redshift, a distance computed 
   assert.match(map, /not the edge of the data/);
 });
 
+await test('sound effects: off unless switched on (decision 32); the tour and About never say sound is on', () => {
+  // The audio module starts silent until the dock applies the person's choice.
+  assert.match(repoFile('js/sound.js'), /^let enabled = false;/m, 'js/sound.js must start with sound effects off');
+  // The switch's default for someone with no saved choice (a saved one wins: js/dock.js addToggle).
+  const row = /addToggle\(catalogList, \{\s*label: 'Sound effects',[^}]*?checked: (true|false)/.exec(repoFile('js/layersdock.js'));
+  assert.ok(row, 'the Sound effects switch is built in js/layersdock.js');
+  assert.equal(row[1], 'false', 'a new visitor starts with sound effects off');
+  assert.match(repoFile('js/dock.js'), /const initial = saved \?\? checked;/, 'a saved choice, on or off, is kept exactly');
+  for (const f of ['js/guide.js', 'js/ui.js']) {
+    assert.doesNotMatch(userText(f).replace(/^import .*$/gm, ''), /sound|audio/i, `${f}: the first-visit tour and About must not say or imply sound is on`);
+  }
+});
+
 // ------------------------------------------------- parallax and distance ---
 
 await test('parallax: a distance only from a positive parallax with an error and S/N >= 5; every other case says why', async () => {

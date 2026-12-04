@@ -450,13 +450,15 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
     }
   });
   // Sound effects: the synthesized audio responses on flights, fades,
-  // toggles and panels (js/sound.js). All on-device, nothing fetched.
+  // toggles and panels (js/sound.js). All on-device, nothing fetched. Off for
+  // a new visitor (owner's decision 32); a saved choice, on or off, is kept
+  // exactly (js/dock.js: the 'layers' preference, key "Sound effects").
   const sfxToggle = addToggle(catalogList, {
-    label: 'Sound effects', color: '#64d2ff', checked: true, sub: true,
+    label: 'Sound effects', color: '#64d2ff', checked: false, sub: true,
     // `how` says whether a tap flipped it: see setSfxEnabled.
     onToggle: (v, how) => setSfxEnabled(v, how)
   });
-  setSfxEnabled(sfxToggle.isChecked()); // saved OFF never boot-fires: sync explicitly
+  setSfxEnabled(sfxToggle.isChecked()); // an off switch never boot-fires: sync explicitly
 
   return { onTrackingStart };
 }
