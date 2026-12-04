@@ -56,6 +56,10 @@ const radec = (raDeg, decDeg, r) => {
   return [r * Math.cos(b) * Math.cos(a), r * Math.cos(b) * Math.sin(a), r * Math.sin(b)];
 };
 
+/** Where a name sits beside its dot, in the order tried. @typedef {'right'|'left'|'right-up'|'right-down'} Side */
+/** @type {readonly Side[]} */
+const SIDES = Object.freeze(['right', 'left', 'right-up', 'right-down']);
+
 /** Lower rank wins a collision. @type {Record<string, number>} */
 // The Sun anchors the Solar System's scene: it keeps its name over Earth's when the two collide.
 const RANK = { sun: -1, earth: 0, planet: 1, spacecraft: 2, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
@@ -88,7 +92,12 @@ export const FIXED_MARKERS = Object.freeze([
  * Each comes with its opacity: rules H2 and H3 fade it, they never switch it.
  * Among markers of one rank the brighter thing (a known magnitude) is placed
  * first, then the nearer: Andromeda keeps its name over M110.
- * @returns {{marker: Marker, x: number, y: number, alpha: number}[]}
+ * A name sits to the right of its dot; where that would cover a name
+ * already placed or another marker's dot it tries the left, then half a
+ * line above or below on the right (a moon beside its planet keeps its
+ * name); only where every place collides with placed names does it give way.
+ * @returns {{marker: Marker, x: number, y: number, alpha: number, side: Side,
+ *            box: {x: number, y: number, w: number, h: number}}[]}
  */
 export function placeMarkers(fs, markers) {
   const byId = new Map(markers.map((m) => [m.id, m]));
@@ -117,15 +126,33 @@ export function placeMarkers(fs, markers) {
   }
   candidates.sort((a, b) => RANK[a.marker.kind] - RANK[b.marker.kind]
     || (a.marker.absMag ?? Infinity) - (b.marker.absMag ?? Infinity) || a.w - b.w);
-  /** @type {{marker: Marker, x: number, y: number, alpha: number, box: {x: number, y: number, w: number, h: number}}[]} */
+  /** @typedef {{x: number, y: number, w: number, h: number}} Box */
+  /** @type {{marker: Marker, x: number, y: number, alpha: number, side: Side, box: Box}[]} */
   const placed = [];
+  /** @param {Box} a @param {Box} b */
+  const meet = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  /** @param {Box} box */
+  const free = (box) => !placed.some((p) => meet(box, p.box));
+  // Every candidate's dot, so a name prefers the side that leaves the others' dots uncovered.
+  const dots = candidates.map((c) => ({ c, box: { x: c.x - DOT_PX / 2, y: c.y - DOT_PX / 2, w: DOT_PX, h: DOT_PX } }));
+  /** @param {Box} box @param {object} self */
+  const clear = (box, self) => free(box) && !dots.some((d) => d.c !== self && meet(box, d.box));
   for (const c of candidates) {
     if (placed.length >= MAX_MARKERS) break;
-    const box = { x: c.x - DOT_PX / 2, y: c.y - LABEL_H / 2, w: DOT_PX + 4 + c.marker.name.length * CHAR_PX, h: LABEL_H };
-    if (placed.some((p) => box.x < p.box.x + p.box.w && p.box.x < box.x + box.w && box.y < p.box.y + p.box.h && p.box.y < box.y + box.h)) continue;
-    placed.push({ marker: c.marker, x: c.x, y: c.y, alpha: c.alpha, box });
+    const w = DOT_PX + 4 + c.marker.name.length * CHAR_PX, y = c.y - LABEL_H / 2;
+    /** @type {Record<Side, Box>} */
+    const boxes = {
+      right: { x: c.x - DOT_PX / 2, y, w, h: LABEL_H },
+      left: { x: c.x + DOT_PX / 2 - w, y, w, h: LABEL_H },
+      // The text half a line above or below the dot, the dot still on its object.
+      'right-up': { x: c.x - DOT_PX / 2, y: y - LABEL_H / 2, w, h: LABEL_H },
+      'right-down': { x: c.x - DOT_PX / 2, y: y + LABEL_H / 2, w, h: LABEL_H }
+    };
+    const side = SIDES.find((k) => clear(boxes[k], c)) ?? SIDES.find((k) => free(boxes[k]));
+    if (!side) continue;
+    placed.push({ marker: c.marker, x: c.x, y: c.y, alpha: c.alpha, side, box: boxes[side] });
   }
-  return placed.map(({ marker, x, y, alpha }) => ({ marker, x, y, alpha }));
+  return placed;
 }
 
 /** The overlay: pooled elements, redrawn by the mode after each frame. @param {HTMLElement} parent */
@@ -162,12 +189,19 @@ export function createMarkerOverlay(parent) {
     /** @param {FrameState} fs */
     update(fs) {
       const shown = placeMarkers(fs, [...sets.values()].flat());
-      shown.forEach(({ marker, x, y, alpha }, i) => {
+      shown.forEach(({ marker, x, y, alpha, side }, i) => {
         const el = element(i);
         el.style.display = 'flex';
+        // On the left the text comes first and the element ends at the dot's right edge.
+        el.style.flexDirection = side === 'left' ? 'row-reverse' : 'row';
+        // Above or below: the whole row moves half a line and the dot moves back onto its object.
+        const lift = side === 'right-up' ? -LABEL_H / 2 : side === 'right-down' ? LABEL_H / 2 : 0;
+        /** @type {HTMLElement} */ (el.firstChild).style.transform = lift ? `translateY(${-lift}px)` : '';
         el.style.color = COLOUR[marker.kind];
         el.style.opacity = alpha >= 1 ? '' : alpha.toFixed(3);
-        el.style.transform = `translate(${(x - DOT_PX / 2).toFixed(1)}px, ${(y - LABEL_H / 2).toFixed(1)}px)`;
+        el.style.transform = side === 'left'
+          ? `translate(${(x + DOT_PX / 2).toFixed(1)}px, ${(y - LABEL_H / 2).toFixed(1)}px) translateX(-100%)`
+          : `translate(${(x - DOT_PX / 2).toFixed(1)}px, ${(y - LABEL_H / 2 + lift).toFixed(1)}px)`;
         /** @type {ChildNode} */ (el.lastChild).textContent = marker.name;
       });
       for (let i = shown.length; i < pool.length; i++) pool[i].style.display = 'none';

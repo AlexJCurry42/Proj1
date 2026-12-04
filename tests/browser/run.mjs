@@ -3553,8 +3553,10 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   const shots = process.env.UNIVERSE_SHOTS;
   const shot = async (name) => { if (shots) { await mkdir(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, `${name}.png`) }); } };
   await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
-  // A fixed instant: the views below are framed for where the bodies are then (the Moon moves 13 degrees a day).
-  await page.evaluate(async () => (await import('./js/clock.js')).setAppTime(new Date('2026-12-04T07:00:00Z')));
+  // A fixed instant: the views below are framed for where the bodies are then (the Moon moves 13 degrees a
+  // day). 09:00 UTC on 4 Dec 2026 puts the Moon's dot just beside the text "Earth", where its name used to be
+  // dropped (Checks 47292682041); names now take the other side or half a line up (markers.js).
+  await page.evaluate(async () => (await import('./js/clock.js')).setAppTime(new Date('2026-12-04T09:00:00Z')));
   const read = async (clip) => {
     const r = await page.evaluate(async (c) => (await import('./js/universe/mode.js')).universeReadPixels(c), clip || null);
     return { w: r.w, h: r.h, ch: r.ch, data: Buffer.from(r.data, 'base64') };

@@ -2634,6 +2634,26 @@ await test('universe/markers: a name belongs to what is in the scene; Earth alwa
   assert.deepEqual(lg, ['Earth'], `from the Local Group, Earth is marked, not the Sun: ${lg}`);
 });
 
+await test('universe/markers: a name whose dot sits under another name\'s text moves to the other side, never lost (the Moon beside Earth, 2026-12-04T09:00Z)', async () => {
+  const M = await import('../js/universe/markers.js');
+  const SS = await import('../js/universe/solarsystem.js');
+  const earth = M.FIXED_MARKERS.find((x) => x.id === 'home:earth');
+  // The browser scenario's Earth and Moon view at the instant it failed on GitHub (Checks 47292682041): the Moon,
+  // 45 px east of Earth, fell under the text "Earth" and its name was dropped.
+  const fs = U.camera.frameState({ focus: [0, 0, 0], logD: 9.05, yaw: 0.6, pitch: 0.3 }, PHONE_VIEW);
+  for (const iso of ['2026-12-04T07:00:00Z', '2026-12-04T08:00:00Z', '2026-12-04T09:00:00Z', '2026-12-04T12:00:00Z']) {
+    const moon = SS.solarSystemAt(new Date(iso)).markers.find((x) => x.id === 'body:moon');
+    const shown = M.placeMarkers(fs, [earth, moon]);
+    assert.deepEqual(shown.map((x) => x.marker.name).sort(), ['Earth', 'Moon'], `${iso}: both named`);
+    // No two label boxes overlap, whichever side each label took.
+    const [a, b] = shown.map((x) => x.box);
+    assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${iso}: boxes overlap ${JSON.stringify(shown.map((x) => [x.side, x.box]))}`);
+  }
+  // Two names on one spot still collide: the lower rank gives way.
+  const twin = { ...earth, id: 'twin', name: 'Twin', kind: 'planet', radiusM: undefined };
+  assert.deepEqual(M.placeMarkers(fs, [earth, twin]).map((x) => x.marker.name), ['Earth']);
+});
+
 await test('universe/smallbodies: Kepler motion at the clock, on the lattice; spacecraft extended in a straight line', async () => {
   const SB = await import('../js/universe/smallbodies.js');
   const { AU_M } = U.units;
