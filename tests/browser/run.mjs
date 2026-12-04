@@ -3861,15 +3861,26 @@ await scenario('universe map: ?universe=1 opens the map on the whole universe, d
   const turned = await universeDebug(page);
   assert(Math.abs(turned.view.yaw - zoomed.view.yaw) > 0.2 && turned.frames > zoomed.frames, 'a drag must orbit and redraw');
   // Back to the sky through the Sky | Universe switch: the sky and its controls return, the switches follow, the GPU is given back.
+  // The canvas is read in the exit's own event (the same task as the exit), not after a wall-clock wait
+  // that a busy machine can stretch past the 500 ms grace.
+  await page.evaluate(async () => {
+    const mode = window.__universeMode = await import('./js/universe/mode.js');
+    window.__atExit = null;
+    document.addEventListener('universe:state', (e) => { if (e.detail.state === 'off' && !window.__atExit) window.__atExit = mode.universeDebug(); });
+  });
   await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => window.__atExit, null, { timeout: 10000 });
+  const atExit = await page.evaluate(() => ({ state: window.__atExit.state, canvas: window.__atExit.canvas, live: window.__atExit.live, releasePending: window.__atExit.releasePending }));
+  assert(atExit.state === 'off' && atExit.canvas?.width === 1 && atExit.canvas.height === 1, `leaving shrinks the canvas at once: ${JSON.stringify(atExit)}`);
+  assert(atExit.live && atExit.releasePending, `the GPU session is kept for the grace period, not dropped at once: ${JSON.stringify(atExit)}`);
   await page.waitForTimeout(200);
   d = await universeDebug(page);
-  assert(d.state === 'off' && d.canvas.width === 1, `leaving shrinks the canvas at once: ${JSON.stringify(d.canvas)}`);
+  assert(d.state === 'off', `the map is off: ${d.state}`);
   assert(await page.evaluate(() => getComputedStyle(document.getElementById('aladin-lite-div')).visibility === 'visible'), 'the sky is back');
   assert((await rowState(page, 'Map of the universe')).checked === false, 'the dock switch follows the exit');
   assert(await visible(page, '#layer-dock') && await page.evaluate(() => document.querySelector('#world-switch [aria-checked="true"]')?.textContent) === 'Sky', 'the dock and the Sky side of the switch come back');
   assert(!(await visible(page, '#universe-marks')) && !(await visible(page, '#universe-readout')), 'the map chrome is gone');
-  await page.waitForTimeout(1000);
+  await page.waitForFunction(() => !window.__universeMode.universeDebug().releasePending, null, { timeout: 10000 }).catch(() => {});
   d = await universeDebug(page);
   assert(!d.live && !d.canvas && !d.releasePending, `the GPU session must be released after the grace period: ${JSON.stringify(d)}`);
   assert(await page.evaluate(() => !document.getElementById('cosmos-canvas') && !document.getElementById('universe-marks')), 'no map canvas or overlay remains');
@@ -3918,7 +3929,8 @@ await scenario('universe map: the label "Observed sky" | "3D map" names the view
   };
   const l = await label();
   assert(l.role === 'status' && l.live === 'polite' && !l.focusable, `a polite live region, not focusable: ${JSON.stringify(l)}`);
-  await checkAllSizes('Observed sky', 'in the sky');
+  // Back from the map that ?universe=1 opened, the sky is said to be seen from Earth.
+  await checkAllSizes('Observed sky from Earth', 'in the sky');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'label-sky.png') });
   // The text changes in the same task as the scene: read it in the scene's own event.
   await page.evaluate(() => {
@@ -3939,8 +3951,79 @@ await scenario('universe map: the label "Observed sky" | "3D map" names the view
   // Back to the sky.
   await page.click('#world-switch button:first-child');
   await page.waitForFunction(() => window.__labelAtSwitch.length === 2, null, { timeout: 10000 });
-  assert(JSON.stringify((await page.evaluate(() => window.__labelAtSwitch))[1]) === '[false,"Observed sky"]', 'the label turns back to "Observed sky" with the sky');
-  await checkAllSizes('Observed sky', 'back in the sky');
+  assert(JSON.stringify((await page.evaluate(() => window.__labelAtSwitch))[1]) === '[false,"Observed sky from Earth"]', 'the label turns back to "Observed sky from Earth" with the sky');
+  await checkAllSizes('Observed sky from Earth', 'back in the sky');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: the Sky | Universe switch hands the subject over: the map opens on the sky\'s object or along its centre, the sky lands back on it', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', geolocation: false, beforeGoto: routeUniverseFixture });
+  // ?universe=1 opens the map; back to the sky first, where this begins.
+  await cosmosOn(page);
+  await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => !document.body.classList.contains('universe-on'), null, { timeout: 10000 });
+  await navHooks(page);
+  await page.evaluate(async () => { window.__nav.state = await import('/js/navstate.js'); });
+  const skyState = () => page.evaluate(() => { const v = window.__nav.state.getViewState(); return { ra: v.sky.raDeg, dec: v.sky.decDeg, fov: v.sky.fovDeg, surveyId: v.surveyId }; });
+  const mapOn = async () => {
+    await page.click('#world-switch button:last-child');
+    await cosmosOn(page);
+  };
+  const viewLabel = () => page.evaluate(() => document.getElementById('view-label').textContent);
+  const skyBack = async () => {
+    assert(await viewLabel() === '3D map', `in the map the label reads "3D map": ${await viewLabel()}`);
+    await page.click('#world-switch button:first-child');
+    await page.waitForFunction(() => !document.body.classList.contains('universe-on') && window.__nav.owner.viewOwner() === null, null, { timeout: 10000 });
+    await page.waitForTimeout(300);
+    assert(await viewLabel() === 'Observed sky from Earth', `landed from the map, the label says the sky is seen from Earth: ${await viewLabel()}`);
+  };
+  /** A map vector's sky direction. */
+  const radec = (v) => { const r = Math.hypot(...v); return { ra: ((Math.atan2(v[1], v[0]) * 180 / Math.PI) + 360) % 360, dec: Math.asin(v[2] / r) * 180 / Math.PI }; };
+
+  // 1. An object the map knows (the fixture's Large Magellanic Cloud), selected in the sky.
+  const LMC = { ra: 80.8942, dec: -69.7561 };
+  await page.evaluate(([ra, dec]) => window.__nav.commands.dispatch({ type: 'object.select', payload: { record: { name: 'Large Magellanic Cloud', ra, dec }, fovDeg: 8 }, source: 'manual' }), [LMC.ra, LMC.dec]);
+  await settledAt(page, LMC, 0.05, 'the sky on the LMC');
+  // A sky centre a little off the object, so landing on it is a real move.
+  await page.evaluate(([ra, dec]) => window.__nav.commands.dispatch({ type: 'sky.goto', payload: { raDeg: ra + 6, decDeg: dec + 2, fovDeg: 8, animate: false }, source: 'manual' }), [LMC.ra, LMC.dec]);
+  await page.waitForTimeout(300);
+  const before = await skyState();
+  await mapOn();
+  let d;
+  for (let i = 0; i < 120; i++) {
+    d = await universeDebug(page);
+    // The readout and Earth's place are read from the frame drawn after the opening.
+    if (d.opened?.kind === 'object' && d.earth && /with Earth marked/.test(d.readout)) break;
+    await page.waitForTimeout(250);
+  }
+  assert(d.opened?.kind === 'object' && d.opened.id === 'lvdb:lmc', `the map opens on the sky's object: ${JSON.stringify(d.opened)}`);
+  const focusAt = radec(d.view.focus);
+  assert(sepDeg(focusAt, LMC) < 0.5 && Math.hypot(...d.view.focus) > 1e20, `the map's focus is the LMC, at its distance: ${JSON.stringify(focusAt)} ${Math.hypot(...d.view.focus)}`);
+  const vp = page.viewportSize();
+  assert(d.earth && d.earth.x > 0 && d.earth.x < vp.width && d.earth.y > 0 && d.earth.y < vp.height, `Earth stays in view: ${JSON.stringify(d.earth)}`);
+  assert(/Large Magellanic Cloud, with Earth marked/.test(d.readout), `the readout names it: ${d.readout}`);
+  await skyBack();
+  const landed = await skyState();
+  assert(sepDeg(landed, LMC) < 0.5, `the sky lands on the object: ${JSON.stringify(landed)}`);
+  assert(Math.abs(landed.fov / before.fov - 1) < 0.01 && landed.surveyId === before.surveyId, `field of view and band restored: ${JSON.stringify(before)} -> ${JSON.stringify(landed)}`);
+
+  // 2. Nothing selected: the map looks out from Earth along the sky's centre; back returns the same view.
+  await page.evaluate(() => window.__nav.commands.dispatch({ type: 'object.close', source: 'manual' }));
+  await page.evaluate(() => window.__nav.commands.dispatch({ type: 'sky.goto', payload: { raDeg: 150, decDeg: 30, fovDeg: 60, animate: false }, source: 'manual' }));
+  await page.waitForTimeout(300);
+  const wide = await skyState();
+  await mapOn();
+  d = await universeDebug(page);
+  assert(d.opened?.kind === 'along' && d.view.focus.every((x) => x === 0) && Math.abs(d.view.logD - 27.117) < 0.01, `looking from Earth at the default scale: ${JSON.stringify(d.opened)} ${JSON.stringify(d.view)}`);
+  const look = radec([-Math.cos(d.view.pitch) * Math.cos(d.view.yaw), -Math.cos(d.view.pitch) * Math.sin(d.view.yaw), -Math.sin(d.view.pitch)]);
+  assert(sepDeg(look, wide) < 1e-4, `along the sky's centre: ${JSON.stringify(look)} vs ${JSON.stringify(wide)}`);
+  const t0 = Date.now(), frames0 = d.frames;
+  for (let i = 0; i < 120 && !/Looking out from Earth/.test(d.readout); i++) { await page.waitForTimeout(250); d = await universeDebug(page); }
+  assert(/Looking out from Earth/.test(d.readout), `the readout says it looks from Earth: ${d.readout} [${Date.now() - t0} ms, frames ${frames0} -> ${d.frames}, looping ${d.looping}]`);
+  await skyBack();
+  const again = await skyState();
+  assert(sepDeg(again, wide) < 1e-4 && Math.abs(again.fov / wide.fov - 1) < 1e-3 && again.surveyId === wide.surveyId, `back to the same view: ${JSON.stringify(wide)} -> ${JSON.stringify(again)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

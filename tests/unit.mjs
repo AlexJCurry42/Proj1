@@ -3455,7 +3455,7 @@ await test('universe/mode: lazy, behind the development switch, and in step with
   const dock = read('js/layersdock.js');
   const entry = read('js/mapentry.js');
   assert.match(dock, /universeMap\s*\?\s*await openUniverseMap\(v\)\s*:\s*await \(await import\('\.\/cosmos3d\.js'\)\)\.setCosmicWeb\(/);
-  assert.match(entry, /return \(await import\('\.\/universe\/mode\.js'\)\)\.setUniverseMap\(on\);/);
+  assert.match(entry, /const mode = await import\('\.\/universe\/mode\.js'\);\n  if \(!on\) return mode\.setUniverseMap\(false\);/);
   assert.match(entry, /readPref\('universe-dev', false\) === true/);
   assert.match(entry, /export function initUniverseEntry\(dockSwitch\) \{\n  if \(!universeMapEnabled\(\)\) return;/);
   const others = readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js') && f !== 'mapentry.js');
@@ -3488,11 +3488,120 @@ await test('mapentry: the view label names what is on screen; the map only once 
   // Loading or failed: the sky is still what is seen, so nothing names the map yet.
   assert.equal(viewLabelText('loading'), 'Observed sky');
   assert.equal(viewLabelText('failed'), 'Observed sky');
+  // Back from the map, the sky is said to be seen from Earth; the map itself is never "from Earth".
+  assert.equal(viewLabelText('off', true), 'Observed sky from Earth');
+  assert.equal(viewLabelText('failed', true), 'Observed sky from Earth');
+  assert.equal(viewLabelText('on', true), '3D map');
   // It changes with the scene: mode.js fires the event in the same call that switches the scene over.
   const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   const mode = read('js/universe/mode.js');
   assert.match(mode, /document\.body\.classList\.add\('cosmos-on', 'universe-on'\);[^]*?announce\('on', 'request'\);/);
-  assert.match(read('js/mapentry.js'), /label\.textContent = viewLabelText\(on \? 'on' : 'off'\);/);
+  assert.match(read('js/mapentry.js'), /label\.textContent = viewLabelText\(on \? 'on' : 'off', landedFromMap\);/);
+  assert.match(read('js/mapentry.js'), /if \(mapOn && !on\) landedFromMap = true;\n    mapOn = on;/);
+});
+
+await test('universe/camera: sky and map hand their subject over: directions round-trip, object, direction or unchanged', async () => {
+  const L = await import('../js/universe/camera.js');
+  const { LOG_D_MAX } = await import('../js/universe/camera.js');
+  const { raDecToVec } = await import('../js/astro.js');
+  const sepRad = (a, b) => { const u = raDecToVec(a.raDeg, a.decDeg), v = raDecToVec(b.raDeg, b.decDeg); return Math.atan2(Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]), u[0] * v[0] + u[1] * v[1] + u[2] * v[2]); };
+  // Sky -> map -> sky directions round-trip within 1e-6 rad, at any length, across the RA wrap and near the poles.
+  for (const [ra, dec] of [[0, 0], [359.9999, 12.5], [187.706, 12.391], [80.8942, -69.7561], [10, 89.99], [200, -89.99], [123.4, -0.001]]) {
+    for (const r of [1, 4e16, 3e26]) {
+      const back = L.raDecOf(L.dirOf(ra, dec).map((x) => x * r));
+      assert.ok(sepRad({ raDeg: ra, decDeg: dec }, back) < 1e-6, `${ra},${dec} at ${r} m round-trips: ${JSON.stringify(back)}`);
+    }
+    // ...and map -> sky -> map.
+    const v = [Math.cos(ra), Math.sin(dec), 0.3];
+    const n = Math.hypot(...v), rd = L.raDecOf(v), w = L.dirOf(rd.raDeg, rd.decDeg);
+    assert.ok(Math.acos(Math.min(1, (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]) / n)) < 1e-6);
+  }
+  assert.equal(L.raDecOf([0, 0, 0]), null);
+  // Looking along a direction: the camera's forward (minus "back") is the direction, focus Earth, the default scale.
+  const back = (p) => [Math.cos(p.pitch) * Math.cos(p.yaw), Math.cos(p.pitch) * Math.sin(p.yaw), Math.sin(p.pitch)];
+  const along = L.poseAlong(L.dirOf(187.706, 12.391));
+  assert.deepEqual(along.focus, [0, 0, 0]);
+  assert.equal(along.logD, LOG_D_MAX);
+  assert.ok(sepRad({ raDeg: 187.706, decDeg: 12.391 }, L.raDecOf(back(along).map((x) => -x))) < 1e-6);
+  // The map's things (world metres).
+  const MPC = 3.0856775814913673e22;
+  const virgo = { id: 'cluster:virgo', names: ['Virgo Cluster', 'M87'], posM: L.dirOf(187.706, 12.391).map((x) => x * 16.5 * MPC) };
+  const lmc = { id: 'lvdb:lmc', names: ['Large Magellanic Cloud'], posM: L.dirOf(80.8942, -69.7561).map((x) => x * 0.04959 * MPC) };
+  const earth = { id: 'home:earth', names: ['Earth'], posM: [0, 0, 0] };
+  const objects = [earth, virgo, lmc];
+  const sky = { raDeg: 10, decDeg: 20, fovDeg: 60 };
+  // (a) A selection the map knows, by id, by any name (case and punctuation aside), or by direction alone.
+  for (const selection of [{ id: 'cluster:virgo', raDeg: 0, decDeg: 0 }, { name: 'm 87', raDeg: 0, decDeg: 0 }, { name: 'Messier 87', raDeg: 187.7062, decDeg: 12.3911 }]) {
+    const plan = L.openingPlan({ selection, sky }, objects);
+    assert.equal(plan.kind, 'object', JSON.stringify(selection));
+    assert.equal(plan.object.id, 'cluster:virgo');
+  }
+  // Framed on it with Earth in view (within 20 degrees of the centre, the short side's half-field).
+  const pose = L.poseFor(L.openingPlan({ selection: { name: 'Large Magellanic Cloud', raDeg: 80.8942, decDeg: -69.7561 }, sky }, objects));
+  assert.deepEqual(pose.focus, lmc.posM);
+  const b = back(pose), d = 10 ** pose.logD, eye = pose.focus.map((x, i) => x + b[i] * d);
+  const toEarth = eye.map((x) => -x), fwd = b.map((x) => -x);
+  const offDeg = Math.acos((toEarth[0] * fwd[0] + toEarth[1] * fwd[1] + toEarth[2] * fwd[2]) / Math.hypot(...toEarth)) * 180 / Math.PI;
+  assert.ok(offDeg > 5 && offDeg < 20, `Earth stays in view, ${offDeg} degrees off centre`);
+  // (c) A selection the map does not know stays a direction, and the readout says so; no distance is invented.
+  const dirPlan = L.openingPlan({ selection: { name: 'Some quasar', raDeg: 30, decDeg: -40 }, sky }, objects);
+  assert.equal(dirPlan.kind, 'direction');
+  assert.deepEqual(L.poseFor(dirPlan).focus, [0, 0, 0]);
+  assert.match(L.openingLine(dirPlan), /from Earth.*direction only/);
+  assert.doesNotMatch(L.openingLine(dirPlan), /light-years|\d/);
+  // (b) Nothing selected: looking out from Earth along the sky's centre; a narrow sky centred on a known thing opens on it.
+  assert.equal(L.openingPlan({ selection: null, sky }, objects).kind, 'along');
+  assert.equal(L.openingPlan({ selection: null, sky: { raDeg: 187.71, decDeg: 12.39, fovDeg: 60 } }, objects).kind, 'along');
+  assert.equal(L.openingPlan({ selection: null, sky: { raDeg: 187.71, decDeg: 12.39, fovDeg: 2 } }, objects).object?.id, 'cluster:virgo');
+  assert.match(L.openingLine(L.openingPlan({ selection: null, sky }, objects)), /from Earth/);
+  assert.equal(L.openingPlan({ selection: null, sky: null }, objects).kind, 'none');
+  assert.equal(L.poseFor({ kind: 'none' }), null);
+  // Earth is never a subject.
+  assert.equal(L.findObject({ name: 'Earth', raDeg: 0, decDeg: 0 }, objects), null);
+  // Map -> sky: the opened thing hands back the sky's own position for it; another focus, its direction from Earth; Earth, unchanged.
+  const openedPlan = L.openingPlan({ selection: { name: 'M87', raDeg: 187.7058, decDeg: 12.3912 }, sky }, objects);
+  assert.deepEqual(L.landingPlan(virgo.posM, openedPlan), { kind: 'direction', raDeg: 187.7058, decDeg: 12.3912, name: 'M87' });
+  const toLmc = L.landingPlan(lmc.posM, openedPlan);
+  assert.ok(toLmc.kind === 'direction' && sepRad(toLmc, { raDeg: 80.8942, decDeg: -69.7561 }) < 1e-6 && toLmc.name === null);
+  assert.deepEqual(L.landingPlan([0, 0, 0], openedPlan), { kind: 'unchanged' });
+  assert.deepEqual(L.landingPlan([1e6, 0, 0], null), { kind: 'unchanged' });
+  assert.equal(L.landingPlan([0, 0, 1e20], L.openingPlan({ selection: null, sky }, objects)).decDeg, 90);
+});
+
+await test('mapentry: the hand-over\'s sky side: what the sky shows, and the commands that land it', async () => {
+  const { handoffFrom, landingCommands } = await import('../js/mapentry.js');
+  const state = (ra, dec, fov, surveyId = 'P/SDSS9/color') => ({ schemaVersion: 1, scene: 'sky', timeUtc: null, sky: { raDeg: ra, decDeg: dec, fovDeg: fov, projection: 'SIN' }, surveyId, selection: null });
+  assert.deepEqual(handoffFrom(state(10, 20, 60), { name: 'M87', aliases: ['Virgo A', 3], ra: 187.7, dec: 12.4 }),
+    { selection: { id: null, name: 'M87', aliases: ['Virgo A'], raDeg: 187.7, decDeg: 12.4 }, sky: { raDeg: 10, decDeg: 20, fovDeg: 60 } });
+  assert.equal(handoffFrom(state(10, 20, 60), null).selection, null);
+  assert.equal(handoffFrom(state(10, 20, 60), { name: 'x', ra: NaN, dec: 0 }).selection, null);
+  const before = { raDeg: 10, decDeg: 20, fovDeg: 60, surveyId: 'P/SDSS9/color' };
+  // A direction: centred on it, the field of view and band of before.
+  assert.deepEqual(landingCommands({ kind: 'direction', raDeg: 187.7, decDeg: 12.4 }, before, state(10, 20, 60, 'P/PanSTARRS/DR1/color-z-zg-g')), [
+    { type: 'survey.select', payload: { surveyId: 'P/SDSS9/color' }, source: 'system' },
+    { type: 'sky.goto', payload: { raDeg: 187.7, decDeg: 12.4, fovDeg: 60, animate: false }, source: 'system' }]);
+  // Unchanged: nothing to do when the sky is still where it was; back to it if it moved.
+  assert.deepEqual(landingCommands({ kind: 'unchanged' }, before, state(10, 20, 60)), []);
+  assert.deepEqual(landingCommands({ kind: 'unchanged' }, before, state(11, 20, 60)), [{ type: 'sky.goto', payload: { raDeg: 10, decDeg: 20, fovDeg: 60, animate: false }, source: 'system' }]);
+  assert.deepEqual(landingCommands(null, before, state(11, 20, 60)), []);
+  // Both ways end to end: a sky direction opens the map on it, the map's focus lands the sky on it;
+  // a focus with no sky direction (Earth itself) keeps the sky's previous view.
+  const C = await import('../js/universe/camera.js');
+  const virgo = { id: 'cluster:virgo', names: ['Virgo Cluster'], posM: C.dirOf(187.706, 12.391).map((x) => x * 5e23) };
+  const objects = [{ id: 'home:earth', names: ['Earth'], posM: [0, 0, 0] }, virgo];
+  const opened = C.openingPlan(handoffFrom(state(10, 20, 60), { name: 'Virgo Cluster', ra: 187.706, dec: 12.391 }), objects);
+  assert.equal(opened.kind, 'object');
+  assert.deepEqual(landingCommands(C.landingPlan(C.poseFor(opened).focus, opened), before, state(10, 20, 60)),
+    [{ type: 'sky.goto', payload: { raDeg: 187.706, decDeg: 12.391, fovDeg: 60, animate: false }, source: 'system' }]);
+  const along = C.openingPlan(handoffFrom(state(10, 20, 60), null), objects);
+  assert.equal(along.kind, 'along');
+  const earthFocus = C.landingPlan(C.poseFor(along).focus, along);
+  assert.deepEqual(earthFocus, { kind: 'unchanged' });
+  assert.deepEqual(landingCommands(earthFocus, before, state(10, 20, 60)), [], 'the sky keeps its view');
+  assert.deepEqual(landingCommands(earthFocus, before, state(10, 20, 30)), [{ type: 'sky.goto', payload: { raDeg: 10, decDeg: 20, fovDeg: 60, animate: false }, source: 'system' }], 'the sky gets its previous view back');
+  // Every command it makes is one the dispatcher accepts.
+  const { checkCommand } = await import('../js/commands.js');
+  for (const c of landingCommands({ kind: 'direction', raDeg: 359.99, decDeg: -89.9 }, before, state(10, 20, 60, 'P/PanSTARRS/DR1/color-z-zg-g'))) assert.ok(checkCommand(c).ok, JSON.stringify(c));
 });
 
 await test('universe/layers/bodies: a depth-only pass is not counted as drawn', async () => {

@@ -12,6 +12,7 @@
 
 import { readPref, writePref } from './prefs.js';
 import { dispatch } from './commands.js';
+import { getViewState, selectionRecord } from './navstate.js';
 
 /**
  * What the address asks of the development switch: `universe=1` or
@@ -45,14 +46,83 @@ export function universeMapEnabled() {
   return readPref('universe-dev', false) === true;
 }
 
+/** @typedef {import('./types/navigation.js').ViewState} ViewState */
+/** @typedef {import('./types/navigation.js').Command} Command */
+/** @typedef {{raDeg: number, decDeg: number, fovDeg: number, surveyId: string | null}} SkyBefore */
+
+/**
+ * What the sky shows, handed to the map on entry (js/universe/camera.js):
+ * the detail panel's object, if one is open, and the view's centre and field.
+ * @param {ViewState} state @param {Record<string, any> | null} record the detail panel's record
+ * @returns {{selection: {id: string | null, name: string | null, aliases: string[], raDeg: number, decDeg: number} | null,
+ *            sky: {raDeg: number, decDeg: number, fovDeg: number} | null}}
+ */
+export function handoffFrom(state, record) {
+  const ok = (/** @type {unknown} */ x) => typeof x === 'number' && Number.isFinite(x);
+  const selection = record && ok(record.ra) && ok(record.dec) && Math.abs(record.dec) <= 90 ? {
+    id: typeof record.id === 'string' ? record.id : null,
+    name: typeof record.name === 'string' ? record.name : null,
+    aliases: Array.isArray(record.aliases) ? record.aliases.filter((a) => typeof a === 'string') : [],
+    raDeg: record.ra, decDeg: record.dec
+  } : null;
+  return { selection, sky: state.sky ? { raDeg: state.sky.raDeg, decDeg: state.sky.decDeg, fovDeg: state.sky.fovDeg } : null };
+}
+
+/**
+ * The commands that land the sky after the map (rule 2 of the hand-over):
+ * centred on the map's direction from Earth with the band and field of view
+ * the sky had before the map; or, when the map hands back no direction (its
+ * focus was Earth), exactly the view the sky had. At once: no flight.
+ * @param {{kind: 'unchanged'} | {kind: 'direction', raDeg: number, decDeg: number} | null} back the map's hand-back
+ * @param {SkyBefore | null} before the sky as the map was entered
+ * @param {ViewState} now
+ * @returns {Command[]}
+ */
+export function landingCommands(back, before, now) {
+  if (!back) return [];
+  /** @type {Command[]} */
+  const out = [];
+  if (before?.surveyId && now.surveyId !== before.surveyId) out.push({ type: 'survey.select', payload: { surveyId: before.surveyId }, source: 'system' });
+  const fovDeg = before?.fovDeg ?? now.sky?.fovDeg;
+  const to = back.kind === 'direction' ? { raDeg: back.raDeg, decDeg: back.decDeg } : before;
+  if (to && fovDeg !== undefined) {
+    const cur = now.sky;
+    const d2r = Math.PI / 180;
+    const sep = cur ? Math.acos(Math.min(1, Math.sin(cur.decDeg * d2r) * Math.sin(to.decDeg * d2r) +
+      Math.cos(cur.decDeg * d2r) * Math.cos(to.decDeg * d2r) * Math.cos((cur.raDeg - to.raDeg) * d2r))) / d2r : Infinity;
+    if (!cur || sep > 2e-5 || Math.abs(cur.fovDeg / fovDeg - 1) > 2e-3) {
+      out.push({ type: 'sky.goto', payload: { raDeg: to.raDeg, decDeg: to.decDeg, fovDeg, animate: false }, source: 'system' });
+    }
+  }
+  return out;
+}
+
+/** @type {SkyBefore | null} the sky as the map was last entered */
+let skyBefore = null;
+
 /**
  * Enter (true) or leave (false) the map: the one lazy import of js/universe/.
- * Resolves to whether the map is now in the state asked for.
+ * Entering hands the map what the sky shows (handoffFrom), so it opens on
+ * it. Resolves to whether the map is now in the state asked for.
  * @param {boolean} on
  * @returns {Promise<boolean>}
  */
 export async function openUniverseMap(on) {
-  return (await import('./universe/mode.js')).setUniverseMap(on);
+  const mode = await import('./universe/mode.js');
+  if (!on) return mode.setUniverseMap(false);
+  const state = getViewState();
+  if (mode.universeState() !== 'on') skyBefore = state.sky ? { raDeg: state.sky.raDeg, decDeg: state.sky.decDeg, fovDeg: state.sky.fovDeg, surveyId: state.surveyId } : null;
+  return mode.setUniverseMap(true, handoffFrom(state, selectionRecord()));
+}
+
+/**
+ * Land the sky where the map hands it back, through the navigation
+ * commands. For a person leaving the map (the Sky switch, "Back to the
+ * sky", Escape); Back and Forward restore their own entry instead.
+ */
+async function landSky() {
+  const back = (await import('./universe/mode.js')).universeHandback();
+  for (const c of landingCommands(back, skyBefore, getViewState())) await dispatch(c);
 }
 
 // The owner's entry design for the map (docs/universe/ui, concept B): a
@@ -60,6 +130,9 @@ export async function openUniverseMap(on) {
 // switch; the map itself is a lazy import, and the switch keeps in step with
 // it through its 'universe:state' event (also fired when the map is left
 // from inside).
+let mapOn = false;
+/** The sky on screen was landed in from the map. */
+let landedFromMap = false;
 function addWorldSwitch() {
   const group = document.createElement('div');
   group.id = 'world-switch';
@@ -74,8 +147,11 @@ function addWorldSwitch() {
     b.setAttribute('aria-checked', String(!map));
     b.textContent = text;
     // Through the scene.enter command (js/commands.js), like the dock's switch.
-    b.addEventListener('click', () => {
-      void dispatch({ type: 'scene.enter', payload: { scene: map ? 'universe-map' : 'sky' }, source: 'manual' });
+    // Back to the sky from the map lands it where the map hands it back.
+    b.addEventListener('click', async () => {
+      const leaving = !map && mapOn;
+      const r = await dispatch({ type: 'scene.enter', payload: { scene: map ? 'universe-map' : 'sky' }, source: 'manual' });
+      if (leaving && r.status === 'applied') await landSky();
     });
     return b;
   };
@@ -91,11 +167,16 @@ function addWorldSwitch() {
   label.textContent = viewLabelText('off');
   document.body.append(group, label);
   document.addEventListener('universe:state', (e) => {
-    const state = /** @type {CustomEvent<{state: string}>} */ (e).detail.state;
+    const { state, reason } = /** @type {CustomEvent<{state: string, reason: string}>} */ (e).detail;
     const on = state === 'on';
+    // The sky after the map is said to be seen from Earth (viewLabelText).
+    if (mapOn && !on) landedFromMap = true;
+    mapOn = on;
+    // Left from inside by the person ("Back to the sky", Escape): land the sky too.
+    if (!on && reason === 'user') void landSky();
     sky.setAttribute('aria-checked', String(!on));
     universe.setAttribute('aria-checked', String(on));
-    label.textContent = viewLabelText(on ? 'on' : 'off');
+    label.textContent = viewLabelText(on ? 'on' : 'off', landedFromMap);
   });
 }
 
@@ -104,12 +185,15 @@ function addWorldSwitch() {
  * 4, decision 40). It names what is SEEN: the map only once js/universe/mode.js
  * has switched the scene over (its 'universe:state' event, fired in the same
  * task as the switch). While the map is loading, or after it failed to open,
- * the sky is what is on screen, so the label says so.
+ * the sky is what is on screen, so the label says so. Back from the map,
+ * where the eye can be anywhere, it adds that the sky is seen from Earth.
  * @param {'off'|'loading'|'on'|'failed'} state the map's state
- * @returns {'Observed sky'|'3D map'}
+ * @param {boolean} [fromMap] the sky on screen was landed in from the map
+ * @returns {'Observed sky'|'Observed sky from Earth'|'3D map'}
  */
-export function viewLabelText(state) {
-  return state === 'on' ? '3D map' : 'Observed sky';
+export function viewLabelText(state, fromMap = false) {
+  if (state === 'on') return '3D map';
+  return fromMap ? 'Observed sky from Earth' : 'Observed sky';
 }
 
 /**

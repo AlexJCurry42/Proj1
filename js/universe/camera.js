@@ -19,6 +19,7 @@
 // at the end of the file); nothing here moves on its own.
 
 import { EARTH_RADIUS_M, EDGE_RADIUS_M } from './units.js';
+import { raDecToVec, vecToRaDec } from '../astro.js';
 
 /** @typedef {import('../types/map-engine.js').Vec3} Vec3 */
 /** @typedef {import('../types/map-engine.js').View} View */
@@ -264,3 +265,194 @@ export function createCamera(view = VIEWS.whole) {
 
 // The navigation stream's interfaces (Navigator, AttachInput) are in
 // js/types/map-engine.js with the rest of the engine's contracts.
+
+// ---- the hand-over with the sky ----
+// Where the map opens when the sky hands it a subject,
+// and where the sky lands when the map hands it back (docs/universe/JOURNEY.md
+// 4, the Sky | Universe switch; decisions 5 and 25). No animation here: the
+// switch is a cut both ways. Pure; js/universe/mode.js applies
+// it to the camera, js/mapentry.js turns the hand-back into sky commands.
+//
+// The two views share one frame: the map's world frame is geocentric ICRS
+// (js/universe/units.js), so a sky direction (RA, Dec) is the unit vector
+// raDecToVec gives, and a map point's direction from Earth is that point
+// normalised. Nothing here invents a distance: a sky subject the map does
+// not know stays a direction.
+
+/**
+ * What the sky shows: its selected object (name and aliases as the detail
+ * panel has them) and its view centre.
+ * @typedef {{id?: string | null, name?: string | null, aliases?: string[], raDeg: number, decDeg: number}} SkySubject
+ * @typedef {{selection: SkySubject | null, sky: {raDeg: number, decDeg: number, fovDeg: number} | null}} SkyHandoff
+ */
+/**
+ * A thing the map knows, at the app clock: its stable id, its names, and
+ * where it is in the world frame (metres from Earth's centre).
+ * @typedef {{id: string, names: string[], posM: readonly number[]}} MapObject
+ */
+/**
+ * Where the map opens:
+ *  object     framed on a thing the map knows, Earth in view;
+ *  direction  a selected thing the map does not know: looking along its direction from Earth;
+ *  along      nothing selected: looking out from Earth along the sky's centre;
+ *  none       nothing to go by (the sky is not up yet): the camera stays as it is.
+ * @typedef {{kind: 'object', object: MapObject, name: string, subject: SkySubject | null} |
+ *           {kind: 'direction', dir: number[], name: string, subject: SkySubject} |
+ *           {kind: 'along', dir: number[]} | {kind: 'none'}} OpeningPlan
+ */
+
+/** A sky subject matches a map thing by direction within this (degrees), when no id or name does. */
+export const MATCH_DIRECTION_DEG = 0.1;
+/** With nothing selected, a sky this narrow (degrees) is showing one thing: a map thing at its centre is the subject. */
+export const CENTRE_SUBJECT_MAX_FOV_DEG = 5;
+/** Framing a thing: the eye is this many times the thing's distance from it, raised by FRAME_TILT_RAD, so Earth stays in view. */
+export const FRAME_DISTANCE = 3;
+export const FRAME_TILT_RAD = 30 * Math.PI / 180;
+/** Nearer to Earth's centre than this, the map's focus is Earth itself: no direction to hand back. */
+export const EARTH_FOCUS_M = BODY_CLEARANCE * EARTH_RADIUS_M;
+
+/** The unit vector of a sky direction, in the map's frame. @param {number} raDeg @param {number} decDeg */
+export function dirOf(raDeg, decDeg) {
+  return raDecToVec(raDeg, decDeg);
+}
+
+/** The sky direction (degrees) of a map vector of any length; null for the zero vector. @param {readonly number[]} v */
+export function raDecOf(v) {
+  const r = Math.hypot(v[0], v[1], v[2]);
+  if (!(r > 0)) return null;
+  const { ra, dec } = vecToRaDec([v[0] / r, v[1] / r, v[2] / r]);
+  return { raDeg: ra, decDeg: dec };
+}
+
+/** @param {unknown} s */
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
+/** @param {readonly number[]} a @param {readonly number[]} b angle in degrees between two directions */
+const angleDeg = (a, b) => {
+  const ra = Math.hypot(a[0], a[1], a[2]), rb = Math.hypot(b[0], b[1], b[2]);
+  const c = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (ra * rb);
+  return Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI;
+};
+
+/**
+ * The map thing a sky subject is: by stable id, else by any of its names,
+ * else (byDirection) the nearest thing within MATCH_DIRECTION_DEG of its
+ * direction. Earth itself is never a subject.
+ * @param {SkySubject} subject @param {readonly MapObject[]} objects
+ * @param {{byName?: boolean, byDirection?: boolean}} [how]
+ * @returns {MapObject | null}
+ */
+export function findObject(subject, objects, { byName = true, byDirection = true } = {}) {
+  const away = objects.filter((o) => Math.hypot(o.posM[0], o.posM[1], o.posM[2]) > EARTH_FOCUS_M);
+  if (subject.id) {
+    const hit = away.find((o) => o.id === subject.id);
+    if (hit) return hit;
+  }
+  if (byName) {
+    const wanted = new Set([subject.name, ...(subject.aliases || [])].map(norm).filter(Boolean));
+    const hit = wanted.size ? away.find((o) => o.names.some((n) => wanted.has(norm(n)))) : null;
+    if (hit) return hit;
+  }
+  if (!byDirection) return null;
+  const dir = dirOf(subject.raDeg, subject.decDeg);
+  let best = null, bestDeg = MATCH_DIRECTION_DEG;
+  for (const o of away) {
+    const a = angleDeg(dir, o.posM);
+    if (a <= bestDeg) { best = o; bestDeg = a; }
+  }
+  return best;
+}
+
+/**
+ * Where the map opens for what the sky shows (rule 1 of the hand-over).
+ * @param {SkyHandoff | null | undefined} handoff @param {readonly MapObject[]} objects
+ * @returns {OpeningPlan}
+ */
+export function openingPlan(handoff, objects) {
+  const sel = handoff?.selection, sky = handoff?.sky;
+  if (sel) {
+    const object = findObject(sel, objects);
+    const name = sel.name || 'the selected object';
+    return object ? { kind: 'object', object, name, subject: sel } : { kind: 'direction', dir: dirOf(sel.raDeg, sel.decDeg), name, subject: sel };
+  }
+  if (sky) {
+    if (sky.fovDeg <= CENTRE_SUBJECT_MAX_FOV_DEG) {
+      const object = findObject({ raDeg: sky.raDeg, decDeg: sky.decDeg }, objects, { byName: false });
+      if (object) return { kind: 'object', object, name: object.names[0] || object.id, subject: null };
+    }
+    return { kind: 'along', dir: dirOf(sky.raDeg, sky.decDeg) };
+  }
+  return { kind: 'none' };
+}
+
+/** yaw and pitch of the camera's "back" vector (focus to eye) for a unit vector. @param {readonly number[]} back */
+const anglesOf = (back) => ({ yaw: Math.atan2(back[1], back[0]), pitch: Math.asin(Math.max(-1, Math.min(1, back[2]))) });
+
+/**
+ * Looking out from Earth along `dir`: Earth is the focus, the eye behind it,
+ * at `logD` (the map's default: the whole universe). Within the camera's
+ * pitch limit, the view direction is `dir` exactly.
+ * @param {readonly number[]} dir unit vector @param {number} [logD]
+ * @returns {View}
+ */
+export function poseAlong(dir, logD = LOG_D_MAX) {
+  const { yaw, pitch } = anglesOf([-dir[0], -dir[1], -dir[2]]);
+  return { focus: [0, 0, 0], logD, yaw, pitch: Math.max(-PITCH_LIMIT_RAD, Math.min(PITCH_LIMIT_RAD, pitch)) };
+}
+
+/**
+ * Framed on a thing at `posM`: the focus is the thing, the eye FRAME_DISTANCE
+ * times its distance away on Earth's side, raised by FRAME_TILT_RAD so Earth
+ * is in view about 13 degrees from the centre.
+ * @param {readonly number[]} posM
+ * @returns {View}
+ */
+export function poseOn(posM) {
+  const r = Math.hypot(posM[0], posM[1], posM[2]);
+  const { yaw, pitch } = anglesOf([-posM[0] / r, -posM[1] / r, -posM[2] / r]);
+  const up = pitch + FRAME_TILT_RAD;
+  return { focus: [...posM], logD: Math.log10(FRAME_DISTANCE * r), yaw, pitch: up <= PITCH_LIMIT_RAD ? up : pitch - FRAME_TILT_RAD };
+}
+
+/** The camera pose for a plan; null for 'none'. @param {OpeningPlan} plan @returns {View | null} */
+export function poseFor(plan) {
+  if (plan.kind === 'object') return poseOn(plan.object.posM);
+  if (plan.kind === 'direction' || plan.kind === 'along') return poseAlong(plan.dir);
+  return null;
+}
+
+/**
+ * The readout's line for an opening: says what the map is showing and that
+ * it is seen from Earth; a direction is said to be one.
+ * @param {OpeningPlan} plan @param {boolean} [settled] the map's data has all loaded (a name may still be found until then)
+ */
+export function openingLine(plan, settled = true) {
+  if (plan.kind === 'object') return `${plan.name}, with Earth marked`;
+  if (plan.kind === 'direction') {
+    return settled ? `Toward ${plan.name}, as seen from Earth: direction only, its distance is not in the map` : `Toward ${plan.name}, as seen from Earth`;
+  }
+  if (plan.kind === 'along') return "Looking out from Earth toward the sky's centre";
+  return '';
+}
+
+/**
+ * Where the sky lands when the map is left (rule 2): the direction from
+ * Earth of what the map is centred on (its focus). The thing the map opened
+ * on, still focused, hands back the sky's own position for it. A focus at
+ * Earth has no direction: the sky returns as it was.
+ * @param {readonly number[]} focusM the map's focus now
+ * @param {OpeningPlan | null} opened how the map was opened this visit
+ * @returns {{kind: 'unchanged'} | {kind: 'direction', raDeg: number, decDeg: number, name: string | null}}
+ */
+export function landingPlan(focusM, opened) {
+  const r = Math.hypot(focusM[0], focusM[1], focusM[2]);
+  if (!(r > EARTH_FOCUS_M)) return { kind: 'unchanged' };
+  if (opened?.kind === 'object') {
+    const p = opened.object.posM;
+    if (Math.hypot(focusM[0] - p[0], focusM[1] - p[1], focusM[2] - p[2]) <= 1e-9 * r) {
+      const at = opened.subject ?? raDecOf(p);
+      if (at) return { kind: 'direction', raDeg: at.raDeg, decDeg: at.decDeg, name: opened.name };
+    }
+  }
+  const at = /** @type {{raDeg: number, decDeg: number}} */ (raDecOf(focusM));
+  return { kind: 'direction', raDeg: at.raDeg, decDeg: at.decDeg, name: null };
+}

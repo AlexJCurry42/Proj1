@@ -20,7 +20,10 @@
 //
 // HOW THE APP SWITCHES BETWEEN THE SKY AND THE MAP (the contract for the
 // interface stream; docs/universe/ENGINE-CONTRACTS.md 7):
-//   setUniverseMap(true | false)   enter or leave; resolves true if the map is in the asked state
+//   setUniverseMap(true | false, handoff?)   enter or leave; resolves true if the map is in the asked state.
+//                                  On entry, `handoff` (what the sky shows: js/universe/camera.js)
+//                                  places the camera; without it a later entry resumes the view.
+//   universeHandback()             where the sky should land after the last exit (camera.js landingPlan)
 //   universeState()                'off' | 'on'
 //   showView('whole' | 'earth')    the opening view, and the dive to Earth
 //   document event 'universe:state', detail { state, reason }
@@ -36,7 +39,7 @@ import { appNow, onTimeChange } from '../clock.js';
 import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
 import { createRenderer } from './gl.js';
-import { createCamera, project, sizePx, metresPerPx, VIEWS } from './camera.js';
+import { createCamera, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan } from './camera.js';
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
@@ -45,7 +48,7 @@ import { latticeOf } from './layer.js';
 import { createFetchLoader } from './loader.js';
 import { createDecodePool, decodeWorkersAlive } from './decodepool.js';
 import { attachInput } from './input.js';
-import { createMarkerOverlay, markersFromEnvelope } from './markers.js';
+import { createMarkerOverlay, markersFromEnvelope, FIXED_MARKERS } from './markers.js';
 import { readoutLines, distanceText, createCosmology } from './scale.js';
 import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
 
@@ -98,6 +101,21 @@ let sunM = [0, 0, 0];            // the Sun from Earth at the app clock, metres
 let stopClock = null;
 let raf = null, dirty = false, lastFs = null, lastViewKey = '';
 let madeInert = [];
+// The hand-over with the sky (camera.js): the things the map knows, by
+// marker source; their other names, by id; how this visit opened, and the
+// camera pose it opened at (the readout's opening line lasts while the view
+// is still that pose); where the sky should land after the last exit.
+/** @type {Map<string, readonly import('./markers.js').Marker[]>} */
+const objectSets = new Map();
+/** @type {Map<string, string[]>} */
+const otherNames = new Map();
+/** @type {import('./camera.js').SkyHandoff | null} */
+let openedFrom = null;
+/** @type {import('./camera.js').OpeningPlan | null} */
+let opened = null;
+let openedKey = '', dataSettled = false;
+/** @type {ReturnType<typeof landingPlan> | null} */
+let handback = null;
 const stats = { frames: 0, releases: 0, contextsLost: 0, markers: 0 };
 
 function announce(state, reason) {
@@ -191,6 +209,41 @@ function buildChrome() {
   document.body.append(legend, infoBtn, exitBtn, homeBtn, readout);
 }
 
+// ---- the hand-over with the sky ----
+/** Markers of one source: drawn by the overlay, and known as hand-over subjects. @param {string} source @param {readonly import('./markers.js').Marker[]} markers */
+function setMarks(source, markers) {
+  marks?.set(source, markers);
+  objectSets.set(source, markers);
+  retryOpening();
+}
+
+/** The things the map knows now, in the world frame. @returns {import('./camera.js').MapObject[]} */
+function mapObjects() {
+  return [...FIXED_MARKERS, ...[...objectSets.values()].flat()].map((m) => {
+    const o = m.origin === 'geocentre' ? [0, 0, 0] : sunM;
+    return { id: m.id, names: [m.name, ...(otherNames.get(m.id) || [])], posM: [o[0] + m.posM[0], o[1] + m.posM[1], o[2] + m.posM[2]] };
+  });
+}
+
+const viewKeyOf = (/** @type {import('../types/map-engine.js').View} */ v) => `${v.focus},${v.logD},${v.yaw},${v.pitch}`;
+
+/** Open on a plan: the camera jumps there (a cut, no flight). @param {import('./camera.js').OpeningPlan} plan */
+function applyOpening(plan) {
+  opened = plan;
+  const pose = poseFor(plan);
+  if (pose) camera.set(pose);
+  openedKey = pose ? viewKeyOf(camera.view()) : '';
+  invalidate();
+}
+
+// A subject the map's data had not loaded yet when the map opened: found
+// later, the map moves to it, unless the person has moved the view since.
+function retryOpening() {
+  if (!active || !opened || opened.kind === 'object' || opened.kind === 'none' || viewKeyOf(camera.view()) !== openedKey) return;
+  const plan = openingPlan(openedFrom, mapObjects());
+  if (plan.kind === 'object') applyOpening(plan);
+}
+
 // ---- the GPU session ----
 function startSession() {
   const c = document.createElement('canvas');
@@ -233,6 +286,7 @@ function setDataNote(text) {
 
 async function startData() {
   const mine = renderer;
+  dataSettled = false;
   let meta;
   const metaUrl = new URL(META_URL, document.baseURI).href;
   try {
@@ -240,7 +294,7 @@ async function startData() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     meta = readMeta(await response.json());
   } catch (err) {
-    if (renderer === mine) setDataNote('The galaxy data is not available yet: only the edge is drawn.');
+    if (renderer === mine) { setDataNote('The galaxy data is not available yet: only the edge is drawn.'); dataSettled = true; invalidate(); }
     return;
   }
   if (renderer !== mine) return;   // the session ended while meta.json was in flight
@@ -270,7 +324,8 @@ async function startData() {
         setDataNote(`Some data could not be drawn (${job.layer}).`);
       }
     } else if (job.format === 'json') {
-      marks.set(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
+      for (const it of data?.items || []) if (it && typeof it.id === 'string') otherNames.set(it.id, [it.name, ...(it.names || [])].filter((n) => typeof n === 'string'));
+      setMarks(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
       if (job.layer === SPACECRAFT) updateSun();
     } else if (job.format === 'sbf1') {
       scene.addSmallBodies(data);
@@ -288,6 +343,7 @@ async function startData() {
     }
   });
   load.on('done', () => { pool?.terminate(); pool = null; });
+  load.on('done', () => { dataSettled = true; invalidate(); });
   load.on('done', ({ failed }) => setDataNote(failed.length ? `Some data could not be loaded (${failed.map((j) => j.layer).join(', ')}).` : ''));
   load.start();
 }
@@ -427,6 +483,8 @@ function showReadout(fs) {
     focusDistanceM: Math.hypot(...fs.focus), viewAcrossM, eyeDistanceM: Math.hypot(...fs.eye), cosmology
   });
   if (!/across$/.test(lines[1])) lines.push(`View ${distanceText(viewAcrossM)} across`);
+  // What the sky handed over, and that it is seen from Earth: while the view is still where it opened.
+  if (opened && openedKey && viewKeyOf(camera.view()) === openedKey) lines.push(openingLine(opened, dataSettled));
   readout.replaceChildren(...lines.filter(Boolean).map((t, i) => Object.assign(document.createElement('div'), {
     textContent: t, style: i ? 'color: var(--text-secondary)' : 'color: var(--text-primary); font-weight: 600'
   })));
@@ -444,7 +502,7 @@ function updateSun() {
   if (scene) {
     const ss = scene.setTime(appNow());
     sunM = [...ss.sunM];
-    marks?.set('bodies', ss.markers);
+    setMarks('bodies', ss.markers);
   } else {
     const s = computeSunPosition(appNow());
     sunM = raDecToVec(s.ra, s.dec).map((x) => x * s.distanceAu * AU_M);
@@ -512,7 +570,8 @@ function setSkyControlsInert(on) {
 }
 
 // ---- entering and leaving ----
-function enter() {
+/** @param {import('./camera.js').SkyHandoff} [handoff] */
+function enter(handoff) {
   if (active) return true;
   buildChrome();
   if (!renderer) {
@@ -547,6 +606,15 @@ function enter() {
   // the clock is scrubbed or ticks during playback, never per frame.
   stopClock = onTimeChange(updateSun);
   updateSun();
+  // Where to open: what the sky shows (camera.js). Without a hand-over the view resumes.
+  handback = null;
+  if (handoff !== undefined) {
+    openedFrom = handoff;
+    applyOpening(openingPlan(handoff, mapObjects()));
+  } else {
+    openedFrom = opened = null;
+    openedKey = '';
+  }
   resize();
   exitBtn.focus({ preventScroll: true });
   announce('on', 'request');
@@ -556,6 +624,7 @@ function enter() {
 function exit(reason) {
   if (!active) return;
   active = false;
+  handback = landingPlan(camera.view().focus, opened);
   releaseView('universe');
   if (raf != null) cancelAnimationFrame(raf);
   raf = null;
@@ -592,13 +661,23 @@ function exit(reason) {
 /**
  * Enter or leave the map.
  * @param {boolean} on
+ * @param {import('./camera.js').SkyHandoff} [handoff] on entry: what the sky shows, which places the camera
  * @returns {Promise<boolean>} true if the map is now in the state asked for;
  *          false if it could not be entered (no WebGL2: a toast has said so).
  */
-export async function setUniverseMap(on) {
-  if (on) return enter();
+export async function setUniverseMap(on, handoff) {
+  if (on) return enter(handoff);
   exit('request');
   return true;
+}
+
+/**
+ * Where the sky should land after the last exit: a direction from Earth
+ * (what the map was centred on), or 'unchanged' (the focus was Earth); null
+ * while the map is open or before it was ever left.
+ */
+export function universeHandback() {
+  return active ? null : handback;
 }
 
 /** 'on' while the map has the viewport, otherwise 'off'. */
@@ -638,6 +717,8 @@ export function universeDebug() {
     looping: raf != null,
     releasePending: releaseTimer != null,
     view: camera.view(),
+    opened: opened ? { kind: opened.kind, id: opened.kind === 'object' ? opened.object.id : null, name: 'name' in opened ? opened.name : null } : null,
+    handback,
     earth,
     layers: scene ? scene.layers.stats() : {},
     data: load ? load.state() : null,
