@@ -30,8 +30,9 @@
 //    a build's own directory, universe/<build>/…, never change under their
 //    URL, so they are CACHE-FIRST in UNIVERSE_CACHE and never revalidated:
 //    a second visit and a new shell version download none of them again.
-//    universe/meta.json, which names the current build, is NETWORK-FIRST
-//    with the cached copy as the offline answer. When a file of a new build
+//    universe/meta.json, which names the current build, is the network's
+//    when it answers within NAV_TIMEOUT_MS, else the cached copy (offline,
+//    or a connection that hangs), stored afresh whenever it does answer. When a file of a new build
 //    is stored, every entry of another build is deleted (ENGINE-DESIGN 8.4).
 // Everything else goes to the network untouched: other pages, media and
 // Range requests, URLs with a query string, files that are neither shell
@@ -397,16 +398,24 @@ async function universeFile(e, url) {
   return res;
 }
 
-// meta.json: the network's (stored for offline), else the stored copy.
+// meta.json: the network's answer if it comes within NAV_TIMEOUT_MS (it names
+// the current build), else the stored copy, as the start page does: a
+// connection that hangs must not hold the map. The network's answer is
+// stored whenever it arrives, for next time; with no stored copy the page
+// waits for the network, as it would without a worker.
 async function universeMeta(e, url) {
-  try {
-    const res = await fetch(url.pathname, { cache: 'no-cache' });
+  const network = fetch(url.pathname, { cache: 'no-cache' }).then((res) => {
     if (complete(res)) e.waitUntil(keep(UNIVERSE_CACHE, url.pathname, res.clone()));
-    if (res.ok) return res;
-    return await cached(UNIVERSE_CACHE, url.pathname) || res;
-  } catch (err) {
-    return await cached(UNIVERSE_CACHE, url.pathname) || Response.error();
-  }
+    return res;
+  }, () => null);
+  e.waitUntil(network);
+  let timer;
+  const inTime = await Promise.race([network, new Promise((resolve) => { timer = setTimeout(resolve, NAV_TIMEOUT_MS); })]);
+  clearTimeout(timer);
+  if (inTime?.ok) return inTime;
+  const copy = await cached(UNIVERSE_CACHE, url.pathname);
+  if (copy) return copy;
+  return inTime || await network || Response.error();
 }
 
 // ---- which strategy answers a request (none: the network, untouched) ----

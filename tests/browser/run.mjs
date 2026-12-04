@@ -3787,7 +3787,9 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   assert(siriusLight > 200, `Sirius shines at its place: ${siriusLight} at ${JSON.stringify(siriusP)}`);
   const starNames = await markerNames();
   assert(starNames.some((n) => /Sirius/.test(n)) && starNames.some((n) => /Earth/.test(n)), `named stars and Earth are marked: ${starNames}`);
-  assert(d.layers.localvolume.drawn + d.layers.andromeda_glow.drawn === 5 && /light-years/.test(d.readout), `the galaxies stay in the scene (faint, far away): ${d.readout}`);
+  // (Held, not necessarily drawn: a point layer skips its chunks outside the view.)
+  assert(d.layers.localvolume.resident + d.layers.andromeda_glow.resident === 5 && /light-years/.test(d.readout),
+    `the galaxies stay in the scene (faint, far away): ${d.readout} ${JSON.stringify([d.layers.localvolume, d.layers.andromeda_glow])}`);
   await shot('nearby-stars');
 
   // From outside the bubble (10^18.8 m) the stars are a cloud; by 10^20.3 m they have handed over (rule H4).
@@ -5181,6 +5183,11 @@ await scenario('service worker: the map\'s build files are cached by build: a se
   for (const k of Object.keys(SRV.hits)) delete SRV.hits[k];
   await fetchAll(files);
   assert(buildHits() === 0, `a new shell version must fetch no build file again: ${JSON.stringify(SRV.hits)}`);
+  // A connection that hangs on meta.json: the cached copy answers within seconds, not never.
+  SRV.delay['/universe/meta.json'] = 30000;
+  const hung = await page.evaluate(async () => { const t = performance.now(); const r = await fetch('/universe/meta.json', { cache: 'no-cache' }); await r.json(); return { ms: performance.now() - t, status: r.status }; });
+  delete SRV.delay['/universe/meta.json'];
+  assert(hung.status === 200 && hung.ms < 6000, `a hanging meta.json must give way to the cached copy: ${JSON.stringify(hung)}`);
   // Offline: meta.json and the build come from the cache.
   SRV.down = true;
   const offline = await fetchAll(files);
