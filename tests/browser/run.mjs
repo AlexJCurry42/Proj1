@@ -83,7 +83,7 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 // Every response carries an ETag, and a matching If-None-Match gets a 304,
 // the way GitHub Pages answers.
 const SRV = { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {}, log: [] };
-const resetServer = () => Object.assign(SRV, { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {}, log: [] });
+const resetServer = () => Object.assign(SRV, { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {}, log: [], upPaths: {}, hangPaths: {} });
 function startServer() {
   return new Promise((resolve) => {
     const srv = createServer(async (req, res) => {
@@ -95,6 +95,7 @@ function startServer() {
         SRV.log.push({ t: Date.now(), p: asked, q: u.search, cc: req.headers['cache-control'] || '', mode: req.headers['sec-fetch-mode'] || '' });
         if (SRV.log.length > 2000) SRV.log.shift();
         (SRV.queries[asked] ||= []).push(u.search);
+        if (SRV.down && SRV.hangPaths?.[asked]) await new Promise((r) => setTimeout(r, SRV.hangPaths[asked]));
         if (SRV.down && !SRV.upPaths?.[asked]) { req.socket.destroy(); return; }
         if (SRV.delay[asked]) await new Promise((r) => setTimeout(r, SRV.delay[asked]));
         if (SRV.status[asked]) { res.writeHead(SRV.status[asked], { 'content-type': 'text/html' }); res.end(`<h1>${SRV.status[asked]}</h1>`); return; }
@@ -4471,6 +4472,40 @@ await diagnostic('diagnostic: WebKit abort and the registration', async () => {
       await page.waitForTimeout(1500);
       trail.push(`next reload workerStart ${n}, versioned requests ${SRV.log.filter((r) => r.q.startsWith('?v=')).length}, ${await regs()}`);
       console.log(`      DIAGA ${ENGINE} ${label}: ${trail.join(' | ')}`);
+    } finally { resetServer(); await ctx.close(); }
+  }
+});
+
+// Diagnostic (runs only when named): the failing runs' offline start took
+// 2.8 s (the worker's start-page fetch hung until the 2.5 s race) and the
+// registration was gone by then. Here the start page's request hangs 9 s
+// before failing while everything else fails at once, in sessions that are
+// not the browser's first.
+await diagnostic('diagnostic: WebKit offline with a hanging start page', async () => {
+  for (const label of ['W warm-up (plain offline)', 'P1 start page hangs', 'P2 start page hangs', 'P3 start page hangs']) {
+    const { ctx, page } = await swSession();
+    try {
+      const regs = () => page.evaluate(async () => `${!!navigator.serviceWorker.controller}/${(await navigator.serviceWorker.getRegistrations()).length}`).catch(() => 'n/a');
+      const trail = [`before ${await regs()}`];
+      SRV.down = true;
+      if (label.startsWith('P')) SRV.hangPaths = { '/': 9000 };
+      SRV.log = [];
+      const t0 = Date.now();
+      await page.reload();
+      await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 }).catch(() => {});
+      trail.push(`booted after ${Date.now() - t0} ms ${await regs()}`);
+      for (const at of [4000, 11000]) {
+        await page.waitForTimeout(Math.max(0, at - (Date.now() - t0)));
+        trail.push(`${at / 1000} s ${await regs()}`);
+      }
+      const asked = SRV.log.filter((r) => r.p === '/' || r.p === '/sw.js').map((r) => `${r.t - t0} ${r.p}${r.q}`);
+      SRV.down = false; SRV.hangPaths = {};
+      SRV.log = [];
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const n = await page.evaluate(() => Math.round(performance.getEntriesByType('navigation')[0]?.workerStart || 0));
+      await page.waitForTimeout(1500);
+      trail.push(`online reload workerStart ${n}, versioned requests ${SRV.log.filter((r) => r.q.startsWith('?v=')).length}, ${await regs()}`);
+      console.log(`      DIAGH ${ENGINE} ${label}: ${trail.join(' | ')} | offline asked ${asked.join(', ')}`);
     } finally { resetServer(); await ctx.close(); }
   }
 });
