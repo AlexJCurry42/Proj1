@@ -38,7 +38,7 @@ import { raDecToVec } from '../astro.js';
 import { createRenderer } from './gl.js';
 import { createCamera, project, sizePx, metresPerPx, VIEWS } from './camera.js';
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
-import { detectTier, lowerTier, fixedGovernor } from './tiers.js';
+import { detectTier, lowerTier, fixedGovernor, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
 import { META_URL, readMeta, planFiles, createLoadSession, WEB_FILL } from './data.js';
 import { latticeOf } from './layer.js';
@@ -84,6 +84,9 @@ let canvas = null, renderer = null, scene = null, governor = null, input = null,
 let cosmology = null;             // from meta.json's distance_table, once loaded
 let tier = null;                 // chosen on first entry; a lost context lowers it once
 let rebuiltLower = false;
+/** @type {'auto'|'rgba8'} the light buffer's format: 'rgba8' forces the fallback (setLightFormat, a test lever) */
+let lightFormat = 'auto';
+let slice = false;   // the "Slice" switch, kept across GPU sessions (realOnly is above)
 let releaseTimer = null;
 const releasedCanvases = new WeakSet();   // a release we asked for is not a failure
 // The camera outlives the GPU session: a later entry resumes the view.
@@ -186,17 +189,19 @@ function startSession() {
   // Before the chrome, so the legend and buttons stack above it in the DOM
   // as well as by z-index.
   document.body.insertBefore(c, legend);
+  tier ??= detectTier();
   try {
-    renderer = createRenderer(c);
+    const budget = BUDGETS[tier];
+    renderer = createRenderer(c, { hdrScale: budget.hdrScale, kernelCapPx: budget.kernelCapPx, lightFormat });
     scene = createScene(renderer);
     scene.setRealOnly(realOnly);
+    scene.setSlice(slice);
   } catch (err) {
     c.remove();
     renderer = scene = null;
     throw err;
   }
   canvas = c;
-  tier ??= detectTier();
   governor = fixedGovernor(tier);
   marks = createMarkerOverlay(document.body);
   input = attachInput(c, camera, { viewport: () => renderer.viewport(), wake: invalidate, onExplore: noteExploring });
@@ -578,6 +583,7 @@ export function universeDebug() {
     data: load ? load.state() : null,
     readout: readout ? readout.textContent : '',
     gpu: renderer ? renderer.live() : null,
+    light: renderer ? renderer.light() : null,
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
     ...stats
   };
@@ -635,16 +641,36 @@ export function universeProject(posM) {
 }
 
 /**
- * "Real data only" (the interface stream's switch, when it lands): simulated
- * points are not drawn at all. The test suite's lever until then.
+ * "Real data only": the simulated fill is not drawn (owner decision 31: on
+ * by default, this is the switch). Kept across GPU sessions.
  * @param {boolean} on
  */
 export function universeSetRealOnly(on) {
   realOnly = !!on;
   scene?.setRealOnly(realOnly);
   if (simulatedNote) simulatedNote.hidden = !fillReady || realOnly;
+  renderer?.touch();
   invalidate();
 }
+
+/**
+ * "Slice": the thin focal slab, for reading walls and filaments (ENGINE-DESIGN 5.1). Kept across GPU sessions.
+ * @param {boolean} on
+ */
+export function universeSetSlice(on) {
+  slice = !!on;
+  scene?.setSlice(slice);
+  renderer?.touch();
+  invalidate();
+}
+
+/**
+ * The light buffer's format for the next GPU session: 'rgba8' forces the
+ * fallback a device without half-float render targets gets; 'auto' chooses
+ * (the test suite's lever, so the fallback is exercised on every engine).
+ * @param {'auto'|'rgba8'} format
+ */
+export function setLightFormat(format) { lightFormat = format; }
 
 /** Shorten (or restore) the release grace period: the test suite's lever. */
 export function setReleaseGrace(ms) { releaseGraceMs = ms; }

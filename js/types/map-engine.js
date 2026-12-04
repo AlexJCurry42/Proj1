@@ -115,13 +115,29 @@
  * @property {'opaque'|'lines'|'light'} kind
  * @property {number} pxScale     target pixels per CSS pixel
  * @property {number} pointScale  0..1: the share of its wanted points each layer may draw this frame
+ * @property {'screen'|'hdr'} [target]  where a light pass draws: the screen, or the web's light buffer
+ *           (only layers whose lightTarget matches are drawn in it)
+ * @property {number} [exposure]  in the 'hdr' light pass: the measured light per point (exposure.js), in stored units
+ * @property {number} [lightStore] in the 'hdr' light pass: stored units per unit of light (1, or the rgba8 fallback's 1/8)
+ * @property {number} [kernelCapPx]  the tier's widest point kernel, CSS px
+ * @property {boolean} [depthOnly]  an opaque pass that only lays depth for the light buffer (colour is masked):
+ *           the same draw, but not to be counted as drawn twice
  */
 
 /** The point budget of one frame (the governor's, tiers.js). @typedef {{points: number}} FrameBudget */
 
 /**
- * What a frame cost, summed over the layers.
- * @typedef {{want: number, bytes: number, pointScale: number, animating: boolean}} FramePlan
+ * What a frame cost, summed over the layers. `hdrWant` and `hdrAlpha` are
+ * the points and the largest fade of the layers drawing into the light
+ * buffer: no hdr points, no light pass; the fade is divided out of the
+ * measured exposure.
+ * @typedef {{want: number, bytes: number, pointScale: number, animating: boolean, hdrWant: number, hdrAlpha: number}} FramePlan
+ */
+
+/**
+ * The light pipeline's state (gl.js, exposure.js), for the debug hook.
+ * @typedef {{format: 'rgba16f'|'rgba8'|null, exposure: number, target: number | null, statistic: number | null,
+ *   measurements: number, drawn: boolean, size: number[] | null}} LightState
  */
 
 /**
@@ -130,7 +146,7 @@
  * @typedef {Object} Renderer
  * @property {WebGL2RenderingContext} gl
  * @property {(vertexSource: string, fragmentSource: string, opts?: {feedback?: string[] | null}) => Program} program
- * @property {(target: number, data: ArrayBufferView, usage?: number) => WebGLBuffer} buffer
+ * @property {(target: number, data: ArrayBufferView | number, usage?: number) => WebGLBuffer} buffer
  * @property {() => WebGLVertexArrayObject} vertexArray
  * @property {() => WebGLTexture} texture
  * @property {(object: Program | WebGLBuffer | WebGLVertexArrayObject | WebGLTexture | null | undefined) => void} free
@@ -140,7 +156,10 @@
  * @property {() => Required<Viewport>} resize
  * @property {() => Required<Viewport>} viewport
  * @property {(fs: FrameState, layers: LayerRegistry, budget: FrameBudget) => FramePlan} frame
- * @property {() => {buffers: number, vertexArrays: number, textures: number, programs: number, bufferBytes: number}} live
+ * @property {() => {buffers: number, vertexArrays: number, textures: number, programs: number, bufferBytes: number, targets: number}} live
+ *           `targets`: the renderer's own light buffers and programs (not a layer's), freed by release()
+ * @property {() => LightState} light
+ * @property {() => void} touch  the light buffer's content changed in a way the frame state does not show: measure again
  * @property {() => void} release
  */
 
@@ -151,6 +170,7 @@
  * @property {number} resident  points (or items) held on the GPU
  * @property {number} drawn     points (or items) drawn in the last frame
  * @property {number} bytes     GPU bytes held
+ * @property {number} [chunks]  a point layer's chunks (chunks.js)
  */
 
 /**
@@ -161,10 +181,17 @@
  *           Unique. A layer fed by data files uses the file list's layer id, so files route to it by name.
  * @property {(renderer: Renderer) => void} init
  *           Build programs and static buffers. Called once, when added.
- * @property {(fs: FrameState, budget: FrameBudget) => {want: number, bytes: number, animating?: boolean}} prepare
+ * @property {'screen'|'hdr'} [lightTarget]
+ *           Where its light goes. 'screen' (the default): added straight to the
+ *           screen, at the brightness the layer gives it (rule H8 layers).
+ *           'hdr': added into the web's half-resolution light buffer, scaled by
+ *           the measured exposure (pass.exposure), and tone-mapped by the
+ *           composite (ENGINE-DESIGN 5.2). All hdr layers share one exposure.
+ * @property {(fs: FrameState, budget: FrameBudget) => {want: number, bytes: number, animating?: boolean, alpha?: number}} prepare
  *           Called once per frame before any pass. Returns the points it
  *           wants to draw, the GPU bytes it holds, and `animating: true`
- *           while something of its own is still changing.
+ *           while something of its own is still changing. An hdr layer
+ *           returns its fade as `alpha`, which the exposure divides out.
  * @property {(fs: FrameState, pass: Pass) => void} [opaque]  solid bodies; depth is written here only
  * @property {(fs: FrameState, pass: Pass) => void} [lines]   alpha blended
  * @property {(fs: FrameState, pass: Pass) => void} [light]
@@ -214,6 +241,7 @@
  *           "Real data only": simulated points are not drawn.
  * @property {(fs: FrameState) => string[]} galaxyLegend
  *           The legend's lines for the galaxy models loaded and in view.
+ * @property {(on: boolean) => void} setSlice     the thin focal slab for reading walls and filaments (exposure.js SLABS)
  * @property {() => void} dispose
  */
 

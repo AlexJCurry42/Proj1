@@ -2149,7 +2149,9 @@ const U = {
   tiers: await import('../js/universe/tiers.js'),
   data: await import('../js/universe/data.js'),
   layer: await import('../js/universe/layer.js'),
-  points: await import('../js/universe/shaders/points.js')
+  points: await import('../js/universe/shaders/points.js'),
+  exposure: await import('../js/universe/exposure.js'),
+  chunks: await import('../js/universe/chunks.js')
 };
 const PHONE_VIEW = { cssW: 390, cssH: 844 };
 
@@ -2743,6 +2745,122 @@ await test('universe/tiers: the initial tier is the form factor, and budgets are
   g.sample(40);
   assert.deepEqual([g.budget({ moving: true }), g.budget({ moving: false })], [{ points: 1.2e6 }, { points: 2.5e6 }]);
   assert.ok(GOVERNOR.slowFrameMs === 22 && GOVERNOR.fastFrameMs === 12 && GOVERNOR.floorPoints === 300000);
+});
+
+await test('universe/exposure: the web as light: buffer format and fallback, asinh tone map, kernel, slab, measured exposure', () => {
+  const E = U.exposure;
+  // The half-float buffer where the device can render into it; the rgba8 fallback otherwise, or when forced.
+  assert.equal(E.lightTargetFormat({ colorBufferFloat: true, colorBufferHalfFloat: false }), 'rgba16f');
+  assert.equal(E.lightTargetFormat({ colorBufferFloat: false, colorBufferHalfFloat: true }), 'rgba16f');
+  assert.equal(E.lightTargetFormat({ colorBufferFloat: false, colorBufferHalfFloat: false }), 'rgba8');
+  assert.equal(E.lightTargetFormat({ colorBufferFloat: true, colorBufferHalfFloat: true, forceRgba8: true }), 'rgba8');
+  assert.equal(E.storeScale('rgba16f'), 1);
+  assert.equal(E.storeScale('rgba8') * E.TONE_WHITE, 1, 'the fallback stores white at 1: nothing below white clips');
+  // ENGINE-DESIGN 5.2: asinh, white at 8 x the mid level; monotonic, linear near 0, never above 1.
+  assert.equal(E.toneMap(0), 0);
+  near(E.toneMap(E.TONE_WHITE), 1, 1e-12, 'white');
+  near(E.toneMap(1e-4) / 1e-4, 1 / Math.asinh(8), 1e-6, 'linear for faint light');
+  assert.equal(E.toneMap(1e6), 1);
+  for (let x = 0.01; x < 6; x *= 1.3) assert.ok(E.toneMap(x * 1.3) > E.toneMap(x));
+  // Around the mid level ten times the light is under five times as bright: a cluster's core does not burn.
+  assert.ok(E.toneMap(6) / E.toneMap(0.6) < 5);
+  // The kernel: a point (1.6 px) up to 0.6 of the projected spacing, at most the tier's cap.
+  assert.equal(E.kernelPx(1, 6), 1.6);
+  near(E.kernelPx(5, 6), 3, 1e-12);
+  assert.equal(E.kernelPx(100, 6), 6);
+  assert.equal(E.kernelPx(100, 8), 8);
+  // The slab: 1 at the focus, the floor times rule H5 far from it; Slice is thinner and darker outside.
+  assert.equal(E.slabWeight(1, E.SLABS.soft, 1), 1);
+  near(E.slabWeight(5, E.SLABS.soft, 0.6), E.SLABS.soft.floor * 0.6, 1e-9);
+  assert.ok(E.slabWeight(1.1, E.SLABS.slice, 1) < E.slabWeight(1.1, E.SLABS.soft, 1));
+  assert.deepEqual([E.SLABS.soft.halfThickness, E.SLABS.soft.floor, E.SLABS.slice.halfThickness, E.SLABS.slice.floor], [0.15, 0.25, 0.05, 0.04]);
+  assert.deepEqual([...E.ENV_WEIGHTS], [0.5, 1, 1.6, 2]);
+  // The statistic's round trip through one RGBA8 pixel: 16 bits of log2 over +-24 octaves.
+  for (const s of [1e-6, 0.003, 0.6, 1.6, 53, 4e5]) near(E.decodeStatistic(E.encodeStatistic(s)) / s, 1, 3e-4, `statistic ${s}`);
+  assert.equal(E.decodeStatistic([0, 0, 0, 0]), null, 'an empty buffer is no measurement');
+  // The rgba8 fallback sums on the CPU: two texels of stored 51 and 102 (light 1.6 and 3.2 at 1/8): (1.6^2 + 3.2^2) / 4.8.
+  near(E.statisticOfBytes(Uint8Array.from([51, 0, 0, 255, 102, 0, 0, 255, 0, 0, 0, 255]), 1 / 8), (1.6 ** 2 + 3.2 ** 2) / 4.8, 1e-9);
+  assert.equal(E.statisticOfBytes(new Uint8Array(16), 1 / 8), null);
+  // The exposure: the light that puts the statistic at the target, the fade divided out.
+  near(E.exposureTarget({ used: 0.5, alpha: 1, measured: 3.2 }), 0.25, 1e-12);
+  near(E.exposureTarget({ used: 0.5, alpha: 0.5, measured: 1.6 }), 0.25, 1e-12, 'a half-faded web is not brightened back');
+  assert.equal(E.exposureTarget({ used: 0.5, alpha: 1, measured: null }), null);
+  assert.equal(E.exposureTarget({ used: 0.5, alpha: 0.01, measured: 1 }), null, 'a fade too faint to judge keeps the exposure');
+  assert.equal(E.exposureTarget({ used: 1, alpha: 1, measured: 1e-12 }), E.POINT_LIGHT_MAX);
+  assert.equal(E.exposureTarget({ used: 1, alpha: 1, measured: 1e12 }), E.POINT_LIGHT_MIN);
+  // Smoothed in time, not frames: 300 ms takes it 1 - 1/e of the way in log space, at any frame rate.
+  near(Math.log(E.approachExposure(1, Math.E, 300)), 1 - 1 / Math.E, 1e-9);
+  let e60 = 1, e120 = 1;
+  for (let i = 0; i < 18; i++) e60 = E.approachExposure(e60, 4, 1000 / 60);
+  for (let i = 0; i < 36; i++) e120 = E.approachExposure(e120, 4, 1000 / 120);
+  near(e60, e120, 1e-9, '60 and 120 Hz');
+  assert.equal(E.approachExposure(0.3, null, 16), 0.3);
+  assert.ok(E.exposureSettled(1, 1.01) && !E.exposureSettled(1, 1.1) && E.exposureSettled(1, null));
+  // No sprite's centre beyond the cap, whatever the exposure; fades and the slab act after it.
+  assert.equal(E.pointPeak({ exposure: 100 }), E.POINT_LIGHT_CAP);
+  near(E.pointPeak({ exposure: 100, fade: 0.5, slab: 0.25 }), E.POINT_LIGHT_CAP / 8, 1e-12);
+  near(E.pointPeak({ exposure: 0.4, k: 2 }), 0.1, 1e-12);
+});
+
+await test('universe/chunks: Morton runs cut into chunks, shuffled so any prefix is a uniform sample, sized for level of detail', () => {
+  const C = U.chunks;
+  // 100,000 points on a 64^3 lattice in Morton-like runs (here: sorted by x), with one attribute.
+  const n = 100000;
+  const pts = new Int16Array(n * 4);
+  const attr = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    pts[i * 4] = Math.floor(i / n * 64) - 32; pts[i * 4 + 1] = (i * 7) % 64 - 32; pts[i * 4 + 2] = (i * 13) % 64 - 32; pts[i * 4 + 3] = i % 8;
+    attr[i] = (pts[i * 4] + pts[i * 4 + 1] + 64) & 255;    // an attribute that depends on the position
+  }
+  const before = new Map();
+  for (let i = 0; i < n; i++) before.set(`${pts[i * 4]},${pts[i * 4 + 1]},${pts[i * 4 + 2]},${pts[i * 4 + 3]}`, (before.get(`${pts[i * 4]},${pts[i * 4 + 1]},${pts[i * 4 + 2]},${pts[i * 4 + 3]}`) || 0) + 1);
+  const chunks = C.cutChunks(pts, { a: attr });
+  assert.deepEqual(chunks.map((c) => [c.start, c.count]), [[0, 32768], [32768, 32768], [65536, 32768], [98304, 1696]]);
+  // A permutation within each chunk: the same points, each still with its own attribute.
+  const after = new Map();
+  for (let i = 0; i < n; i++) {
+    const k = `${pts[i * 4]},${pts[i * 4 + 1]},${pts[i * 4 + 2]},${pts[i * 4 + 3]}`;
+    after.set(k, (after.get(k) || 0) + 1);
+    assert.equal(attr[i], (pts[i * 4] + pts[i * 4 + 1] + 64) & 255, 'a point keeps its attribute');
+  }
+  assert.deepEqual([...after].sort(), [...before].sort());
+  for (const c of chunks) for (let i = c.start; i < c.start + c.count; i++) {
+    assert.ok(Math.floor(i / 32768) * 32768 === c.start, 'no point leaves its chunk');
+  }
+  // Any prefix is uniform: the first 1,000 points of chunk 0 span its whole x range evenly.
+  const xs = Array.from({ length: 1000 }, (_, i) => pts[i * 4]);
+  const lo = Math.min(...xs), hi = Math.max(...xs);
+  assert.ok(lo <= -31 && hi >= -13, `the prefix must reach both ends of the chunk (x -32..-12): ${lo}..${hi}`);
+  const meanX = xs.reduce((a, b) => a + b, 0) / xs.length;
+  near(meanX, -32 + 32768 / n * 64 / 2 - 0.5, 1.2, 'mean of the prefix');
+  // Deterministic: the same build always looks the same.
+  const again = new Int16Array(4 * 40000).map((_, i) => i % 97);
+  const again2 = again.slice();
+  C.cutChunks(again); C.cutChunks(again2);
+  assert.deepEqual(again, again2);
+  // Bounds and spacing: the box's centre, half its diagonal, (volume / count)^(1/3); a flat box counts one step deep.
+  const box = Int16Array.from([0, 0, 0, 0, 10, 0, 0, 0, 0, 20, 0, 0, 10, 20, 0, 0]);
+  const m = C.measure(box, 0, 4);
+  assert.deepEqual(m.centre, [5, 10, 0]);
+  near(m.radius, Math.hypot(10, 20) / 2, 1e-12);
+  near(m.spacing, Math.cbrt(10 * 20 * 1 / 4), 1e-12);
+  // Level of detail: 3 points per px^2 of projected area, at least 64, at most all.
+  assert.equal(C.chunkWant(0.001, 32768), 64);
+  assert.equal(C.chunkWant(1000, 32768), 3000);
+  assert.equal(C.chunkWant(1e6, 32768), 32768);
+  assert.equal(C.chunkWant(Infinity, 500), 500);
+  assert.equal(C.chunkWant(1000, 10), 10);
+  // The frustum: a sphere at the focus is in view; one behind the eye or far off to the side is not;
+  // an eye inside a sphere takes all of it.
+  const fs = U.camera.frameState({ focus: [0, 0, 0], logD: 0, yaw: 0.3, pitch: 0.2 }, PHONE_VIEW);
+  const at = (p) => p.map((x, k) => x - fs.eye[k]);
+  const ahead = C.chunkInView(fs, at([0, 0, 0]), 0.01);
+  assert.ok(ahead.visible && ahead.areaPx2 > 0 && ahead.areaPx2 < 1e4);
+  near(ahead.w, 1, 1e-9);
+  assert.equal(C.chunkInView(fs, fs.forward.map((c) => -2 * c), 0.5).visible, false, 'behind the eye');
+  assert.equal(C.chunkInView(fs, [0, 1, 2].map((k) => fs.forward[k] + 5 * fs.right[k]), 0.5).visible, false, 'off to the side');
+  assert.equal(C.chunkInView(fs, [0, 1, 2].map((k) => fs.forward[k] + 5 * fs.right[k]), 5).visible, true, 'a large sphere reaching into the view');
+  assert.equal(C.chunkInView(fs, [0, 0, 0], 0.5).areaPx2, Infinity);
 });
 
 // IN-TEST FAKE of universe/meta.json, shaped exactly like the contract

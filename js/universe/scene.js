@@ -7,6 +7,7 @@ import { createLayerRegistry } from './layer.js';
 import { createEdgeLayer } from './layers/edge.js';
 import { createPointLayer } from './layers/points.js';
 import { regionFade, censusWeight } from './handover.js';
+import { toneMap, pointPeak } from './exposure.js';
 import { WEB_REAL, WEB_FILL } from './data.js';
 import { KPC_M } from './units.js';
 import { STAR_APPEARANCE, BRIGHT_STAR_APPEARANCE, GALAXY_APPEARANCE, SMALL_BODY_APPEARANCE } from './shaders/points.js';
@@ -36,29 +37,11 @@ const GALACTIC_CENTRE_M = (() => {
   return [r * Math.cos(b) * Math.cos(a), r * Math.cos(b) * Math.sin(a), r * Math.sin(b)];
 })();
 const WEB_FADE = { anchorM: GALACTIC_CENTRE_M, fromLog: 21.15, toLog: 21.75 };
-/**
- * Light per web point. Points add linearly and nothing tone-maps them yet
- * (the renderer stream's HDR pipeline), so a modest value keeps dense
- * regions from burning out to white.
- */
-const WEB_LIGHT = 0.45;
-/**
- * Interim exposure for the web, until the HDR pipeline measures it. The
- * number of points landing on a pixel grows with the camera distance, so
- * beyond WEB_EXPOSURE_FULL_M the light per point falls as d^-1.5 (between
- * the d^-2 of a filled sheet and the d^-1 of thin filaments, chosen by eye
- * on the first real build): the web keeps its texture when a whole survey
- * fits on screen, in place of a white blot. Never below WEB_EXPOSURE_FLOOR,
- * so the surveys still show as a glow around Earth in the widest view.
- */
-const WEB_EXPOSURE_FULL_M = 1e25;
-const WEB_EXPOSURE_FLOOR = 0.008;
-/** @param {number} d */
-export const webExposure = (d) => Math.max(WEB_EXPOSURE_FLOOR, Math.min(1, (WEB_EXPOSURE_FULL_M / d) ** 1.5));
-const webFade = (() => {
-  const region = regionFade(WEB_FADE);
-  return (/** @type {FrameState} */ fs) => region(fs) * webExposure(fs.d);
-})();
+// The web's brightness is MEASURED from each frame and tone-mapped
+// (exposure.js, gl.js): the web layers carry one unit of light per point,
+// the renderer's measured exposure scales it. (This replaced the interim
+// fixed fall-off with distance, webExposure, of the first demo.)
+const webFade = regionFade(WEB_FADE);
 
 /** cls source of a value the engine computes from a model, not a catalogue point (FORMATS.md 2: 9 model). */
 const SOURCE_MODEL = 9;
@@ -125,21 +108,28 @@ export function createScene(renderer) {
   /** @type {import('./sbf.js').SbfFile | null} */ let sbf = null;
   /** @type {any} */ let spacecraft = null;
   /** @type {number | null} */ let bodiesAtMs = null;
-  for (const id of [WEB_REAL, WEB_FILL]) layers.add(createPointLayer({ id, fade: webFade, light: WEB_LIGHT, hole: webHole }));
+  const web = [WEB_REAL, WEB_FILL].map((id) => createPointLayer({ id, fade: webFade, hole: webHole, web: true }));
+  for (const layer of web) layers.add(layer);
   layers.add(createPointLayer({ id: STARS_NEAR, appearance: STAR_APPEARANCE, fade: regionFade(STARS_FADE) }));
   // The naked-eye stars beyond the bubble (a stand-in, JOURNEY.md 6): a
   // selection by brightness as seen from Earth, so it hands over with the bubble.
   layers.add(createPointLayer({ id: STARS_BRIGHT, appearance: BRIGHT_STAR_APPEARANCE, fade: regionFade(STARS_FADE) }));
-  // Rule H9: each galaxy as bright as it is, blending into one web point's light.
+  // Rule H9: each galaxy as bright as it is, blending into one web point's
+  // light. The web's light per point is the measured exposure, which the
+  // composite tone-maps; the Local Volume is drawn straight to the screen,
+  // so its census light is a lone web point's centre (the exposure, at most
+  // the cap) as the tone map shows it.
+  /** @param {FrameState} fs */
+  const webCensusLight = (fs) => toneMap(pointPeak({ exposure: renderer.light().exposure })) * webFade(fs);
   const localVolume = createPointLayer({ id: LOCALVOLUME, appearance: GALAXY_APPEARANCE,
-    uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: WEB_LIGHT * webFade(fs) }) });
+    uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: webCensusLight(fs) }) });
   layers.add(localVolume);
   // Andromeda's round glow, apart from the others: the stopgap until its real
   // stars load, then only its census light (H9), cross-fading with the model.
   /** @type {Set<string>} */ const modelsLoaded = new Set();
   const andromedaGlow = createPointLayer({ id: 'andromeda_glow', appearance: GALAXY_APPEARANCE,
     fade: (fs) => andromedaGlowWeight(fs.d, modelsLoaded.has(ANDROMEDA_STARS)),
-    uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: WEB_LIGHT * webFade(fs) }) });
+    uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: webCensusLight(fs) }) });
   layers.add(andromedaGlow);
   // The galaxy models (galaxymodel.js): stars as stars (H1 to H9), the simulated ones in the simulated style.
   for (const id of GALAXY_MODEL_LAYERS) {
@@ -188,6 +178,9 @@ export function createScene(renderer) {
       if (!body) return false;
       bodies.setPicture(body, image);
       return true;
+    },
+    setSlice(on) {
+      for (const layer of web) layer.setSlab(on ? 'slice' : 'soft');
     },
     addSmallBodies(file) {
       sbf = file;

@@ -95,7 +95,9 @@ const SHELL = [
   // js/mapentry.js: what js/universe/mode.js loads.
   'js/universe/camera.js',
   'js/universe/bodies.js',
+  'js/universe/chunks.js',
   'js/universe/data.js',
+  'js/universe/exposure.js',
   'js/universe/geometry.js',
   'js/universe/gl.js',
   'js/universe/handover.js',
@@ -116,6 +118,7 @@ const SHELL = [
   'js/universe/scene.js',
   'js/universe/shaders/bodies.js',
   'js/universe/shaders/chunks.js',
+  'js/universe/shaders/composite.js',
   'js/universe/shaders/points.js',
   'js/universe/shaders/shell.js',
   'js/universe/smallbodies.js',

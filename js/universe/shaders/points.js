@@ -13,7 +13,8 @@
 // What a layer chooses: the light of a MEASURED point, as a PointAppearance.
 
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK } from './chunks.js';
-import { CLS_KIND_MASK, CLS_SOURCE_SHIFT, CLS_SOURCE_MASK, SOURCE_SIMULATED, KIND_RED_GALAXY, KIND_QUASAR } from '../data.js';
+import { CLS_KIND_MASK, CLS_SOURCE_SHIFT, CLS_SOURCE_MASK, SOURCE_SIMULATED, KIND_RED_GALAXY, KIND_QUASAR, CLS_ENV_SHIFT, CLS_ENV_MASK, CLS_ENV_CLASSIFIED } from '../data.js';
+import { KERNEL_OF_SPACING } from '../exposure.js';
 import { NEAR_D } from '../camera.js';
 import { PC_M } from '../units.js';
 
@@ -172,11 +173,23 @@ vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
 `
 });
 
+/** A simulated sprite at least this wide (CSS px) is drawn as a hollow ring: its shape differs as soon as a shape can be seen. */
+export const RING_FROM_PX = 3;
+
 /**
  * The vertex shader for a point layer with the given appearance.
+ *
+ * `web: true` is the web drawn as light (ENGINE-DESIGN 5.2, exposure.js):
+ * the sprite widens to the projected mean spacing of the points drawn
+ * (uSpacing, per chunk) and carries 1/k^2 of the light; the soft focal slab
+ * (uSlab) replaces rule H5's falloff with its own weight, which includes it;
+ * classified environments are weighted (uEnvWeight). Its light goes into the
+ * light buffer, where the exposure sets the light per point (uLight).
  * @param {PointAppearance} [appearance]
+ * @param {{web?: boolean}} [options]
  */
-export function pointsVertex(appearance = WEB_APPEARANCE) {
+export function pointsVertex(appearance = WEB_APPEARANCE, { web = false } = {}) {
+  if (web && appearance.photometric) throw new Error('the web drawn as light is census light, not a photometric appearance');
   const n = appearance.attributes.length;
   if (n > MAX_POINT_ATTRIBUTES) throw new RangeError(`a point appearance may read at most ${MAX_POINT_ATTRIBUTES} attributes`);
   return `${VERTEX_HEAD}${FRAME_CHUNK}${LATTICE_CHUNK}
@@ -190,6 +203,14 @@ uniform float uHalfViewPx; // half the target's height, pixels
 uniform float uMaxPointPx; // the largest sprite the GPU draws
 uniform float uLight;     // light per point, after the layer's fades
 uniform vec4 uHole;       // rule H7: centre (eye space) and radius (units of d) left empty; radius 0: none
+${web ? `uniform float uSpacing;   // mean spacing of the points drawn from this chunk, units of d
+uniform float uKernelCapPx; // the widest kernel, target pixels
+uniform vec2 uSlab;       // the focal slab: half-thickness (units of d), weight outside it
+uniform vec4 uEnvWeight;  // light weights of void, wall, filament, node
+uniform float uRingFromPx; // a simulated sprite this wide (target px) or wider is a hollow ring
+uniform float uCap;       // the brightest a sprite's centre may be (exposure.js pointPeak)
+uniform float uFade;      // the layer's fade times the chunk's arrival fade
+out float vRing;` : ''}
 out vec3 vLight;
 float gWidenMag = 0.0;    // rule H8 for a resolved glow: 5 log10(sprite / point)
 ${appearance.simulatedBrightness ? 'float lightLevel(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }' : ''}
@@ -217,7 +238,21 @@ void main() {
   gl_PointSize = min(px, uMaxPointPx);
   // Rule H5 is for sources of unknown luminosity (the web's census points); a source with a
   // magnitude is already as faint as its distance from the eye makes it (H8), so H5 would count it twice.
-  vLight = light * uLight * ${appearance.photometric ? '1.0' : 'backgroundFalloff(gl_Position.w)'} * kept;
+  ${web ? `// The kernel: ${KERNEL_OF_SPACING} of the projected spacing of the points drawn, never below a point,
+  // never above the cap; light 1/k^2 so the total is conserved (exposure.js kernelPx).
+  float w = max(gl_Position.w, ${NEAR_D.toExponential()});
+  float spacingPx = uSpacing / w * uProj.y * uHalfViewPx;
+  float k = clamp(${KERNEL_OF_SPACING.toFixed(3)} * spacingPx / uPointPx, 1.0, max(uKernelCapPx / uPointPx, 1.0));
+  gl_PointSize = min(uPointPx * k, uMaxPointPx);
+  // The focal slab (exposure.js slabWeight): full light at the focus's depth, the floor times rule H5 outside.
+  float dw = (gl_Position.w - 1.0) / uSlab.x;
+  float outside = uSlab.y * backgroundFalloff(gl_Position.w);
+  float slab = mix(outside, 1.0, exp(-dw * dw));
+  int env = (aPoint.w >> ${CLS_ENV_SHIFT}) & ${CLS_ENV_MASK};
+  float envWeight = (aPoint.w & ${CLS_ENV_CLASSIFIED}) != 0 ? uEnvWeight[env] : 1.0;
+  vRing = simulated && gl_PointSize >= uRingFromPx ? 1.0 : 0.0;
+  // exposure.js pointPeak: uLight is the exposure times the points this one stands for.
+  vLight = light * min(uLight * envWeight / (k * k), uCap) * uFade * slab * kept;` : `vLight = light * uLight * ${appearance.photometric ? '1.0' : 'backgroundFalloff(gl_Position.w)'} * kept;`}
 }
 `;
 }
@@ -232,5 +267,27 @@ void main() {
   float r2 = dot(p, p);
   if (r2 > 1.0) discard;
   outLight = vec4(vLight * exp(-3.0 * r2), 0.0);
+}
+`;
+
+/**
+ * The web's sprite: the same Gaussian for a measured point; for a simulated
+ * point wide enough to have a shape (vRing), a hollow ring carrying the same
+ * total light, so the fill never takes a measured galaxy's look close up.
+ */
+export const WEB_POINTS_FRAGMENT = `${FRAGMENT_HEAD}
+in vec3 vLight;
+in float vRing;
+out vec4 outLight;
+
+void main() {
+  vec2 p = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(p, p);
+  if (r2 > 1.0) discard;
+  // The ring's profile, scaled to the disc's total: the Gaussian exp(-3 r^2) holds pi (1 - e^-3) / 3 over the
+  // unit disc, a ring of radius 0.65 and width 0.18 holds about 2 pi 0.65 0.18 sqrt(pi).
+  float dr = (sqrt(r2) - 0.65) / 0.18;
+  float ring = exp(-dr * dr) * 0.7673;
+  outLight = vec4(vLight * (vRing > 0.5 ? ring : exp(-3.0 * r2)), 0.0);
 }
 `;

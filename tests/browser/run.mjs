@@ -3200,6 +3200,134 @@ await scenario('universe map: decoded point files and the edge draw through the 
   await ctx.close();
 });
 
+await scenario('universe map: the web is drawn as light: half-float accumulation or the rgba8 fallback, measured exposure, asinh composite, kernel; simulated stays grey-violet', async () => {
+  const { ctx, page } = await universeLab(2);
+  const run = (format) => page.evaluate(async (format) => {
+    const { createRenderer } = await import('./js/universe/gl.js');
+    const { createLayerRegistry } = await import('./js/universe/layer.js');
+    const { createPointLayer } = await import('./js/universe/layers/points.js');
+    const { createCamera, project } = await import('./js/universe/camera.js');
+    const { MPC_M } = await import('./js/universe/units.js');
+    const { EXPOSURE_TARGET, POINT_LIGHT_MAX } = await import('./js/universe/exposure.js');
+    // A fresh canvas for each run: the last one's context was given back.
+    const old = document.getElementById('c');
+    const canvas = old.cloneNode();
+    old.replaceWith(canvas);
+    const renderer = createRenderer(canvas, { hdrScale: 0.5, kernelCapPx: 6, lightFormat: format });
+    const viewport = renderer.resize();
+    const gl = renderer.gl;
+    const layers = createLayerRegistry(renderer);
+    const real = createPointLayer({ id: 'web_real', web: true });
+    const fill = createPointLayer({ id: 'web_fill', web: true });
+    layers.add(real); layers.add(fill);
+    const lattice = { origin: 'SSB', centreM: [0, 0, 0], stepM: 0.5 * MPC_M };
+    const base = [4000, -1500, 2200];
+    // A seeded cloud of `n` points about a lattice node, `spread` steps across.
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const cloud = (centre, n, spread, cls) => {
+      const p = new Int16Array(4 * n);
+      for (let i = 0; i < n; i++) for (let k = 0; k < 4; k++) p[i * 4 + k] = k < 3 ? centre[k] + Math.round((rnd() + rnd() + rnd() - 1.5) * spread) : cls;
+      return p;
+    };
+    const at = (q) => q.slice(0, 3).map((v) => v * 0.5 * MPC_M);
+    const node = (dx, dy, dz) => [base[0] + dx, base[1] + dy, base[2] + dz];
+    const SIM = 15 << 8;
+    real.addPoints({ points: cloud(node(0, 0, 0), 4000, 3, 0), lattice, simulated: false });
+    fill.addPoints({ points: cloud(node(0, 14, 0), 4000, 3, SIM), lattice, simulated: true });
+    // A sparse set: 300 points hundreds of steps apart, so far apart that each sprite widens to the kernel cap,
+    // and one of them alone in view.
+    const sparse = cloud(node(0, -600, 0), 300, 300, 0);
+    sparse.set([...node(0, 0, -16), 0], 0);
+    real.addPoints({ points: sparse, lattice, simulated: false });
+    const camera = createCamera();
+    camera.set({ focus: at(node(0, 0, 0)), logD: Math.log10(40 * MPC_M), yaw: 0.6, pitch: 0.3 });
+    const frame = () => {
+      const fs = camera.frameState(viewport, { time: 0 });
+      return { fs, plan: renderer.frame(fs, layers, { points: 1e7 }) };
+    };
+    // Draw until nothing is moving: uploads, arrival fades and the exposure's approach (frames, not a timer).
+    // The pixels are read in the task of the frame that drew them (the drawing buffer is not preserved).
+    const settle = async () => {
+      let frames = 0;
+      for (; frames < 400 && frame().plan.animating; frames++) await new Promise((r) => requestAnimationFrame(r));
+      return { ...frame(), frames };
+    };
+    // The light the screen holds around a lattice node: a block of device px, less the background.
+    const BACKGROUND = [3, 5, 16];
+    const around = (fs, q, halfCss) => {
+      const p = project(fs, at(q));
+      const h = Math.round(halfCss * fs.dpr), x = Math.round(p.x * fs.dpr) - h, y = canvas.height - Math.round(p.y * fs.dpr) - h;
+      const px = new Uint8Array(4 * (2 * h) * (2 * h));
+      gl.readPixels(x, y, 2 * h, 2 * h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const sum = [0, 0, 0];
+      let lit = 0, peak = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        const c = [0, 1, 2].map((k) => Math.max(0, px[i + k] - BACKGROUND[k]));
+        for (let k = 0; k < 3; k++) sum[k] += c[k];
+        if (c[0] + c[1] + c[2] > 12) lit++;
+        peak = Math.max(peak, px[i] + px[i + 1] + px[i + 2]);
+      }
+      return { sum, lit, peak };
+    };
+    const f1 = await settle();
+    const light1 = renderer.light();
+    const one = { cluster: around(f1.fs, node(0, 0, 0), 6), fill: around(f1.fs, node(0, 14, 0), 6) };
+    // Four times the light in the same place (the same cloud three times more): the measured exposure brings it back.
+    for (let i = 0; i < 3; i++) real.addPoints({ points: cloud(node(0, 0, 0), 4000, 3, 0), lattice, simulated: false });
+    const f2 = await settle();
+    const light2 = renderer.light();
+    const four = { cluster: around(f2.fs, node(0, 0, 0), 6) };
+    // Alone in view, the lone sparse point: the exposure brings it up to the cap, and its sprite is widened.
+    camera.set({ focus: at(node(0, 0, -16)), logD: Math.log10(3 * MPC_M) });
+    const f4 = await settle();
+    one.lone = around(f4.fs, node(0, 0, -16), 6);
+    camera.set({ focus: at(node(0, 0, 0)), logD: Math.log10(40 * MPC_M) });
+    // Real data only, with the fill the only thing there is: no light pass at all, so no statistic.
+    real.clear();
+    fill.setRealOnly(true);
+    const f3 = frame();
+    const realOnly = { hdrWant: f3.plan.hdrWant, drawn: renderer.light().drawn, fillDrawn: layers.stats().web_fill.drawn };
+    const live = renderer.live();
+    const ext = !!gl.getExtension('EXT_color_buffer_float');
+    layers.dispose();
+    renderer.release();
+    return { format: light1.format, light1, light2, one, four, realOnly, live, target: EXPOSURE_TARGET, max: POINT_LIGHT_MAX, ext,
+      frames: [f1.frames, f2.frames] };
+  }, format);
+  const sum = (c) => c[0] + c[1] + c[2];
+  for (const format of ['auto', 'rgba8']) {
+    const r = await run(format);
+    assert(r.frames.every((n) => n < 400), `the loop must be allowed to sleep once the exposure is measured and settled: ${r.frames}`);
+    console.log(`      ${format}: ${JSON.stringify({ format: r.format, frames: r.frames, l1: r.light1, l2: r.light2, cluster: [sum(r.one.cluster.sum), sum(r.four.cluster.sum)], fill: r.one.fill.sum, lone: r.one.lone })}`);
+    if (format === 'rgba8') assert(r.format === 'rgba8', `the fallback must be what it says: ${r.format}`);
+    else assert(r.format === (r.ext ? 'rgba16f' : 'rgba8'), `half floats where the device renders into them: ${r.format}, EXT_color_buffer_float ${r.ext}`);
+    // Measured: the statistic sits at the target (or the exposure is at a bound), and four times the light is taken back.
+    for (const l of [r.light1, r.light2]) {
+      assert(l.measurements > 0 && l.drawn, `the exposure must be measured from the frame: ${JSON.stringify(l)}`);
+      const at = l.exposure * l.statistic / r.target;
+      assert(Math.abs(at - 1) < 0.15 || l.exposure >= r.max * 0.99, `the statistic must sit at the target: exposure x statistic / target = ${at} (${JSON.stringify(l)})`);
+    }
+    assert(r.light2.exposure < r.light1.exposure / 2.5, `four times the points must lower the light per point: ${r.light1.exposure} -> ${r.light2.exposure}`);
+    const ratio = sum(r.four.cluster.sum) / sum(r.one.cluster.sum);
+    // (8-bit accumulation rounds every faint addition: the fallback keeps working, less exactly.)
+    assert(ratio > (format === 'rgba8' ? 0.5 : 0.75) && ratio < 1.35, `the measured exposure must keep the cluster's brightness: ${ratio}`);
+    // Tone-mapped, not clipped: the cluster's core is not a block of white.
+    assert(r.four.cluster.peak < 3 * 250, `the cluster's core must not burn: peak ${r.four.cluster.peak}`);
+    // Colour survives the composite: measured warm, simulated grey-violet (never quasar blue), dimmer.
+    const c = r.one.cluster.sum, s = r.one.fill.sum;
+    assert(sum(c) > 300 && c[0] > 1.2 * c[2], `the measured cluster must be warm: ${c}`);
+    assert(sum(s) > 100 && s[2] > s[0] && s[2] > s[1] && s[2] < 1.45 * s[0], `the fill must be grey-violet: ${s}`);
+    assert(sum(s) < sum(c), `the fill must be dimmer than measured galaxies: ${s} vs ${c}`);
+    // The kernel: a lone point among sparse ones is widened (to the 6 px cap: 12 device px across).
+    if (format !== 'rgba8') assert(r.one.lone.lit >= 40, `a sparse point's sprite must widen with the spacing: ${JSON.stringify(r.one.lone)}`);
+    assert(r.realOnly.hdrWant === 0 && !r.realOnly.drawn && r.realOnly.fillDrawn === 0, `"Real data only" with only the fill in view: no light pass: ${JSON.stringify(r.realOnly)}`);
+    assert(r.live.targets === 1, `the light pipeline's targets are the renderer's own: ${JSON.stringify(r.live)}`);
+  }
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('universe map: the GPU twins of H8 (brightness from the eye), H1 (true-size glow, same surface brightness), H9 and H7 match handover.js', async () => {
   const { ctx, page } = await universeLab();
   const r = await page.evaluate(async () => {
@@ -3340,6 +3468,8 @@ await scenario('universe map: a point layer\'s dot carries the light its size sa
     layer.addPoints({ points: Int32Array.from(pts), simulated: false, lattice: { origin: 'SSB', centreM: [0, 0, 0], stepM: PC_M },
       attrs: { abs_mag: Uint8Array.from(abs), log_glow_radius_pc: Uint8Array.from(rad) },
       attrScales: { abs_mag: { min: -24, max: 2, max_bin: 254, missing: 255 }, log_glow_radius_pc: { min: 0, max: 5, max_bin: 254, missing: 255 } } });
+    // Points reach the GPU in the frames after they are added, and fade in from then.
+    renderer.frame(frameState(view, viewport, {}), layers, { points: 1e6 });
     await new Promise((res) => setTimeout(res, 500));    // past the arrival fade
     const fs2 = frameState(view, viewport, {});
     renderer.frame(fs2, layers, { points: 1e6 });

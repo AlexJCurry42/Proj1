@@ -76,6 +76,7 @@ export function createLayerRegistry(renderer) {
       if (layers.some((l) => l.id === layer.id)) throw new Error(`layer "${layer.id}" is already registered`);
       for (const m of REQUIRED) if (typeof layer[m] !== 'function') throw new TypeError(`layer "${layer.id}" has no ${m}()`);
       for (const m of OPTIONAL) if (layer[m] !== undefined && typeof layer[m] !== 'function') throw new TypeError(`layer "${layer.id}": ${m} must be a function`);
+      if (layer.lightTarget !== undefined && layer.lightTarget !== 'screen' && layer.lightTarget !== 'hdr') throw new TypeError(`layer "${layer.id}": lightTarget must be 'screen' or 'hdr'`);
       layer.init(renderer);
       layers.push(layer);
       return layer;
@@ -87,22 +88,29 @@ export function createLayerRegistry(renderer) {
      * Prepare every layer for a frame and share out the point budget: if
      * together they want more points than the frame may draw, each is
      * granted the same share of what it asked for.
-     * @returns {{want:number, bytes:number, pointScale:number, animating:boolean}}
+     * The points and the largest fade of the layers whose light goes into
+     * the light buffer (lightTarget 'hdr') are summed apart, for the renderer.
+     * @returns {import('../types/map-engine.js').FramePlan}
      */
     prepare(fs, budget) {
-      let want = 0, bytes = 0, animating = false;
+      let want = 0, bytes = 0, animating = false, hdrWant = 0, hdrAlpha = 0;
       for (const layer of layers) {
-        const r = /** @type {{want: number, bytes: number, animating?: boolean}} */ (guard(layer, () => layer.prepare(fs, budget), { want: 0, bytes: 0 }));
+        const r = /** @type {{want: number, bytes: number, animating?: boolean, alpha?: number}} */ (guard(layer, () => layer.prepare(fs, budget), { want: 0, bytes: 0 }));
         want += r.want;
         bytes += r.bytes;
         animating ||= !!r.animating;
+        if (layer.lightTarget === 'hdr' && !failed.has(layer) && r.want > 0) {
+          hdrWant += r.want;
+          hdrAlpha = Math.max(hdrAlpha, r.alpha ?? 1);
+        }
       }
-      return { want, bytes, pointScale: want > budget.points ? budget.points / want : 1, animating };
+      return { want, bytes, pointScale: want > budget.points ? budget.points / want : 1, animating, hdrWant, hdrAlpha };
     },
-    /** Run one pass over every layer that takes part in it. */
+    /** Run one pass over every layer that takes part in it (a light pass: the layers whose lightTarget is the pass's target). */
     draw(kind, fs, pass) {
       if (!PASSES.includes(kind)) throw new Error(`unknown pass "${kind}"`);
       for (const layer of layers) {
+        if (kind === 'light' && (layer.lightTarget || 'screen') !== (pass.target || 'screen')) continue;
         const draw = layer[kind];
         if (draw) guard(layer, () => draw.call(layer, fs, pass));
       }
