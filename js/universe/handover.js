@@ -147,7 +147,7 @@ export const TEN_PC_M = 10 * PC_M;
  * brightens things gradually and nothing switches (H6).
  */
 export const EXPOSURE_CURVE = Object.freeze([
-  [15, 6.5], [17.3, 8], [18.6, 12], [20, 13], [20.9, 16], [22.75, 24], [24.5, 30]
+  [15, 6.5], [17.3, 11], [18.6, 12], [20, 13], [20.9, 16], [22.75, 24], [24.5, 30]
 ].map((a) => Object.freeze(a)));
 /** Magnitudes per decade of distance the exposure may change at most. */
 export const MAX_EXPOSURE_SLOPE = 5;

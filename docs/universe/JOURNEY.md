@@ -93,8 +93,10 @@ iPhone: the map stays drawn while idle (real browsers keep the presented frame; 
 lost it).
 
 Known open points for whoever resumes:
-- The H8 exposure curve (`EXPOSURE_CURVE`) was set on the fixture. The fixture's stars are synthetic and five times
-  sparser than the real ones, so re-check it once stars_near and stars_bright are in a build.
+- The H8 exposure curve was re-checked on the real stars (build u-20261204-414e5a1): from Earth the sky
+  reads as the naked eye's; the bubble from outside is a rich cloud; Andromeda is named and bright at
+  the Local Group's scale. One anchor changed: at the nearby-star scale (10^17.3 m) the limit is now
+  magnitude 11 (was 8), so the nearest systems, mostly faint red dwarfs, show there.
 - On the real build the 13 Mpc Local Volume sphere (H7) reads as *emptier* than the surveys around it at
   10^24.3 m, not denser. Compare count densities inside and outside 13 Mpc and tune the H9 census before calling
   the T5 hand-over finished.
@@ -141,9 +143,8 @@ scenario "the GPU twins of H8 ... H9 and H7" proves the GLSL matches it.
   - H5 does not apply to these sources: H8 already dims them with distance.
   - Used by the nearby stars (abs_g) and the Local Volume (M_V); the Sun as
     a star joins with the Solar System step.
-  - The curve's anchors were set on the fixture and must be re-checked on
-    the real star and galaxy builds (the fixture's stars are synthetic and
-    five times sparser than the real ones).
+  - The anchors were set on the fixture and re-checked on the real star and
+    galaxy build u-20261204-414e5a1 (the nearby-star anchor deepened to 11).
 - **H9 From luminosity to census.** The surveys give positions with no
   luminosity, so the web draws each galaxy with equal light. A layer with
   luminosities blends from H8 light to the web's light per point over log10 d
