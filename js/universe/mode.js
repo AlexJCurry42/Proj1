@@ -231,6 +231,8 @@ async function startData() {
     } else if (job.format === 'sbf1') {
       scene.addSmallBodies(data);
       updateSun();
+    } else if (job.format === 'image') {
+      scene.addPicture(job.layer, data);
     }
     invalidate();
   });

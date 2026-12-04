@@ -201,6 +201,8 @@
  * @property {(date: Date) => {sunM: Vec3, markers: import('../universe/markers.js').Marker[]}} setTime
  *           Put the Solar System at `date` (the app clock); returns the Sun's position, for the
  *           frame state's heliocentre, and the bodies' markers.
+ * @property {(layer: string, image: TexImageSource) => boolean} addPicture
+ *           A body's picture (earth_color, moon_color); false for a layer it does not draw.
  * @property {(fs: FrameState) => boolean} solarSystemInView
  *           True while the Solar System is part of the view (the eye within the belts' fade, rule H4).
  * @property {(file: import('../universe/sbf.js').SbfFile) => void} addSmallBodies

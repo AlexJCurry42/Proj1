@@ -3656,6 +3656,57 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   await ctx.close();
 });
 
+await scenario('universe map: Earth is a globe with its picture, turned by the app clock, lit by the real Sun', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: routeUniverseFixture });
+  await cosmosOn(page);
+  const shots = process.env.UNIVERSE_SHOTS;
+  await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+  let d;
+  for (let i = 0; i < 120; i++) {
+    d = await universeDebug(page);
+    if (d.data?.layers?.earth_color?.state === 'ready') break;
+    await page.waitForTimeout(250);
+  }
+  assert(d.data.layers.earth_color.state === 'ready', `the picture loads: ${JSON.stringify(d.data.layers)}`);
+  // Look straight down on a place at local noon (the app clock set for it), and read the colour under the camera.
+  const lookDown = async (iso, latDeg, lonDeg) => page.evaluate(async ({ iso, latDeg, lonDeg }) => {
+    const { setAppTime } = await import('./js/clock.js');
+    const { earthRotation } = await import('./js/universe/solarsystem.js');
+    const m = await import('./js/universe/mode.js');
+    setAppTime(new Date(iso));
+    await new Promise((r) => setTimeout(r, 300));
+    const R = earthRotation(new Date(iso)), la = latDeg * Math.PI / 180, lo = lonDeg * Math.PI / 180;
+    const b = [Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la)];
+    const v = [0, 1, 2].map((i) => R[i] * b[0] + R[3 + i] * b[1] + R[6 + i] * b[2]);
+    m.universeSetView({ focus: [0, 0, 0], logD: Math.log10(2.2e7), yaw: Math.atan2(v[1], v[0]), pitch: Math.asin(v[2]) });
+    await new Promise((r) => setTimeout(r, 400));
+    const px = m.universeReadPixels({ x: 193, y: 420, width: 4, height: 4 });
+    const bytes = Uint8Array.from(atob(px.data), (c) => c.charCodeAt(0));
+    const sum = [0, 0, 0];
+    for (let k = 0; k < bytes.length; k += 4) for (let c = 0; c < 3; c++) sum[c] += bytes[k + c];
+    return sum.map((x) => Math.round(x / (bytes.length / 4)));
+  }, { iso, latDeg, lonDeg });
+  const sahara = await lookDown('2026-06-21T11:00:00Z', 23, 13);
+  assert(sahara[1] > sahara[2] && sahara[0] > 40, `the Sahara at its noon is land, in daylight: ${sahara}`);
+  const pacific = await lookDown('2026-06-21T22:40:00Z', 0, -160);
+  assert(pacific[2] > 1.5 * pacific[0] && pacific[2] > 60, `the mid-Pacific at its noon is ocean, in daylight: ${pacific}`);
+  // The same place at its midnight is on the night side.
+  const night = await lookDown('2026-06-21T11:00:00Z', 0, -160);
+  assert(night[0] + night[1] + night[2] < 0.25 * (pacific[0] + pacific[1] + pacific[2]), `the mid-Pacific at its midnight is dark: ${night}`);
+  if (shots) {
+    await page.evaluate(async () => {
+      const { setAppTime } = await import('./js/clock.js');
+      setAppTime(new Date('2026-06-21T14:00:00Z'));
+      (await import('./js/universe/mode.js')).universeSetView({ focus: [0, 0, 0], logD: Math.log10(3.2e7), yaw: 0.3, pitch: 0.4 });
+    });
+    await page.waitForTimeout(500);
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: path.join(shots, 'earth-globe.png') });
+  }
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('phone layout: dock rows never truncate their labels', async () => {
   // iPhone-class viewport: the dock narrows via the max-width media query,
   // and "Horizon & compass" once ellipsized there — the first thing a

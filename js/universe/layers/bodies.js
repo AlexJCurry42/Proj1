@@ -37,9 +37,13 @@ const ORBIT_COLOUR = [0.55, 0.65, 0.85], ORBIT_ALPHA = 0.35;
  * @typedef {Object} SolarSystemState
  * @property {Readonly<Record<string, Vec3>>} positionsM   geocentric world metres, by body id
  * @property {Readonly<Record<string, Float64Array>>} orbitsAu  heliocentric J2000 equatorial AU triples, by body id
+ * @property {Readonly<Record<string, readonly number[]>>} [rotations]  body frame -> world, column-major mat3, by body id
+ *           (a body without one is drawn with its frame along the world axes)
  */
+const IDENTITY = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
-/** @returns {Layer & {setState: (state: SolarSystemState) => void, screenOf: (id: string) => ({x: number, y: number, w: number} | null)}} */
+/** @returns {Layer & {setState: (state: SolarSystemState) => void, setPicture: (id: string, image: TexImageSource) => void,
+ *            pictureCount: () => number, screenOf: (id: string) => ({x: number, y: number, w: number} | null)}} */
 export function createBodiesLayer() {
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
@@ -52,6 +56,7 @@ export function createBodiesLayer() {
   /** @type {{id: string, vao: WebGLVertexArrayObject, buffer: WebGLBuffer, count: number, aAu: number}[]} */
   let orbits = [];
   /** @type {{fs: FrameState, orbitAlpha: Map<string, number>} | null} */ let prepared = null;
+  /** @type {Map<string, WebGLTexture>} */ const pictures = new Map();
   let drawn = 0;
 
   function freeOrbits() {
@@ -79,6 +84,26 @@ export function createBodiesLayer() {
       sphereIndexCount = mesh.indices.length;
       bytes = mesh.positions.byteLength + mesh.indices.byteLength;
     },
+
+    /** A body's picture (earth_color, moon_color): an equirectangular map centred on longitude 0. */
+    setPicture(id, image) {
+      if (!renderer) return;
+      const old = pictures.get(id);
+      if (old) renderer.free(old);
+      const t = renderer.texture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      pictures.set(id, t);
+    },
+
+    pictureCount: () => pictures.size,
 
     /** New positions and orbits (from the app clock). Orbits are rebuilt only when given. */
     setState(next) {
@@ -135,6 +160,14 @@ export function createBodiesLayer() {
         gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
         gl.uniform3fv(u.uTint, b.tint);
         gl.uniform1f(u.uGlow, b.kind === 'star' ? 1 : 0);
+        gl.uniformMatrix3fv(u.uBodyRot, false, state.rotations?.[b.id] ?? IDENTITY);
+        const picture = pictures.get(b.id);
+        gl.uniform1f(u.uMapped, picture ? 1 : 0);
+        if (picture) {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, picture);
+          gl.uniform1i(u.uMap, 0);
+        }
         gl.drawElements(gl.TRIANGLES, sphereIndexCount, gl.UNSIGNED_SHORT, 0);
         drawn++;
       }
@@ -162,6 +195,8 @@ export function createBodiesLayer() {
 
     dispose() {
       freeOrbits();
+      for (const t of pictures.values()) renderer.free(t);
+      pictures.clear();
       for (const o of [...owned, sphereVao, bodyProgram, orbitProgram]) renderer.free(o);
       owned.length = 0;
       prepared = null;

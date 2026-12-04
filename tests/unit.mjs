@@ -2577,6 +2577,39 @@ await test('universe/solarsystem: bodies at the clock, orbit guides closed and t
   assert.ok(m.every((x) => x.radiusM > 0));
 });
 
+await test('universe/solarsystem: Earth turns by sidereal time (the sky view\'s zenith), the Moon keeps longitude 0 toward Earth', async () => {
+  const SS = await import('../js/universe/solarsystem.js');
+  const { zenithRaDec, raDecToVec } = await import('../js/astro.js');
+  const date = new Date('2026-12-04T21:30:00Z');
+  const R = SS.earthRotation(date);
+  const apply = (m, v) => [0, 1, 2].map((i) => m[i] * v[0] + m[3 + i] * v[1] + m[6 + i] * v[2]);   // column-major
+  // An observer at 51.5 N, 0.1 W: their point on the globe, turned into the world, is the sky view's zenith direction.
+  const lat = 51.5, lon = -0.1;
+  const body = [Math.cos(lat * Math.PI / 180) * Math.cos(lon * Math.PI / 180), Math.cos(lat * Math.PI / 180) * Math.sin(lon * Math.PI / 180), Math.sin(lat * Math.PI / 180)];
+  const z = zenithRaDec(lat, lon, date);
+  const want = raDecToVec(z.ra, z.dec), got = apply(R, body);
+  assert.ok(Math.hypot(got[0] - want[0], got[1] - want[1], got[2] - want[2]) < 1e-9, `observer's side faces their zenith: ${got} vs ${want}`);
+  // The Moon: longitude 0 (body +X) points from the Moon to Earth's centre; its north is near the ecliptic pole.
+  const moonPos = [2.1e8, -2.9e8, -1.4e8];
+  const M = SS.moonRotation(moonPos);
+  const toEarth = moonPos.map((x) => -x / Math.hypot(...moonPos));
+  const x = apply(M, [1, 0, 0]);
+  assert.ok(Math.hypot(x[0] - toEarth[0], x[1] - toEarth[1], x[2] - toEarth[2]) < 1e-12, 'the near side faces Earth');
+  const north = apply(M, [0, 0, 1]), eps = 84381.448 / 3600 * Math.PI / 180;
+  const pole = [0, -Math.sin(eps), Math.cos(eps)];
+  assert.ok(north[0] * pole[0] + north[1] * pole[1] + north[2] * pole[2] > Math.cos(6 * Math.PI / 180), 'north within the Moon\'s inclination of the ecliptic pole');
+  // Both are rotations: orthonormal, right-handed.
+  for (const m of [R, M]) {
+    const c = [0, 3, 6].map((k) => [m[k], m[k + 1], m[k + 2]]);
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    assert.ok(Math.abs(dot(c[0], c[1])) < 1e-12 && Math.abs(dot(c[0], c[0]) - 1) < 1e-12);
+    const cross = [c[0][1] * c[1][2] - c[0][2] * c[1][1], c[0][2] * c[1][0] - c[0][0] * c[1][2], c[0][0] * c[1][1] - c[0][1] * c[1][0]];
+    assert.ok(dot(cross, c[2]) > 0.999999, 'right-handed');
+  }
+  const ss = SS.solarSystemAt(date);
+  assert.ok(ss.rotations.earth && ss.rotations.moon, 'the scene state carries both');
+});
+
 await test('universe/markers: a name belongs to what is in the scene; Earth always; the Sun keeps its name over Earth', async () => {
   const M = await import('../js/universe/markers.js');
   const { AU_M } = U.units;

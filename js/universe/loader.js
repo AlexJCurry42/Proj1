@@ -43,6 +43,8 @@ export function createFetchLoader() {
       if (job.format === 'upc1') return (await import('./upc.js')).parseUPC(buffer);
       if (job.format === 'json') return JSON.parse(new TextDecoder().decode(buffer));
       if (job.format === 'sbf1') return (await import('./sbf.js')).parseSBF(buffer);
+      // A picture (earth_color, moon_color): decoded off the main thread by the browser, rows top first.
+      if (job.format === 'image') return createImageBitmap(new Blob([buffer]), { imageOrientation: 'none' });
       throw new Error(`${job.id}: format ${job.format} is not drawn yet`);
     }
   };

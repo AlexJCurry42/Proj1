@@ -71,8 +71,10 @@ export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL, STARS_NEAR, STARS
 export const SMALLBODIES = 'smallbodies', SPACECRAFT = 'spacecraft';
 /** JSON layers the scene itself turns into drawing (the rest are markers only). */
 export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED, SPACECRAFT]);
-/** Other files the scene draws (SBF1 small bodies). */
-export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES]);
+/** The bodies' pictures: image layer -> body id (equirectangular maps, centred on longitude 0). */
+const PICTURE_LAYERS = Object.freeze({ earth_color: 'earth', moon_color: 'moon' });
+/** Other files the scene draws (SBF1 small bodies, the globes' pictures). */
+export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES, ...Object.keys(PICTURE_LAYERS)]);
 // Rule H4 for the belts of small bodies, anchored on the Sun wherever the
 // clock puts it: they fade in as the eye leaves the inner planets (from
 // 10^11.4 to 10^11.9 m from the Sun, so the Earth and Moon views are not
@@ -146,6 +148,12 @@ export function createScene(renderer) {
       return { sunM: ss.positionsM.sun, markers: [...ss.markers, ...craft] };
     },
     solarSystemInView(fs) { return beltsOut(fs) > 0; },
+    addPicture(layer, image) {
+      const body = /** @type {Record<string, string>} */ (PICTURE_LAYERS)[layer];
+      if (!body) return false;
+      bodies.setPicture(body, image);
+      return true;
+    },
     addSmallBodies(file) {
       sbf = file;
       bodiesAtMs = null;

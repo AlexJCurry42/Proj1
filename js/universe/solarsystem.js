@@ -10,7 +10,7 @@
 // measured against Horizons by solsys_ephemeris_check.py.
 
 import { computePlanetPositions, computeSunPosition, computeMoonPosition, planetOrbit, ORBIT_BODIES } from '../planets.js';
-import { raDecToVec } from '../astro.js';
+import { raDecToVec, gmstDeg } from '../astro.js';
 import { AU_M, M_PER_KM } from './units.js';
 import { BODIES } from './bodies.js';
 
@@ -51,6 +51,43 @@ export function bodyPositions(date) {
 }
 
 /**
+ * Earth's body frame (+X Greenwich, +Z north) in the world at `date`: turned
+ * about the pole by Greenwich mean sidereal time (js/astro.js gmstDeg, the
+ * same the sky view uses for an observer's zenith), so the face toward the
+ * Sun is the day side of the clock's instant and an observer's side of the
+ * globe matches their sky. Precession and nutation of the pole since J2000
+ * (about a third of a degree by 2026) are not applied, as the sky view does
+ * not apply them either. Column-major mat3, body -> world.
+ * @param {Date} date
+ */
+export function earthRotation(date) {
+  const t = gmstDeg(date) * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+  return [c, s, 0, -s, c, 0, 0, 0, 1];
+}
+
+/** The J2000 ecliptic pole in the world frame (IAU 1976 obliquity). */
+const ECLIPTIC_POLE = (() => { const e = 84381.448 / 3600 * Math.PI / 180; return [0, -Math.sin(e), Math.cos(e)]; })();
+
+/**
+ * The Moon's body frame in the world: it keeps one face to Earth, so
+ * longitude 0 (+X) points from the Moon to Earth's centre, and its north (+Z)
+ * is the ecliptic pole made square to that (the Moon's own pole is within
+ * about 1.5 degrees of it). The slight rocking of the face we see (libration,
+ * up to about 8 degrees) is not modelled; the legend says so. Column-major
+ * mat3, body -> world.
+ * @param {readonly number[]} moonPosM  geocentric, metres
+ */
+export function moonRotation(moonPosM) {
+  const r = Math.hypot(moonPosM[0], moonPosM[1], moonPosM[2]);
+  const x = moonPosM.map((v) => -v / r);
+  const p = ECLIPTIC_POLE, k = p[0] * x[0] + p[1] * x[1] + p[2] * x[2];
+  const zr = [p[0] - k * x[0], p[1] - k * x[1], p[2] - k * x[2]], zn = Math.hypot(...zr);
+  const z = zr.map((v) => v / zn);
+  const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+  return [...x, ...y, ...z];
+}
+
+/**
  * Orbit guides at `date`: heliocentric AU triples by body id (the Earth-Moon barycentre's as 'earth').
  * @param {Date} date
  * @returns {Record<string, Float64Array>}
@@ -82,7 +119,7 @@ export function bodyMarkers(positionsM) {
  * clock stays within ORBIT_REFRESH_DAYS of the last ones.
  * @param {Date} date
  * @param {{orbitsAu: Record<string, Float64Array>, atMs: number} | null} [previous]
- * @returns {SolarSystemState & {markers: Marker[], orbitsAtMs: number}}
+ * @returns {SolarSystemState & {markers: Marker[], orbitsAtMs: number, rotations: Record<string, number[]>}}
  */
 export function solarSystemAt(date, previous = null) {
   const positionsM = bodyPositions(date);
@@ -91,6 +128,7 @@ export function solarSystemAt(date, previous = null) {
     positionsM,
     orbitsAu: fresh ? orbitGuides(date) : /** @type {{orbitsAu: Record<string, Float64Array>}} */ (previous).orbitsAu,
     orbitsAtMs: fresh ? date.getTime() : /** @type {{atMs: number}} */ (previous).atMs,
-    markers: bodyMarkers(positionsM)
+    markers: bodyMarkers(positionsM),
+    rotations: { earth: earthRotation(date), moon: moonRotation(positionsM.moon) }
   };
 }
