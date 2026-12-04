@@ -243,7 +243,10 @@ function buildChrome() {
   const title = document.createElement('strong');
   title.textContent = 'DESI DR1: the cosmic web in 3-D';
   const what = document.createElement('p');
-  what.textContent = 'Every point is a real galaxy or quasar at its measured distance, with Earth at the centre '
+  // Measured: each object's direction and redshift. Modelled: its distance,
+  // computed from the redshift (flat Planck 2018 ΛCDM, js/desidata.js).
+  what.textContent = 'Every point is a real galaxy or quasar: its direction and redshift are measured, and its distance is '
+    + 'computed from the redshift with the Planck 2018 cosmology. Earth at the centre '
     + '(globe not to scale; up is the north celestial pole).';
   const key = document.createElement('p');
   key.className = 'cosmos-key';

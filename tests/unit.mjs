@@ -3023,6 +3023,23 @@ await test('sky session: starting, then unavailable; waiters are dropped and the
   assert.throws(() => r.markSkyUnavailable(), /already provided/);
 });
 
+await test('3-D legends: a measured direction and redshift, a distance computed with the stated cosmology; the edge is a model (D6, decision 34)', () => {
+  // The legend sentences as the two engines build them (string literals in the source).
+  const strings = (f) => repoFile(f).replace(/'\s*\+\s*'/g, '');   // joined literals read as one
+  for (const f of ['js/cosmos3d.js', 'js/universe/mode.js']) {
+    const text = strings(f);
+    assert.doesNotMatch(text, /at its measured distance|Each point is a measured galaxy/, `${f}: a modelled distance called measured`);
+    assert.match(text, /redshift/, `${f}: the legend must say the redshift is what is measured`);
+    assert.match(text, /computed from the redshift/, `${f}: the legend must say the distance is computed`);
+    assert.match(text, /Planck 2018/, `${f}: the legend must name the cosmology`);
+  }
+  const map = strings('js/universe/mode.js');
+  assert.doesNotMatch(map, /sphere is the edge of the observable universe/, 'the edge is not a thing the map measured');
+  assert.match(map, /calculated limit of what light has had time to reach us/);
+  assert.match(map, /not a wall/);
+  assert.match(map, /not the edge of the data/);
+});
+
 // ------------------------------------------------- parallax and distance ---
 
 await test('parallax: a distance only from a positive parallax with an error and S/N >= 5; every other case says why', async () => {

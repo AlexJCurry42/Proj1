@@ -133,7 +133,8 @@ function buildChrome() {
   legend = el('div', { id: 'cosmos-legend', className: 'glass-panel' },
     el('strong', { textContent: 'Map of the universe' }),
     el('p', { textContent: 'Earth is at the centre and every distance is to scale; up is the north celestial pole.' }),
-    el('p', { className: 'cosmos-key', textContent: 'Each point is a measured galaxy or quasar. The glowing sphere is the edge of the observable universe, 46 billion light-years away; just inside it, the afterglow of the Big Bang.' }),
+    // D6 and the owner's decision 34: what is measured, what is modelled.
+    el('p', { className: 'cosmos-key', textContent: 'Each galaxy or quasar of the web is a real one: its direction and redshift are measured, and its distance is computed from the redshift with the Planck 2018 cosmology. The glowing sphere, 46 billion light-years away, is the calculated limit of what light has had time to reach us: a model, not a wall and not the edge of the data. Just inside it, the afterglow of the Big Bang.' }),
     simulatedNote = el('p', { className: 'cosmos-key', hidden: true,
       textContent: 'Grey-violet points are simulated: what the standard cosmological model predicts where no survey has looked. Not real galaxies.' }),
     dataNote = el('p', { className: 'cosmos-hint', hidden: true }),
