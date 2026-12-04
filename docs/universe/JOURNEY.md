@@ -2,7 +2,7 @@
 
 Design for decision 26 (owner's words in DECISIONS.md). Read with DECISIONS.md
 (it wins), ENGINE-DESIGN.md 2.4 (hand-over rules H1 to H7), 3 (camera), 7
-(time), FORMATS.md, and the owner's rulings in DECISIONS.md 30 to 41 (section 6a). Status: approved by the project manager (with the
+(time), FORMATS.md, and the owner's rulings in DECISIONS.md 30 to 42 (section 6a). Status: approved by the project manager (with the
 rulings recorded in section 8). **Paused on 4 December 2026** by the owner's
 master specification, whose order of work puts shared foundations (one
 application state, typed commands, a scene coordinator and renderer
@@ -19,10 +19,77 @@ against that specification before the journey resumes.
 | 2b. Naked-eye stand-in (stars_bright) | Built: builder, contract layer, BRIGHT_STAR_APPEARANCE. Full data run clean (47245653685), not yet published |
 | localvolume with the RC3 fill | Built: Andromeda's M_V and size from RC3. Full data run clean (47244519301), not yet published |
 | 3. Milky Way: the model (decision 38) or, as a stopgap only, the schematic | Not started |
+| Andromeda's model (decision 42); the round glow is its stopgap | Model not started; stopgap glow built |
 | 4. Solar System (orbits, planets, small bodies, spacecraft) | Not started. smallbodies and spacecraft builds run, but their writer (solsys_adapter.py) predates the shared format: the SBF1 header shape differs (classes, epoch key, frame text, named fields), so the files are not publishable until it is switched to tools/universe/sbf.py and jsonlayer.py |
 | 5. Earth and Moon globes; the Moon position fix (decision 22) | Not started |
 | 6. Lift-off and landing | Not started; needs js/app.js and js/viewstate.js (other owners) |
 | 7. Ladder, flights (Navigator), "Dive to Earth" | Not started |
+
+### Continuation (decision 43 lifts the pause for Earth, the Solar System, the Milky Way and Andromeda)
+
+In this order, each one reviewable push with a fixture scenario and a screenshot looked at; the
+specification's rules apply (MASTER-SPEC 0.1, 3.2, 3.3, 8.2, 14), and the PP-01 and PP-06 ledger
+rows get evidence as each finishes.
+1. **The Moon's position (decision 22).** The full lunar series in js/planets.js, checked against
+   JPL Horizons on a runner with the existing ephemeris check (solsys_ephemeris_check.py). A Moon
+   globe in the wrong place is worse than none.
+2. **The Solar System scene.** The Sun and the planets as true-size lit spheres at the app clock
+   (radii re-verified on a runner, with sources), orbits as guides, markers (H2) and collapse (H3).
+   Then small bodies and spacecraft, once solsys_adapter.py writes through the shared writers
+   (tools/universe/sbf.py, jsonlayer.py) and both builds are rerun on the dev runner.
+3. **Earth and the Moon as textured globes.** Freely licensed imagery (NASA Blue Marble Next
+   Generation; LRO LROC WAC mosaic): licence and exact source file verified on a runner first,
+   modest texture sizes, day and night from the Sun's real direction at the app clock.
+4. **The Milky Way and Andromeda models:** a drawing layer to the contract below. Until the data
+   exists the schematic and the glow stay as labelled stopgaps.
+Waiting on the shared view state and command dispatcher (js/navstate.js, js/commands.js, another
+engineer): lift-off and landing, the scale ladder, "Dive to Earth", flights. Out of bounds meanwhile:
+js/app.js, js/viewstate.js, js/cameraowner.js, js/search.js, js/tours.js, js/mapentry.js.
+
+### Contract for the galaxy-model builder (what the drawing layer needs)
+
+Proposed by the engine side, to be agreed with the data engineer and recorded in FORMATS.md and
+tools/universe/contract.py. It follows FORMATS.md (UPC1, provenance fields, cls agreement rule).
+
+| Layer id | Contents | Simulated | Unit, origin | Attribute blocks (u8, with header attr_scales) |
+|---|---|---|---|---|
+| `milkyway_stars` | Real Milky Way stars beyond the stars_near bubble (Gaia DR3), each at its measured position | false; every point source gaia_dr3 (6) | pc, SSB | `abs_g`, `bp_rp` (the stars_near scales) |
+| `milkyway_sim` | The simulated population where no star is measured, plus the unresolved disc and bulge light as particles | true; every point source 15 | pc, SSB | `abs_g`, `bp_rp`, `comp` (FORMATS: 0 thin disc ... 5 globular cluster) |
+| `andromeda_stars` | Real Andromeda stars at their measured sky positions; depth along the line of sight modelled | false; source code for the survey used (a new cls source code, agreed with the foundation) | pc, SSB; lattice centre at M31 | `abs_mag` and `colour` in the band the header names (`band`, `colour_system`), and `depth_pc` (the modelled offset along the line of sight, so a card can say how far it was placed) |
+| `andromeda_sim` | Andromeda's simulated population | true; source 15 | pc, SSB; lattice centre at M31 | `abs_mag`, `colour`, `comp` |
+
+- **Real and simulated never share a file.** The header's `simulated` and every point's cls source
+  agree (FORMATS.md section 2), so the engine draws the simulated layers in the simulated style and
+  "real data only" removes them.
+- **Andromeda's depth flag** is carried twice: a top-level header field `depth: "modelled"` with a
+  `depth_model` sentence (which disc model, which inclination and position angle, with sources),
+  and meta.json's `accuracy` line for the layer. The legend says "Real stars at their measured places
+  on the sky; how far each lies in front of or behind the disc is modelled." Cards give `depth_pc`.
+- **Tiers and regions (decision 36):** tier 0 of each layer is a light overview (the brightest stars,
+  about 50,000 across the four layers), loaded with the map. Further tiers by brightness, each split
+  into sky regions (HEALPix, order stated in the header, region id in the meta.json entry), so the
+  engine loads the regions near the eye. All tiers of a layer share one lattice (U5). Int16 at 1 pc
+  reaches 32.8 kpc from the lattice centre: centre milkyway_* on the Galactic centre and andromeda_*
+  on M31.
+- **Overlaps (H7):** milkyway_stars leaves out the 100 pc of stars_near and the stars of stars_bright;
+  milkyway_sim exists only where the real stars are incomplete (completeness map in the builder,
+  stated in the header).
+- **Counts:** about one million real stars across milkyway_stars and andromeda_stars (decision 23),
+  chosen as the best measured and brightest; the builder writes so that more real stars can be added
+  as further tiers without changing the format.
+- **What the engine adds:** H1 to H9 as for stars; the Andromeda layers' light uses the header's band
+  through a colour ramp declared per `colour_system`. Adding a new band is a small appearance change,
+  not a format change.
+
+WebKit (the engine of the owner's iPhone): the Local Group scenario failed there only, reading the
+LMC at 44. Settled: it was the measurement, not the layer. A page screenshot of a WebGL canvas without
+preserveDrawingBuffer captured the cleared buffer on WebKit once the render loop slept. Read from the
+drawing buffer right after drawing (`universeReadPixels`, mode.js), WebKit gives LMC 639 and Andromeda
+115 at the same place as Chromium's 641 and 115 (Checks 47283270007). A raster test (dots of 4 to 32 px
+carry 0.985 to 1.042 of their expected light on both engines) and the GPU twin test back this. Map
+scenarios read pixels through that hook, never through screenshots. Left as a check for the owner's
+iPhone: the map stays drawn while idle (real browsers keep the presented frame; only the test capture
+lost it).
 
 Known open points for whoever resumes:
 - The H8 exposure curve (`EXPOSURE_CURVE`) was set on the fixture. The fixture's stars are synthetic and five times
@@ -333,8 +400,9 @@ Hipparcos). Most stars are fainter and are not drawn yet." Card per star:
 distance, "Light takes N years", source.
 
 **Milky Way: a stopgap, not the plan.** Decision 38 brings the detailed
-Milky Way model back: one million real stars, the rest simulated and
-labelled (decision 23). The plan for this scale is therefore the
+Milky Way model back, and decision 42 brings Andromeda's back too: about one
+million real stars across the two models, the rest simulated and labelled
+(decision 23). The plan for this scale is therefore the
 milkyway_model layer (DATA-DESIGN; the fixture already has a
 milkyway_model.upc), with the H4/H7 rules of T3 unchanged: the model fades in
 by eye from the Sun and leaves the 100 pc around the Sun to the measured
@@ -346,13 +414,22 @@ light-years away) and the tilt of its disc are measured; its shape here is
 approximate. Its stars are not drawn yet." Skip the schematic if the model
 is close.
 
-**Andromeda and the other Local Group galaxies** (the Andromeda model and
-its stars stay deferred, decisions 24 and 38): round glows of measured size
-and brightness (built; Andromeda's from RC3, see Build status). Card:
+**Andromeda: a stopgap, not the plan.** Decision 42 brings Andromeda's
+detailed model back. The plan is a model whose real stars sit at their
+measured sky positions, with depth along the line of sight marked as
+modelled (no individual distances exist), and the rest of its stars a
+simulated, labelled population. Like the Milky Way model it fades in by the
+shared rules (H1 true size, H4 by eye, H8 brightness). The round glow built
+now (measured position, distance and brightness; size and brightness from
+RC3) is the stopgap until that data exists. Card while the glow is shown:
 "Real position, distance and brightness; drawn as a glow until its model is
 built."
 
-## 6a. Owner's rulings since this design (decisions 30 to 41) and where they land here
+**The other Local Group galaxies:** round glows of measured size and
+brightness (built). They are the design, not a stopgap: decision 21 names
+only the major nearby galaxies for models.
+
+## 6a. Owner's rulings since this design (decisions 30 to 42) and where they land here
 
 - **30, motion:** animations stay always on; the OS reduce-motion setting is
   not consulted. Lift-off, landing, the ladder's flights and every fade here
@@ -372,8 +449,9 @@ built."
   - Need tiers by brightness: stars_near. Its t0 (48,304 stars, 0.37 MB) is
     the overview; the rest of the measured stars within 100 pc (about
     310,000) become further tiers loaded when the camera is among them.
-  - Need regions and level of detail: the Milky Way model (one million real
-    stars, decision 38), by sky region and brightness tier, loaded by where
+  - Need regions and level of detail: the Milky Way and Andromeda models
+    (about one million real stars across the two, decisions 38 and 42), by
+    sky region and brightness tier, loaded by where
     the eye is. smallbodies (about 1.4 MB) may load on approach to the
     Solar System scale rather than at entry.
   - Already tiered: web_real and web_fill.
@@ -381,8 +459,11 @@ built."
     camera is near loads first.
 - **37:** the Map of the universe replaces the cosmic web (js/cosmos3d.js)
   when it is released to everyone. Nothing here depends on the old mode.
-- **38, Milky Way:** the detailed model is back. The schematic is a stopgap
-  (section 6); Andromeda's model stays deferred.
+- **38 and 42, Milky Way and Andromeda:** both detailed models are back,
+  about one million real stars across the two, the rest simulated and
+  labelled. For Andromeda, depth along the line of sight is marked as
+  modelled. The Milky Way schematic and Andromeda's round glow are stopgaps
+  (section 6).
 - **40, sky and map:** continuous travel with an explicit dissolve at the
   hand-over and an always-visible "Observed sky" / "3D map" label (section 4).
 
@@ -410,7 +491,7 @@ built."
 5. **Scale-dependent LOD, scene breadcrumbs, transition tuning, optional Milky
    Way schematic.** The ladder as breadcrumbs (section 2), re-checking the
    H8 exposure curve and the H9 census on real data (Build status), the
-   tiers and regions of 6a, and the Milky Way: the model per decision 38, the
+   tiers and regions of 6a, and the Milky Way and Andromeda: the models per decisions 38 and 42, the
    schematic only if the model is not ready.
 6. **Deep-cosmos data and scale tools; repeat entry and exit stability.** T5
    and T6 and the upper rungs of the ladder; the 13 Mpc density comparison.
