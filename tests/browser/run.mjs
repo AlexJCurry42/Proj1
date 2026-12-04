@@ -4441,6 +4441,40 @@ await diagnostic('diagnostic: WebKit first workers offline', async () => {
   }
 });
 
+// Diagnostic (WebKit slow reload, runs only when named): does a slow start,
+// where the worker gives up on the network at 2.5 s and aborts its fetch,
+// cost the page its registration? With the real sw.js, and with one that
+// lets the late fetch run out instead of aborting it.
+await diagnostic('diagnostic: WebKit abort and the registration', async () => {
+  const noAbort = (src) => {
+    const out = src.replace('if (installed) { giveUp.abort(); return installed; }', 'if (installed) { return installed; }');
+    if (out === src) throw new Error('the abort line moved');
+    return out;
+  };
+  for (const [label, variant] of [['M1 real sw.js', null], ['N1 no abort', noAbort], ['M2 real sw.js', null], ['N2 no abort', noAbort]]) {
+    const { ctx, page } = await swSession({ swBody: variant ? variant(SW_SRC) : null });
+    try {
+      const regs = () => page.evaluate(async () => `${!!navigator.serviceWorker.controller}/${(await navigator.serviceWorker.getRegistrations()).length}`).catch(() => 'n/a');
+      const trail = [`before ${await regs()}`];
+      SRV.delay['/'] = 9000;
+      const t0 = Date.now();
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      trail.push(`shown after ${Date.now() - t0} ms`);
+      for (const at of [3000, 6000, 11000]) {
+        await page.waitForTimeout(Math.max(0, at - (Date.now() - t0)));
+        trail.push(`${at / 1000} s ${await regs()}`);
+      }
+      delete SRV.delay['/'];
+      SRV.log = [];
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      const n = await page.evaluate(() => Math.round(performance.getEntriesByType('navigation')[0]?.workerStart || 0));
+      await page.waitForTimeout(1500);
+      trail.push(`next reload workerStart ${n}, versioned requests ${SRV.log.filter((r) => r.q.startsWith('?v=')).length}, ${await regs()}`);
+      console.log(`      DIAGA ${ENGINE} ${label}: ${trail.join(' | ')}`);
+    } finally { resetServer(); await ctx.close(); }
+  }
+});
+
 await scenario('service worker: offline start, and a slow network falls back to the cached page in seconds', async () => {
   const { ctx, page } = await swSession();
   // Diagnostic (WebKit slow reload): when does the registration go?
