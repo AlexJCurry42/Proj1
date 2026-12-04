@@ -1,0 +1,96 @@
+diff --git a/js/universe/layers/points.js b/js/universe/layers/points.js
+index 6adcf16..cfe0a9b 100644
+--- a/js/universe/layers/points.js
++++ b/js/universe/layers/points.js
+@@ -88,7 +88,8 @@ function packAttributes(names, attrs, scales, count) {
+  * @param {string} options.id     the data layer id whose files this layer draws
+  * @param {(fs:FrameState) => number} [options.fade]
+  *        the layer's visibility, built from handover.js (for a region layer: regionFade)
+- * @param {number} [options.light]  light per point before fades (a web layer: times the measured exposure)
++ * @param {number | ((fs: FrameState) => number)} [options.light]
++ *        light per point before fades (a web layer: times the measured exposure); a function: per frame
+  * @param {import('../shaders/points.js').PointAppearance} [options.appearance]
+  *        how its measured points look, and which byte attributes that needs (default: the galaxy web's)
+  * @param {(fs:FrameState) => ({centreM: readonly number[], radiusM: number} | null)} [options.hole]
+@@ -257,7 +258,8 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
+       }
+       for (const [name, value] of Object.entries(uniforms(fs))) gl.uniform1f(u[name] ?? null, value);
+       // A web layer's light per point is the measured exposure (the renderer's); its fades come after the cap.
+-      const base = web ? light * (pass.exposure ?? 0) : light * prepared.alpha;
++      const perPoint = typeof light === 'function' ? light(fs) : light;
++      const base = web ? perPoint * (pass.exposure ?? 0) : perPoint * prepared.alpha;
+       if (web) gl.uniform1f(u.uCap, POINT_LIGHT_CAP * (pass.lightStore ?? 1));
+       /** @type {HeldSet | null} */
+       let bound = null;
+diff --git a/js/universe/scene.js b/js/universe/scene.js
+index b2f6337..3b8b19f 100644
+--- a/js/universe/scene.js
++++ b/js/universe/scene.js
+@@ -11,7 +11,7 @@ import { toneMap, pointPeak } from './exposure.js';
+ import { WEB_REAL, WEB_FILL } from './data.js';
+ import { KPC_M } from './units.js';
+ import { STAR_APPEARANCE, BRIGHT_STAR_APPEARANCE, GALAXY_APPEARANCE, SMALL_BODY_APPEARANCE } from './shaders/points.js';
+-import { smallBodyPoints, spacecraftMarkers, SMALL_BODY_STEP_M } from './smallbodies.js';
++import { smallBodyPoints, spacecraftMarkers, smallBodyLightAt, SMALL_BODY_STEP_M } from './smallbodies.js';
+ import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
+ import { markersFromEnvelope } from './markers.js';
+ import { createBodiesLayer } from './layers/bodies.js';
+@@ -69,8 +69,6 @@ export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES, ...Object.keys(PIC
+ // the Solar System becomes a point.
+ const BELTS_IN = { anchorM: [0, 0, 0], origin: /** @type {const} */ ('heliocentre'), fromLog: 11.4, toLog: 11.9 };
+ const BELTS_OUT = { anchorM: [0, 0, 0], origin: /** @type {const} */ ('heliocentre'), fromLog: 14.5, toLog: 15.5, fadeOut: true };
+-/** Light per small body: faint dots, many of them. */
+-const SMALL_BODY_LIGHT = 0.35;
+ 
+ /**
+  * Build the layers of one map session on a renderer.
+@@ -102,7 +100,7 @@ export function createScene(renderer) {
+   /** @type {{orbitsAu: Record<string, Float64Array>, atMs: number} | null} */
+   let orbitsCache = null;
+   const beltsIn = regionFade(BELTS_IN), beltsOut = regionFade(BELTS_OUT);
+-  const smallBodies = createPointLayer({ id: SMALLBODIES, appearance: SMALL_BODY_APPEARANCE, light: SMALL_BODY_LIGHT,
++  const smallBodies = createPointLayer({ id: SMALLBODIES, appearance: SMALL_BODY_APPEARANCE, light: smallBodyLightAt,
+     fade: (fs) => beltsIn(fs) * beltsOut(fs) });
+   layers.add(smallBodies);
+   /** @type {import('./sbf.js').SbfFile | null} */ let sbf = null;
+diff --git a/js/universe/smallbodies.js b/js/universe/smallbodies.js
+index 59b2d64..a2fe424 100644
+--- a/js/universe/smallbodies.js
++++ b/js/universe/smallbodies.js
+@@ -23,6 +23,36 @@ import { ttMinusUtcSeconds } from '../planets.js';
+ /** @typedef {import('./sbf.js').SbfFile} SbfFile */
+ /** @typedef {import('./markers.js').Marker} Marker */
+ 
++/** Light per small body while its belts are close enough to spread over the screen: faint dots, many of them. */
++export const SMALL_BODY_LIGHT = 0.35;
++/**
++ * Beyond this scale (the eye's distance from the Sun plus the view's, the
++ * belts' own measure: scene.js BELTS_IN) each body's light falls as the
++ * square of the scale, so the belts' light per pixel stays what it is here
++ * however far out the eye goes. With a fixed light per body the main belt,
++ * 10^5 bodies in an annulus whose area on screen shrinks as 1/scale^2,
++ * added up straight on the screen to a solid white slab hiding the Sun and
++ * the inner planets (10^12.5 m on a phone: hundreds of bodies a pixel).
++ */
++export const SMALL_BODY_FULL_LIGHT_M = 10 ** 12.4;
++
++/**
++ * Light per small body at the scale `scaleM` (the eye's distance from the Sun plus the view's, metres).
++ * @param {number} scaleM
++ */
++export function smallBodyLight(scaleM) {
++  return SMALL_BODY_LIGHT * Math.min(1, (SMALL_BODY_FULL_LIGHT_M / Math.max(scaleM, 1)) ** 2);
++}
++
++/**
++ * Light per small body in a frame: smallBodyLight at the eye's distance from the Sun (the heliocentre origin) plus the view's.
++ * @param {{eye: readonly number[], d: number, origins: Record<string, readonly number[]>}} fs
++ */
++export function smallBodyLightAt(fs) {
++  const sun = fs.origins.heliocentre || [0, 0, 0];
++  return smallBodyLight(Math.hypot(fs.eye[0] - sun[0], fs.eye[1] - sun[1], fs.eye[2] - sun[2]) + fs.d);
++}
++
+ /** The small bodies' lattice: 1e-5 AU a step about the Sun (as the orbit guides). */
+ export const SMALL_BODY_STEP_M = 1e-5 * AU_M;
+ /** Gaussian gravitational constant k in degrees: mean motion n = K / a^1.5 degrees a day (a in AU). */

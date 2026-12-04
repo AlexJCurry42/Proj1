@@ -1,0 +1,750 @@
+diff --git a/js/mapentry.js b/js/mapentry.js
+index 321fc82..3288495 100644
+--- a/js/mapentry.js
++++ b/js/mapentry.js
+@@ -12,6 +12,7 @@
+ 
+ import { readPref, writePref } from './prefs.js';
+ import { dispatch } from './commands.js';
++import { getViewState, selectionRecord } from './navstate.js';
+ 
+ /**
+  * What the address asks of the development switch: `universe=1` or
+@@ -45,14 +46,83 @@ export function universeMapEnabled() {
+   return readPref('universe-dev', false) === true;
+ }
+ 
++/** @typedef {import('./types/navigation.js').ViewState} ViewState */
++/** @typedef {import('./types/navigation.js').Command} Command */
++/** @typedef {{raDeg: number, decDeg: number, fovDeg: number, surveyId: string | null}} SkyBefore */
++
++/**
++ * What the sky shows, handed to the map on entry (js/universe/camera.js):
++ * the detail panel's object, if one is open, and the view's centre and field.
++ * @param {ViewState} state @param {Record<string, any> | null} record the detail panel's record
++ * @returns {{selection: {id: string | null, name: string | null, aliases: string[], raDeg: number, decDeg: number} | null,
++ *            sky: {raDeg: number, decDeg: number, fovDeg: number} | null}}
++ */
++export function handoffFrom(state, record) {
++  const ok = (/** @type {unknown} */ x) => typeof x === 'number' && Number.isFinite(x);
++  const selection = record && ok(record.ra) && ok(record.dec) && Math.abs(record.dec) <= 90 ? {
++    id: typeof record.id === 'string' ? record.id : null,
++    name: typeof record.name === 'string' ? record.name : null,
++    aliases: Array.isArray(record.aliases) ? record.aliases.filter((a) => typeof a === 'string') : [],
++    raDeg: record.ra, decDeg: record.dec
++  } : null;
++  return { selection, sky: state.sky ? { raDeg: state.sky.raDeg, decDeg: state.sky.decDeg, fovDeg: state.sky.fovDeg } : null };
++}
++
++/**
++ * The commands that land the sky after the map (rule 2 of the hand-over):
++ * centred on the map's direction from Earth with the band and field of view
++ * the sky had before the map; or, when the map hands back no direction (its
++ * focus was Earth), exactly the view the sky had. At once: no flight.
++ * @param {{kind: 'unchanged'} | {kind: 'direction', raDeg: number, decDeg: number} | null} back the map's hand-back
++ * @param {SkyBefore | null} before the sky as the map was entered
++ * @param {ViewState} now
++ * @returns {Command[]}
++ */
++export function landingCommands(back, before, now) {
++  if (!back) return [];
++  /** @type {Command[]} */
++  const out = [];
++  if (before?.surveyId && now.surveyId !== before.surveyId) out.push({ type: 'survey.select', payload: { surveyId: before.surveyId }, source: 'system' });
++  const fovDeg = before?.fovDeg ?? now.sky?.fovDeg;
++  const to = back.kind === 'direction' ? { raDeg: back.raDeg, decDeg: back.decDeg } : before;
++  if (to && fovDeg !== undefined) {
++    const cur = now.sky;
++    const d2r = Math.PI / 180;
++    const sep = cur ? Math.acos(Math.min(1, Math.sin(cur.decDeg * d2r) * Math.sin(to.decDeg * d2r) +
++      Math.cos(cur.decDeg * d2r) * Math.cos(to.decDeg * d2r) * Math.cos((cur.raDeg - to.raDeg) * d2r))) / d2r : Infinity;
++    if (!cur || sep > 2e-5 || Math.abs(cur.fovDeg / fovDeg - 1) > 2e-3) {
++      out.push({ type: 'sky.goto', payload: { raDeg: to.raDeg, decDeg: to.decDeg, fovDeg, animate: false }, source: 'system' });
++    }
++  }
++  return out;
++}
++
++/** @type {SkyBefore | null} the sky as the map was last entered */
++let skyBefore = null;
++
+ /**
+  * Enter (true) or leave (false) the map: the one lazy import of js/universe/.
+- * Resolves to whether the map is now in the state asked for.
++ * Entering hands the map what the sky shows (handoffFrom), so it opens on
++ * it. Resolves to whether the map is now in the state asked for.
+  * @param {boolean} on
+  * @returns {Promise<boolean>}
+  */
+ export async function openUniverseMap(on) {
+-  return (await import('./universe/mode.js')).setUniverseMap(on);
++  const mode = await import('./universe/mode.js');
++  if (!on) return mode.setUniverseMap(false);
++  const state = getViewState();
++  if (mode.universeState() !== 'on') skyBefore = state.sky ? { raDeg: state.sky.raDeg, decDeg: state.sky.decDeg, fovDeg: state.sky.fovDeg, surveyId: state.surveyId } : null;
++  return mode.setUniverseMap(true, handoffFrom(state, selectionRecord()));
++}
++
++/**
++ * Land the sky where the map hands it back, through the navigation
++ * commands. For a person leaving the map (the Sky switch, "Back to the
++ * sky", Escape); Back and Forward restore their own entry instead.
++ */
++async function landSky() {
++  const back = (await import('./universe/mode.js')).universeHandback();
++  for (const c of landingCommands(back, skyBefore, getViewState())) await dispatch(c);
+ }
+ 
+ // The owner's entry design for the map (docs/universe/ui, concept B): a
+@@ -60,6 +130,7 @@ export async function openUniverseMap(on) {
+ // switch; the map itself is a lazy import, and the switch keeps in step with
+ // it through its 'universe:state' event (also fired when the map is left
+ // from inside).
++let mapOn = false;
+ function addWorldSwitch() {
+   const group = document.createElement('div');
+   group.id = 'world-switch';
+@@ -74,8 +145,11 @@ function addWorldSwitch() {
+     b.setAttribute('aria-checked', String(!map));
+     b.textContent = text;
+     // Through the scene.enter command (js/commands.js), like the dock's switch.
+-    b.addEventListener('click', () => {
+-      void dispatch({ type: 'scene.enter', payload: { scene: map ? 'universe-map' : 'sky' }, source: 'manual' });
++    // Back to the sky from the map lands it where the map hands it back.
++    b.addEventListener('click', async () => {
++      const leaving = !map && mapOn;
++      const r = await dispatch({ type: 'scene.enter', payload: { scene: map ? 'universe-map' : 'sky' }, source: 'manual' });
++      if (leaving && r.status === 'applied') await landSky();
+     });
+     return b;
+   };
+@@ -91,8 +165,11 @@ function addWorldSwitch() {
+   label.textContent = viewLabelText('off');
+   document.body.append(group, label);
+   document.addEventListener('universe:state', (e) => {
+-    const state = /** @type {CustomEvent<{state: string}>} */ (e).detail.state;
++    const { state, reason } = /** @type {CustomEvent<{state: string, reason: string}>} */ (e).detail;
+     const on = state === 'on';
++    mapOn = on;
++    // Left from inside by the person ("Back to the sky", Escape): land the sky too.
++    if (!on && reason === 'user') void landSky();
+     sky.setAttribute('aria-checked', String(!on));
+     universe.setAttribute('aria-checked', String(on));
+     label.textContent = viewLabelText(on ? 'on' : 'off');
+diff --git a/js/universe/camera.js b/js/universe/camera.js
+index 9a00f59..e90ce34 100644
+--- a/js/universe/camera.js
++++ b/js/universe/camera.js
+@@ -19,6 +19,7 @@
+ // at the end of the file); nothing here moves on its own.
+ 
+ import { EARTH_RADIUS_M, EDGE_RADIUS_M } from './units.js';
++import { raDecToVec, vecToRaDec } from '../astro.js';
+ 
+ /** @typedef {import('../types/map-engine.js').Vec3} Vec3 */
+ /** @typedef {import('../types/map-engine.js').View} View */
+@@ -264,3 +265,194 @@ export function createCamera(view = VIEWS.whole) {
+ 
+ // The navigation stream's interfaces (Navigator, AttachInput) are in
+ // js/types/map-engine.js with the rest of the engine's contracts.
++
++// ---- the hand-over with the sky ----
++// Where the map opens when the sky hands it a subject,
++// and where the sky lands when the map hands it back (docs/universe/JOURNEY.md
++// 4, the Sky | Universe switch; decisions 5 and 25). No animation here: the
++// switch is a cut both ways. Pure; js/universe/mode.js applies
++// it to the camera, js/mapentry.js turns the hand-back into sky commands.
++//
++// The two views share one frame: the map's world frame is geocentric ICRS
++// (js/universe/units.js), so a sky direction (RA, Dec) is the unit vector
++// raDecToVec gives, and a map point's direction from Earth is that point
++// normalised. Nothing here invents a distance: a sky subject the map does
++// not know stays a direction.
++
++/**
++ * What the sky shows: its selected object (name and aliases as the detail
++ * panel has them) and its view centre.
++ * @typedef {{id?: string | null, name?: string | null, aliases?: string[], raDeg: number, decDeg: number}} SkySubject
++ * @typedef {{selection: SkySubject | null, sky: {raDeg: number, decDeg: number, fovDeg: number} | null}} SkyHandoff
++ */
++/**
++ * A thing the map knows, at the app clock: its stable id, its names, and
++ * where it is in the world frame (metres from Earth's centre).
++ * @typedef {{id: string, names: string[], posM: readonly number[]}} MapObject
++ */
++/**
++ * Where the map opens:
++ *  object     framed on a thing the map knows, Earth in view;
++ *  direction  a selected thing the map does not know: looking along its direction from Earth;
++ *  along      nothing selected: looking out from Earth along the sky's centre;
++ *  none       nothing to go by (the sky is not up yet): the camera stays as it is.
++ * @typedef {{kind: 'object', object: MapObject, name: string, subject: SkySubject | null} |
++ *           {kind: 'direction', dir: number[], name: string, subject: SkySubject} |
++ *           {kind: 'along', dir: number[]} | {kind: 'none'}} OpeningPlan
++ */
++
++/** A sky subject matches a map thing by direction within this (degrees), when no id or name does. */
++export const MATCH_DIRECTION_DEG = 0.1;
++/** With nothing selected, a sky this narrow (degrees) is showing one thing: a map thing at its centre is the subject. */
++export const CENTRE_SUBJECT_MAX_FOV_DEG = 5;
++/** Framing a thing: the eye is this many times the thing's distance from it, raised by FRAME_TILT_RAD, so Earth stays in view. */
++export const FRAME_DISTANCE = 3;
++export const FRAME_TILT_RAD = 30 * Math.PI / 180;
++/** Nearer to Earth's centre than this, the map's focus is Earth itself: no direction to hand back. */
++export const EARTH_FOCUS_M = BODY_CLEARANCE * EARTH_RADIUS_M;
++
++/** The unit vector of a sky direction, in the map's frame. @param {number} raDeg @param {number} decDeg */
++export function dirOf(raDeg, decDeg) {
++  return raDecToVec(raDeg, decDeg);
++}
++
++/** The sky direction (degrees) of a map vector of any length; null for the zero vector. @param {readonly number[]} v */
++export function raDecOf(v) {
++  const r = Math.hypot(v[0], v[1], v[2]);
++  if (!(r > 0)) return null;
++  const { ra, dec } = vecToRaDec([v[0] / r, v[1] / r, v[2] / r]);
++  return { raDeg: ra, decDeg: dec };
++}
++
++/** @param {unknown} s */
++const norm = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
++/** @param {readonly number[]} a @param {readonly number[]} b angle in degrees between two directions */
++const angleDeg = (a, b) => {
++  const ra = Math.hypot(a[0], a[1], a[2]), rb = Math.hypot(b[0], b[1], b[2]);
++  const c = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (ra * rb);
++  return Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI;
++};
++
++/**
++ * The map thing a sky subject is: by stable id, else by any of its names,
++ * else (byDirection) the nearest thing within MATCH_DIRECTION_DEG of its
++ * direction. Earth itself is never a subject.
++ * @param {SkySubject} subject @param {readonly MapObject[]} objects
++ * @param {{byName?: boolean, byDirection?: boolean}} [how]
++ * @returns {MapObject | null}
++ */
++export function findObject(subject, objects, { byName = true, byDirection = true } = {}) {
++  const away = objects.filter((o) => Math.hypot(o.posM[0], o.posM[1], o.posM[2]) > EARTH_FOCUS_M);
++  if (subject.id) {
++    const hit = away.find((o) => o.id === subject.id);
++    if (hit) return hit;
++  }
++  if (byName) {
++    const wanted = new Set([subject.name, ...(subject.aliases || [])].map(norm).filter(Boolean));
++    const hit = wanted.size ? away.find((o) => o.names.some((n) => wanted.has(norm(n)))) : null;
++    if (hit) return hit;
++  }
++  if (!byDirection) return null;
++  const dir = dirOf(subject.raDeg, subject.decDeg);
++  let best = null, bestDeg = MATCH_DIRECTION_DEG;
++  for (const o of away) {
++    const a = angleDeg(dir, o.posM);
++    if (a <= bestDeg) { best = o; bestDeg = a; }
++  }
++  return best;
++}
++
++/**
++ * Where the map opens for what the sky shows (rule 1 of the hand-over).
++ * @param {SkyHandoff | null | undefined} handoff @param {readonly MapObject[]} objects
++ * @returns {OpeningPlan}
++ */
++export function openingPlan(handoff, objects) {
++  const sel = handoff?.selection, sky = handoff?.sky;
++  if (sel) {
++    const object = findObject(sel, objects);
++    const name = sel.name || 'the selected object';
++    return object ? { kind: 'object', object, name, subject: sel } : { kind: 'direction', dir: dirOf(sel.raDeg, sel.decDeg), name, subject: sel };
++  }
++  if (sky) {
++    if (sky.fovDeg <= CENTRE_SUBJECT_MAX_FOV_DEG) {
++      const object = findObject({ raDeg: sky.raDeg, decDeg: sky.decDeg }, objects, { byName: false });
++      if (object) return { kind: 'object', object, name: object.names[0] || object.id, subject: null };
++    }
++    return { kind: 'along', dir: dirOf(sky.raDeg, sky.decDeg) };
++  }
++  return { kind: 'none' };
++}
++
++/** yaw and pitch of the camera's "back" vector (focus to eye) for a unit vector. @param {readonly number[]} back */
++const anglesOf = (back) => ({ yaw: Math.atan2(back[1], back[0]), pitch: Math.asin(Math.max(-1, Math.min(1, back[2]))) });
++
++/**
++ * Looking out from Earth along `dir`: Earth is the focus, the eye behind it,
++ * at `logD` (the map's default: the whole universe). Within the camera's
++ * pitch limit, the view direction is `dir` exactly.
++ * @param {readonly number[]} dir unit vector @param {number} [logD]
++ * @returns {View}
++ */
++export function poseAlong(dir, logD = LOG_D_MAX) {
++  const { yaw, pitch } = anglesOf([-dir[0], -dir[1], -dir[2]]);
++  return { focus: [0, 0, 0], logD, yaw, pitch: Math.max(-PITCH_LIMIT_RAD, Math.min(PITCH_LIMIT_RAD, pitch)) };
++}
++
++/**
++ * Framed on a thing at `posM`: the focus is the thing, the eye FRAME_DISTANCE
++ * times its distance away on Earth's side, raised by FRAME_TILT_RAD so Earth
++ * is in view about 13 degrees from the centre.
++ * @param {readonly number[]} posM
++ * @returns {View}
++ */
++export function poseOn(posM) {
++  const r = Math.hypot(posM[0], posM[1], posM[2]);
++  const { yaw, pitch } = anglesOf([-posM[0] / r, -posM[1] / r, -posM[2] / r]);
++  const up = pitch + FRAME_TILT_RAD;
++  return { focus: [...posM], logD: Math.log10(FRAME_DISTANCE * r), yaw, pitch: up <= PITCH_LIMIT_RAD ? up : pitch - FRAME_TILT_RAD };
++}
++
++/** The camera pose for a plan; null for 'none'. @param {OpeningPlan} plan @returns {View | null} */
++export function poseFor(plan) {
++  if (plan.kind === 'object') return poseOn(plan.object.posM);
++  if (plan.kind === 'direction' || plan.kind === 'along') return poseAlong(plan.dir);
++  return null;
++}
++
++/**
++ * The readout's line for an opening: says what the map is showing and that
++ * it is seen from Earth; a direction is said to be one.
++ * @param {OpeningPlan} plan @param {boolean} [settled] the map's data has all loaded (a name may still be found until then)
++ */
++export function openingLine(plan, settled = true) {
++  if (plan.kind === 'object') return `${plan.name}, with Earth marked`;
++  if (plan.kind === 'direction') {
++    return settled ? `Toward ${plan.name}, as seen from Earth: direction only, its distance is not in the map` : `Toward ${plan.name}, as seen from Earth`;
++  }
++  if (plan.kind === 'along') return "Looking out from Earth toward the sky's centre";
++  return '';
++}
++
++/**
++ * Where the sky lands when the map is left (rule 2): the direction from
++ * Earth of what the map is centred on (its focus). The thing the map opened
++ * on, still focused, hands back the sky's own position for it. A focus at
++ * Earth has no direction: the sky returns as it was.
++ * @param {readonly number[]} focusM the map's focus now
++ * @param {OpeningPlan | null} opened how the map was opened this visit
++ * @returns {{kind: 'unchanged'} | {kind: 'direction', raDeg: number, decDeg: number, name: string | null}}
++ */
++export function landingPlan(focusM, opened) {
++  const r = Math.hypot(focusM[0], focusM[1], focusM[2]);
++  if (!(r > EARTH_FOCUS_M)) return { kind: 'unchanged' };
++  if (opened?.kind === 'object') {
++    const p = opened.object.posM;
++    if (Math.hypot(focusM[0] - p[0], focusM[1] - p[1], focusM[2] - p[2]) <= 1e-9 * r) {
++      const at = opened.subject ?? raDecOf(p);
++      if (at) return { kind: 'direction', raDeg: at.raDeg, decDeg: at.decDeg, name: opened.name };
++    }
++  }
++  const at = /** @type {{raDeg: number, decDeg: number}} */ (raDecOf(focusM));
++  return { kind: 'direction', raDeg: at.raDeg, decDeg: at.decDeg, name: null };
++}
+diff --git a/js/universe/mode.js b/js/universe/mode.js
+index c1bbb25..03d8b2f 100644
+--- a/js/universe/mode.js
++++ b/js/universe/mode.js
+@@ -20,7 +20,10 @@
+ //
+ // HOW THE APP SWITCHES BETWEEN THE SKY AND THE MAP (the contract for the
+ // interface stream; docs/universe/ENGINE-CONTRACTS.md 7):
+-//   setUniverseMap(true | false)   enter or leave; resolves true if the map is in the asked state
++//   setUniverseMap(true | false, handoff?)   enter or leave; resolves true if the map is in the asked state.
++//                                  On entry, `handoff` (what the sky shows: js/universe/camera.js)
++//                                  places the camera; without it a later entry resumes the view.
++//   universeHandback()             where the sky should land after the last exit (camera.js landingPlan)
+ //   universeState()                'off' | 'on'
+ //   showView('whole' | 'earth')    the opening view, and the dive to Earth
+ //   document event 'universe:state', detail { state, reason }
+@@ -36,7 +39,7 @@ import { appNow, onTimeChange } from '../clock.js';
+ import { computeSunPosition } from '../planets.js';
+ import { raDecToVec } from '../astro.js';
+ import { createRenderer } from './gl.js';
+-import { createCamera, project, sizePx, metresPerPx, VIEWS } from './camera.js';
++import { createCamera, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan } from './camera.js';
+ import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
+ import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
+ import { AU_M, EARTH_RADIUS_M } from './units.js';
+@@ -45,7 +48,7 @@ import { latticeOf } from './layer.js';
+ import { createFetchLoader } from './loader.js';
+ import { createDecodePool, decodeWorkersAlive } from './decodepool.js';
+ import { attachInput } from './input.js';
+-import { createMarkerOverlay, markersFromEnvelope } from './markers.js';
++import { createMarkerOverlay, markersFromEnvelope, FIXED_MARKERS } from './markers.js';
+ import { readoutLines, distanceText, createCosmology } from './scale.js';
+ import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
+ 
+@@ -95,6 +98,21 @@ let sunM = [0, 0, 0];            // the Sun from Earth at the app clock, metres
+ let stopClock = null;
+ let raf = null, dirty = false, lastFs = null, lastViewKey = '';
+ let madeInert = [];
++// The hand-over with the sky (camera.js): the things the map knows, by
++// marker source; their other names, by id; how this visit opened, and the
++// camera pose it opened at (the readout's opening line lasts while the view
++// is still that pose); where the sky should land after the last exit.
++/** @type {Map<string, readonly import('./markers.js').Marker[]>} */
++const objectSets = new Map();
++/** @type {Map<string, string[]>} */
++const otherNames = new Map();
++/** @type {import('./camera.js').SkyHandoff | null} */
++let openedFrom = null;
++/** @type {import('./camera.js').OpeningPlan | null} */
++let opened = null;
++let openedKey = '', dataSettled = false;
++/** @type {ReturnType<typeof landingPlan> | null} */
++let handback = null;
+ const stats = { frames: 0, releases: 0, contextsLost: 0, markers: 0 };
+ 
+ function announce(state, reason) {
+@@ -188,6 +206,41 @@ function buildChrome() {
+   document.body.append(legend, infoBtn, exitBtn, homeBtn, readout);
+ }
+ 
++// ---- the hand-over with the sky ----
++/** Markers of one source: drawn by the overlay, and known as hand-over subjects. @param {string} source @param {readonly import('./markers.js').Marker[]} markers */
++function setMarks(source, markers) {
++  marks?.set(source, markers);
++  objectSets.set(source, markers);
++  retryOpening();
++}
++
++/** The things the map knows now, in the world frame. @returns {import('./camera.js').MapObject[]} */
++function mapObjects() {
++  return [...FIXED_MARKERS, ...[...objectSets.values()].flat()].map((m) => {
++    const o = m.origin === 'geocentre' ? [0, 0, 0] : sunM;
++    return { id: m.id, names: [m.name, ...(otherNames.get(m.id) || [])], posM: [o[0] + m.posM[0], o[1] + m.posM[1], o[2] + m.posM[2]] };
++  });
++}
++
++const viewKeyOf = (/** @type {import('../types/map-engine.js').View} */ v) => `${v.focus},${v.logD},${v.yaw},${v.pitch}`;
++
++/** Open on a plan: the camera jumps there (a cut, no flight). @param {import('./camera.js').OpeningPlan} plan */
++function applyOpening(plan) {
++  opened = plan;
++  const pose = poseFor(plan);
++  if (pose) camera.set(pose);
++  openedKey = pose ? viewKeyOf(camera.view()) : '';
++  invalidate();
++}
++
++// A subject the map's data had not loaded yet when the map opened: found
++// later, the map moves to it, unless the person has moved the view since.
++function retryOpening() {
++  if (!active || !opened || opened.kind === 'object' || opened.kind === 'none' || viewKeyOf(camera.view()) !== openedKey) return;
++  const plan = openingPlan(openedFrom, mapObjects());
++  if (plan.kind === 'object') applyOpening(plan);
++}
++
+ // ---- the GPU session ----
+ function startSession() {
+   const c = document.createElement('canvas');
+@@ -230,6 +283,7 @@ function setDataNote(text) {
+ 
+ async function startData() {
+   const mine = renderer;
++  dataSettled = false;
+   let meta;
+   const metaUrl = new URL(META_URL, document.baseURI).href;
+   try {
+@@ -237,7 +291,7 @@ async function startData() {
+     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+     meta = readMeta(await response.json());
+   } catch (err) {
+-    if (renderer === mine) setDataNote('The galaxy data is not available yet: only the edge is drawn.');
++    if (renderer === mine) { setDataNote('The galaxy data is not available yet: only the edge is drawn.'); dataSettled = true; invalidate(); }
+     return;
+   }
+   if (renderer !== mine) return;   // the session ended while meta.json was in flight
+@@ -267,7 +321,8 @@ async function startData() {
+         setDataNote(`Some data could not be drawn (${job.layer}).`);
+       }
+     } else if (job.format === 'json') {
+-      marks.set(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
++      for (const it of data?.items || []) if (it && typeof it.id === 'string') otherNames.set(it.id, [it.name, ...(it.names || [])].filter((n) => typeof n === 'string'));
++      setMarks(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
+       if (job.layer === SPACECRAFT) updateSun();
+     } else if (job.format === 'sbf1') {
+       scene.addSmallBodies(data);
+@@ -285,6 +340,7 @@ async function startData() {
+     }
+   });
+   load.on('done', () => { pool?.terminate(); pool = null; });
++  load.on('done', () => { dataSettled = true; invalidate(); });
+   load.on('done', ({ failed }) => setDataNote(failed.length ? `Some data could not be loaded (${failed.map((j) => j.layer).join(', ')}).` : ''));
+   load.start();
+ }
+@@ -424,6 +480,8 @@ function showReadout(fs) {
+     focusDistanceM: Math.hypot(...fs.focus), viewAcrossM, eyeDistanceM: Math.hypot(...fs.eye), cosmology
+   });
+   if (!/across$/.test(lines[1])) lines.push(`View ${distanceText(viewAcrossM)} across`);
++  // What the sky handed over, and that it is seen from Earth: while the view is still where it opened.
++  if (opened && openedKey && viewKeyOf(camera.view()) === openedKey) lines.push(openingLine(opened, dataSettled));
+   readout.replaceChildren(...lines.filter(Boolean).map((t, i) => Object.assign(document.createElement('div'), {
+     textContent: t, style: i ? 'color: var(--text-secondary)' : 'color: var(--text-primary); font-weight: 600'
+   })));
+@@ -441,7 +499,7 @@ function updateSun() {
+   if (scene) {
+     const ss = scene.setTime(appNow());
+     sunM = [...ss.sunM];
+-    marks?.set('bodies', ss.markers);
++    setMarks('bodies', ss.markers);
+   } else {
+     const s = computeSunPosition(appNow());
+     sunM = raDecToVec(s.ra, s.dec).map((x) => x * s.distanceAu * AU_M);
+@@ -509,7 +567,8 @@ function setSkyControlsInert(on) {
+ }
+ 
+ // ---- entering and leaving ----
+-function enter() {
++/** @param {import('./camera.js').SkyHandoff} [handoff] */
++function enter(handoff) {
+   if (active) return true;
+   buildChrome();
+   if (!renderer) {
+@@ -544,6 +603,15 @@ function enter() {
+   // the clock is scrubbed or ticks during playback, never per frame.
+   stopClock = onTimeChange(updateSun);
+   updateSun();
++  // Where to open: what the sky shows (camera.js). Without a hand-over the view resumes.
++  handback = null;
++  if (handoff !== undefined) {
++    openedFrom = handoff;
++    applyOpening(openingPlan(handoff, mapObjects()));
++  } else {
++    openedFrom = opened = null;
++    openedKey = '';
++  }
+   resize();
+   exitBtn.focus({ preventScroll: true });
+   announce('on', 'request');
+@@ -553,6 +621,7 @@ function enter() {
+ function exit(reason) {
+   if (!active) return;
+   active = false;
++  handback = landingPlan(camera.view().focus, opened);
+   releaseView('universe');
+   if (raf != null) cancelAnimationFrame(raf);
+   raf = null;
+@@ -589,15 +658,25 @@ function exit(reason) {
+ /**
+  * Enter or leave the map.
+  * @param {boolean} on
++ * @param {import('./camera.js').SkyHandoff} [handoff] on entry: what the sky shows, which places the camera
+  * @returns {Promise<boolean>} true if the map is now in the state asked for;
+  *          false if it could not be entered (no WebGL2: a toast has said so).
+  */
+-export async function setUniverseMap(on) {
+-  if (on) return enter();
++export async function setUniverseMap(on, handoff) {
++  if (on) return enter(handoff);
+   exit('request');
+   return true;
+ }
+ 
++/**
++ * Where the sky should land after the last exit: a direction from Earth
++ * (what the map was centred on), or 'unchanged' (the focus was Earth); null
++ * while the map is open or before it was ever left.
++ */
++export function universeHandback() {
++  return active ? null : handback;
++}
++
+ /** 'on' while the map has the viewport, otherwise 'off'. */
+ export function universeState() {
+   return active ? 'on' : 'off';
+@@ -635,6 +714,8 @@ export function universeDebug() {
+     looping: raf != null,
+     releasePending: releaseTimer != null,
+     view: camera.view(),
++    opened: opened ? { kind: opened.kind, id: opened.kind === 'object' ? opened.object.id : null, name: 'name' in opened ? opened.name : null } : null,
++    handback,
+     earth,
+     layers: scene ? scene.layers.stats() : {},
+     data: load ? load.state() : null,
+diff --git a/tests/browser/run.mjs b/tests/browser/run.mjs
+index 56f95fa..31684d4 100644
+--- a/tests/browser/run.mjs
++++ b/tests/browser/run.mjs
+@@ -3801,6 +3801,74 @@ await scenario('universe map: the label "Observed sky" | "3D map" names the view
+   await ctx.close();
+ });
+ 
++await scenario('universe map: the Sky | Universe switch hands the subject over: the map opens on the sky\'s object or along its centre, the sky lands back on it', async () => {
++  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', geolocation: false, beforeGoto: routeUniverseFixture });
++  // ?universe=1 opens the map; back to the sky first, where this begins.
++  await cosmosOn(page);
++  await page.click('#world-switch button:first-child');
++  await page.waitForFunction(() => !document.body.classList.contains('universe-on'), null, { timeout: 10000 });
++  await navHooks(page);
++  await page.evaluate(async () => { window.__nav.state = await import('/js/navstate.js'); });
++  const skyState = () => page.evaluate(() => { const v = window.__nav.state.getViewState(); return { ra: v.sky.raDeg, dec: v.sky.decDeg, fov: v.sky.fovDeg, surveyId: v.surveyId }; });
++  const mapOn = async () => {
++    await page.click('#world-switch button:last-child');
++    await cosmosOn(page);
++  };
++  const skyBack = async () => {
++    await page.click('#world-switch button:first-child');
++    await page.waitForFunction(() => !document.body.classList.contains('universe-on') && window.__nav.owner.viewOwner() === null, null, { timeout: 10000 });
++    await page.waitForTimeout(300);
++  };
++  /** A map vector's sky direction. */
++  const radec = (v) => { const r = Math.hypot(...v); return { ra: ((Math.atan2(v[1], v[0]) * 180 / Math.PI) + 360) % 360, dec: Math.asin(v[2] / r) * 180 / Math.PI }; };
++
++  // 1. An object the map knows (the fixture's Large Magellanic Cloud), selected in the sky.
++  const LMC = { ra: 80.8942, dec: -69.7561 };
++  await page.evaluate(([ra, dec]) => window.__nav.commands.dispatch({ type: 'object.select', payload: { record: { name: 'Large Magellanic Cloud', ra, dec }, fovDeg: 8 }, source: 'manual' }), [LMC.ra, LMC.dec]);
++  await settledAt(page, LMC, 0.05, 'the sky on the LMC');
++  // A sky centre a little off the object, so landing on it is a real move.
++  await page.evaluate(([ra, dec]) => window.__nav.commands.dispatch({ type: 'sky.goto', payload: { raDeg: ra + 6, decDeg: dec + 2, fovDeg: 8, animate: false }, source: 'manual' }), [LMC.ra, LMC.dec]);
++  await page.waitForTimeout(300);
++  const before = await skyState();
++  await mapOn();
++  let d;
++  for (let i = 0; i < 120; i++) {
++    d = await universeDebug(page);
++    // The readout and Earth's place are read from the frame drawn after the opening.
++    if (d.opened?.kind === 'object' && d.earth && /with Earth marked/.test(d.readout)) break;
++    await page.waitForTimeout(250);
++  }
++  assert(d.opened?.kind === 'object' && d.opened.id === 'lvdb:lmc', `the map opens on the sky's object: ${JSON.stringify(d.opened)}`);
++  const focusAt = radec(d.view.focus);
++  assert(sepDeg(focusAt, LMC) < 0.5 && Math.hypot(...d.view.focus) > 1e20, `the map's focus is the LMC, at its distance: ${JSON.stringify(focusAt)} ${Math.hypot(...d.view.focus)}`);
++  const vp = page.viewportSize();
++  assert(d.earth && d.earth.x > 0 && d.earth.x < vp.width && d.earth.y > 0 && d.earth.y < vp.height, `Earth stays in view: ${JSON.stringify(d.earth)}`);
++  assert(/Large Magellanic Cloud, with Earth marked/.test(d.readout), `the readout names it: ${d.readout}`);
++  await skyBack();
++  const landed = await skyState();
++  assert(sepDeg(landed, LMC) < 0.5, `the sky lands on the object: ${JSON.stringify(landed)}`);
++  assert(Math.abs(landed.fov / before.fov - 1) < 0.01 && landed.surveyId === before.surveyId, `field of view and band restored: ${JSON.stringify(before)} -> ${JSON.stringify(landed)}`);
++
++  // 2. Nothing selected: the map looks out from Earth along the sky's centre; back returns the same view.
++  await page.evaluate(() => window.__nav.commands.dispatch({ type: 'object.close', source: 'manual' }));
++  await page.evaluate(() => window.__nav.commands.dispatch({ type: 'sky.goto', payload: { raDeg: 150, decDeg: 30, fovDeg: 60, animate: false }, source: 'manual' }));
++  await page.waitForTimeout(300);
++  const wide = await skyState();
++  await mapOn();
++  d = await universeDebug(page);
++  assert(d.opened?.kind === 'along' && d.view.focus.every((x) => x === 0) && Math.abs(d.view.logD - 27.117) < 0.01, `looking from Earth at the default scale: ${JSON.stringify(d.opened)} ${JSON.stringify(d.view)}`);
++  const look = radec([-Math.cos(d.view.pitch) * Math.cos(d.view.yaw), -Math.cos(d.view.pitch) * Math.sin(d.view.yaw), -Math.sin(d.view.pitch)]);
++  assert(sepDeg(look, wide) < 1e-4, `along the sky's centre: ${JSON.stringify(look)} vs ${JSON.stringify(wide)}`);
++  const t0 = Date.now(), frames0 = d.frames;
++  for (let i = 0; i < 120 && !/Looking out from Earth/.test(d.readout); i++) { await page.waitForTimeout(250); d = await universeDebug(page); }
++  assert(/Looking out from Earth/.test(d.readout), `the readout says it looks from Earth: ${d.readout} [${Date.now() - t0} ms, frames ${frames0} -> ${d.frames}, looping ${d.looping}]`);
++  await skyBack();
++  const again = await skyState();
++  assert(sepDeg(again, wide) < 1e-4 && Math.abs(again.fov / wide.fov - 1) < 1e-3 && again.surveyId === wide.surveyId, `back to the same view: ${JSON.stringify(wide)} -> ${JSON.stringify(again)}`);
++  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
++  await ctx.close();
++});
++
+ await scenario('universe map: the Local Group and the nearby stars are drawn from the fixture, each as bright as it looks from the eye, and named', async () => {
+   const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: routeUniverseFixture });
+   await cosmosOn(page);
+diff --git a/tests/unit.mjs b/tests/unit.mjs
+index 7cc9043..0dcd3d6 100644
+--- a/tests/unit.mjs
++++ b/tests/unit.mjs
+@@ -3347,7 +3347,7 @@ await test('universe/mode: lazy, behind the development switch, and in step with
+   const dock = read('js/layersdock.js');
+   const entry = read('js/mapentry.js');
+   assert.match(dock, /universeMap\s*\?\s*await openUniverseMap\(v\)\s*:\s*await \(await import\('\.\/cosmos3d\.js'\)\)\.setCosmicWeb\(/);
+-  assert.match(entry, /return \(await import\('\.\/universe\/mode\.js'\)\)\.setUniverseMap\(on\);/);
++  assert.match(entry, /const mode = await import\('\.\/universe\/mode\.js'\);\n  if \(!on\) return mode\.setUniverseMap\(false\);/);
+   assert.match(entry, /readPref\('universe-dev', false\) === true/);
+   assert.match(entry, /export function initUniverseEntry\(dockSwitch\) \{\n  if \(!universeMapEnabled\(\)\) return;/);
+   const others = readdirSync(new URL('../js/', import.meta.url)).filter((f) => f.endsWith('.js') && f !== 'mapentry.js');
+@@ -3387,6 +3387,95 @@ await test('mapentry: the view label names what is on screen; the map only once
+   assert.match(read('js/mapentry.js'), /label\.textContent = viewLabelText\(on \? 'on' : 'off'\);/);
+ });
+ 
++await test('universe/camera: sky and map hand their subject over: directions round-trip, object, direction or unchanged', async () => {
++  const L = await import('../js/universe/camera.js');
++  const { LOG_D_MAX } = await import('../js/universe/camera.js');
++  const { raDecToVec } = await import('../js/astro.js');
++  const sepRad = (a, b) => { const u = raDecToVec(a.raDeg, a.decDeg), v = raDecToVec(b.raDeg, b.decDeg); return Math.atan2(Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]), u[0] * v[0] + u[1] * v[1] + u[2] * v[2]); };
++  // Sky -> map -> sky directions round-trip within 1e-6 rad, at any length, across the RA wrap and near the poles.
++  for (const [ra, dec] of [[0, 0], [359.9999, 12.5], [187.706, 12.391], [80.8942, -69.7561], [10, 89.99], [200, -89.99], [123.4, -0.001]]) {
++    for (const r of [1, 4e16, 3e26]) {
++      const back = L.raDecOf(L.dirOf(ra, dec).map((x) => x * r));
++      assert.ok(sepRad({ raDeg: ra, decDeg: dec }, back) < 1e-6, `${ra},${dec} at ${r} m round-trips: ${JSON.stringify(back)}`);
++    }
++    // ...and map -> sky -> map.
++    const v = [Math.cos(ra), Math.sin(dec), 0.3];
++    const n = Math.hypot(...v), rd = L.raDecOf(v), w = L.dirOf(rd.raDeg, rd.decDeg);
++    assert.ok(Math.acos(Math.min(1, (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]) / n)) < 1e-6);
++  }
++  assert.equal(L.raDecOf([0, 0, 0]), null);
++  // Looking along a direction: the camera's forward (minus "back") is the direction, focus Earth, the default scale.
++  const back = (p) => [Math.cos(p.pitch) * Math.cos(p.yaw), Math.cos(p.pitch) * Math.sin(p.yaw), Math.sin(p.pitch)];
++  const along = L.poseAlong(L.dirOf(187.706, 12.391));
++  assert.deepEqual(along.focus, [0, 0, 0]);
++  assert.equal(along.logD, LOG_D_MAX);
++  assert.ok(sepRad({ raDeg: 187.706, decDeg: 12.391 }, L.raDecOf(back(along).map((x) => -x))) < 1e-6);
++  // The map's things (world metres).
++  const MPC = 3.0856775814913673e22;
++  const virgo = { id: 'cluster:virgo', names: ['Virgo Cluster', 'M87'], posM: L.dirOf(187.706, 12.391).map((x) => x * 16.5 * MPC) };
++  const lmc = { id: 'lvdb:lmc', names: ['Large Magellanic Cloud'], posM: L.dirOf(80.8942, -69.7561).map((x) => x * 0.04959 * MPC) };
++  const earth = { id: 'home:earth', names: ['Earth'], posM: [0, 0, 0] };
++  const objects = [earth, virgo, lmc];
++  const sky = { raDeg: 10, decDeg: 20, fovDeg: 60 };
++  // (a) A selection the map knows, by id, by any name (case and punctuation aside), or by direction alone.
++  for (const selection of [{ id: 'cluster:virgo', raDeg: 0, decDeg: 0 }, { name: 'm 87', raDeg: 0, decDeg: 0 }, { name: 'Messier 87', raDeg: 187.7062, decDeg: 12.3911 }]) {
++    const plan = L.openingPlan({ selection, sky }, objects);
++    assert.equal(plan.kind, 'object', JSON.stringify(selection));
++    assert.equal(plan.object.id, 'cluster:virgo');
++  }
++  // Framed on it with Earth in view (within 20 degrees of the centre, the short side's half-field).
++  const pose = L.poseFor(L.openingPlan({ selection: { name: 'Large Magellanic Cloud', raDeg: 80.8942, decDeg: -69.7561 }, sky }, objects));
++  assert.deepEqual(pose.focus, lmc.posM);
++  const b = back(pose), d = 10 ** pose.logD, eye = pose.focus.map((x, i) => x + b[i] * d);
++  const toEarth = eye.map((x) => -x), fwd = b.map((x) => -x);
++  const offDeg = Math.acos((toEarth[0] * fwd[0] + toEarth[1] * fwd[1] + toEarth[2] * fwd[2]) / Math.hypot(...toEarth)) * 180 / Math.PI;
++  assert.ok(offDeg > 5 && offDeg < 20, `Earth stays in view, ${offDeg} degrees off centre`);
++  // (c) A selection the map does not know stays a direction, and the readout says so; no distance is invented.
++  const dirPlan = L.openingPlan({ selection: { name: 'Some quasar', raDeg: 30, decDeg: -40 }, sky }, objects);
++  assert.equal(dirPlan.kind, 'direction');
++  assert.deepEqual(L.poseFor(dirPlan).focus, [0, 0, 0]);
++  assert.match(L.openingLine(dirPlan), /from Earth.*direction only/);
++  assert.doesNotMatch(L.openingLine(dirPlan), /light-years|\d/);
++  // (b) Nothing selected: looking out from Earth along the sky's centre; a narrow sky centred on a known thing opens on it.
++  assert.equal(L.openingPlan({ selection: null, sky }, objects).kind, 'along');
++  assert.equal(L.openingPlan({ selection: null, sky: { raDeg: 187.71, decDeg: 12.39, fovDeg: 60 } }, objects).kind, 'along');
++  assert.equal(L.openingPlan({ selection: null, sky: { raDeg: 187.71, decDeg: 12.39, fovDeg: 2 } }, objects).object?.id, 'cluster:virgo');
++  assert.match(L.openingLine(L.openingPlan({ selection: null, sky }, objects)), /from Earth/);
++  assert.equal(L.openingPlan({ selection: null, sky: null }, objects).kind, 'none');
++  assert.equal(L.poseFor({ kind: 'none' }), null);
++  // Earth is never a subject.
++  assert.equal(L.findObject({ name: 'Earth', raDeg: 0, decDeg: 0 }, objects), null);
++  // Map -> sky: the opened thing hands back the sky's own position for it; another focus, its direction from Earth; Earth, unchanged.
++  const openedPlan = L.openingPlan({ selection: { name: 'M87', raDeg: 187.7058, decDeg: 12.3912 }, sky }, objects);
++  assert.deepEqual(L.landingPlan(virgo.posM, openedPlan), { kind: 'direction', raDeg: 187.7058, decDeg: 12.3912, name: 'M87' });
++  const toLmc = L.landingPlan(lmc.posM, openedPlan);
++  assert.ok(toLmc.kind === 'direction' && sepRad(toLmc, { raDeg: 80.8942, decDeg: -69.7561 }) < 1e-6 && toLmc.name === null);
++  assert.deepEqual(L.landingPlan([0, 0, 0], openedPlan), { kind: 'unchanged' });
++  assert.deepEqual(L.landingPlan([1e6, 0, 0], null), { kind: 'unchanged' });
++  assert.equal(L.landingPlan([0, 0, 1e20], L.openingPlan({ selection: null, sky }, objects)).decDeg, 90);
++});
++
++await test('mapentry: the hand-over\'s sky side: what the sky shows, and the commands that land it', async () => {
++  const { handoffFrom, landingCommands } = await import('../js/mapentry.js');
++  const state = (ra, dec, fov, surveyId = 'P/SDSS9/color') => ({ schemaVersion: 1, scene: 'sky', timeUtc: null, sky: { raDeg: ra, decDeg: dec, fovDeg: fov, projection: 'SIN' }, surveyId, selection: null });
++  assert.deepEqual(handoffFrom(state(10, 20, 60), { name: 'M87', aliases: ['Virgo A', 3], ra: 187.7, dec: 12.4 }),
++    { selection: { id: null, name: 'M87', aliases: ['Virgo A'], raDeg: 187.7, decDeg: 12.4 }, sky: { raDeg: 10, decDeg: 20, fovDeg: 60 } });
++  assert.equal(handoffFrom(state(10, 20, 60), null).selection, null);
++  assert.equal(handoffFrom(state(10, 20, 60), { name: 'x', ra: NaN, dec: 0 }).selection, null);
++  const before = { raDeg: 10, decDeg: 20, fovDeg: 60, surveyId: 'P/SDSS9/color' };
++  // A direction: centred on it, the field of view and band of before.
++  assert.deepEqual(landingCommands({ kind: 'direction', raDeg: 187.7, decDeg: 12.4 }, before, state(10, 20, 60, 'P/PanSTARRS/DR1/color-z-zg-g')), [
++    { type: 'survey.select', payload: { surveyId: 'P/SDSS9/color' }, source: 'system' },
++    { type: 'sky.goto', payload: { raDeg: 187.7, decDeg: 12.4, fovDeg: 60, animate: false }, source: 'system' }]);
++  // Unchanged: nothing to do when the sky is still where it was; back to it if it moved.
++  assert.deepEqual(landingCommands({ kind: 'unchanged' }, before, state(10, 20, 60)), []);
++  assert.deepEqual(landingCommands({ kind: 'unchanged' }, before, state(11, 20, 60)), [{ type: 'sky.goto', payload: { raDeg: 10, decDeg: 20, fovDeg: 60, animate: false }, source: 'system' }]);
++  assert.deepEqual(landingCommands(null, before, state(11, 20, 60)), []);
++  // Every command it makes is one the dispatcher accepts.
++  const { checkCommand } = await import('../js/commands.js');
++  for (const c of landingCommands({ kind: 'direction', raDeg: 359.99, decDeg: -89.9 }, before, state(10, 20, 60, 'P/PanSTARRS/DR1/color-z-zg-g'))) assert.ok(checkCommand(c).ok, JSON.stringify(c));
++});
++
+ await test('universe/layers/bodies: a depth-only pass is not counted as drawn', async () => {
+   const { createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+   const noop = () => {};
