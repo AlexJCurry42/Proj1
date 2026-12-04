@@ -12,6 +12,7 @@ import { SURVEYS, STOP } from './spectrum.js';
 import { readPref, writePref } from './prefs.js';
 import { motionOK } from './motion.js';
 import { scheduleAddressWrite, writeAddress } from './navstate.js';
+import { manualInput } from './cameraowner.js';
 
 function debounce(fn, ms) {
   let t = null;
@@ -123,8 +124,16 @@ export function initViewState(aladin, { onZoom, onPosition, initialViewMode, spe
       aladin.setFoV(Math.min(maxFovFor(viewMode), Math.max(0.02, fov * factor)));
     } catch (err) { /* engine mid-animation; ignore */ }
   }
-  document.getElementById('zoom-in')?.addEventListener('click', () => zoomBy(0.5));
-  document.getElementById('zoom-out')?.addEventListener('click', () => zoomBy(2));
+  document.getElementById('zoom-in')?.addEventListener('click', () => { manualInput('zoom'); zoomBy(0.5); });
+  document.getElementById('zoom-out')?.addEventListener('click', () => { manualInput('zoom'); zoomBy(2); });
+
+  // The person's own hands come first (js/cameraowner.js): a drag or pinch
+  // on the sky, or the wheel, ends a flight in progress (and a drag ends gyro
+  // tracking) before the engine moves the view. Capture phase, so it is
+  // heard before the engine's own handlers.
+  const skyWrap = document.getElementById('sky-wrap');
+  skyWrap?.addEventListener('pointerdown', () => manualInput('pan'), true);
+  skyWrap?.addEventListener('wheel', () => manualInput('zoom'), { capture: true, passive: true });
 
   // Keyboard panning. "Skip to sky view" lands focus on the sky container
   // (#aladin-lite-div, tabindex=-1), but the engine has no keyboard
@@ -138,6 +147,7 @@ export function initViewState(aladin, { onZoom, onPosition, initialViewMode, spe
     const dir = ARROWS[e.key];
     if (!dir || e.metaKey || e.ctrlKey || e.altKey) return;
     e.preventDefault(); // never scroll the page instead
+    manualInput('pan');
     try {
       const w = skyEl.clientWidth, h = skyEl.clientHeight;
       const step = Math.min(w, h) * (e.shiftKey ? 0.33 : 0.1);

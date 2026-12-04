@@ -11,7 +11,7 @@
 // LOCATION_PRIVACY_NOTE (js/observer.js) is what the app tells people.
 
 import { showToast } from './toast.js';
-import { flyTo } from './search.js';
+import { dispatch } from './commands.js';
 import { D2R, R2D, altAzToRaDec, zenithRaDec, raDecToVec, vecToRaDec, vecMix } from './astro.js';
 import { appNow, isTimeShifted } from './clock.js';
 import { requestObserver, seedObserver, LOCATION_PRIVACY_NOTE } from './observer.js';
@@ -128,7 +128,7 @@ export function initSkyNow(aladin, { onTrackingStart } = {}) {
     // Follows the time scrubber: "Sky Now" becomes "Sky Then" when scrubbed.
     const now = appNow();
     const { ra, dec } = zenithRaDec(latitude, longitude, now);
-    flyTo(aladin, ra, dec, 100);
+    void dispatch({ type: 'sky.goto', payload: { raDeg: ra, decDeg: dec, fovDeg: 100 }, source: 'manual' });
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     const when = isTimeShifted()
@@ -260,12 +260,6 @@ export function initSkyNow(aladin, { onTrackingStart } = {}) {
     }, 2500);
     teardown.push(() => clearTimeout(fallbackTimer));
 
-    // Dragging the sky is a manual override: hand control back instantly.
-    const skyWrap = document.getElementById('sky-wrap');
-    const dragStop = () => stopTracking();
-    skyWrap.addEventListener('pointerdown', dragStop);
-    teardown.push(() => skyWrap.removeEventListener('pointerdown', dragStop));
-
     // Keep the screen awake while stargazing (best effort).
     try {
       const lock = await navigator.wakeLock?.request('screen');
@@ -280,18 +274,16 @@ export function initSkyNow(aladin, { onTrackingStart } = {}) {
       teardown = [];
       return;
     }
-    // Claim the camera: this evicts time playback or the cosmic-web mode if
-    // either held it, so two per-frame drivers never fight over gotoRaDec.
-    acquireView('gyro', () => stopTracking(true));
+    // Claim the camera: this evicts a flight, time playback or the cosmic-web
+    // mode if any held it, so two per-frame drivers never fight over
+    // gotoRaDec (an evicted flight also ends the engine's own glide).
+    // Dragging the sky is a manual override (js/cameraowner.js): it hands
+    // control back instantly, saying so; zooming keeps tracking.
+    acquireView('gyro', (why) => stopTracking(why !== 'manual'), { yields: ['pan'] });
     tracking = true;
     btn.setAttribute('aria-pressed', 'true');
     gyroBtn?.setAttribute('aria-pressed', 'true');
     gyroBtn?.classList.add('acquiring'); // pulses until the first sensor fix
-    // Kill any in-flight fly-to animation (zenith snapshot, tour, search):
-    // a running animator would tug the camera back along its own path every
-    // frame, fighting the tracker. Re-issuing the current position as a
-    // plain goto supersedes it.
-    try { const [r0, d0] = aladin.getRaDec(); aladin.gotoRaDec(r0, d0); } catch (err) { /* fresh view */ }
     // Cinematic engage: the FoV breathes to a sky-window width while the
     // tracker glides toward where the phone points — never a hard cut.
     easeFovTo(70, 900);

@@ -17,6 +17,7 @@
 import { onTimeChange, appNow, playSpeed } from './clock.js';
 import { raDecToAltAz, altAzToRaDec } from './astro.js';
 import { cachedObserver } from './observer.js';
+import { viewOwner, manualInput } from './cameraowner.js';
 
 const approxObserver = () => ({ lat: 35, lon: -(new Date().getTimezoneOffset() / 60) * 15 });
 
@@ -70,7 +71,17 @@ export function initTimeSky(aladin) {
       // lastT is frame-fresh and strictly more accurate than the
       // half-second-stale notified offset.
       if (!wasPlaying) lastT = Date.now() + lastOffset;
-      retarget(appNow().getTime());
+      // One turn of the sky, under the arbiter (js/cameraowner.js): gyro
+      // tracking already shows the sky of the clock's moment where the
+      // phone points, and in a 3-D scene the sky is not on screen, so they
+      // keep the view; a flight in progress yields, as to any explicit
+      // input. Playback's own loop runs while 'play' holds the view.
+      const owner = viewOwner();
+      if (owner === 'gyro' || owner === 'cosmos' || owner === 'universe') lastT = appNow().getTime();
+      else {
+        if (owner === 'flight') manualInput('pan');
+        retarget(appNow().getTime());
+      }
     }
     wasPlaying = playing;
     lastOffset = offsetMs;

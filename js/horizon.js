@@ -13,6 +13,7 @@ import { getOverlay, haloText } from './overlay.js';
 import { altAzToRaDec, zenithRaDec, raDecToVec, vecToRaDec, D2R, R2D } from './astro.js';
 import { appNow, timeOffsetMs } from './clock.js';
 import { motionOK } from './motion.js';
+import { viewOwner } from './cameraowner.js';
 export { requestObserver } from './observer.js';
 
 /** @type {[string, number, boolean][]} */
@@ -124,7 +125,8 @@ export function initHorizonLayer(aladin, observer) {
  * are in degrees, and a world direction's on-screen position angle equals
  * its angle at rotation 0 MINUS the rotation — so adding the measured tilt
  * error to the current rotation re-levels the view. gotoRaDec preserves
- * rotation, so the lock composes cleanly with pans, flights and tracking.
+ * rotation. It steers only while nobody holds the view (js/cameraowner.js):
+ * a flight, gyro tracking or playback finishes first, then the lock levels.
  * @param {import('./types/sky-engine.js').SkyEngine} aladin @param {(fn: () => void) => void} onPosition
  */
 export function initHorizonLock(aladin, onPosition) {
@@ -237,6 +239,7 @@ export function initHorizonLock(aladin, onPosition) {
     if (now - lastActivityT > 2800) return; // the view is at rest: stand down
     raf = requestAnimationFrame(frame);
     if (pointerDown) return;                 // finger owns the view: watch, don't steer
+    if (viewOwner()) return;                 // a flight, gyro or playback drives it: an assist never competes (js/cameraowner.js)
     if (now - lastActivityT < REST_MS) return; // inertia still coasting: wait for quiet
     const scale = fovScale();
     if (scale <= 0 || budget <= 0) return;
