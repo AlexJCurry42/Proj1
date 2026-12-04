@@ -2904,6 +2904,228 @@ await test('universe/mode: lazy, behind the development switch, and in step with
   assert.match(entry, /addEventListener\('universe:state'/);
 });
 
+// ------------------------------------------- startup and capabilities ---
+
+// A fake browser for js/capabilities.js: each capability on or off.
+function fakeEnv({ webgl2 = true, webgl = true, wasm = true, compile = true, workers = true, local = true, session = true } = {}) {
+  const lost = [];
+  const store = (ok) => ({
+    setItem: (k) => { if (!ok) throw Object.assign(new Error('denied'), { name: 'SecurityError' }); },
+    removeItem: () => {}
+  });
+  return {
+    lost,
+    env: {
+      createCanvas: () => ({
+        getContext: (type) => {
+          if (type === 'webgl2' && webgl2) return { getExtension: (n) => (n === 'WEBGL_lose_context' ? { loseContext: () => lost.push('webgl2') } : null) };
+          if (type === 'webgl' && webgl) return { getExtension: (n) => (n === 'WEBGL_lose_context' ? { loseContext: () => lost.push('webgl') } : null) };
+          return null;
+        }
+      }),
+      WebAssembly: wasm ? { Module: function () { if (!compile) throw new Error('CompileError: refused by policy'); } } : undefined,
+      Worker: workers ? function () {} : undefined,
+      localStorage: local ? store(true) : store(false),
+      sessionStorage: session ? store(true) : store(false)
+    }
+  };
+}
+
+await test('capabilities: the probe reports each capability on its own, and releases the contexts it made', async () => {
+  const { probeCapabilities } = await import('../js/capabilities.js');
+  let f = fakeEnv();
+  assert.deepEqual(probeCapabilities(f.env), { webgl2: true, webgl: true, webassembly: true, workers: true, storage: 'persistent' });
+  assert.deepEqual(f.lost.sort(), ['webgl', 'webgl2'], 'every probe context must be released at once');
+  f = fakeEnv({ webgl2: false });
+  assert.equal(probeCapabilities(f.env).webgl2, false);
+  assert.equal(probeCapabilities(f.env).webgl, true, 'WebGL 1 is reported separately');
+  assert.equal(probeCapabilities(fakeEnv({ wasm: false }).env).webassembly, false);
+  assert.equal(probeCapabilities(fakeEnv({ compile: false }).env).webassembly, false, 'WebAssembly that may not compile is absent for the engine');
+  assert.equal(probeCapabilities(fakeEnv({ workers: false }).env).workers, false);
+  assert.equal(probeCapabilities(fakeEnv({ local: false }).env).storage, 'session-only');
+  assert.equal(probeCapabilities(fakeEnv({ local: false, session: false }).env).storage, 'none');
+  // A canvas that throws is a capability that is absent, not a crash.
+  const throwing = { ...fakeEnv().env, createCanvas: () => { throw new Error('no document'); } };
+  const caps = probeCapabilities(throwing);
+  assert.equal(caps.webgl2, false);
+  assert.equal(caps.webgl, false);
+});
+
+await test('capabilities: an engine failure is explained by what is missing, in plain words, never by the network', async () => {
+  const { probeCapabilities, diagnoseEngineFailure, engineError } = await import('../js/capabilities.js');
+  const caps = (o) => probeCapabilities(fakeEnv(o).env);
+  const webglErr = new Error('WebGL2 not supported by your browser');
+  const cases = [
+    // [error, capabilities, expected kind, retry offered]
+    [webglErr, caps({ webgl2: false }), 'webgl2-missing', false],
+    [webglErr, caps({ webgl2: false, webgl: false }), 'webgl2-missing', false],
+    [new ReferenceError('WebAssembly is not defined'), caps({ wasm: false }), 'webassembly-missing', false],
+    [engineError('engine-stalled', 'stalled'), caps({ compile: false }), 'webassembly-missing', false],
+    // The engine script itself never arrived, but WebAssembly is missing: that explains it.
+    [engineError('engine-missing', 'no A'), caps({ wasm: false }), 'webassembly-missing', false],
+    [engineError('engine-missing', 'no A'), caps(), 'engine-missing', true],
+    // The browser offers WebGL2 yet the engine could not get a context.
+    [webglErr, caps(), 'graphics-failed', true],
+    [engineError('engine-stalled', 'stalled'), caps(), 'engine-stalled', true],
+    [new Error('Worker is not defined'), caps({ workers: false }), 'workers-missing', false],
+    [new TypeError('x is undefined'), caps(), 'unknown', true]
+  ];
+  for (const [err, c, kind, retry] of cases) {
+    const d = diagnoseEngineFailure(err, c);
+    assert.equal(d.kind, kind, `${err.message} with ${JSON.stringify(c)}`);
+    assert.equal(d.retry, retry, `${kind}: retry`);
+    const words = [d.title, d.reason, ...d.actions].join(' ');
+    assert.ok(d.title && d.reason && d.actions.length, `${kind}: a title, a reason and something to do`);
+    // Graphics and capability failures are never put down to the network,
+    // and no failure suggests weakening the browser's protection.
+    if (kind !== 'engine-missing' && kind !== 'unknown') {
+      assert.ok(!/\bonline\b|network|content blocker|connection|internet/i.test(words), `${kind} blames the network: ${words}`);
+    }
+    assert.ok(!/turn off|switch off|disable|lockdown mode is off|allow unsafe|lower (the )?security/i.test(words), `${kind} suggests weakening security: ${words}`);
+    assert.ok(!/\bTypeError\b|\bReferenceError\b|undefined|not defined/.test(words), `${kind}: no raw error text on screen: ${words}`);
+  }
+  assert.match(diagnoseEngineFailure(webglErr, caps({ webgl2: false })).reason, /WebGL2/);
+  assert.match(diagnoseEngineFailure(new Error('x'), caps({ wasm: false })).reason, /WebAssembly/);
+});
+
+await test('capabilities: the diagnostic report is plain text with the probe and the error, for the person to copy', async () => {
+  const { probeCapabilities, diagnoseEngineFailure, diagnosticReport } = await import('../js/capabilities.js');
+  const caps = probeCapabilities(fakeEnv({ webgl2: false }).env);
+  const err = new Error('WebGL2 not supported by your browser');
+  const report = diagnosticReport({
+    diagnosis: diagnoseEngineFailure(err, caps), caps, error: err,
+    version: 'dsa-shell-v999', userAgent: 'TestBrowser/1.0', when: new Date('2026-12-04T10:00:00Z'), page: '/index.html'
+  });
+  for (const want of ['dsa-shell-v999', 'TestBrowser/1.0', '2026-12-04T10:00:00.000Z', 'webgl2: no', 'webgl: yes',
+    'webassembly: yes', 'workers: yes', 'storage: persistent', 'webgl2-missing', 'WebGL2 not supported by your browser']) {
+    assert.ok(report.includes(want), `the report must include ${want}:\n${report}`);
+  }
+  assert.ok(report.split('\n').length < 60, 'the report stays short enough to paste');
+});
+
+await test('sky session: starting, then unavailable; waiters are dropped and the sky can no longer be provided', async () => {
+  // A fresh module instance (the query string), so no other test's state leaks in.
+  const s = await import('../js/skysession.js?unavailable');
+  assert.equal(s.skyState(), 'starting');
+  let called = 0;
+  s.whenSky(() => called++);
+  s.markSkyUnavailable();
+  assert.equal(s.skyState(), 'unavailable');
+  s.whenSky(() => called++);
+  assert.equal(called, 0, 'nothing waits for a sky that will not come');
+  assert.equal(s.skySession(), null);
+  assert.throws(() => s.provideSky(/** @type {any} */ ({})), /unavailable/);
+  const r = await import('../js/skysession.js?ready');
+  r.whenSky(() => called++);
+  r.provideSky(/** @type {any} */ ({ aladin: {} }));
+  assert.equal(r.skyState(), 'ready');
+  assert.equal(called, 1);
+  assert.throws(() => r.markSkyUnavailable(), /already provided/);
+});
+
+// ------------------------------------------------- parallax and distance ---
+
+await test('parallax: a distance only from a positive parallax with an error and S/N >= 5; every other case says why', async () => {
+  const { parallaxDistance, PLX_MIN_SNR, measurement } = await import('../js/parallax.js');
+  assert.equal(PLX_MIN_SNR, 5);
+  // null, undefined, '' and junk are missing, never zero; a real 0 stays 0.
+  for (const v of [null, undefined, '', '   ', 'abc', NaN, Infinity]) assert.equal(measurement(v), null, `measurement(${String(v)})`);
+  assert.equal(measurement(0), 0);
+  assert.equal(measurement('2.5'), 2.5);
+  const fixtures = [
+    // [parallax mas, error mas, kind, text must match, text must not match]
+    [null, null, 'unknown', /no parallax/, /\d+(\.\d+)? pc/],
+    [undefined, 0.1, 'unknown', /no parallax/, /pc/],
+    ['', 0.1, 'unknown', /no parallax/, /pc/],
+    [-2.5, 0.8, 'unknown', /not positive/, /pc|-400/],
+    [-2.5, null, 'unknown', /not positive/, /pc/],
+    [0, 0.3, 'unknown', /not positive/, /pc|Infinity/],
+    [0.05, null, 'uncertain', /no stated error/, /pc|20000|20,000/],
+    [0.05, 0, 'uncertain', /no stated error/, /pc/],
+    [0.05, 0.1, 'uncertain', /too imprecise/, /pc|20000|20,000/],
+    [0.2, 0.3, 'uncertain', /too imprecise/, /pc/],
+    [2.0, 0.5, 'uncertain', /too imprecise/, /pc/]   // S/N 4: just short
+  ];
+  for (const [plx, err, kind, yes, no] of fixtures) {
+    const d = parallaxDistance(plx, err);
+    assert.equal(d.kind, kind, `${plx} ± ${err}`);
+    assert.match(d.text, yes, `${plx} ± ${err}: ${d.text}`);
+    assert.doesNotMatch(d.text, no, `${plx} ± ${err}: ${d.text}`);
+    assert.equal(d.pc, undefined, `${plx} ± ${err}: no number of parsecs`);
+  }
+  // Good: 1000 / parallax, to the precision the measurement supports.
+  let d = parallaxDistance(2.0, 0.4);   // S/N exactly 5: 500 pc ± 20 %
+  assert.equal(d.kind, 'distance');
+  near(d.pc, 500, 1e-9);
+  assert.match(d.text, /^≈ 1,600 light-years \(500 pc\)/, d.text);
+  assert.match(d.text, /2\.0 ± 0\.4 mas|2\.00 ± 0\.40 mas/);
+  d = parallaxDistance(768.0665, 0.0499);   // Proxima Centauri, Gaia DR3
+  assert.equal(d.kind, 'distance');
+  assert.match(d.text, /^≈ 4\.246 light-years \(1\.302 pc\)/, d.text);
+  d = parallaxDistance(0.813, 0.04);   // ≈ 5 % error: three significant figures, never 0.1 pc
+  assert.match(d.text, /^≈ 4,010 light-years \(1,230 pc\)/, d.text);
+  // Never negative, never enormous, never infinite.
+  for (const [p, e] of [[-0.001, 0.0001], [1e-9, 1e-11], [1e-9, null], [0.005, 0.0005]]) {
+    const v = parallaxDistance(p, e);
+    assert.ok(v.kind !== 'distance' || v.pc < 1e7, `${p} ± ${e}: ${v.text}`);
+    assert.doesNotMatch(v.text, /-\d|Infinity|NaN/, `${p} ± ${e}: ${v.text}`);
+  }
+});
+
+await test('parallax: the SIMBAD tap path asks for the error and never inverts a null, negative, tiny or error-less parallax', async () => {
+  const savedFetch = globalThis.fetch;
+  const asked = [];
+  let answer = null;
+  globalThis.fetch = async (url) => {
+    const q = new URL(String(url)).searchParams.get('query') || '';
+    asked.push(q);
+    const body = /allfluxes/.test(q)
+      ? { metadata: [{ name: 'V' }], data: [] }
+      : { metadata: ['oid', 'main_id', 'otype', 'ra', 'dec', 'plx_value', 'plx_err', 'sp_type', 'dist'].map((name) => ({ name })),
+          data: [[1, 'TEST', '*', 10, 20, answer[0], answer[1], 'G2V', 0]] };
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const { fetchSimbadNear } = await import('../js/simbad.js');
+    const cases = [
+      [[-2.5, 0.8], 'unknown'], [[0, 0.5], 'unknown'], [[null, null], 'unknown'],
+      [[0.05, 0.4], 'uncertain'], [[0.05, null], 'uncertain'], [[12.5, 0.05], 'distance']
+    ];
+    let i = 0;
+    for (const [plx, kind] of cases) {
+      answer = plx;
+      const rec = await fetchSimbadNear(10 + i++ * 0.01, 20, 1 / 3600);
+      assert.equal(rec.distance.kind, kind, `SIMBAD plx ${plx[0]} ± ${plx[1]}: ${rec.distance.text}`);
+      assert.doesNotMatch(rec.distance.text, /-\d|Infinity|NaN/);
+      assert.equal(rec.parallaxMas, plx[0] == null ? null : plx[0], 'a null parallax stays null');
+    }
+    assert.match(asked.find((q) => /FROM basic/.test(q)), /plx_err/, 'the query must ask for the parallax error');
+    assert.match(fetchSimbadNear.toString(), /parallaxDistance/, 'SIMBAD uses the one parallax rule');
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+await test('parallax: a tapped Gaia source follows the same rule, under both column spellings', async () => {
+  const { tappedSourceRecord } = await import('../js/tappedsource.js');
+  const src = (data) => tappedSourceRecord({ ra: 10, dec: 20, catalog: { name: 'Gaia DR3' }, data: { Source: '123', RA_ICRS: 10, DE_ICRS: 20, Gmag: 12.3, ...data } });
+  const dist = (data) => src(data)?.distanceText || '';
+  assert.match(dist({ Plx: 0.05 }), /no stated error/, 'a parallax without an error is not a measured distance (D3)');
+  assert.match(dist({ Plx: 0.05, e_Plx: null }), /no stated error/);
+  assert.match(dist({ Plx: 0.05, e_Plx: '' }), /no stated error/);
+  assert.match(dist({ Plx: -1.2, e_Plx: 0.3 }), /not positive/);
+  assert.match(dist({ Plx: 0, e_Plx: 0.3 }), /not positive/);
+  assert.match(dist({ Plx: null, e_Plx: 0.3 }), /no parallax/);
+  assert.match(dist({}), /no parallax/);
+  assert.match(dist({ Plx: 0.2, e_Plx: 0.3 }), /too imprecise/);
+  assert.match(dist({ Plx: 10.0, e_Plx: 0.05 }), /\(100\.0 pc\)/);
+  assert.match(dist({ parallax: 10.0, parallax_error: 0.05 }), /\(100\.0 pc\)/, 'the Gaia archive spelling');
+  const rec = src({ Plx: 10.0, e_Plx: 0.05 });
+  assert.equal(rec.name, 'Gaia DR3 123');
+  assert.equal(rec.mag, '12.30 (Gaia G)');
+  assert.equal(src({ Source: null }), null, 'no id: not a catalogue source record');
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

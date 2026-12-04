@@ -68,6 +68,8 @@ const SHELL = [
   'js/skysession.js',
   'js/tappedsource.js',
   'js/parallax.js',
+  'js/capabilities.js',
+  'js/limitedmode.js',
   'js/astro.js',
   'js/blackholes.js',
   'js/catalogs.js',

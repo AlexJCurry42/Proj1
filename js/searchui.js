@@ -8,18 +8,45 @@ import { querySuggestions, suggestionCoords, findLocalMatch } from './suggest.js
 import { renderDetailPanel, currentDetailEpoch } from './detailpanel.js';
 import { humanObjectType } from './simbad.js';
 import { serviceCredit } from './services.js';
+import { skySession, skyState, whenSky } from './skysession.js';
 
 function debounce(fn, ms) {
   let t = null;
   return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
 
-export function initSearchUI(aladin) {
+// Search is chrome, not a part of the sky: js/app.js starts it before the
+// sky engine, and it works whether or not the sky ever arrives (the
+// low-capability mode, js/limitedmode.js). The view is moved through the sky
+// session (js/skysession.js): at once when the sky is ready, once it is
+// ready when it is still starting (only the newest target), never when it
+// is unavailable.
+let pendingFlight = null;
+function flyWhenSky(ra, dec, fov) {
+  const s = skySession();
+  if (s) { flyTo(s.aladin, ra, dec, fov); return; }
+  if (skyState() === 'unavailable') return;
+  const first = !pendingFlight;
+  pendingFlight = { ra, dec, fov };
+  if (first) {
+    whenSky((sky) => {
+      const f = pendingFlight;
+      pendingFlight = null;
+      if (f) flyTo(sky.aladin, f.ra, f.dec, f.fov);
+    });
+  }
+}
+
+export function initSearchUI() {
   const searchForm = document.getElementById('search-form');
   const searchInput = document.getElementById('search-input');
   const historyList = document.getElementById('search-history');
   const suggList = document.getElementById('search-suggestions');
   if (!searchForm || !searchInput) return;
+  // First of all: the form is never submitted to the server. Without this a
+  // press of Enter reloaded the page whenever the handler below was not yet
+  // (or never) attached (defect D1).
+  searchForm.addEventListener('submit', (e) => e.preventDefault());
   let currentSuggs = [];
   let activeIdx = -1;
   // Submit token: runSearch already refuses to fly for a superseded search,
@@ -131,7 +158,7 @@ export function initSearchUI(aladin) {
     supersedeSearch(); // a slow pending submit must not fly us away later
     submitSeq++;       // …nor render its panel: it is no longer current
     setBusy(false);
-    flyTo(aladin, c.ra, c.dec, s.fov ?? 0.8);
+    flyWhenSky(c.ra, c.dec, s.fov ?? 0.8);
     addToHistory({ query: s.name, ra: c.ra, dec: c.dec, label: s.name });
     renderDetailPanel({ name: s.name, typeLabel: s.typeLabel, ra: c.ra, dec: c.dec });
     suggList.hidden = true;
@@ -199,7 +226,7 @@ export function initSearchUI(aladin) {
     setBusy(!coords); // coordinates need no network
     let result;
     try {
-      result = await runSearch(aladin, query);
+      result = await runSearch((ra, dec) => flyWhenSky(ra, dec, 0.6), query);
     } finally {
       if (token === submitSeq) setBusy(false);
     }

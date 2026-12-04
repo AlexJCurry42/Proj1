@@ -5,12 +5,15 @@
 //   js/skyengine.js  — starting the sky engine, its shared view events
 //   js/watchdog.js   — replacing a base layer that never paints
 //   js/skytap.js     — a tap on the sky: the object's record or SIMBAD
-//   js/startup.js    — the boot cover's milestones, the failure banner
+//   js/startup.js    — the boot cover's milestones, the failure banner and card
+//   js/limitedmode.js — the app without a sky, when the engine cannot start
 //   js/skysession.js — where other modules get the sky engine and its
 //                      controllers (provided once, below)
 //   (plus the long-standing dock/timeui/searchui/centerid/... modules)
 // This file decides ORDER: chrome first (a sky-engine failure must still
-// leave a working shell), then the engine, then everything that needs it.
+// leave a working shell, search included), then the engine, then everything
+// that needs it. An engine that cannot start is explained and the app goes on
+// without a sky (js/limitedmode.js; docs/how-it-works/startup.md).
 
 import { initAboutModal, initRedlightToggle, initKeyboard } from './ui.js';
 import { showToast } from './toast.js';
@@ -39,6 +42,7 @@ import { startSkyEngine, fanOutViewEvents } from './skyengine.js';
 import { startSkyWatchdog } from './watchdog.js';
 import { initSkyTap } from './skytap.js';
 import { provideSky } from './skysession.js';
+import { startWithoutSky } from './limitedmode.js';
 
 const SGR_A_STAR = { ra: 266.41683, dec: -29.007811 };
 
@@ -58,8 +62,11 @@ async function main() {
   // fault-isolated: right after a deploy the HTTP cache can briefly pair a
   // stale index.html with fresh JS, and a missing element in one widget must
   // cost that widget, not the sky.
+  // Search is chrome too: it needs no sky to find an object and show its
+  // details, and attached here, Enter can never submit the bare form (which
+  // reloaded the page while the engine was starting or had failed: D1).
   for (const initChrome of [initMotion, initRedlightToggle, initAboutModal, initDetailPanelClose,
-                            initKeyboard, initDockCollapse, initTimeControl, initUiGuide]) {
+                            initKeyboard, initDockCollapse, initTimeControl, initUiGuide, initSearchUI]) {
     try { initChrome(); } catch (err) { console.error('chrome init failed:', err); }
   }
 
@@ -109,7 +116,17 @@ async function main() {
   // ----------------------------------------------------------- Sky engine ---
   // The engine, the boot cover's milestones and the lost-context banner
   // (js/skyengine.js).
-  const aladin = await startSkyEngine({ startSurvey, viewMode });
+  // If it cannot start (no WebGL2, no WebAssembly, a stalled or missing
+  // engine), say precisely why and carry on without a sky: search, details,
+  // About and tour captions keep working. No retry, no reload by itself.
+  let aladin;
+  try {
+    aladin = await startSkyEngine({ startSurvey, viewMode });
+  } catch (err) {
+    startWithoutSky(err);
+    boot({ done: true, force: true }); // no sky is coming: lift the cover now
+    return;
+  }
   const fadeCatalog = initMarkerFades(aladin); // layer toggles cross-fade markers
 
   // Time-lapse playback: each clock tick must wake the overlay engine (its
@@ -218,8 +235,6 @@ async function main() {
   // Whatever known object sits under the crosshair gets named (layer
   // toggles notwithstanding) — with its full description when we have one.
   initCenterId(aladin, { onPosition, onZoom });
-
-  initSearchUI(aladin);
 
   // ----------------------------------------------------- Object detail UX ---
   // A tap on the sky (js/skytap.js).

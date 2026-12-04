@@ -3,19 +3,22 @@
 
 import { surveyUrl } from './surveys.js';
 import { boot, showFatalError } from './startup.js';
+import { engineError } from './capabilities.js';
 
 /** @typedef {import('./types/sky-engine.js').SkyEngine} SkyEngine */
 
 /**
  * Wait for the engine's WebAssembly core and build the engine on
- * #aladin-lite-div, its base layer on `startSurvey`. Throws (the app shows
- * the failure banner) when the engine did not load or stalled.
+ * #aladin-lite-div, its base layer on `startSurvey`. Throws when the engine
+ * did not load (code 'engine-missing'), stalled ('engine-stalled') or refused
+ * to start (the engine's own error, e.g. no WebGL2); js/app.js then explains
+ * it (js/capabilities.js) and keeps the rest of the app working.
  * @param {{startSurvey: string, viewMode: string}} opts
  * @returns {Promise<SkyEngine>}
  */
 export async function startSkyEngine({ startSurvey, viewMode }) {
   if (typeof /** @type {any} */ (window).A === 'undefined') {
-    throw new Error('the bundled Aladin Lite engine failed to load (js/vendor/aladin/) — an incomplete deploy or a corrupted cache is the usual cause; reload to re-fetch.');
+    throw engineError('engine-missing', 'the bundled Aladin Lite engine failed to load (js/vendor/aladin/): window.A is undefined');
   }
   // A.init resolves once Aladin's WASM core is downloaded and compiled. It can
   // stall silently (e.g. Safari Lockdown Mode disables WebAssembly), so race
@@ -28,7 +31,7 @@ export async function startSkyEngine({ startSurvey, viewMode }) {
   await Promise.race([
     A.init,
     new Promise((_, reject) => setTimeout(() =>
-      reject(new Error('the Aladin Lite engine stalled during startup (20 s timeout). Anything that blocks WebAssembly or WebGL — such as Safari Lockdown Mode — causes this.')), ENGINE_INIT_MS))
+      reject(engineError('engine-stalled', 'the Aladin Lite engine did not finish its WebAssembly start within 20 s')), ENGINE_INIT_MS))
   ]);
 
   const aladin = A.aladin('#aladin-lite-div', {
@@ -70,8 +73,9 @@ export async function startSkyEngine({ startSurvey, viewMode }) {
   // capture traversal still passes through this ancestor.
   /** @type {HTMLElement} */ (document.getElementById('aladin-lite-div')).addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
+    // A graphics problem: no network advice (js/startup.js's default tips).
     showFatalError('the browser reclaimed the graphics context (low memory or a long-backgrounded tab is the usual cause). Reloading restores the sky.',
-      'The sky renderer stopped');
+      'The sky renderer stopped', 'Closing other tabs or apps that draw graphics makes it less likely to happen again.');
   }, true);
   return aladin;
 }

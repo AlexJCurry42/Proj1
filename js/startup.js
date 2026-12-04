@@ -1,6 +1,7 @@
 // Project Planetarium — what the start of the app tells the person: the boot
 // cover's milestones, the persistent failure banner, and the ?debug=1 pane.
-// (Split out of js/app.js unchanged.)
+// (Split out of js/app.js; the startup card for a sky engine that could not
+// start was added with js/capabilities.js. docs/how-it-works/startup.md.)
 
 // The boot cover (js/bootbar.js, a classic script that runs before any
 // module) listens for these on document: a milestone reached, or done.
@@ -31,10 +32,15 @@ export function initDebugConsole() {
   log('info', `debug console active — aladin.js ${typeof /** @type {any} */ (window).A === 'undefined' ? 'NOT LOADED' : 'loaded'}, UA: ${navigator.userAgent}`);
 }
 
-// Persistent (non-toast) failure banner: if the sky engine can't start there
-// is no app to speak of, so the user must see why, not a 15-second toast.
-/** @param {string} message @param {string} [title] */
-export function showFatalError(message, title = 'The sky engine failed to start') {
+// Persistent (non-toast) failure banner, for a failure after the sky engine
+// started (a module that broke while wiring the app) and for a lost graphics
+// context. A sky engine that could not start gets the startup card below
+// instead. `tips` replaces the default advice, which is about downloads: a
+// graphics problem is never put down to the network, and no advice asks the
+// person to weaken the browser's protection (master specification 11.1).
+const DEFAULT_TIPS = 'Things to check: you are online, and no content blocker or school or work network is blocking the sky-survey servers. Then reload.';
+/** @param {string} message @param {string} [title] @param {string} [tips] */
+export function showFatalError(message, title = 'The sky engine failed to start', tips = DEFAULT_TIPS) {
   console.error('Project Planetarium fatal:', message);
   document.getElementById('fatal-banner')?.remove();
   const banner = document.createElement('div');
@@ -44,12 +50,92 @@ export function showFatalError(message, title = 'The sky engine failed to start'
   h.textContent = title;
   const p = document.createElement('p');
   p.textContent = `Reason: ${message}`;
-  const tips = document.createElement('p');
-  tips.textContent = 'Things to check: you are online; no content blocker or school/work network is blocking the sky-survey servers; and Lockdown Mode is off for this site. Then reload.';
+  const tipsEl = document.createElement('p');
+  tipsEl.textContent = tips;
   const btn = document.createElement('button');
   btn.textContent = 'Reload';
   btn.className = 'btn-primary';
   btn.addEventListener('click', () => location.reload());
-  banner.append(h, p, tips, btn);
+  banner.append(h, p, tipsEl, btn);
   document.body.appendChild(banner);
+}
+
+/**
+ * The startup card: why the sky view did not start (js/capabilities.js's
+ * diagnosis), what the person can do, what still works, and the diagnostic
+ * report to copy. It sits below the top bar, clear of the search box, and
+ * folds to one line (Hide) so the rest of the app stays usable. "Try again"
+ * is offered only where trying again can help, and only as a button: the app
+ * never reloads by itself. The report stays on the device (the console, and
+ * the clipboard when the person asks).
+ * @param {import('./capabilities.js').Diagnosis} diagnosis
+ * @param {string} report
+ * @param {string} stillWorks  what the app can still do without the sky
+ */
+export function showStartupFailure(diagnosis, report, stillWorks) {
+  document.getElementById('startup-failure')?.remove();
+  /** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [cls] @param {string} [text] @returns {HTMLElementTagNameMap[K]} */
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  };
+  const card = el('section', 'glass-panel');
+  card.id = 'startup-failure';
+  card.setAttribute('role', 'alert');
+  card.setAttribute('aria-labelledby', 'startup-failure-title');
+  card.dataset.kind = diagnosis.kind;
+  const body = el('div', 'startup-body');
+  const h = el('h2', '', diagnosis.title);
+  h.id = 'startup-failure-title';
+  const actions = el('ul', 'startup-actions');
+  for (const a of diagnosis.actions) actions.appendChild(el('li', '', a));
+  const row = el('div', 'startup-row');
+  if (diagnosis.retry) {
+    const retry = el('button', 'glass-btn small wide startup-retry', 'Try again');
+    retry.addEventListener('click', () => location.reload());
+    row.appendChild(retry);
+  }
+  const copy = el('button', 'glass-btn small wide startup-copy', 'Copy diagnostic report');
+  const text = el('textarea', 'startup-report');
+  text.readOnly = true;
+  text.value = report;
+  text.hidden = true;
+  text.setAttribute('aria-label', 'Diagnostic report');
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(report);
+      copy.textContent = 'Copied';
+    } catch (err) {
+      // No clipboard permission: show the text, selected, to copy by hand.
+      copy.textContent = 'Copy the report below';
+      text.hidden = false;
+      text.focus();
+      text.select();
+    }
+  });
+  const hide = el('button', 'glass-btn small wide startup-hide', 'Hide');
+  const reopen = el('button', 'glass-btn small wide startup-reopen', 'Sky view unavailable: why?');
+  reopen.hidden = true;
+  hide.addEventListener('click', () => { foldStartupFailure(); reopen.focus({ preventScroll: true }); });
+  reopen.addEventListener('click', () => {
+    card.classList.remove('collapsed');
+    body.hidden = false;
+    reopen.hidden = true;
+    hide.focus({ preventScroll: true });
+  });
+  row.append(copy, hide);
+  body.append(h, el('p', '', diagnosis.reason), actions, el('p', 'startup-still', stillWorks), row, text);
+  card.append(body, reopen);
+  document.body.appendChild(card);
+}
+
+/** Fold the startup card to its one-line form (nothing happens when there is none). */
+export function foldStartupFailure() {
+  const card = document.getElementById('startup-failure');
+  if (!card || card.classList.contains('collapsed')) return;
+  card.classList.add('collapsed');
+  /** @type {HTMLElement} */ (card.querySelector('.startup-body')).hidden = true;
+  /** @type {HTMLElement} */ (card.querySelector('.startup-reopen')).hidden = false;
 }

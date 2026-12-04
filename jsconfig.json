@@ -36,6 +36,8 @@
     "js/skytap.js",
     "js/tappedsource.js",
     "js/parallax.js",
+    "js/capabilities.js",
+    "js/limitedmode.js",
     "js/watchdog.js",
     "js/skyengine.js",
     "js/startup.js",

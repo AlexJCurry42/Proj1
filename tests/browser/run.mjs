@@ -3431,6 +3431,150 @@ await scenario('engine logo: hidden and never a tab stop; Aladin Lite credited i
   await ctx.close();
 });
 
+// ---- startup without a graphics capability (master specification 11.1) ----
+// A launch flag does NOT remove WebGL2 from this Chromium (--disable-es3-apis
+// leaves it on: docs/BASELINE.md 3, case B), so the capability is taken away
+// by an init script that runs before any app script: every canvas refuses a
+// "webgl2" context and the WebGL2 constructor is gone. WebGL 1 stays, as on
+// the older devices this case stands for. The WebAssembly case deletes the
+// WebAssembly object the same way (as Safari's Lockdown Mode leaves it).
+const NO_WEBGL2 = () => {
+  const refuse = (proto) => {
+    const orig = proto.getContext;
+    proto.getContext = function (type, ...rest) { return /webgl2/i.test(String(type)) ? null : orig.call(this, type, ...rest); };
+  };
+  refuse(HTMLCanvasElement.prototype);
+  if (typeof OffscreenCanvas !== 'undefined') refuse(OffscreenCanvas.prototype);
+  try { delete window.WebGL2RenderingContext; } catch (e) { /* not configurable here */ }
+};
+const NO_WASM = () => { try { delete window.WebAssembly; } catch (e) { /* not configurable here */ } };
+// The boot without the capability: the app's own words, the navigations of
+// the main frame (a native form submit would add one), every page error.
+async function noSkyPage(removeCapability, { viewport = { width: 390, height: 844 } } = {}) {
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, serviceWorkers: 'block' });
+  await ctx.addInitScript(() => { try { localStorage.setItem('dsa-uiguide', 'true'); } catch (e) { /* private mode */ } });
+  await ctx.addInitScript(removeCapability);
+  await routeSky(ctx);
+  // Name resolution is refused, as offline: the bundled catalogues must answer.
+  await ctx.route((u) => !u.href.startsWith(baseURL) && !SURVEY_HOST_RE.test(u.href), (r) => r.abort('internetdisconnected').catch(() => {}));
+  const page = await ctx.newPage();
+  page.__errors = [];
+  page.__console = [];
+  page.__navs = [];
+  page.on('pageerror', (e) => page.__errors.push(e.message));
+  page.on('console', (m) => page.__console.push(`[${m.type()}] ${m.text()}`.slice(0, 600)));
+  page.on('framenavigated', (f) => { if (f === page.mainFrame()) page.__navs.push(f.url()); });
+  await page.goto(`${baseURL}/engine-test.html`);
+  await waitFor(page, () => !!document.getElementById('startup-failure'), null, 15000, 'the startup failure card');
+  await page.evaluate(() => {
+    window.__toasts = [];
+    new MutationObserver((muts) => {
+      for (const m of muts) for (const n of m.addedNodes) {
+        if (n.classList?.contains('toast')) window.__toasts.push({ kind: n.className, text: n.textContent || '' });
+      }
+    }).observe(document.getElementById('toast-container'), { childList: true });
+  });
+  return { ctx, page };
+}
+// Words a graphics failure must never use: network advice, or advice to
+// weaken the browser's protection.
+const NETWORK_ADVICE = /\bonline\b|network|content blocker|connection|internet/i;
+const WEAKEN_ADVICE = /lockdown mode is off|turn off lockdown|disable (lockdown|security|protection)|allow unsafe|lower (the )?security|unsafe-eval/i;
+
+await scenario('no WebGL2: the reason is named plainly; search, details, About and tour captions still work; Enter never reloads', async () => {
+  const { ctx, page } = await noSkyPage(NO_WEBGL2);
+  // What the browser offers, probed in the page: the case is the intended one.
+  const offered = await page.evaluate(() => ({
+    webgl2: !!document.createElement('canvas').getContext('webgl2'),
+    webgl1: !!document.createElement('canvas').getContext('webgl')
+  }));
+  assert(!offered.webgl2 && offered.webgl1, `the fixture must remove WebGL2 only: ${JSON.stringify(offered)}`);
+  const card = await page.evaluate(() => {
+    const c = document.getElementById('startup-failure');
+    return { text: c.textContent, buttons: [...c.querySelectorAll('button')].map((b) => b.textContent.trim()) };
+  });
+  assert(/WebGL2/.test(card.text), `the card must name the missing capability: ${card.text}`);
+  assert(!NETWORK_ADVICE.test(card.text), `a graphics problem must not be blamed on the network: ${card.text}`);
+  assert(!WEAKEN_ADVICE.test(card.text), `the card must not suggest weakening browser security: ${card.text}`);
+  assert(/search/i.test(card.text) && /About/.test(card.text), `the card must say what still works: ${card.text}`);
+  assert(card.buttons.some((b) => /copy/i.test(b)), `the card must offer a copyable report: ${JSON.stringify(card.buttons)}`);
+  assert(!card.buttons.some((b) => /reload|try again/i.test(b)), `reloading cannot add WebGL2: no retry button, got ${JSON.stringify(card.buttons)}`);
+  await waitFor(page, () => !document.getElementById('boot-screen'), null, 3000, 'the boot cover lifting');
+  // The detailed diagnostic stays on the device: the console has it.
+  assert(page.__console.some((l) => /webgl2: no/i.test(l)), `the console must hold the diagnostic report: ${page.__console.slice(-5).join(' | ')}`);
+
+  // Search from the bundled catalogues: suggestions, then Enter opens the
+  // object's details, and the page never navigates.
+  await page.click('#search-input');
+  await page.keyboard.type('M31');
+  await waitFor(page, () => !document.getElementById('search-suggestions').hidden &&
+    /Andromeda/.test(document.getElementById('search-suggestions').textContent), null, 5000, 'suggestions without a sky');
+  await page.keyboard.press('Enter');
+  await waitFor(page, () => !document.getElementById('detail-panel').hidden &&
+    /Andromeda/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 5000, 'details without a sky');
+  const panel = await page.evaluate(() => document.getElementById('detail-content').textContent);
+  assert(/RA \(ICRS\)/.test(panel), `the details must show the bundled record: ${panel.slice(0, 200)}`);
+  // A name the bundled data does not know goes to the name service, which is
+  // unreachable here: one plain message, still no navigation.
+  await page.fill('#search-input', 'HD 12345');
+  await page.keyboard.press('Enter');
+  await waitFor(page, () => window.__toasts.some((t) => /name service/.test(t.text)), null, 15000, 'the name service message');
+  assert(page.__navs.length === 1, `the search box must never reload the page: ${JSON.stringify(page.__navs)}`);
+  await page.evaluate(() => document.getElementById('detail-close').click());
+
+  // About and credits.
+  await page.click('#brand-btn');
+  await waitFor(page, () => !document.getElementById('about-modal').hidden &&
+    /Aladin Lite/.test(document.getElementById('about-content').textContent), null, 3000, 'About without a sky');
+  await page.keyboard.press('Escape');
+
+  // The tours' captions: the button stays, says where it would go, and why it cannot fly there.
+  assert(await visible(page, '#cool-btn'), 'the tour button must stay');
+  await page.click('#cool-btn');
+  await waitFor(page, () => window.__toasts.some((t) => / — /.test(t.text)), null, 5000, 'a tour caption');
+  const caption = (await toasts(page)).map((t) => t.text).find((t) => / — /.test(t));
+  assert(/sky view/i.test(caption), `the caption must say the view cannot go there: ${caption}`);
+
+  // Controls that act on the sky alone are not offered; what works is.
+  for (const sel of ['#spectrum-rail', '#zoom-stack', '#skynow-btn', '#share-btn', '#layer-dock']) {
+    assert(!(await visible(page, sel)), `${sel} acts on the sky alone and must not be offered without one`);
+  }
+  for (const sel of ['#search-input', '#brand-btn', '#redlight-toggle', '#cool-btn']) {
+    assert(await visible(page, sel), `${sel} must stay available without a sky`);
+  }
+  // Reaching for search folded the card out of the way; it reopens from its
+  // one line, and Hide folds it again.
+  const folded = async () => {
+    const [f, body, reopen] = await Promise.all([
+      page.evaluate(() => document.getElementById('startup-failure').classList.contains('collapsed')),
+      visible(page, '#startup-failure .startup-body'), visible(page, '#startup-failure .startup-reopen')]);
+    assert(body !== f && reopen === f, `folded ${f}: the body shows ${body} and the one-line button ${reopen}; exactly one of them must`);
+    return f;
+  };
+  assert(await folded(), 'reaching for search must fold the card out of the way');
+  await page.click('#startup-failure .startup-reopen');
+  assert(!(await folded()), 'the folded card must reopen');
+  await page.click('#startup-failure .startup-hide');
+  assert(await folded(), 'Hide must fold the card');
+  // The only page error allowed is the engine's own refusal.
+  const errs = page.__errors.filter((e) => !/WebGL2 not supported/i.test(e));
+  assert(errs.length === 0, `page errors: ${errs.join('; ')}`);
+  assert(page.__navs.length === 1, `no navigation at all: ${JSON.stringify(page.__navs)}`);
+  await ctx.close();
+});
+
+await scenario('no WebAssembly: said at once, not after the 20 s engine timeout, without blaming the network', async () => {
+  const t0 = Date.now();
+  const { ctx, page } = await noSkyPage(NO_WASM);
+  const ms = Date.now() - t0;
+  const text = await page.evaluate(() => document.getElementById('startup-failure').textContent);
+  assert(/WebAssembly/.test(text), `the card must name WebAssembly: ${text}`);
+  assert(!NETWORK_ADVICE.test(text) && !WEAKEN_ADVICE.test(text), `no network blame, no weakening advice: ${text}`);
+  assert(ms < 12000, `the person must be told at once, not after the engine timeout: ${ms} ms`);
+  assert(await page.evaluate(() => !document.getElementById('search-form').closest('[hidden]')), 'search stays');
+  await ctx.close();
+});
+
 await scenario('location denied: plain words, never the raw browser error', async () => {
   // The browser's own prompt answers the request. Headless Chromium as
   // pinned in CI leaves it pending for good (no answer at all, and the
@@ -3913,7 +4057,8 @@ await scenario('tap: a Gaia source is matched within arcseconds, or shown as its
   let panel = await page.evaluate(() => document.getElementById('detail-content').textContent);
   assert(/17\.35 \(Gaia G\)/.test(panel), `the panel must show the source's own magnitude: ${panel.slice(0, 200)}`);
   assert(/no SIMBAD object within 5″/.test(panel), 'the panel must say why it shows the catalogue record');
-  assert(!/Distance/.test(panel), 'a parallax with a 150 % error must not be turned into a distance');
+  assert(!/\d pc\b|light-years/.test(panel) && /too imprecise for a distance/.test(panel),
+    `a parallax with a 150 % error must not be turned into a distance, and the panel says why: ${panel.slice(0, 400)}`);
   assert(radii.length && radii.every((r) => r <= 6 / 3600 && r > 0), `a catalogue source must be matched within arcseconds: ${radii.join(', ')}`);
   assert(!(await toasts(page)).some((t) => /error/.test(t.kind)), 'no error toast when SIMBAD simply has nothing there');
   // A match: SIMBAD's record, credited to the mirror that answered.

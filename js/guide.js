@@ -7,6 +7,7 @@
 
 import { readPref, writePref } from './prefs.js';
 import { makeDismissable } from './gestures.js';
+import { skyState } from './skysession.js';
 import { cardAppear } from './sound.js';
 import { LOCATION_PRIVACY_NOTE } from './observer.js';
 
@@ -146,6 +147,9 @@ export function initUiGuide() {
   // Let the boot screen fade and the sky settle before speaking up.
   setTimeout(() => {
     if (readPref('uiguide', false)) return; // dismissed elsewhere meanwhile
+    // No sky (js/limitedmode.js): most stops point at controls that are put
+    // away. Not marked as seen, so the tour runs once the sky works.
+    if (skyState() === 'unavailable') return;
     active = true;
     document.body.classList.add('guiding'); // css: the crosshair card stands aside
     document.body.append(ring, card);

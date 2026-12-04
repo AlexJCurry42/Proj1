@@ -14,6 +14,54 @@ import { showToast } from './toast.js';
  * @typedef {{name: string, caption: string, ra: number, dec: number, fov_deg: number, survey?: string}} Tour
  */
 
+/**
+ * A shuffle bag: every press is a surprise, and nothing repeats until every
+ * destination has been seen once. Fisher–Yates — a sort(random) comparator
+ * is a known non-uniform shuffle.
+ * @param {Tour[]} tours @returns {() => Tour}
+ */
+function shuffleBag(tours) {
+  /** @type {Tour[]} */
+  let bag = [];
+  return () => {
+    if (!bag.length) {
+      bag = [...tours];
+      for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [bag[i], bag[j]] = [bag[j], bag[i]];
+      }
+    }
+    return /** @type {Tour} */ (bag.pop());   // just refilled when empty
+  };
+}
+
+/** What a caption adds when there is no sky to fly to. */
+export const NO_FLIGHT_NOTE = 'The sky view is not available on this device, so the app cannot take you there.';
+
+/**
+ * The low-capability mode's "Show me something cool" (js/limitedmode.js):
+ * without a sky there is no flight, but the destinations and their captions
+ * are bundled, so each press tells the next one's story, and says plainly
+ * that the view cannot go there.
+ */
+export async function initTourCaptions() {
+  const btn = document.getElementById('cool-btn');
+  if (!btn) return;
+  /** @type {Tour[]} */
+  let tours;
+  try {
+    tours = (await fetchJSON('data/tours.json')).destinations;
+  } catch (err) {
+    showToast('Could not load the sky destinations.', 'error');
+    return;
+  }
+  const draw = shuffleBag(tours);
+  btn.addEventListener('click', () => {
+    const t = draw();
+    showToast(`${t.name} — ${t.caption} ${NO_FLIGHT_NOTE}`, 'info', 14000);
+  });
+}
+
 /** @param {import('./types/sky-engine.js').SkyEngine} aladin @param {import('./types/controllers.js').Rail | null} spectrum */
 export async function initTours(aladin, spectrum) {
   /** @type {Tour[]} */
@@ -27,21 +75,7 @@ export async function initTours(aladin, spectrum) {
   const btn = document.getElementById('cool-btn');
   if (!btn) return;
 
-  // A shuffle bag: every press is a surprise, and nothing repeats until
-  // every destination has been seen once. Fisher–Yates — a sort(random)
-  // comparator is a known non-uniform shuffle.
-  /** @type {Tour[]} */
-  let bag = [];
-  function draw() {
-    if (!bag.length) {
-      bag = [...tours];
-      for (let i = bag.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [bag[i], bag[j]] = [bag[j], bag[i]];
-      }
-    }
-    return /** @type {Tour} */ (bag.pop());   // just refilled when empty
-  }
+  const draw = shuffleBag(tours);
 
   // Each press is ONE continuous camera arc — the van Wijk & Nuij (2003)
   // optimal pan-zoom path, the same math behind d3/Google-Earth flights.

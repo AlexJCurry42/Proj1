@@ -133,8 +133,11 @@ export function flyTo(aladin, ra, dec, fovDeg = 0.6) {
   }
 }
 
-/** Run a full search: try coordinates first, then fall back to name resolution. */
-export async function runSearch(aladin, rawQuery) {
+/** Run a full search: try coordinates first, then fall back to name resolution.
+ *  `fly(ra, dec)` moves the view there; the search itself needs no sky (the
+ *  low-capability mode searches too, and js/searchui.js decides whether a
+ *  flight can happen). */
+export async function runSearch(fly, rawQuery) {
   const query = rawQuery.trim();
   if (!query) return;
   // A newer search supersedes any resolution still in flight — a slow
@@ -143,7 +146,7 @@ export async function runSearch(aladin, rawQuery) {
 
   const coords = parseCoordinates(query);
   if (coords) {
-    flyTo(aladin, coords.ra, coords.dec);
+    fly(coords.ra, coords.dec);
     addToHistory({ query, ra: coords.ra, dec: coords.dec, label: `${coords.ra.toFixed(4)}, ${coords.dec.toFixed(4)}` });
     return { ra: coords.ra, dec: coords.dec };
   }
@@ -151,7 +154,7 @@ export async function runSearch(aladin, rawQuery) {
   try {
     const result = await resolveName(query);
     if (token !== searchSeq) return null;
-    flyTo(aladin, result.ra, result.dec);
+    fly(result.ra, result.dec);
     addToHistory({ query, ra: result.ra, dec: result.dec, label: result.name });
     return result;
   } catch (err) {

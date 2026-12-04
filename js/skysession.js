@@ -18,8 +18,17 @@
  * @property {{updateHash: () => void, applyFovLimits: () => void}} view  the view-state controller (js/viewstate.js)
  */
 
+/**
+ * Whether there is a sky: 'starting' until js/app.js provides it ('ready') or
+ * says it cannot start ('unavailable': the low-capability mode,
+ * js/limitedmode.js). A module that works without a sky (search, details,
+ * tour captions) asks this instead of assuming the engine exists.
+ * @typedef {'starting' | 'ready' | 'unavailable'} SkyState
+ */
+
 /** @type {SkySession | null} */
 let session = null;
+let unavailable = false;
 /** @type {((s: SkySession) => void)[]} */
 const waiting = [];
 
@@ -30,6 +39,7 @@ const waiting = [];
  */
 export function provideSky(s) {
   if (session) throw new Error('the sky session is already provided');
+  if (unavailable) throw new Error('the sky was already declared unavailable');
   session = Object.freeze({ ...s });
   for (const fn of waiting.splice(0)) {
     try { fn(session); } catch (err) { console.error('sky session consumer failed:', err); }
@@ -43,7 +53,22 @@ export function provideSky(s) {
  */
 export function whenSky(fn) {
   if (session) fn(session);
-  else waiting.push(fn);
+  else if (!unavailable) waiting.push(fn);
+}
+
+/**
+ * Say the sky will not come: called once, by js/app.js, when the engine
+ * could not start. Everything still waiting for it is dropped.
+ */
+export function markSkyUnavailable() {
+  if (session) throw new Error('the sky session is already provided');
+  unavailable = true;
+  waiting.length = 0;
+}
+
+/** @returns {SkyState} */
+export function skyState() {
+  return session ? 'ready' : unavailable ? 'unavailable' : 'starting';
 }
 
 /** The sky session, or null before js/app.js has provided it. @returns {SkySession | null} */

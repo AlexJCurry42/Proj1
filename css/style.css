@@ -861,6 +861,41 @@ input[type="range"]::-moz-range-thumb{
 #fatal-banner p{ font-size: 13.5px; line-height: 1.5; color: var(--text-primary); }
 #fatal-banner .btn-primary{ margin-top: 10px; }
 
+/* The startup card (js/startup.js): why the sky view did not start. Below
+   the top bar and clear of the search box, so the low-capability mode stays
+   usable; it folds to its one-line button. */
+#startup-failure{
+  position: fixed; z-index: 150;
+  top: calc(60px + var(--safe-top));
+  left: 50%; transform: translateX(-50%);
+  width: min(440px, calc(100% - 24px));
+  max-height: calc(100vh - 150px - var(--safe-top) - var(--safe-bottom)); overflow-y: auto;
+  padding: 16px 18px; text-align: left;
+  border-color: rgba(255, 69, 58, 0.5);
+}
+#startup-failure h2{ color: var(--red); font-size: 16px; font-weight: 700; margin: 0 0 8px; }
+#startup-failure p, #startup-failure li{ font-size: 13.5px; line-height: 1.5; color: var(--text-primary); margin: 0 0 8px; }
+#startup-failure ul{ margin: 0 0 8px; padding-left: 18px; }
+#startup-failure .startup-still{ color: var(--text-secondary); }
+#startup-failure .startup-row{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+#startup-failure .startup-row .glass-btn, #startup-failure .startup-reopen{
+  width: auto; height: 36px; padding: 0 14px; font-size: 13px; font-weight: 600;
+}
+#startup-failure .startup-report{
+  display: block; width: 100%; height: 9em; margin-top: 10px; resize: vertical;
+  font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace;
+  color: var(--text-primary); background: rgba(0, 0, 0, 0.4);
+  border: 0.5px solid var(--hairline); border-radius: 8px;
+}
+#startup-failure [hidden]{ display: none !important; }
+#startup-failure .startup-reopen{ white-space: nowrap; }
+#startup-failure.collapsed{ width: auto; padding: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+#startup-failure.collapsed .startup-reopen{ color: var(--red); }
+/* No sky (js/limitedmode.js): the controls that act on the sky alone are put
+   away. Search, details, About, red light and the tour button stay. */
+body.sky-unavailable :is(#view-toggle, #share-btn, #crosshair, #layer-dock, #spectrum-rail, #spectrum-chip,
+  #bottom-left, #zoom-stack, #coords-hud, #time-panel, #time-chip, #loc-card, #center-card){ display: none !important; }
+
 #debug-pane{
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 400;
   max-height: 38vh; overflow-y: auto;
