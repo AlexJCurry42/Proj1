@@ -3,27 +3,24 @@
 Updated: 4 December 2026. Development: `claude/universe-map-v119`. Live: v123 (`427b922`).
 
 ## Now
-- v124 is not released. The two old WebKit failures (Back/Forward, watchdog rescue) now pass on CI and locally.
-- One real WebKit fault remains: "service worker: the map's build files are cached by build" fails with
-  "Load failed" on CI and locally (reproducible). Next item, after the build-stamp engineer hands back (same files).
-- One WebKit flake to judge: "search: Searching… shows only while the current search is on the network"
-  (page error inside the sky viewer on CI; passes locally).
+- v124 release candidate pushed (shell lock re-recorded; unit 133/133, lint, types clean here). Waiting for
+  both engines green on that exact commit, then live is fast-forwarded and the live check run.
+- The WebKit failures were: two fixed by the navigation follow-up, one test fault (update reload cut off
+  fetches), one viewer trap under a starved runner (now retried on a fresh page, check still strict).
 
 ## Last CI
-- Run 47327516960 on `b16de1e`: WebKit shards 1, 2, 4 pass; shard 3: 22 passed, 2 failed (above). About 6
-  minutes a shard (was 35 whole). Unit: only the known shell-lock failure. Chromium: not read yet.
+- Run 47327516960 on `b16de1e`: WebKit shards 1, 2, 4 pass; shard 3 had the two failures since fixed.
 
 ## One-time fixes
 - (a) WebKit in the sandbox: works (hosts added to environment "Proj1 (live site + sky tiles)"; reinstall per container).
 - (b) WebKit suite split into four shards (`SHARD=i/n` in `tests/browser/run.mjs`): done.
-- (c) Build stamp only in `meta.json`: queued (item 4).
+- (c) Build stamp only in `meta.json`: done (files keep path and bytes); first real publish not yet dispatched.
 - (d) Required check: one job, "All checks passed", now exists; protection on live not yet turned on.
 - Completeness map (run 47260637072, expires 7 Dec): kept as `kept-universe-dev-out-47260637072` (run 47327517065) until 4 March 2027.
 
 ## Next items, in order
-1. v124: map cache route "Load failed" on WebKit (Opus, ~100k).
-2. v124: judge the search flake and the two Chromium flakes (Opus, ~80k). Then release v124.
-3. Build stamp only in `meta.json`; unchanged layers keep bytes and address (Opus, ~130k).
+1. Release v124 when the candidate is green; turn on the required check.
+2. First real publish with the new scheme; pictures of the map for the owner.
 4. Renderer scenarios on WebKit, half-float fallback, pictures for the owner (Opus, ~120k).
 5. Milky Way and Andromeda star data: full run and publish.
 Then: fill rebuilt; history clean-up; sky to map travel; map interaction; public switch-on; spec phases 2 to 8.
