@@ -114,9 +114,23 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
   # A data refresh, tested on its own branch: move the live branch to it.
+  # One name for branch protection to require, however the suites are split.
+  gate:
+    name: All checks passed
+    needs: [unit, static, browser]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "unit, static, browser: $RESULTS"
+          [ "$RESULTS" = "success success success" ]
+
   promote:
     name: Promote the data refresh
-    needs: [unit, static, browser]
+    needs: [unit, static, browser, gate]
     if: startsWith(github.ref, 'refs/heads/data-refresh/')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

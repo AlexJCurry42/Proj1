@@ -1876,7 +1876,12 @@ await test('release gate: every push runs the required checks, and only a commit
     assert.match(wf(f), /\non:\n  workflow_call:/, `${f} is called by the gate`);
     assert.doesNotMatch(wf(f), /\n  push:/, `${f} must not run on push by itself`);
   }
-  assert.match(wf('browser-tests.yml'), /engine: \[chromium, webkit\]/, 'both engines');
+  assert.match(wf('browser-tests.yml'), /engine: chromium, shard: 1\/1 /, 'Chromium, whole');
+  for (const i of [1, 2, 3, 4]) assert.ok(wf('browser-tests.yml').includes(`{ engine: webkit, shard: ${i}/4 }`), `WebKit shard ${i} of 4`);
+  assert.match(wf('browser-tests.yml'), /SHARD: \$\{\{ matrix\.shard \}\}/, 'the shard reaches the runner');
+  // One name for branch protection: it runs always and fails unless all three succeeded.
+  assert.match(job(gate, 'gate'), /name: All checks passed\n    needs: \[unit, static, browser\]\n    if: always\(\)/);
+  assert.match(job(gate, 'gate'), /\[ "\$RESULTS" = "success success success" \]/);
   assert.match(wf('lint.yml'), /npm run typecheck/, 'the type check');
   // Publishing needs every check, on the live branch, and only once Pages publishes from Actions.
   const build = job(gate, 'build');
@@ -1884,7 +1889,7 @@ await test('release gate: every push runs the required checks, and only a commit
   assert.match(build, /if: needs\.pages-source\.outputs\.build_type == 'workflow'\n/, 'no status function in the condition: every need must have succeeded');
   assert.match(job(gate, 'pages-source'), /if: github\.ref == 'refs\/heads\/claude\/deep-sky-atlas-81s2ak'/);
   assert.match(job(gate, 'deploy'), /needs: build\n/);
-  assert.match(job(gate, 'promote'), /needs: \[unit, static, browser\]/);
+  assert.match(job(gate, 'promote'), /needs: \[unit, static, browser, gate\]/);
   // Workflow commits start no workflow: both bots ask for the gate.
   assert.match(wf('data-refresh.yml'), /HEAD:refs\/heads\/\$CANDIDATE"\n\s+gh api -X POST "repos\/\$GITHUB_REPOSITORY\/actions\/workflows\/checks\.yml\/dispatches"/);
   assert.match(wf('universe-build.yml'), /actions\/workflows\/checks\.yml\/dispatches/);

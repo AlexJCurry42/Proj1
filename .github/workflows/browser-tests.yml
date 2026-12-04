@@ -37,11 +37,18 @@ permissions:
 
 jobs:
   test:
-    name: Browser suite (${{ matrix.engine }})
+    name: Browser suite (${{ matrix.engine }} ${{ matrix.shard }})
     strategy:
       fail-fast: false   # a WebKit-only failure is exactly the signal we want to see whole
       matrix:
-        engine: [chromium, webkit]
+        # WebKit is software-rendered and slow on the runners (35 minutes
+        # whole): four shards run side by side. Chromium stays whole.
+        include:
+          - { engine: chromium, shard: 1/1 }
+          - { engine: webkit, shard: 1/4 }
+          - { engine: webkit, shard: 2/4 }
+          - { engine: webkit, shard: 3/4 }
+          - { engine: webkit, shard: 4/4 }
     # Pinned, NOT ubuntu-latest. GitHub moved ubuntu-latest to Ubuntu 26.04,
     # which the pinned Playwright refuses to install browsers on ("Playwright
     # does not support webkit on ubuntu26.04-x64"), so both jobs died before
@@ -89,4 +96,5 @@ jobs:
           # Passed as data, never spliced into the command: run.mjs compiles
           # it as a regular expression and stops on one that is not.
           SCENARIOS: ${{ inputs.scenarios }}
+          SHARD: ${{ matrix.shard }}
         run: node tests/browser/run.mjs

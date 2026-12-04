@@ -226,6 +226,23 @@ owner's choice.
     data; the owner's own check on iPhone and iPad; one independent review
     before public release; the version 118 follow-ups between stages.
 
+48. **Paperwork once per release** (owner, 4 December 2026): ledger rows,
+    guides, pictures and running-note reports are done per release, not per
+    item. Tests and Safari-engine proof stay per item.
+49. **Looks are steered early** (owner, 4 December 2026): anything about
+    appearance goes to the owner early, with pictures.
+50. **Safari's engine may run in the workspace** (owner, 4 December 2026):
+    the two Playwright download hosts are allowed in the cloud environment.
+51. **Working rules for usage** (owner, 4 December 2026; replaces 47's
+    "three at a time"): at most two engineers at once on files that do not
+    overlap; one small item each, never resumed for a second item; nobody
+    waits on CI; only the manager pushes, once per CI cycle; briefs under 40
+    lines; proof per item is a unit test, one Chromium scenario, lint and
+    type check; WebKit is judged on the batch run; engineers on Opus,
+    mechanical work on Sonnet, CI reading on Haiku; status lives in
+    `docs/STATUS.md`; new requests go to its backlog unless the owner says
+    "now".
+
 ## Settled by the project manager on the architects' recommendations
 
 - Fill style: desaturated grey-violet at reduced brightness, hollow close up

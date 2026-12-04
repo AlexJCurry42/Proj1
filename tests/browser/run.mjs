@@ -157,6 +157,16 @@ function onlyFilter(src) {
 }
 const ONLY = onlyFilter(process.env.SCENARIOS);
 let filteredOut = 0;
+// SHARD=i/n runs every n-th selected scenario, starting at the i-th (CI
+// splits the slow WebKit suite this way; scenarios are independent).
+const SHARD = (() => {
+  const m = /^(\d+)\/(\d+)$/.exec(process.env.SHARD || '');
+  if (!m) { if (process.env.SHARD) { console.error('SHARD must look like 2/4'); process.exit(2); } return null; }
+  const i = +m[1], n = +m[2];
+  if (i < 1 || i > n) { console.error('SHARD must look like 2/4'); process.exit(2); }
+  return { i: i - 1, n };
+})();
+let shardSeq = 0, shardedOut = 0;
 // Checks an engine cannot make the way the suite makes them on Chromium,
 // proven there another way: printed where they happen and counted in the
 // summary, so a green run never hides them.
@@ -174,6 +184,7 @@ class Skip extends Error {}
 const skip = (why) => { throw new Skip(why); };
 async function scenario(name, fn) {
   if (ONLY && !ONLY.test(name)) { filteredOut++; return; }
+  if (SHARD && (shardSeq++ % SHARD.n) !== SHARD.i) { shardedOut++; return; }
   for (let attempt = 1; ; attempt++) {
     try {
       await fn();
@@ -5505,7 +5516,7 @@ await browser.close();
 server.close();
 await rm(path.join(CACHE, 'engine-test.html'), { force: true });
 
-console.log(`\n${passed} passed, ${failures.length} failed, ${skips.length} skipped${filteredOut ? ` (${filteredOut} not selected by SCENARIOS)` : ''}` +
+console.log(`\n${passed} passed, ${failures.length} failed, ${skips.length} skipped${filteredOut ? ` (${filteredOut} not selected by SCENARIOS)` : ''}${SHARD ? ` (shard ${SHARD.i + 1}/${SHARD.n}; ${shardedOut} in other shards)` : ''}` +
   `${failures.length ? ` — failed: ${failures.join('; ')}` : ''}${skips.length ? ` — skipped: ${skips.join('; ')}` : ''}`);
 if (otherWay.length) console.log(`${otherWay.length} check${otherWay.length > 1 ? 's' : ''} proven another way on ${ENGINE}: ${otherWay.join('; ')}`);
 if (anomalies.length) console.log(`${anomalies.length} engine anomal${anomalies.length > 1 ? 'ies' : 'y'} met and worked around on ${ENGINE}: ${anomalies.join('; ')}`);
