@@ -8,7 +8,7 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
   Everything else on `8c217a5` is green on both engines (run 47337983583, attempt 2).
 - Live check run 47341338513 FAILED on the runner (WebKit page crashed; "worker controls the page: false").
   Probed the real site from the workspace: worker controls on both engines, cache dsa-shell-v124, no 4xx.
-  Second live check 47343610143: not yet read. Live Checks run 47340166562: only the governor shard failed.
+  Second live check 47343610143: PASSED on both engines (the first failure was the runner). Live Checks run 47340166562: only the governor shard failed.
 - Branch protection on live is NOT on (this commit would not satisfy it). Pages source is still "branch".
 
 ## Paused, saved as patches in `docs/handoff/wip/` (README there has each next step)
@@ -18,7 +18,7 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 - Star data (galaxy.py): 3 of 800,000 stars fail the parallax check (smallest ratio 9.9837 vs 9.99). Fix: fetch
   the archive's `parallax_over_error` (COLUMNS in tools/universe/builders/nearby/gaia.py) and check that.
 - Real web + fill: web rebuilt (8 files, 89.5 MB); fill re-dispatched with `--completeness-from out`
-  (universe-build.yml, publish=false); result not yet read. First real publish of the new scheme not yet done.
+  (universe-build.yml, publish=false); run 47340057382 still on "Run the builders" when read (4 Dec, no log yet). First real publish of the new scheme not yet done.
 
 ## Next items, in order (one or two engineers at a time)
 1. Read the live check and the live Checks run; governor fix; then turn on the required check "All checks passed".
