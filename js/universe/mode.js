@@ -347,6 +347,8 @@ function updateNotes(fs) {
   const solar = scene.solarSystemInView(fs);
   solarNote.hidden = !solar;
   webNote.hidden = solar;
+  // The fill's note is about the web too: it steps aside with it.
+  simulatedNote.hidden = !fillReady || realOnly || solar;
   const lines = scene.galaxyLegend(fs);
   galaxyNote.textContent = lines.join(' ');
   galaxyNote.hidden = !lines.length;
