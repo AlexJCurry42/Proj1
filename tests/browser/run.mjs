@@ -4401,6 +4401,46 @@ async function offlineBand(page, ctx, what, routedBefore) {
   }
 }
 
+// Diagnostic (WebKit slow reload, runs only when named): the first
+// worker-allowed sessions of the browser, each reloaded once offline; the
+// page reports what register() and update() answered and how many
+// registrations exist after each.
+await diagnostic('diagnostic: WebKit first workers offline', async () => {
+  for (let i = 1; i <= 3; i++) {
+    const { ctx, page } = await swSession();
+    try {
+      await ctx.addInitScript(() => {
+        const say = (m) => console.info(`dsa-diag ${Math.round(performance.now())} ${m}`);
+        const count = async () => (await navigator.serviceWorker.getRegistrations()).length;
+        const wrap = (proto, key) => {
+          const orig = proto[key];
+          proto[key] = function (...a) {
+            say(`${key}()`);
+            return orig.apply(this, a).then(async (r) => { say(`${key} ok, regs=${await count()}`); return r; },
+              async (e) => { say(`${key} failed: ${e?.message}, regs=${await count()}`); throw e; });
+          };
+        };
+        wrap(ServiceWorkerContainer.prototype, 'register');
+        wrap(ServiceWorkerRegistration.prototype, 'update');
+      });
+      const regs = () => page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length).catch(() => 'n/a');
+      const r0 = await regs();
+      SRV.log = [];
+      SRV.down = true;
+      const t0 = Date.now();
+      await page.reload();
+      await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 }).catch(() => {});
+      const r1 = await regs();
+      await page.waitForTimeout(3000);
+      const r2 = await regs();
+      SRV.down = false;
+      const asked = SRV.log.filter((r) => r.p === '/sw.js' || r.q.startsWith('?v=') || r.p === '/').map((r) => `${r.t - t0} ${r.p}${r.q.slice(0, 30)}`);
+      const said = page.__console.filter((l) => l.includes('dsa-diag'));
+      console.log(`      DIAGF ${ENGINE} session ${i}: ${JSON.stringify({ regsBefore: r0, regsBooted: r1, regs3s: r2, asked, said })}`);
+    } finally { resetServer(); await ctx.close(); }
+  }
+});
+
 await scenario('service worker: offline start, and a slow network falls back to the cached page in seconds', async () => {
   const { ctx, page } = await swSession();
   // Diagnostic (WebKit slow reload): when does the registration go?
