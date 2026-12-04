@@ -3105,6 +3105,63 @@ await scenario('universe map: the GPU twins of H8 (brightness from the eye), H1 
   await ctx.close();
 });
 
+await scenario('universe map: a point layer\'s dot carries the light its size says, 4 to 32 px', async () => {
+  // The Local Group reads far dimmer on WebKit than on Chromium, the brightest (largest) dots most. This draws
+  // dots of one constant light at four sizes through the real point layer and sums each dot's light: for the
+  // Gaussian sprite of POINTS_FRAGMENT that total is light x (size/2)^2 x pi (1 - e^-3) / 3, on any engine.
+  const { ctx, page } = await universeLab();
+  const r = await page.evaluate(async () => {
+    const { createRenderer } = await import('./js/universe/gl.js');
+    const { createLayerRegistry } = await import('./js/universe/layer.js');
+    const { createPointLayer } = await import('./js/universe/layers/points.js');
+    const { GALAXY_APPEARANCE } = await import('./js/universe/shaders/points.js');
+    const { frameState, project } = await import('./js/universe/camera.js');
+    const { PC_M } = await import('./js/universe/units.js');
+    const canvas = document.getElementById('c');
+    const renderer = createRenderer(canvas);
+    const viewport = renderer.resize();
+    const layers = createLayerRegistry(renderer);
+    // Census light only (H9 weight 1): every dot carries exactly 0.5, whatever its size.
+    const layer = layers.add(createPointLayer({ id: 'dots', appearance: GALAXY_APPEARANCE, uniforms: () => ({ uCensus: 1, uCensusLight: 0.5 }) }));
+    const view = { focus: [0, 0, 0], logD: Math.log10(1e5 * PC_M), yaw: 0, pitch: 0 };
+    const fs = frameState(view, viewport);
+    const pxPerPc = fs.fy * fs.cssH / 2 / 1e5;               // at depth 1
+    const sizes = [4, 8, 16, 32];
+    // Dots along the screen's horizontal, 60 px apart, each with a glow radius giving that diameter.
+    const pts = [], abs = [], rad = [];
+    sizes.forEach((px, i) => {
+      const xPc = (i - 1.5) * 60 / pxPerPc;
+      pts.push(...fs.right.map((c) => Math.round(c * xPc)), 0);
+      abs.push(0);
+      rad.push(Math.round(Math.log10(px / 2 / pxPerPc) / 5 * 254));
+    });
+    layer.addPoints({ points: Int32Array.from(pts), simulated: false, lattice: { origin: 'SSB', centreM: [0, 0, 0], stepM: PC_M },
+      attrs: { abs_mag: Uint8Array.from(abs), log_glow_radius_pc: Uint8Array.from(rad) },
+      attrScales: { abs_mag: { min: -24, max: 2, max_bin: 254, missing: 255 }, log_glow_radius_pc: { min: 0, max: 5, max_bin: 254, missing: 255 } } });
+    await new Promise((res) => setTimeout(res, 500));    // past the arrival fade
+    const fs2 = frameState(view, viewport, {});
+    renderer.frame(fs2, layers, { points: 1e6 });
+    const gl = renderer.gl;
+    const out = sizes.map((px, i) => {
+      const xPc = (i - 1.5) * 60 / pxPerPc;
+      const p = project(fs2, fs.right.map((c) => Math.round(c * xPc) * PC_M));
+      const half = Math.ceil(px * fs2.dpr / 2) + 2;
+      const x = Math.round(p.x * fs2.dpr) - half, y = Math.round((fs2.cssH - p.y) * fs2.dpr) - half;
+      const block = new Uint8Array(4 * (2 * half) * (2 * half));
+      gl.readPixels(x, y, 2 * half, 2 * half, gl.RGBA, gl.UNSIGNED_BYTE, block);
+      let sum = 0;
+      for (let k = 0; k < block.length; k += 4) sum += block[k] - Math.round(0.012 * 255);   // less the clear colour
+      const expected = 0.5 * 0xfa * (px * fs2.dpr / 2) ** 2 * Math.PI * (1 - Math.exp(-3)) / 3;
+      return { px, ratio: +(sum / expected).toFixed(3) };
+    });
+    return { out, range: [...gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)] };
+  });
+  console.log(`      dot light, measured / expected: ${JSON.stringify(r)}`);
+  for (const d of r.out) assert(d.ratio > 0.8 && d.ratio < 1.2, `a ${d.px} px dot must carry the light its size says: ${JSON.stringify(r)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 // The map's data: universe/meta.json and its build directory are served from
 // the data foundation's fixture build (tests/fixtures/universe/), the same
 // way the live site serves a real build from universe/.
@@ -3257,6 +3314,7 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   const names = await markerNames();
   assert(names.some((n) => /Andromeda \(M31\)/.test(n)) && names.some((n) => /Triangulum/.test(n)) && names.some((n) => /Earth/.test(n)), `the major galaxies and Earth are named: ${names}`);
   const lmcLight = lmc && await brightAround(lmc);
+  console.log(`      local group light: LMC ${lmcLight}, Andromeda ${m31Light}; LMC brightest near ${JSON.stringify(await brightestNear(lmc, 20))}`);
   if (!(lmcLight > 150)) {
     const near = await brightestNear(lmc), m31near = await brightestNear(m31p);
     assert(false, `the Large Magellanic Cloud, beside the Milky Way, is bright: ${lmcLight} at ${JSON.stringify(lmc)}; brightest within 60 px ${JSON.stringify(near)}; ` +
