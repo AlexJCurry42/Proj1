@@ -5,19 +5,19 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 ## Now
 - Live is v124 (`8c217a5`), with the known governor fault behind `?universe=1`. Second live check 47343610143
   PASSED on both engines (the first failure was the runner).
-- v125 candidate on development = governor fix only (frames up to 1 s heard; last 3 frames judged when a second
-  holds fewer). Proven locally: Chromium normal + throttled x3, WebKit, SHARD=2/3, unit 137, lint, types.
-  Waiting for "All checks passed" on the exact commit, then the owner's word to push live, then protection.
+- v125 candidate `8525100` (governor fix only): "All checks passed" is GREEN (run 47346606376, both engines).
+  Needs the owner's word to push live; then protection. Development is v126 (adds the view hand-over).
 - Branch protection on live is NOT on. Pages source is still "branch".
 
 ## Paused, saved as patches in `docs/handoff/wip/` (README there has each next step)
-- view hand-over · asteroid belt (engineer running) · idle loop (D7).
+- asteroid belt (engineer running) · idle loop (D7).
 
 ## Data builds on the runners
 - Star data: check now reads the archive's `parallax_over_error` (strictly > 10, merged `4e2a09c`); full
   galaxy.py run dispatched on universe-dev.yml (keep_output) on 4 Dec; not yet read; then publish.
-- Real web + fill: web rebuilt (8 files, 89.5 MB); fill re-dispatched with `--completeness-from out`
-  (universe-build.yml, publish=false); run 47340057382 still on "Run the builders" when read (4 Dec, no log yet). First real publish of the new scheme not yet done.
+- Web + fill run 47340057382 FAILED: web fine (8 files, 89.5 MB; tiers 1.1, 4.0, 4.9, 9.3, 9.3, 9.3, 25.8,
+  25.8 MB); fill's clumpiness gate fails at 400-550 Mpc (ratio 0.815, needs 0.85); other gates pass. Phone
+  first-open size is not printed. No publish until the fill passes (engineer item).
 
 ## Next items, in order (one or two engineers at a time)
 1. v125 (governor) green -> owner's word -> live -> turn on the required check "All checks passed".
