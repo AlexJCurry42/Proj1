@@ -30,6 +30,12 @@ from tools.universe.builders.nearby import adapter, gaia, hipparcos, starmath
 
 NEAR_PARALLAX_MAS = 10.0
 QUALITY_WHERE = "parallax_over_error > 10 AND ruwe < 1.4"
+MIN_PARALLAX_OVER_ERROR = 10.0
+# The archive selects on its stored parallax_over_error (single precision, from unrounded
+# values); parallax and parallax_error come back as printed, so the ratio recomputed here
+# can sit a hair below 10 for stars at the limit. 0.1 percent (ratio >= 9.99) covers the
+# rounding of a few significant digits; a ratio below about 9.9 is a real fault and fails.
+RATIO_TOLERANCE = 1e-3
 
 
 def gaia_where(g_limit: float) -> str:
@@ -41,6 +47,36 @@ def fetch(g_limit: float, *, cache, services, sample: bool, log) -> tuple[dict, 
     where = gaia_where(g_limit) + (f" AND {gaia.sky_chunk_condition(20)}" if sample else "")
     g, service = gaia.fetch_first_available(services, where, cache=cache, chunked=not sample, log=log)
     return g, service, where
+
+
+def parallax_quality(rows: dict) -> tuple[bool, str]:
+    """Check every row meets the selection's parallax_over_error > 10. When the archive's own
+    column is present it must be > 10 and the recomputed parallax/parallax_error must agree with
+    it to RATIO_TOLERANCE; otherwise the recomputed ratio must be >= 10 * (1 - RATIO_TOLERANCE).
+    Returns (pass, detail): failing rows, smallest ratio, missing or non-positive errors."""
+    plx = np.asarray(rows["parallax"], dtype=np.float64)
+    err = np.asarray(rows["parallax_error"], dtype=np.float64)
+    bad_err = ~np.isfinite(err) | (err <= 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(bad_err, np.nan, plx / err)
+    fail = bad_err | ~np.isfinite(ratio)
+    archive = rows.get("parallax_over_error")
+    if archive is not None:
+        archive = np.asarray(archive, dtype=np.float64)
+        with np.errstate(invalid="ignore"):
+            fail |= ~(archive > MIN_PARALLAX_OVER_ERROR)
+            fail |= ~(np.abs(ratio - archive) <= RATIO_TOLERANCE * archive)
+        basis = "archive parallax_over_error > 10, recomputed within 0.1 percent of it"
+    else:
+        with np.errstate(invalid="ignore"):
+            fail |= ~(ratio >= MIN_PARALLAX_OVER_ERROR * (1 - RATIO_TOLERANCE))
+        basis = "recomputed parallax/parallax_error >= 9.99 (0.1 percent rounding tolerance)"
+    smallest = f"{np.nanmin(ratio):.5f}" if np.isfinite(ratio).any() else "none"
+    detail = (f"{basis}; {int(fail.sum())} of {len(plx)} fail, smallest ratio {smallest}, "
+              f"parallax_error missing {int((~np.isfinite(err)).sum())}, non-positive {int((err <= 0).sum())}")
+    if archive is not None:
+        detail += f", smallest archive value {np.nanmin(archive):.5f}" if np.isfinite(archive).any() else ""
+    return not bool(fail.any()), detail
 
 
 def naked_eye_hipparcos(*, cache, sample_condition: str | None) -> dict:

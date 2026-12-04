@@ -41,5 +41,39 @@ class MilkyWaySelectionTest(unittest.TestCase):
         self.assertTrue(np.allclose(np.linalg.norm(phys["xyz"], axis=1), 1000 / rows["parallax"]))
 
 
+class ParallaxQualityTest(unittest.TestCase):
+    @staticmethod
+    def _rows(ratio, archive=None):
+        rows = {"parallax": np.array([5.0, 2.0]), "parallax_error": np.array([0.25, 2.0 / ratio])}
+        if archive is not None:
+            rows["parallax_over_error"] = np.array([20.0, archive])
+        return rows
+
+    def test_edge_of_the_cut_passes(self):
+        ok, detail = galaxy_mw.parallax_quality(self._rows(9.9995, archive=10.0001))
+        self.assertTrue(ok, detail)
+        self.assertIn("0 of 2 fail", detail)
+        self.assertTrue(galaxy_mw.parallax_quality(self._rows(9.9995))[0])
+
+    def test_ratio_below_the_cut_fails(self):
+        for archive in (None, 10.0001, 9.8):
+            ok, detail = galaxy_mw.parallax_quality(self._rows(9.8, archive=archive))
+            self.assertFalse(ok)
+            self.assertIn("1 of 2 fail, smallest ratio 9.80000", detail)
+
+    def test_archive_value_not_above_ten_fails(self):
+        self.assertFalse(galaxy_mw.parallax_quality(self._rows(10.0, archive=10.0))[0])
+
+    def test_missing_or_non_positive_error_fails(self):
+        for bad in (np.nan, 0.0, -0.1):
+            rows = self._rows(20.0, archive=20.0)
+            rows["parallax_error"][1] = bad
+            ok, detail = galaxy_mw.parallax_quality(rows)
+            self.assertFalse(ok)
+            self.assertIn("1 of 2 fail", detail)
+        self.assertIn("missing 1", galaxy_mw.parallax_quality({"parallax": np.array([1.0]),
+                                                               "parallax_error": np.array([np.nan])})[1])
+
+
 if __name__ == "__main__":
     unittest.main()

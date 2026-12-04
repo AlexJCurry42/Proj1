@@ -99,7 +99,7 @@ CREDITS["galaxy_models"] = {
     "license": "CC0-1.0",
 }
 ACCURACY = {
-    "milkyway_stars": ("Real stars at the distances their Gaia parallaxes give, each good to better than 10 percent: "
+    "milkyway_stars": ("Real stars at the distances their Gaia parallaxes give, each selected by Gaia as good to better than 10 percent: "
                        "the brightest well-measured stars beyond 326 light-years. Dust makes the distant ones look "
                        "fainter and redder than they are."),
     "milkyway_sim": ("Simulated: stars drawn from a published model of our Galaxy's discs and bulge where no star is "
@@ -138,7 +138,8 @@ def build_milkyway_stars(report: Report, *, sample: bool, services, out) -> dict
     lo, hi = (min(count, 100), count) if sample else MW_COUNT_RANGE
     report.check("star count in range", lo <= n <= hi, f"{n:,} in [{lo:,}, {hi:,}]")
     report.check("every star beyond 100 pc", bool(s["dist"].min() >= 100.0), f"min {s['dist'].min():.2f} pc")
-    report.check("every parallax better than 10 percent", bool((rows["parallax"] >= 9.999 * rows["parallax_error"]).all()))
+    report.check("every parallax better than 10 percent (selected on parallax_over_error > 10)",
+                 *galaxy_mw.parallax_quality(rows))
     # The service applied ruwe < 1.4 exactly; its CSV prints values rounded, so 1.39996 reads as 1.4.
     report.check("every RUWE below 1.4 (as printed)", bool((rows["ruwe"] <= 1.4).all()),
                  f"max {np.nanmax(rows['ruwe']):.5f}, missing {int(np.isnan(rows['ruwe']).sum())}")
