@@ -548,6 +548,33 @@ export function universeSetView(view) {
 }
 
 /**
+ * What the map draws, read straight from the drawing buffer: draws the
+ * current view now and reads a rectangle of it back in the same task, as
+ * base64 RGBA rows top first (CSS px in, device px out). A page screenshot
+ * is not a reliable reading of a WebGL canvas without preserveDrawingBuffer
+ * (WebKit's can capture the cleared buffer once the loop sleeps).
+ * @param {{x: number, y: number, width: number, height: number} | null} [clip]  CSS px; null: the whole canvas
+ */
+export function universeReadPixels(clip = null) {
+  if (!active || !renderer) return null;
+  const viewport = renderer.viewport();
+  lastFs = camera.frameState(viewport, { time: appNow().getTime(), sunM });
+  renderer.frame(lastFs, scene.layers, governor.budget({ moving: false }));
+  const gl = renderer.gl, dpr = lastFs.dpr;
+  const c = clip || { x: 0, y: 0, width: lastFs.cssW, height: lastFs.cssH };
+  const x = Math.max(0, Math.round(c.x * dpr)), w = Math.min(gl.drawingBufferWidth - x, Math.round(c.width * dpr));
+  const yTop = Math.max(0, Math.round(c.y * dpr)), h = Math.min(gl.drawingBufferHeight - yTop, Math.round(c.height * dpr));
+  const raw = new Uint8Array(w * h * 4);
+  gl.readPixels(x, gl.drawingBufferHeight - yTop - h, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+  // GL rows run bottom up; return them top first, like an image.
+  const rows = new Uint8Array(raw.length);
+  for (let r = 0; r < h; r++) rows.set(raw.subarray((h - 1 - r) * w * 4, (h - r) * w * 4), r * w * 4);
+  let text = '';
+  for (let i = 0; i < rows.length; i += 0x8000) text += String.fromCharCode(...rows.subarray(i, i + 0x8000));
+  return { w, h, ch: 4, data: btoa(text) };
+}
+
+/**
  * Where a world point (metres, geocentric ICRS) is on the page in the last
  * frame drawn, in CSS px, or null if it is behind the camera or no frame
  * has been drawn.

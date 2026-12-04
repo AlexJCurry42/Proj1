@@ -3272,19 +3272,12 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
     await page.waitForTimeout(700);   // past the 400 ms arrival fade
     return universeDebug(page);
   };
-  // Light on the CANVAS only: the marker overlay (dots and names) is hidden while measuring.
-  // Every element over the canvas (markers, legend, readout, buttons, the
-  // switch) is hidden while measuring: their size differs between engines
-  // (font metrics), and a panel over a galaxy is not the galaxy being dim.
+  // What the map draws, read from its drawing buffer in the same task as the frame (universeReadPixels),
+  // never a page screenshot: on WebKit a screenshot can capture a WebGL canvas's cleared buffer once the
+  // render loop sleeps (no preserveDrawingBuffer). Overlays are not in the buffer, so nothing covers it.
   const canvasShot = async (clip) => {
-    await page.evaluate(() => {
-      const canvas = document.getElementById('cosmos-canvas');
-      for (const el of document.body.children) if (el !== canvas && el instanceof HTMLElement && el.style.visibility !== 'hidden') { el.dataset.measureHidden = '1'; el.style.visibility = 'hidden'; }
-    });
-    try { return decodePng(await page.screenshot(clip ? { clip } : {})); }
-    finally {
-      await page.evaluate(() => { for (const el of document.querySelectorAll('[data-measure-hidden]')) { el.style.visibility = ''; delete el.dataset.measureHidden; } });
-    }
+    const r = await page.evaluate(async (c) => (await import('./js/universe/mode.js')).universeReadPixels(c), clip || null);
+    return { w: r.w, h: r.h, ch: r.ch, data: Buffer.from(r.data, 'base64') };
   };
   const brightAround = async (p, radius = 6) => {
     const img = await canvasShot({ x: Math.round(p.x) - radius, y: Math.round(p.y) - radius, width: 2 * radius, height: 2 * radius });
