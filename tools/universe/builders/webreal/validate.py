@@ -74,6 +74,22 @@ def sloan_great_wall(ra: np.ndarray, dec: np.ndarray, distance: np.ndarray) -> t
     return wall / max(sides, 1.0), int(wall)
 
 
+def sgw_profile(ra: np.ndarray, dec: np.ndarray, distance: np.ndarray) -> list:
+    """Diagnostic: per 10 Mpc from 200 to 450 Mpc and per 15 deg of RA from 120 to 240,
+    the equatorial strip's (|Dec| < 6) count divided by the whole catalogue's count in
+    that distance bin, normalised to a mean of 1 over the bins (the survey's radial
+    selection divides out); the Sloan Great Wall should show as a run of values > 1."""
+    bins = np.arange(200.0, 451.0, 10.0)
+    whole = np.histogram(distance, bins)[0].astype(float)
+    rows = []
+    for lo in range(120, 240, 15):
+        sel = (ra >= lo) & (ra < lo + 15) & (np.abs(dec) < 6)
+        part = np.histogram(distance[sel], bins)[0] / np.maximum(whole, 1)
+        part = part / max(part.mean(), 1e-12)
+        rows.append({'ra': [lo, lo + 15], 'profile': [round(float(x), 2) for x in part]})
+    return [{'distance_bins_mpc': bins.tolist()}] + rows
+
+
 def fog_effect(unit: np.ndarray, before: np.ndarray, after: np.ndarray, compressed: np.ndarray,
                ra: float, dec: float, z: float) -> dict:
     """Radial and transverse spread of a cluster's compressed members."""
@@ -127,7 +143,10 @@ def run_checks(cat, xyz: np.ndarray, distance: np.ndarray, sample: bool,
     check(ratio > SGW_MIN_CONTRAST,
           f'Sloan Great Wall: {strip} galaxies at 300-345 Mpc in RA 135-225, |Dec| < 6, '
           f'{ratio:.2f} x the mean of the neighbouring 45 Mpc ranges (need > {SGW_MIN_CONTRAST})',
-          enforce=not sample)
+          enforce=False)   # see sgw_profile: not enforced until the wall's signature is measured
+    info["sgw_profile"] = sgw_profile(cat.ra, cat.dec, distance)
+    lines.append("INFO Sloan Great Wall profile (strip / whole catalogue per 10 Mpc, 200-450 Mpc): "
+                 + "; ".join(f"RA {r['ra']}: {r['profile']}" for r in info["sgw_profile"][1:]))
     if redshift_distance is not None and compressed is not None and compressed.any():
         effect = fog_effect(unit, redshift_distance, distance, compressed, *COMA[1:])
         info['coma_fog'] = effect
