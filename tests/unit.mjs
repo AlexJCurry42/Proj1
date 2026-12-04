@@ -2780,6 +2780,31 @@ await test('universe/smallbodies: Kepler motion at the clock, on the lattice; sp
   assert.ok(Math.abs(craft[0].posM[0] / AU_M - 101) < 1e-6 && craft[0].origin === 'heliocentre' && craft[0].parentId === 'body:sun');
 });
 
+await test('universe/smallbodies: each body\'s light is unchanged up to 10^12.4 m, falls as 1/scale^2 beyond, with no step at the knee', async () => {
+  const SB = await import('../js/universe/smallbodies.js');
+  const knee = SB.SMALL_BODY_FULL_LIGHT_M;
+  assert.equal(knee, 10 ** 12.4);
+  // Below the knee: the full light per body, wherever the eye is.
+  for (const s of [0, 1, 1e9, 10 ** 11.4, 10 ** 12, knee * 0.999, knee]) assert.equal(SB.smallBodyLight(s), SB.SMALL_BODY_LIGHT, `full light at ${s} m`);
+  // Above: 1/scale^2, so light per body times the belt's area on screen (also 1/scale^2 ... per body) stays put.
+  for (const f of [1.001, 2, 10, 10 ** 3.1]) {
+    const got = SB.smallBodyLight(knee * f), want = SB.SMALL_BODY_LIGHT / (f * f);
+    assert.ok(Math.abs(got / want - 1) < 1e-12, `1/scale^2 at ${f} x the knee: ${got} against ${want}`);
+  }
+  assert.ok(Math.abs(SB.smallBodyLight(10 ** 12.5) / SB.SMALL_BODY_LIGHT - 10 ** -0.2) < 1e-12, 'a tenth of a decade out: 10^-0.2 of the light');
+  // Continuous at the knee: the two sides meet within a part in 10^6 of a step of 10^-6 in scale.
+  const below = SB.smallBodyLight(knee * (1 - 1e-9)), above = SB.smallBodyLight(knee * (1 + 1e-9));
+  assert.ok(Math.abs(above - below) / SB.SMALL_BODY_LIGHT < 1e-8, `no step at the knee: ${below} / ${above}`);
+  // Monotone: never brighter farther out.
+  let last = Infinity;
+  for (let lg = 10; lg <= 16; lg += 0.05) { const v = SB.smallBodyLight(10 ** lg); assert.ok(v <= last && v > 0, `monotone at 10^${lg.toFixed(2)} m`); last = v; }
+  // A frame: the scale is the eye's distance from the Sun (the heliocentre origin) plus the view's distance.
+  const sun = [1.2e11, -4e10, 3e10];
+  const fs = { eye: [sun[0] + 3e12, sun[1] + 4e12, sun[2]], d: 1e12, origins: { heliocentre: sun } };
+  assert.ok(Math.abs(SB.smallBodyLightAt(fs) / SB.smallBodyLight(6e12) - 1) < 1e-12, 'smallBodyLightAt measures from the Sun');
+  assert.equal(SB.smallBodyLightAt({ eye: [sun[0] + 1e11, sun[1], sun[2]], d: 1e11, origins: { heliocentre: sun } }), SB.SMALL_BODY_LIGHT, 'near the Sun: full light');
+});
+
 await test('universe/markers: H2 gives way to the body, H3 collapses the child into its parent, the brighter galaxy keeps its name', async () => {
   const M = await import('../js/universe/markers.js');
   const at = (logD, focus = [0, 0, 0]) => U.camera.frameState({ focus, logD, yaw: 0.4, pitch: 0.3 }, PHONE_VIEW);

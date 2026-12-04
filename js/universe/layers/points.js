@@ -88,7 +88,8 @@ function packAttributes(names, attrs, scales, count) {
  * @param {string} options.id     the data layer id whose files this layer draws
  * @param {(fs:FrameState) => number} [options.fade]
  *        the layer's visibility, built from handover.js (for a region layer: regionFade)
- * @param {number} [options.light]  light per point before fades (a web layer: times the measured exposure)
+ * @param {number | ((fs: FrameState) => number)} [options.light]
+ *        light per point before fades (a web layer: times the measured exposure); a function: per frame
  * @param {import('../shaders/points.js').PointAppearance} [options.appearance]
  *        how its measured points look, and which byte attributes that needs (default: the galaxy web's)
  * @param {(fs:FrameState) => ({centreM: readonly number[], radiusM: number} | null)} [options.hole]
@@ -257,7 +258,8 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
       }
       for (const [name, value] of Object.entries(uniforms(fs))) gl.uniform1f(u[name] ?? null, value);
       // A web layer's light per point is the measured exposure (the renderer's); its fades come after the cap.
-      const base = web ? light * (pass.exposure ?? 0) : light * prepared.alpha;
+      const perPoint = typeof light === 'function' ? light(fs) : light;
+      const base = web ? perPoint * (pass.exposure ?? 0) : perPoint * prepared.alpha;
       if (web) gl.uniform1f(u.uCap, POINT_LIGHT_CAP * (pass.lightStore ?? 1));
       /** @type {HeldSet | null} */
       let bound = null;

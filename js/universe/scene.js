@@ -11,7 +11,7 @@ import { toneMap, pointPeak } from './exposure.js';
 import { WEB_REAL, WEB_FILL } from './data.js';
 import { KPC_M } from './units.js';
 import { STAR_APPEARANCE, BRIGHT_STAR_APPEARANCE, GALAXY_APPEARANCE, SMALL_BODY_APPEARANCE } from './shaders/points.js';
-import { smallBodyPoints, spacecraftMarkers, SMALL_BODY_STEP_M } from './smallbodies.js';
+import { smallBodyPoints, spacecraftMarkers, smallBodyLightAt, SMALL_BODY_STEP_M } from './smallbodies.js';
 import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
 import { markersFromEnvelope } from './markers.js';
 import { createBodiesLayer } from './layers/bodies.js';
@@ -69,8 +69,6 @@ export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES, ...Object.keys(PIC
 // the Solar System becomes a point.
 const BELTS_IN = { anchorM: [0, 0, 0], origin: /** @type {const} */ ('heliocentre'), fromLog: 11.4, toLog: 11.9 };
 const BELTS_OUT = { anchorM: [0, 0, 0], origin: /** @type {const} */ ('heliocentre'), fromLog: 14.5, toLog: 15.5, fadeOut: true };
-/** Light per small body: faint dots, many of them. */
-const SMALL_BODY_LIGHT = 0.35;
 
 /**
  * Build the layers of one map session on a renderer.
@@ -102,7 +100,7 @@ export function createScene(renderer) {
   /** @type {{orbitsAu: Record<string, Float64Array>, atMs: number} | null} */
   let orbitsCache = null;
   const beltsIn = regionFade(BELTS_IN), beltsOut = regionFade(BELTS_OUT);
-  const smallBodies = createPointLayer({ id: SMALLBODIES, appearance: SMALL_BODY_APPEARANCE, light: SMALL_BODY_LIGHT,
+  const smallBodies = createPointLayer({ id: SMALLBODIES, appearance: SMALL_BODY_APPEARANCE, light: smallBodyLightAt,
     fade: (fs) => beltsIn(fs) * beltsOut(fs) });
   layers.add(smallBodies);
   /** @type {import('./sbf.js').SbfFile | null} */ let sbf = null;

@@ -23,6 +23,36 @@ import { ttMinusUtcSeconds } from '../planets.js';
 /** @typedef {import('./sbf.js').SbfFile} SbfFile */
 /** @typedef {import('./markers.js').Marker} Marker */
 
+/** Light per small body while its belts are close enough to spread over the screen: faint dots, many of them. */
+export const SMALL_BODY_LIGHT = 0.35;
+/**
+ * Beyond this scale (the eye's distance from the Sun plus the view's, the
+ * belts' own measure: scene.js BELTS_IN) each body's light falls as the
+ * square of the scale, so the belts' light per pixel stays what it is here
+ * however far out the eye goes. With a fixed light per body the main belt,
+ * 10^5 bodies in an annulus whose area on screen shrinks as 1/scale^2,
+ * added up straight on the screen to a solid white slab hiding the Sun and
+ * the inner planets (10^12.5 m on a phone: hundreds of bodies a pixel).
+ */
+export const SMALL_BODY_FULL_LIGHT_M = 10 ** 12.4;
+
+/**
+ * Light per small body at the scale `scaleM` (the eye's distance from the Sun plus the view's, metres).
+ * @param {number} scaleM
+ */
+export function smallBodyLight(scaleM) {
+  return SMALL_BODY_LIGHT * Math.min(1, (SMALL_BODY_FULL_LIGHT_M / Math.max(scaleM, 1)) ** 2);
+}
+
+/**
+ * Light per small body in a frame: smallBodyLight at the eye's distance from the Sun (the heliocentre origin) plus the view's.
+ * @param {{eye: readonly number[], d: number, origins: Record<string, readonly number[]>}} fs
+ */
+export function smallBodyLightAt(fs) {
+  const sun = fs.origins.heliocentre || [0, 0, 0];
+  return smallBodyLight(Math.hypot(fs.eye[0] - sun[0], fs.eye[1] - sun[1], fs.eye[2] - sun[2]) + fs.d);
+}
+
 /** The small bodies' lattice: 1e-5 AU a step about the Sun (as the orbit guides). */
 export const SMALL_BODY_STEP_M = 1e-5 * AU_M;
 /** Gaussian gravitational constant k in degrees: mean motion n = K / a^1.5 degrees a day (a in AU). */

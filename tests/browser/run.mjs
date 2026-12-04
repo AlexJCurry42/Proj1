@@ -4245,6 +4245,94 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   await ctx.close();
 });
 
+// The fixture's 2,837 small bodies never clipped; the real belt (86,000 bodies, the committed build under
+// universe/, served as the site serves it) added up to a white slab over the Sun and the inner planets at
+// 10^12.5 m, because small bodies are drawn straight to the screen at a fixed light per body (H8: no
+// exposure). Each body's light now falls as 1/scale^2 beyond 10^12.4 m (smallbodies.js smallBodyLight).
+// Measured at this view (390 x 844, focus the Sun, yaw 0.6, pitch 0.5) on 4 Dec 2026: pixels with a
+// channel at 255 were 1.39% before the fix on Chromium and WebKit, and 0.0003% after (one pixel, the
+// Sun's core). The bound, 0.01% (33 pixels), is 30 times what the fix leaves and a hundredth of the fault.
+// Small bodies never pass through the web's light buffer, so the 8-bit fallback (no half-float buffers)
+// must read the same: it runs a second time with those extensions hidden.
+await scenario('universe map: the real asteroid belt at 10^12.5 m is faint light, not a white slab, with half-float buffers or the 8-bit fallback', async () => {
+  const SATURATED_MAX = 0.0001;
+  const results = {};
+  for (const format of ['rgba16f', 'rgba8']) {
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: async (c) => {
+      if (format === 'rgba8') {
+        await c.addInitScript(() => {
+          const get = WebGL2RenderingContext.prototype.getExtension;
+          WebGL2RenderingContext.prototype.getExtension = function (name) { return /color_buffer_(half_)?float/i.test(name) ? null : get.call(this, name); };
+        });
+      }
+    } });
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(async () => (await import('./js/clock.js')).setAppTime(new Date('2026-12-04T09:00:00Z')));
+    let d;
+    for (let i = 0; i < 120; i++) {
+      d = await universeDebug(page);
+      if (d.data?.layers?.smallbodies?.state === 'ready') break;
+      await page.waitForTimeout(250);
+    }
+    assert(d.data?.layers?.smallbodies?.state === 'ready', `the real build's small bodies load: ${JSON.stringify(d.data?.layers?.smallbodies)}`);
+    const bodies = await page.evaluate(async () => (await import('./js/universe/solarsystem.js')).bodyPositions((await import('./js/clock.js')).appNow()));
+    await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), { focus: bodies.sun, logD: 12.5, yaw: 0.6, pitch: 0.5 });
+    await page.waitForTimeout(600);
+    // The drawing buffer, and where points of the main belt's annulus (2.2 to 3.2 AU from the Sun, in the
+    // ecliptic; no planet's orbit guide crosses it) fall on it.
+    const r = await page.evaluate(async (sun) => {
+      const m = await import('./js/universe/mode.js');
+      const img = m.universeReadPixels(null);
+      const AU = 1.495978707e11, eps = 84381.448 / 3600 * Math.PI / 180;
+      // Points of an annulus [fromAu, toAu] about the Sun in the ecliptic, on the page.
+      const ring = (fromAu, toAu) => {
+        const at = [];
+        for (let i = 0; i < 4000; i++) {
+          const rad = (fromAu + (toAu - fromAu) * (i % 40) / 39) * AU, th = Math.floor(i / 40) / 100 * 2 * Math.PI;
+          const x = rad * Math.cos(th), y = rad * Math.sin(th);
+          const p = m.universeProject([sun[0] + x, sun[1] + y * Math.cos(eps), sun[2] + y * Math.sin(eps)]);
+          if (p) at.push([p.x, p.y]);
+        }
+        return at;
+      };
+      // The belt, and for comparison an empty annulus between Jupiter's and Saturn's orbits.
+      return { img, belt: ring(2.2, 3.2), gap: ring(6.5, 8.5), dpr: window.devicePixelRatio, stats: m.universeDebug().layers.smallbodies, light: m.universeDebug().light?.format };
+    }, bodies.sun);
+    const data = Buffer.from(r.img.data, 'base64'), w = r.img.w, h = r.img.h, n = w * h;
+    let saturated = 0;
+    for (let k = 0; k < data.length; k += 4) if (data[k] === 255 || data[k + 1] === 255 || data[k + 2] === 255) saturated++;
+    // The brightness (r + g + b) of the distinct pixels under an annulus's points.
+    const under = (at) => {
+      const seen = new Map();
+      for (const [x, y] of at) {
+        const px = Math.round(x * r.dpr), py = Math.round(y * r.dpr);
+        if (px < 0 || py < 0 || px >= w || py >= h) continue;
+        const k = (py * w + px) * 4;
+        seen.set(py * w + px, data[k] + data[k + 1] + data[k + 2]);
+      }
+      return [...seen.values()].sort((a, b) => a - b);
+    };
+    const beltPx = under(r.belt), gapPx = under(r.gap);
+    // Lit: brighter than all but the brightest 1% of the empty annulus (the web's glow, stray bodies).
+    const floor = gapPx[Math.floor(0.99 * (gapPx.length - 1))] ?? 0;
+    const belt = beltPx.filter((v) => v > floor).length;
+    const median = (a) => a[a.length >> 1] ?? 0;
+    results[format] = { format: r.light, saturatedPct: +(100 * saturated / n).toFixed(4), beltLit: belt, beltSampled: beltPx.length,
+      beltMedian: median(beltPx), gapMedian: median(gapPx), floor, bodies: r.stats.resident };
+    assert(r.light === format, `the light buffer is ${format} as asked: ${r.light}`);
+    assert(r.stats.resident > 20000, `the real belt is dense enough to have clipped: ${JSON.stringify(r.stats)}`);
+    assert(saturated / n < SATURATED_MAX, `${format}: the belt does not clip to white at 10^12.5 m: ${(100 * saturated / n).toFixed(4)}% of pixels saturated (bound ${100 * SATURATED_MAX}%)`);
+    assert(belt > 0, `${format}: the belt is still there: ${belt} of ${beltPx.length} pixels under the belt brighter than ${floor}: ${JSON.stringify(results[format])}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    await ctx.close();
+  }
+  console.log(`      asteroid belt at 10^12.5 m: ${JSON.stringify(results)}`);
+  // (The web's faint light under the belt is composited from either buffer, so a pixel or two may differ.)
+  assert(Math.abs(results.rgba16f.beltLit - results.rgba8.beltLit) <= Math.max(2, 0.02 * results.rgba16f.beltLit),
+    `the 8-bit fallback draws the belt as the half-float path does: ${JSON.stringify(results)}`);
+});
+
 await scenario('universe map: Earth is a globe with its picture, turned by the app clock, lit by the real Sun', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: routeUniverseFixture });
   await cosmosOn(page);
