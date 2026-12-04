@@ -103,6 +103,30 @@ allowed, the text appears selected, to copy by hand). **It is never sent
 anywhere.** With `?debug=1` in the address, console errors also appear in a
 pane on the page, for phones without developer tools.
 
+## Reload on a slow connection
+
+The page itself comes from the service worker (`sw.js`, `startPage`): it asks
+the network for the start page and waits at most 2.5 seconds; after that it
+shows the copy installed with this version. That holds for a reload as well
+as for opening the app: on WebKit (Playwright's build, the closest stand-in
+for Safari on CI) more than 25 slow reloads in December 2026 showed the
+installed page after 2.6 to 2.7 seconds, after offline starts, after idle
+time and with the worker's late request aborted or not.
+
+What the browser suite met instead, on WebKit only and only sometimes: during
+its simulated offline start (the test server cuts every connection) the
+worker's **registration disappeared** while the page stayed controlled, so
+the next load went to the network and the worker installed afresh. The app
+never unregisters it (only the startup help's "Reset app data & reload"
+does), and the app registers its worker on every load, so the cost is one
+start without the worker. It could not be made to happen on purpose, and it
+is not known whether Safari on a phone ever does it. The scenario reports it
+as an engine anomaly (printed and counted in the run's summary), lets the
+app register again, and then measures the slow start; on Chromium a missing
+registration fails the scenario. The diagnostics that established this are
+in the history: commits 7f71a3e to 0a42e52, browser-test runs 47259708501
+to 47284941602 (removed again from the suite afterwards).
+
 ## Reproducing each case
 
 - **The browser suite** (`tests/browser/run.mjs`): scenarios "no WebGL2: …"
