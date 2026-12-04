@@ -17,6 +17,20 @@ import { BODIES } from './bodies.js';
 /** @typedef {import('./markers.js').Marker} Marker */
 /** @typedef {import('./layers/bodies.js').SolarSystemState} SolarSystemState */
 
+/**
+ * What the viewer is told about the Solar System's accuracy, in plain words,
+ * until bodies have cards (then each card states its own). The figures are
+ * the worst errors measured against NASA JPL's Horizons over 1900 to 2100 by
+ * tools/universe/builders/solsys_ephemeris_check.py, run 47286279753
+ * (Moon 65.7 km, Jupiter 1,862,316 km, Saturn 8,004,921 km).
+ */
+export const SOLAR_SYSTEM_ACCURACY = 'Sun, planets and Moon: true sizes, placed for the time shown. Their positions are computed: '
+  + 'the Moon to within 70 km, the planets to within about 2 million km (Jupiter) and 8 million km (Saturn) between 1900 and 2100, '
+  + 'measured against NASA JPL\'s Horizons. The planets\' colours are only tints; their surfaces are not drawn.';
+
+/** The Sun's name anchors the Solar System's scene, then gives way to Earth's (log10 m: where the belts have faded, rule H4). */
+export const SUN_NAME_MAX_LOG_D = 15.5;
+
 /** Orbit guides are recomputed when the clock has moved this far since the last ones (their shape barely changes). */
 export const ORBIT_REFRESH_DAYS = 30;
 
@@ -59,7 +73,7 @@ export function bodyMarkers(positionsM) {
   return BODIES.filter((b) => b.id !== 'earth' && positionsM[b.id]).map((b) => ({
     id: `body:${b.id}`, name: b.name, kind: b.kind === 'star' ? 'sun' : 'planet', origin: /** @type {const} */ ('geocentre'),
     posM: positionsM[b.id], radiusM: b.radiusKm * M_PER_KM,
-    ...(b.id === 'sun' ? {} : { parentId: b.id === 'moon' ? 'home:earth' : 'body:sun' })
+    ...(b.id === 'sun' ? { maxLogD: SUN_NAME_MAX_LOG_D } : { parentId: b.id === 'moon' ? 'home:earth' : 'body:sun' })
   }));
 }
 

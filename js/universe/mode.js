@@ -46,6 +46,7 @@ import { createFetchLoader } from './loader.js';
 import { attachInput } from './input.js';
 import { createMarkerOverlay, markersFromEnvelope } from './markers.js';
 import { readoutLines, distanceText, createCosmology } from './scale.js';
+import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
 
 /** The event every entry control listens for. detail: { state: 'off'|'on', reason }. */
 export const UNIVERSE_STATE_EVENT = 'universe:state';
@@ -74,7 +75,7 @@ const MARKER_LAYERS = ['landmarks', 'structures', 'clusters'];
 // ---- module state (one instance ever) ----
 let active = false;
 // Chrome: built once, tiny, kept.
-let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null;
+let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null, solarNote = null;
 // The GPU session: built per visit, released after the grace period.
 let canvas = null, renderer = null, scene = null, governor = null, input = null, marks = null, load = null;
 let cosmology = null;             // from meta.json's distance_table, once loaded
@@ -137,6 +138,8 @@ function buildChrome() {
     el('p', { className: 'cosmos-key', textContent: 'Each galaxy or quasar of the web is a real one: its direction and redshift are measured, and its distance is computed from the redshift with the Planck 2018 cosmology. The glowing sphere, 46 billion light-years away, is the calculated limit of what light has had time to reach us: a model, not a wall and not the edge of the data. Just inside it, the afterglow of the Big Bang.' }),
     simulatedNote = el('p', { className: 'cosmos-key', hidden: true,
       textContent: 'Grey-violet points are simulated: what the standard cosmological model predicts where no survey has looked. Not real galaxies.' }),
+    // Shown while the Solar System is in view: what its positions are worth.
+    solarNote = el('p', { className: 'cosmos-key', hidden: true, textContent: SOLAR_SYSTEM_ACCURACY }),
     dataNote = el('p', { className: 'cosmos-hint', hidden: true }),
     el('p', { className: 'cosmos-credit', textContent: 'In development. Drag to turn, pinch or scroll to zoom; arrow keys and + and − work too.' }),
     close);
@@ -315,6 +318,7 @@ function frame() {
     stats.frames++;
     dirty = plan.animating;
     stats.markers = marks.update(lastFs);
+    solarNote.hidden = !scene.solarSystemInView(lastFs);
     showReadout(lastFs);
   }
   if (dirty) raf = requestAnimationFrame(frame);

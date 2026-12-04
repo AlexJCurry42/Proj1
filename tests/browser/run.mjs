@@ -3585,7 +3585,11 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   for (let y = 0; y < around.h; y++) for (let x = 0; x < around.w; x++) sunBest = Math.max(sunBest, sum(around, x, y));
   assert(sunBest > 500, `the Sun shines at its place: ${sunBest}`);
   const names = await markerNames();
-  for (const n of ['Jupiter', 'Saturn']) assert(names.some((x) => x.includes(n)), `${n} is named at this scale: ${names}`);
+  for (const n of ['Jupiter', 'Saturn', 'Sun']) assert(names.some((x) => x.includes(n)), `${n} is named at this scale: ${names}`);
+  // What the planets' positions are worth, in plain words, while the Solar System is in view.
+  const solarLine = () => page.evaluate(() => [...document.querySelectorAll('#cosmos-legend p')].find((p) => /8 million km/.test(p.textContent)));
+  assert(await page.evaluate(() => [...document.querySelectorAll('#cosmos-legend p')].some((p) => !p.hidden && /Saturn/.test(p.textContent) && /8 million km/.test(p.textContent))),
+    'the legend states the planets\' measured accuracy while the Solar System is in view');
   // Orbit guides: faint lines away from any body (count dim-but-lit pixels on the canvas).
   const whole = await read();
   let guide = 0;
@@ -3630,6 +3634,7 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   assert(d.layers.smallbodies.drawn === 0, `the belts do not paint over the Earth and Moon (rule H4): ${JSON.stringify(d.layers.smallbodies)}`);
   const em = await markerNames();
   assert(em.some((x) => x.includes('Moon')) && em.some((x) => x === 'Earth'), `at 10^9 m the Moon and Earth are marked: ${em}`);
+  assert(!em.some((x) => /Venus|Mercury/.test(x)), `planets tens of millions of km behind are not named in the Earth and Moon's scene: ${em}`);
   await shot('earth-moon');
   d = await settle({ focus: [0, 0, 0], logD: 8.6, yaw: 0.6, pitch: 0.3 });
   const close = await markerNames();
@@ -3643,6 +3648,10 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   d = await settle({ focus: bodies.sun, logD: 15, yaw: 0.6, pitch: 0.5 });
   const far = await markerNames();
   assert(!far.some((x) => /Jupiter|Saturn|Mars/.test(x)), `planets collapse into the Sun from afar: ${far}`);
+  await settle({ focus: [0, 0, 0], logD: 22.75, yaw: 0.6, pitch: 0.5 });
+  assert(await page.evaluate(() => ![...document.querySelectorAll('#cosmos-legend p')].some((p) => !p.hidden && /8 million km/.test(p.textContent))),
+    'the Solar System\'s accuracy line goes with the Solar System');
+  void solarLine;
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

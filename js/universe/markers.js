@@ -6,17 +6,24 @@
 // This is the demo's stand-in for the interface stream's label placement
 // (labels.js PlaceLabels: extent windows, parent separation, fades). What it
 // keeps of ENGINE-DESIGN 6.2: on screen only, relevance (nothing more than
-// RELEVANT_DEPTH focus distances away), greedy placement by rank with no two
+// SCENE_DEPTH focus distances away), greedy placement by rank with no two
 // labels overlapping, and a cap per frame.
 
 import { project, sizePx } from './camera.js';
 import { unitMetres, KPC_M, EARTH_RADIUS_M } from './units.js';
-import { apparentLight, magLimit, censusWeight, markerAlpha, childAlpha } from './handover.js';
+import { apparentLight, magLimit, censusWeight, markerAlpha, childAlpha, smoothstep, MIN_FADE_DECADES } from './handover.js';
 
 /** A marker with a known brightness is named only while it draws at least this light (rule H8). */
 export const NAME_MIN_LIGHT = 0.12;
-/** A marker farther than this many focus distances is not relevant to the view (rule 4 of 6.2). */
-const RELEVANT_DEPTH = 300;
+/**
+ * A name belongs to what is in the scene being looked at: nothing more than
+ * this many focus distances from the eye. Beyond it a name would sit beside
+ * nearer things as if it were among them (Venus beside the Earth and Moon,
+ * tens of millions of km behind them), so it does not show; the same rule for
+ * planets, stars and galaxies. Earth is the exception, always marked: every
+ * distance on the map is measured from it.
+ */
+export const SCENE_DEPTH = 10;
 /** At most this many markers at once (6.2 rule 7: 12 on a phone). */
 const MAX_MARKERS = 14;
 /** A label's box for collision, CSS px: about 6.6 px a character, 16 px tall. */
@@ -38,7 +45,9 @@ const MILKY_WAY_FROM_D_M = 1e19;
  * screen (rule H2). `parentId`: the marker it collapses into as the two
  * close on screen (rule H3: the Moon into Earth, the planets into the Sun).
  * @typedef {{id: string, name: string, kind: string, origin: 'geocentre'|'heliocentre'|'SSB', posM: readonly number[], minD?: number,
- *            absMag?: number, census?: boolean, radiusM?: number, parentId?: string}} Marker
+ *            absMag?: number, census?: boolean, radiusM?: number, parentId?: string, maxLogD?: number}} Marker
+ * `maxLogD`: the scale (log10 m) by which the name has gone, fading over the half decade before it
+ * (rule H6): the Sun's name anchors the Solar System's scene and gives way to Earth's beyond it.
  */
 
 /** @param {number} raDeg @param {number} decDeg @param {number} r */
@@ -48,7 +57,8 @@ const radec = (raDeg, decDeg, r) => {
 };
 
 /** Lower rank wins a collision. @type {Record<string, number>} */
-const RANK = { earth: 0, sun: 0, planet: 1, spacecraft: 2, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
+// The Sun anchors the Solar System's scene: it keeps its name over Earth's when the two collide.
+const RANK = { sun: -1, earth: 0, planet: 1, spacecraft: 2, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
 /** @type {Record<string, string>} */
 const COLOUR = { earth: '#64d2ff', sun: '#ffe08a', planet: '#e8dcc4', spacecraft: '#9ad7c0', galaxy: '#ffd60a', localvolume: '#fadca8', stars_named: '#fff4d6', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
 
@@ -95,8 +105,9 @@ export function placeMarkers(fs, markers) {
       if (own * (mk.census ? 1 - censusWeight(fs.d) : 1) < NAME_MIN_LIGHT) continue;
     }
     const p = project(fs, at);
-    if (!p || p.w > RELEVANT_DEPTH || p.x < 0 || p.y < 0 || p.x > fs.cssW || p.y > fs.cssH) continue;
+    if (!p || (p.w > SCENE_DEPTH && mk.kind !== 'earth') || p.x < 0 || p.y < 0 || p.x > fs.cssW || p.y > fs.cssH) continue;
     let alpha = 1;
+    if (mk.maxLogD !== undefined) alpha *= 1 - smoothstep(mk.maxLogD - MIN_FADE_DECADES, mk.maxLogD, fs.logD);
     if (mk.radiusM) alpha *= markerAlpha(sizePx(fs, 2 * mk.radiusM, p.w));
     const parent = mk.parentId ? byId.get(mk.parentId) : undefined;
     const pp = parent && screenOf(parent);

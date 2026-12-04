@@ -145,6 +145,7 @@ export function createScene(renderer) {
       const craft = spacecraft ? spacecraftMarkers(spacecraft, date) : [];
       return { sunM: ss.positionsM.sun, markers: [...ss.markers, ...craft] };
     },
+    solarSystemInView(fs) { return beltsOut(fs) > 0; },
     addSmallBodies(file) {
       sbf = file;
       bodiesAtMs = null;

@@ -2577,6 +2577,30 @@ await test('universe/solarsystem: bodies at the clock, orbit guides closed and t
   assert.ok(m.every((x) => x.radiusM > 0));
 });
 
+await test('universe/markers: a name belongs to what is in the scene; Earth always; the Sun keeps its name over Earth', async () => {
+  const M = await import('../js/universe/markers.js');
+  const { AU_M } = U.units;
+  const earth = M.FIXED_MARKERS.find((x) => x.id === 'home:earth');
+  const fsAt = (focus, logD) => U.camera.frameState({ focus, logD, yaw: 0.6, pitch: 0.3 }, PHONE_VIEW);
+  // The Earth and Moon view (10^9.05 m): Venus, 40 million km behind Earth on screen, is not in this scene.
+  const venus = { id: 'body:venus', name: 'Venus', kind: 'planet', origin: 'geocentre', posM: [-3e10, -2.6e10, -1.2e10], radiusM: 6.05e6 };
+  const moon = { id: 'body:moon', name: 'Moon', kind: 'planet', origin: 'geocentre', posM: [0, 0, 3.844e8], radiusM: 1.737e6, parentId: 'home:earth' };
+  const names = M.placeMarkers(fsAt([0, 0, 0], 9.05), [earth, venus, moon]).map((x) => x.marker.name);
+  assert.ok(names.includes('Moon') && names.includes('Earth'), `the Moon and Earth are in the scene: ${names}`);
+  assert.ok(!names.includes('Venus'), `Venus is not: ${names}`);
+  // Far beyond, Earth is still marked: it is where every distance is measured from.
+  const far = U.camera.frameState({ focus: [3e20, 0, 0], logD: 21, yaw: Math.PI, pitch: 0 }, PHONE_VIEW);   // looking back toward Earth
+  assert.ok(M.placeMarkers(far, [earth]).some((x) => x.marker.id === 'home:earth'), 'Earth keeps its mark from far away');
+  // The Solar System's scale: the Sun 1 AU from Earth, their names would collide; the Sun keeps its own.
+  const sunPos = [AU_M * 0.2, AU_M * 0.98, 0];
+  const sun = { id: 'body:sun', name: 'Sun', kind: 'sun', origin: 'geocentre', posM: sunPos, radiusM: 6.957e8, maxLogD: 15.5 };
+  const ss = M.placeMarkers(fsAt(sunPos, 12.85), [earth, sun]).map((x) => x.marker.name);
+  assert.ok(ss.includes('Sun'), `the Sun keeps its name at the Solar System's scale: ${ss}`);
+  // Far beyond the Solar System, Earth's mark stands for both.
+  const lg = M.placeMarkers(fsAt([0, 0, 0], 22.75), [earth, sun]).map((x) => x.marker.name);
+  assert.deepEqual(lg, ['Earth'], `from the Local Group, Earth is marked, not the Sun: ${lg}`);
+});
+
 await test('universe/smallbodies: Kepler motion at the clock, on the lattice; spacecraft extended in a straight line', async () => {
   const SB = await import('../js/universe/smallbodies.js');
   const { AU_M } = U.units;
