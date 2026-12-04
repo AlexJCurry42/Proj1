@@ -24,7 +24,7 @@
   "short": "2MRS",
   "license": "positions derived from the catalogue, cited as its terms ask; the catalogue files are not redistributed",
   "text": "Galaxy redshifts from the 2MASS Redshift Survey, catalogue version 2.4: Huchra et al. 2012, ApJS 199, 26. The redshifts it compiles from other works are credited in the catalogue under their own bibliographic codes.",
-  "url": "http://tdc-www.harvard.edu/2mrs/"
+  "url": null
  },
  "milliquas": {
   "short": "Milliquas v8",

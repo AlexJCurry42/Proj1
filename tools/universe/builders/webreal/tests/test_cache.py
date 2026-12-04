@@ -83,3 +83,13 @@ def test_tier_edges_are_the_agreed_list():
     assert outputs.tier_intervals(max_fraction=1.0) == [
         (0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.30), (0.30, 0.40), (0.40, 0.70), (0.70, 1.00)]
     assert outputs.tier_intervals(max_fraction=0.10) == [(0.0, 0.05), (0.05, 0.10)]
+
+
+def test_credits_meet_the_meta_rules():
+    """Run 47260434774: assemble refused the 2MRS credit's http URL."""
+    import json
+    from tools.universe.builders.webreal import pipeline
+    credits = json.loads(pipeline.CREDITS_PATH.read_text())
+    for key, c in credits.items():
+        assert c["url"] is None or c["url"].startswith("https://"), key
+        assert c["short"] and c["text"] and c["license"], key
