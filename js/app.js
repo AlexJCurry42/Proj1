@@ -2,21 +2,23 @@
 // only. The substance lives in controllers:
 //   js/layersdock.js — every dock switch, its lazy loading and consent flows
 //   js/viewstate.js  — view mode, zoom floors, permalink hash, share, HUD
+//   js/skyengine.js  — starting the sky engine, its shared view events
+//   js/watchdog.js   — replacing a base layer that never paints
+//   js/skytap.js     — a tap on the sky: the object's record or SIMBAD
+//   js/startup.js    — the boot cover's milestones, the failure banner
+//   js/skysession.js — where other modules get the sky engine and its
+//                      controllers (provided once, below)
 //   (plus the long-standing dock/timeui/searchui/centerid/... modules)
 // This file decides ORDER: chrome first (a sky-engine failure must still
 // leave a working shell), then the engine, then everything that needs it.
 
 import { initAboutModal, initRedlightToggle, initKeyboard } from './ui.js';
 import { showToast } from './toast.js';
-import {
-  renderDetailPanel, showDetailLoading, closeDetailPanel, currentDetailEpoch, initDetailPanelClose
-} from './detailpanel.js';
-import { fetchSimbadNear, humanObjectType } from './simbad.js';
+import { initDetailPanelClose } from './detailpanel.js';
 import { initTours } from './tours.js';
 import { initUiGuide } from './guide.js';
 import { primeConstellations } from './constellation.js';
-import { SURVEYS, initSpectrumBar } from './spectrum.js';
-import { surveyUrl, RESCUE_IDS } from './surveys.js';
+import { initSpectrumBar } from './spectrum.js';
 import { bootBand } from './bootband.js';
 import { readPref, writePref } from './prefs.js';
 import { initMarkerFades } from './markerfade.js';
@@ -32,66 +34,20 @@ import { initTimeSky } from './timesky.js';
 import { parseViewHash, nudgeUntilPressed, initViewState } from './viewstate.js';
 import { initLayersDock } from './layersdock.js';
 import { overrides } from './testhooks.js';
+import { boot, initDebugConsole, showFatalError } from './startup.js';
+import { startSkyEngine, fanOutViewEvents } from './skyengine.js';
+import { startSkyWatchdog } from './watchdog.js';
+import { initSkyTap } from './skytap.js';
+import { provideSky } from './skysession.js';
 
 const SGR_A_STAR = { ra: 266.41683, dec: -29.007811 };
 
-// A tapped catalogue source is matched to SIMBAD within this radius (5"):
-// generous for Gaia's 2016 epoch against SIMBAD's J2000 positions for all
-// but the fastest-moving stars, tight enough not to rename a faint star
-// after a bright neighbour.
-const PRECISE_TAP_RADIUS_DEG = 5 / 3600;
-
-// What the tap handler tells the user when the SIMBAD lookup does not give
-// a match. Fixed wording: an error's own message ("HTTP 400") is for the
-// console, never for the screen. A source with its own record shows that
-// record, and its credit line ends with which of the two it was; a tap with
-// no record of its own gets the one sentence.
-const NO_SIMBAD_MATCH = 'no SIMBAD object within 5″ of this position';
-const SIMBAD_NOT_CHECKED = 'SIMBAD could not be checked for a match just now';
-const TAP_NO_DETAILS_MSG = 'No details are available for that object right now.';
-
-/** The tapped source's own record, for a hit on a catalogue that carries a
- *  precise position (the Gaia DR3 progressive catalogue, under VizieR's or
- *  the Gaia archive's column names); null for anything else. The tap handler
- *  completes its `source` line (NO_SIMBAD_MATCH or SIMBAD_NOT_CHECKED). */
-function tappedSourceRecord(object) {
-  const d = object?.data || {};
-  const pick = (...keys) => keys.map((k) => d[k]).find((v) => v != null && v !== '');
-  const num = (...keys) => { const v = Number(pick(...keys)); return Number.isFinite(v) ? v : null; };
-  const id = pick('Source', 'source_id', 'SOURCE_ID', 'DR3Name');
-  const ra = num('RA_ICRS', 'ra', 'RAJ2000') ?? (Number.isFinite(Number(object?.ra)) ? Number(object.ra) : null);
-  const dec = num('DE_ICRS', 'dec', 'DEJ2000') ?? (Number.isFinite(Number(object?.dec)) ? Number(object.dec) : null);
-  if (id == null || ra == null || dec == null) return null;
-  const catName = String(object?.catalog?.name || 'Gaia DR3');
-  const name = /^Gaia/i.test(String(id)) ? String(id) : `${/^Gaia DR\d$/.test(catName) ? catName : 'Gaia DR3'} ${id}`;
-  const g = num('Gmag', 'phot_g_mean_mag');
-  const plx = num('Plx', 'parallax');
-  const ePlx = num('e_Plx', 'parallax_error');
-  // Parallax inverted only where it is measured well (better than 20 %).
-  const goodPlx = plx != null && plx > 0 && (ePlx == null || plx / ePlx >= 5);
-  const rows = [];
-  const bp = num('BPmag', 'phot_bp_mean_mag'), rp = num('RPmag', 'phot_rp_mean_mag');
-  if (bp != null && rp != null) rows.push(['BP − RP colour', (bp - rp).toFixed(2)]);
-  return {
-    name,
-    typeLabel: 'Star (Gaia catalogue source)',
-    ra, dec,
-    mag: g != null ? `${g.toFixed(2)} (Gaia G)` : null,
-    distanceText: goodPlx ? `${(1000 / plx).toFixed(1)} pc (from parallax)` : null,
-    extraRows: rows,
-    source: `${catName} catalogue (ESA/Gaia/DPAC, via CDS)`
-  };
-}
-
+/** @param {(...args: any[]) => void} fn @param {number} ms */
 function debounce(fn, ms) {
-  let t = null;
-  return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let t;
+  return (/** @type {any[]} */ ...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
 }
-
-// The boot cover (js/bootbar.js, a classic script that runs before any
-// module) listens for these on document: a milestone reached, or done.
-/** @param {{to?: number, expectMs?: number, done?: boolean, force?: boolean}} detail */
-const boot = (detail) => document.dispatchEvent(new CustomEvent('dsa:boot', { detail }));
 
 async function main() {
   // Reaching here means the whole module graph (and the engine script ahead
@@ -151,65 +107,9 @@ async function main() {
   const viewMode = linkedView?.view || readPref('viewmode', 'globe');
 
   // ----------------------------------------------------------- Sky engine ---
-  if (typeof window.A === 'undefined') {
-    throw new Error('the bundled Aladin Lite engine failed to load (js/vendor/aladin/) — an incomplete deploy or a corrupted cache is the usual cause; reload to re-fetch.');
-  }
-  // A.init resolves once Aladin's WASM core is downloaded and compiled. It can
-  // stall silently (e.g. Safari Lockdown Mode disables WebAssembly), so race
-  // it against a timeout rather than awaiting it unconditionally.
-  // The compile is the long pole: let the bar creep toward here, and tell the
-  // boot cover this stage may take up to the 20 s allowed below, so a slow
-  // device is not mistaken for a stalled start.
-  const ENGINE_INIT_MS = 20000;
-  boot({ to: 85, expectMs: ENGINE_INIT_MS + 1000 });
-  await Promise.race([
-    A.init,
-    new Promise((_, reject) => setTimeout(() =>
-      reject(new Error('the Aladin Lite engine stalled during startup (20 s timeout). Anything that blocks WebAssembly or WebGL — such as Safari Lockdown Mode — causes this.')), ENGINE_INIT_MS))
-  ]);
-
-  const aladin = A.aladin('#aladin-lite-div', {
-    // The engine's default log:true fires a startup usage beacon to
-    // alasky.unistra.fr/AladinLiteLogger carrying pageUrl + referrer.
-    // The app promises "no tracking, ever", so it stays OFF. (Belt and
-    // suspenders: the logger URL is also neutered in the vendored bundle,
-    // since that host serves real tiles and can't be blocked by CSP.)
-    log: false,
-    // A URL, not the registry ID: the engine's own ID resolution only ever
-    // reaches CDS's hosts, whose survey paths all 404'd in the November 2026
-    // outage (js/surveys.js).
-    survey: surveyUrl(startSurvey),
-    fov: viewMode === 'inside' ? 240 : 180,
-    projection: viewMode === 'inside' ? 'STG' : 'SIN',
-    showFullscreenControl: false,
-    showCooGridControl: false,
-    showLayersControl: false,
-    showGotoControl: false,
-    showZoomControl: false,
-    showFrame: false,
-    showCooLocation: false,
-    showFov: false,
-    showStatusBar: false,
-    showProjectionControl: false,
-    cooFrame: 'ICRS',
-    // Black INSIDE the sphere, where no tile has painted yet. Despite the
-    // name this does not touch the void AROUND the sphere — that is the WebGL
-    // clear colour, hard-coded gray in the engine and patched to true black
-    // in the vendored copy (js/vendor/aladin/PATCHES.md).
-    backgroundColor: '#000000'
-  });
-  try { aladin.setBackgroundColor?.('#000000'); } catch (err) { /* option above covers newer builds */ }
-  boot({ to: 94 }); // engine live — what remains is wiring the chrome
-
-  // A lost WebGL context leaves a permanently black sky (the wasm renderer
-  // has no recovery path) — surface it with a one-tap reload instead of a
-  // frozen app. Capture phase: webglcontextlost does not bubble, but the
-  // capture traversal still passes through this ancestor.
-  document.getElementById('aladin-lite-div').addEventListener('webglcontextlost', (e) => {
-    e.preventDefault();
-    showFatalError('the browser reclaimed the graphics context (low memory or a long-backgrounded tab is the usual cause). Reloading restores the sky.',
-      'The sky renderer stopped');
-  }, true);
+  // The engine, the boot cover's milestones and the lost-context banner
+  // (js/skyengine.js).
+  const aladin = await startSkyEngine({ startSurvey, viewMode });
   const fadeCatalog = initMarkerFades(aladin); // layer toggles cross-fade markers
 
   // Time-lapse playback: each clock tick must wake the overlay engine (its
@@ -224,15 +124,8 @@ async function main() {
     aladin.gotoRaDec(SGR_A_STAR.ra, SGR_A_STAR.dec);
   }
 
-  // Aladin Lite stores a single callback per event name, so if each module
-  // called aladin.on('zoomChanged', …) they would silently overwrite one
-  // another. One dispatcher owns each event and fans it out.
-  const zoomSubs = new Set();
-  const positionSubs = new Set();
-  aladin.on('zoomChanged', (...args) => { for (const fn of zoomSubs) fn(...args); });
-  aladin.on('positionChanged', (...args) => { for (const fn of positionSubs) fn(...args); });
-  const onZoom = (fn) => zoomSubs.add(fn);
-  const onPosition = (fn) => positionSubs.add(fn);
+  // One dispatcher per engine event, fanned out (js/skyengine.js).
+  const { onZoom, onPosition } = fanOutViewEvents(aladin);
 
   // Moving the sky puts the open layer dock away (its outside-tap dismissal
   // lives in dock.js; this is the pan/zoom/flight path).
@@ -291,98 +184,9 @@ async function main() {
   view.applyFovLimits();
 
   // ----------------------------------------------------- Sky watchdog ---
-  // The sky IS the app. If the boot survey's server never answers, the
-  // celestial sphere is simply black — every control works, coordinates
-  // update, the horizon draws, and there is nothing on it. The rail never
-  // re-sets the base (so a band change can never flash black), so nothing
-  // else would ever re-point it: this does, by walking a fallback list —
-  // the boot band's own other mirrors first (the realistic failure is ONE
-  // host going down, and a mirror keeps the user on the band they chose),
-  // then other all-sky bands on their mirrors. spectrum.forceBase installs
-  // each candidate UNDER whatever band the user may already have picked, so
-  // their choice stays on screen and on the rail.
-  //
-  // The signal matters more than the reaction. AL:Resource.fetched is NOT a
-  // sign the sky painted: it reports fetches ATTEMPTED (257 of them in 42 s
-  // with the tile host unreachable). SUCCESS is a tile response under the
-  // base's URL with the base layer actually in the engine's stack
-  // (spectrum.baseState). FAILURE is an error naming the active URL ("HiPS …
-  // not found at url …"), or silence: a host that hangs instead of failing.
-  // Silence only counts where success is observable at all; without
-  // resource timing, the watchdog acts on explicit errors alone rather than
-  // risk swapping a working sky. If nothing paints, it says so plainly.
-  //
-  // It never retires for good: should the engine ever end up holding no
-  // image layer at all, it re-arms and walks the list again.
-  (() => {
-    let activeUrl = surveyUrl(startSurvey);
-    let activeId = startSurvey;
-    let failed = false, walking = true, everLive = false, outageShown = false, swapShown = false;
-    let since = Date.now();
-    const note = (m) => {
-      const t = String(m || '');
-      if (walking && activeUrl && /HiPS/i.test(t) && t.includes(activeUrl)) failed = true;
-    };
-    window.addEventListener('error', (e) => note(e?.message || e?.error?.message));
-    window.addEventListener('unhandledrejection', (e) => note(e?.reason?.message || e?.reason));
-
-    const order = [];
-    const boot = SURVEYS.find((sv) => sv.id === startSurvey);
-    (boot ? boot.urls.slice(1) : []).forEach((url) => order.push({ id: startSurvey, url }));
-    // All-sky bands with non-CDS mirrors only (RESCUE_IDS; the unit suite
-    // holds it to that): a band that depends on CDS alone never rescues.
-    for (const id of RESCUE_IDS) {
-      if (id === startSurvey) continue;
-      const sv = SURVEYS.find((x) => x.id === id);
-      (sv ? sv.urls : []).forEach((url) => order.push({ id, url }));
-    }
-    let i = 0;
-    const PATIENCE = TEST_PATIENCE || 14000;   // descriptor + first tile, on a slow phone link
-    const nameOf = (id) => SURVEYS.find((sv) => sv.id === id)?.name || id;
-    const tick = () => {
-      const st = spectrum.baseState();
-      if (!walking) {
-        // Re-arm: a sky with no image layer at all is black, whatever
-        // happened before. Start the walk again from the top.
-        if (everLive && st.layerCount === 0) {
-          walking = true; failed = true; i = 0;
-        }
-        return;
-      }
-      if (st.url === activeUrl && st.attemptFailed) failed = true;
-      // Any live base ends the walk: normally the one it is trying, but the
-      // rail may meanwhile have made the user's painted all-sky band the
-      // base (js/skylayers.js, consolidate), which is just as good a sky.
-      if (st.live) {
-        walking = false;
-        everLive = true;
-        // The base moved to another band and the rail moved with it (the
-        // user had not picked a band of their own): say so, once.
-        if (activeId !== startSurvey && st.snapped && !swapShown) {
-          swapShown = true;
-          showToast(`${nameOf(startSurvey)} isn't loading right now. Showing ${nameOf(activeId)} instead.`, 'info', 8000);
-        }
-        return;
-      }
-      const silentTooLong = st.canSeeTiles && Date.now() - since > PATIENCE;
-      if (!failed && !silentTooLong) return;
-      if (i >= order.length) {
-        if (!outageShown) {
-          outageShown = true;
-          showToast('The sky imagery is not loading. None of the survey servers are answering from this network — a content blocker, a captive Wi-Fi portal, or an outage upstream. Everything else still works.', 'error', 15000);
-        }
-        walking = false;
-        return;
-      }
-      const next = order[i++];
-      activeUrl = next.url;
-      activeId = next.id;
-      failed = false;              // the next host gets a clean slate to prove itself
-      since = Date.now();
-      try { if (!spectrum.forceBase(next.id, next.url)) failed = true; } catch (err) { failed = true; }
-    };
-    setInterval(tick, 1000);
-  })();
+  // A base layer that never paints is replaced, walking a fallback list
+  // (js/watchdog.js).
+  startSkyWatchdog({ spectrum, startSurvey, patienceMs: TEST_PATIENCE });
 
   // Bright stars in DSS2 show orange/blue/black blotched cores at ANY zoom
   // deep enough to resolve them. That is the survey data, not a bug: the
@@ -418,67 +222,8 @@ async function main() {
   initSearchUI(aladin);
 
   // ----------------------------------------------------- Object detail UX ---
-  // Tap sequence token: two quick taps launch two SIMBAD lookups, and on a
-  // slow connection the FIRST can resolve last — without the token it would
-  // overwrite the newer panel (or reopen one the user already dismissed).
-  let tapSeq = 0;
-  aladin.on('objectClicked', async (object) => {
-    tapSeq++; // every tap supersedes any lookup still in flight
-    if (!object) { closeDetailPanel(); return; }
-    const data = object.data || {};
-    if (data._detail) {
-      renderDetailPanel(data._detail);
-      return;
-    }
-    // Anything without pre-built detail is a raw hit on the progressive
-    // Gaia DR3 star catalogue (the "Gaia stars" layer, js/catalogs.js) —
-    // resolved on demand via SIMBAD TAP. Different catalogue sources expose
-    // their position under different keys, so try the common ones and
-    // validate before querying.
-    const token = tapSeq;
-    showDetailLoading();
-    // Two staleness guards: the tap token (a newer TAP), and the shared
-    // panel epoch (a newer render from ANY writer — search, suggestion —
-    // or a dismissal; epoch captured after our own loading render).
-    const epoch = currentDetailEpoch();
-    const stale = () => token !== tapSeq || epoch !== currentDetailEpoch();
-    const own = tappedSourceRecord(object);
-    try {
-      const num = (...v) => v.filter((x) => x != null && x !== '').map(Number).find(Number.isFinite);
-      const ra = num(object.ra, data.ra, data.RA, data.RAJ2000, data.RA_ICRS);
-      const dec = num(object.dec, data.dec, data.DE, data.DEJ2000, data.DE_ICRS);
-      // A catalogue source carries a precise position: only an object
-      // within a few arcseconds of it is the same thing. (The 72" default,
-      // for a bare tap, would name whatever SIMBAD object lies nearest —
-      // at M31's centre an unrelated X-ray source for any faint star.)
-      const rec = await fetchSimbadNear(ra, dec, own ? PRECISE_TAP_RADIUS_DEG : undefined);
-      const typeLabel = await humanObjectType(rec.otype);
-      if (stale()) return;
-      renderDetailPanel({
-        name: rec.name,
-        typeLabel,
-        ra: rec.ra,
-        dec: rec.dec,
-        mag: rec.mag,
-        spType: rec.spType,
-        distanceText: rec.distancePc ? `${rec.distancePc.toFixed(1)} pc (from parallax)` : null,
-        // The lookup names the mirror that actually answered.
-        source: rec.source || 'SIMBAD (CDS Strasbourg), via SIMBAD TAP cone search'
-      });
-    } catch (err) {
-      if (stale()) return;
-      // Whatever went wrong (nothing in SIMBAD at that position, SIMBAD
-      // unreachable or refusing the query, the device offline), the tapped
-      // source's own catalogue record is the honest answer, not an error.
-      if (own) {
-        renderDetailPanel({ ...own, source: `${own.source}; ${err?.noMatch ? NO_SIMBAD_MATCH : SIMBAD_NOT_CHECKED}` });
-        return;
-      }
-      console.warn('Object lookup failed:', err);
-      showToast(TAP_NO_DETAILS_MSG, 'error');
-      closeDetailPanel();
-    }
-  });
+  // A tap on the sky (js/skytap.js).
+  initSkyTap(aladin);
 
   window.addEventListener('error', (e) => {
     console.error('Unhandled error:', e.error || e.message);
@@ -492,55 +237,14 @@ async function main() {
   // a version behind — registration from here once left phones running new
   // HTML against stale CSS/JS with no way to converge.
 
+  // The sky's engine and controllers, for modules that need them later
+  // (js/skysession.js): the one place they are handed over.
+  provideSky({ aladin, onZoom, onPosition, spectrum, view });
+
   // Everything interactive is wired. This marks the chrome ready; the boot
   // screen actually lifts once the sky has also begun to paint (bootbar.js),
   // so the cover masks the initial tile-in instead of vanishing over black.
   boot({ done: true });
-}
-
-// On-page debug console for devices without dev tools (phones): append
-// ?debug=1 to the URL and every console error / unhandled rejection is
-// mirrored into a scrollable pane you can screenshot.
-function initDebugConsole() {
-  if (!new URLSearchParams(location.search).has('debug')) return;
-  const pane = document.createElement('div');
-  pane.id = 'debug-pane';
-  document.body.appendChild(pane);
-  const log = (kind, msg) => {
-    const line = document.createElement('div');
-    line.textContent = `[${kind}] ${msg}`;
-    pane.appendChild(line);
-    pane.scrollTop = pane.scrollHeight;
-  };
-  for (const kind of ['error', 'warn']) {
-    const orig = console[kind].bind(console);
-    console[kind] = (...args) => { orig(...args); log(kind, args.map(a => a instanceof Error ? `${a.message}\n${a.stack}` : String(a)).join(' ')); };
-  }
-  window.addEventListener('error', e => log('error', e.message + (e.filename ? ` @ ${e.filename}:${e.lineno}` : '')));
-  window.addEventListener('unhandledrejection', e => log('rejection', String(e.reason?.message || e.reason)));
-  log('info', `debug console active — aladin.js ${typeof window.A === 'undefined' ? 'NOT LOADED' : 'loaded'}, UA: ${navigator.userAgent}`);
-}
-
-// Persistent (non-toast) failure banner: if the sky engine can't start there
-// is no app to speak of, so the user must see why, not a 15-second toast.
-function showFatalError(message, title = 'The sky engine failed to start') {
-  console.error('Project Planetarium fatal:', message);
-  document.getElementById('fatal-banner')?.remove();
-  const banner = document.createElement('div');
-  banner.id = 'fatal-banner';
-  banner.setAttribute('role', 'alert');
-  const h = document.createElement('h2');
-  h.textContent = title;
-  const p = document.createElement('p');
-  p.textContent = `Reason: ${message}`;
-  const tips = document.createElement('p');
-  tips.textContent = 'Things to check: you are online; no content blocker or school/work network is blocking the sky-survey servers; and Lockdown Mode is off for this site. Then reload.';
-  const btn = document.createElement('button');
-  btn.textContent = 'Reload';
-  btn.className = 'btn-primary';
-  btn.addEventListener('click', () => location.reload());
-  banner.append(h, p, tips, btn);
-  document.body.appendChild(banner);
 }
 
 initDebugConsole();

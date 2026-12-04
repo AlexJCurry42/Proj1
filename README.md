@@ -179,7 +179,12 @@ sw.js                 Service worker: cache-first shell, unversioned data cache 
 js/nightboot.js       Classic script: red-light mode before the boot cover paints
 js/bootbar.js         Classic script: boot cover and loading bar, frame-buster, startup help
 js/swboot.js          Classic script: registers sw.js, reloads once per new version
-js/app.js             Entry point: boot order, engine init, the sky watchdog, wiring
+js/app.js             Entry point: boot order and wiring
+js/startup.js         Boot cover milestones, the failure banner, the debug console
+js/skyengine.js       Starting the sky engine; its view events, fanned out
+js/skysession.js      Where other modules get the sky engine and its controllers
+js/watchdog.js        The sky watchdog: a base layer that never paints is replaced
+js/skytap.js          A tap on the sky: the object's own record or SIMBAD
 js/version.js         Shell version shown in About (bumped with sw.js VERSION)
 
 js/surveys.js         The nine imagery bands and the mirrors each is served from

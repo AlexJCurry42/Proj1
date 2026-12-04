@@ -27,7 +27,7 @@ const detailContent = () => /** @type {HTMLElement} */ (document.getElementById(
  * @property {number} dec
  * @property {number | string | null} [mag]
  * @property {string | null} [spType]
- * @property {string} [distanceText]
+ * @property {string | null} [distanceText]
  * @property {string[]} [badges]
  * @property {[string, unknown][]} [extraRows]
  * @property {string} [source]

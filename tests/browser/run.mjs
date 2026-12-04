@@ -1397,6 +1397,13 @@ for (const hideStatus of [false, true]) {
   const st = await railState(page);
   assert(st.toasts.some((t) => t.includes(msg)), `a band with no working mirror must be announced: ${st.toasts.join(' | ')}`);
   await page.waitForFunction(() => document.getElementById('spectrum-name').textContent === '2MASS', null, { timeout: 5000 }).catch(() => {});
+  // The address follows the rail a moment later, never with it: the glide
+  // back calls onSettle, and the permalink is written by viewstate.js's
+  // updateHash, debounced 400 ms (and re-armed by any zoom or position
+  // event meanwhile). Under load that can land after the label has changed,
+  // which is the only way this check ever failed. Wait for it, bounded: an
+  // address that kept the failed band for good would still fail here.
+  await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, TWOMASS, { timeout: 5000 }).catch(() => {});
   const back = await railState(page);
   assert(back.name === '2MASS' && back.hashSurvey === TWOMASS, `the rail and hash glide back to 2MASS: ${back.name} / ${back.hashSurvey}`);
   assert(darkest > 30, `the disc went dark while AllWISE was tried (luma ${darkest.toFixed(0)})`);
@@ -4028,6 +4035,10 @@ async function swSession({ swBody = null } = {}) {
       try { sessionStorage.setItem('loads', String(Number(sessionStorage.getItem('loads') || 0) + 1)); } catch (e) { /* private */ }
     })
   });
+  // The app's own requests that fail, for offlineBootFailed below.
+  page.on('requestfailed', (r) => {
+    if (r.url().startsWith(baseURL)) page.__console.push(`[request failed] ${r.url().slice(baseURL.length)} ${r.failure()?.errorText || ''}`.slice(0, 300));
+  });
   await page.waitForFunction(() => !!navigator.serviceWorker.controller, null, { timeout: 60000 })
     .catch(() => { throw new Error('the service worker never took control on 127.0.0.1'); });
   // A load under the worker's control, so data goes through it too — at the
@@ -4039,6 +4050,43 @@ async function swSession({ swBody = null } = {}) {
   return { ctx, page };
 }
 const loads = (page) => page.evaluate(() => Number(sessionStorage.getItem('loads') || 0));
+// An offline start that never booted, with what tells why: whether the page
+// is the installed one under the worker, which shell files the caches lack
+// (a module a split added but the worker never installed), how many of the
+// app's scripts came through the worker, whether the engine or its failure
+// banner is there, and the page's errors, failed requests and console. One
+// WebKit run (Checks 47221916154) failed here with none of this to go on.
+async function offlineBootFailed(page, what) {
+  const shell = /const SHELL = \[([\s\S]*?)\];/.exec(SW_SRC)[1].match(/'([^']+)'/g).map((s) => s.slice(1, -1));
+  const d = await page.evaluate(async (shellList) => {
+    const el = document.getElementById('boot-screen');
+    const out = {
+      controller: !!navigator.serviceWorker?.controller, readyState: document.readyState, path: location.pathname,
+      hasA: typeof window.A !== 'undefined', rail: !!document.getElementById('spectrum-rail'),
+      bootCover: el ? getComputedStyle(el).display : null,
+      fatal: document.getElementById('fatal-banner')?.textContent?.slice(0, 300) || null
+    };
+    try {
+      const keys = new Set();
+      out.caches = await caches.keys();
+      for (const k of out.caches) for (const r of await (await caches.open(k)).keys()) keys.add(new URL(r.url).pathname);
+      out.notCached = shellList.map((f) => (f === './' ? '/' : `/${f}`)).filter((p) => !keys.has(p));
+    } catch (e) { out.caches = String(e); }
+    const js = performance.getEntriesByType('resource').filter((e) => /\/js\//.test(e.name));
+    out.scripts = js.length;
+    out.scriptsViaWorker = js.filter((e) => e.workerStart > 0).length;
+    return out;
+  }, shell).catch((e) => ({ evalFailed: String(e).slice(0, 200) }));
+  // The engine's own start failing (its banner says it stalled, or lost its
+  // graphics context) on a page that is otherwise the complete installed
+  // app is the loaded software-rendered WebKit failure CRASH_RE already
+  // retries on a fresh page, so it is said in those words and earns the
+  // same retry. Anything else (a shell file the caches lack, a page not
+  // under the worker, no engine script) fails as it is.
+  const engineCrash = d.controller && d.hasA && Array.isArray(d.notCached) && d.notCached.length === 0 &&
+    /stalled during startup|graphics context/.test(d.fatal || '');
+  throw new Error(`${what}${engineCrash ? 'engine never booted (the engine, not the cache): ' : ''}the engine never came up from the cache: ${JSON.stringify(d)}; errors: ${page.__errors.join(' | ') || 'none'}; console tail: ${page.__console.slice(-12).join(' | ')}`);
+}
 // WebKit's console lines for failed loads the app caught (see WEBKIT_FAILED_LOAD).
 const printFailedLoads = (page) => {
   const seen = [...new Set(page.__console.filter((l) => l.startsWith('[webkit failed load]')))];
@@ -4081,7 +4129,7 @@ await scenario('service worker: offline start, and a slow network falls back to 
     const routed = ctx.__skyRouted;
     await page.reload();
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
-      .catch(() => { throw new Error('offline start failed: the engine never came up from the cache'); });
+      .catch(() => offlineBootFailed(page, 'offline start failed: '));
     assert(await page.evaluate(() => !!navigator.serviceWorker.controller && !!document.getElementById('spectrum-rail')),
       'offline start: the page must be the installed app, under the worker');
     await offlineBand(page, ctx, 'offline start: ', routed);
@@ -4336,7 +4384,7 @@ await scenario('service worker: an update fetches every shell file by version, s
     const routed = ctx.__skyRouted;
     await page.reload();
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
-      .catch(() => { throw new Error('offline start failed after a versioned install'); });
+      .catch(() => offlineBootFailed(page, 'offline start failed after a versioned install: '));
     await offlineBand(page, ctx, 'offline start after the update: ', routed);
     printFailedLoads(page);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);

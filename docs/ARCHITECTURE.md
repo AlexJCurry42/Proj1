@@ -14,8 +14,8 @@ This document maps the moving parts and the boundaries between them.
   Lite is credited in the About panel) and drives it through its public API.
   Which servers it loads imagery from is the app's decision, not the
   engine's: see [Imagery hosting and recovery](#imagery-hosting-and-recovery).
-  A lost WebGL context is unrecoverable by the engine; `js/app.js` listens
-  for it and shows a reload banner.
+  A lost WebGL context is unrecoverable by the engine; `js/skyengine.js`
+  listens for it and shows a reload banner.
 - **Overlay engine** (`js/overlay.js`): one full-viewport 2D canvas and one
   animation loop shared by every drawn layer (star bloom, grid, horizon,
   constellations, the ISS, marker fades, the crosshair's ID bubble). Layers
@@ -64,6 +64,15 @@ This document maps the moving parts and the boundaries between them.
 - View state (mode, zoom floors, permalink hash, arrow-key panning) lives
   in `js/viewstate.js`; the layer dock and its lazy loading in
   `js/layersdock.js`; `js/app.js` is boot sequencing and wiring only.
+  Starting the engine and fanning out its view events is `js/skyengine.js`;
+  a tap on the sky is `js/skytap.js`; the boot cover's milestones and the
+  failure banner are `js/startup.js`.
+- `js/skysession.js` is where other modules get the sky engine and its
+  controllers: `js/app.js` provides them once (`provideSky`), and a module
+  that needs them, a lazily loaded one included, asks there (`whenSky`,
+  `skySession`) instead of being passed them through `js/app.js` or
+  reading a global. It only says where they are: taking the view over
+  still goes through `js/cameraowner.js`.
 - `js/cameraowner.js` makes the three features that take over the view
   (gyro tracking, time-lapse playback, the 3-D mode) mutually exclusive.
 
@@ -131,7 +140,7 @@ and only partial or gappy bands need PNG's transparency.
 
 ### The boot watchdog
 
-`js/app.js` checks every second whether the base layer has painted (a tile
+`js/watchdog.js` checks every second whether the base layer has painted (a tile
 response under its URL, with the layer in the engine's stack). If the boot
 band's host errors, or is silent for 14 s, it walks a fallback list: the
 boot band's other mirrors first, then the rescue bands in `RESCUE_IDS`
@@ -311,13 +320,14 @@ check clean; an error is fixed, never silenced with `@ts-ignore` or
 `@ts-nocheck`. A cast (`/** @type {T} */ (x)`) is used only where an
 invariant the compiler cannot see guarantees it, and the line says which.
 
-Checked today (63 files, the list in `jsconfig.json`):
+Checked today (68 files, the list in `jsconfig.json`):
 
 - `js/`: `version`, `nightboot`, `swboot`, `prefs`, `motion`, `clock`,
   `cameraowner`, `surveys`, `bootband`, `services`, `net`, `tilesignal`,
   `testhooks`, `skylayers`, `gestures`, `toast`, `coordformat`, `simbad`,
   `lightbox`, `sound`, `constellation`, `objnames`, `descriptions`,
-  `render3d`, `detailpanel`, `tours`, `ui`,
+  `render3d`, `detailpanel`, `tours`, `ui`, `startup`, `skyengine`,
+  `watchdog`, `skytap`, `skysession`,
   `astro`, `observer`, `planets`, `markers`, `overlay`, `grid`,
   `starbloom`, `planetslayer`, `markerfade`, `timesky`, `horizon`;
 - `js/universe/`: `units`, `tiers`, `geometry`, `data`, `upc`, `sbf`,
@@ -327,9 +337,9 @@ Checked today (63 files, the list in `jsconfig.json`):
 - `js/types/`: every contract file (below) and `conformance.js`.
 
 Not yet (errors under the same settings, December 2026): the rest of `js/`
-about 870 (largest: `cosmos3d.js` 169, `spectrum.js` 89, `layersdock.js` 88,
-`searchui.js` 62, `catalogs.js` 55), the rest of `js/universe/` about 230 (`mode.js` 112,
-`probe.js` 52, `scale.js` 36, `markers.js` 27), and `sw.js` 34 (a worker: it
+about 840 (largest: `cosmos3d.js` 169, `spectrum.js` 89, `layersdock.js` 88,
+`searchui.js` 62, `catalogs.js` 55), the rest of `js/universe/` 203 (`mode.js` 115,
+`probe.js` 52, `scale.js` 36), and `sw.js` 34 (a worker: it
 needs the `webworker` library in a configuration of its own). Most are
 parameters without a type. `js/vendor/satellite/` (122) is vendored and
 hash-checked, so it is never edited: `js/iss.js` joins with a declaration
