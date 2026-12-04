@@ -5443,9 +5443,17 @@ await scenario('service worker: the map\'s data files are cached by path: a seco
     await fetch('/universe/meta.json', { cache: 'no-cache' }).then((r) => r.arrayBuffer());
     await fetch(u).then((r) => r.arrayBuffer());
   }, newT0);
-  await page.waitForTimeout(800);
-  c = await swCaches(page);
-  const kept = c['dsa-universe'] || [];
+  // The worker evicts once the network's meta.json is stored, in the
+  // background (waitUntil), not before the page has its answer: a slow
+  // answer is served from the cache first (NAV_TIMEOUT_MS) and evicts when it
+  // lands. Wait for that, bounded, rather than assume it is done at once.
+  let kept = [];
+  for (const until = Date.now() + 20000; ;) {
+    c = await swCaches(page);
+    kept = c['dsa-universe'] || [];
+    if ((kept.includes(newT0) && !kept.includes(oldT0)) || Date.now() > until) break;
+    await page.waitForTimeout(200);
+  }
   assert(kept.includes(newT0) && !kept.includes(oldT0), `the replaced file must give way to its new path: ${JSON.stringify(kept)}`);
   assert(files.filter((f) => f !== oldT0).every((f) => kept.includes(f)), `files the new build still names must stay cached: ${JSON.stringify(kept)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
