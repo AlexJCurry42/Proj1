@@ -3,6 +3,7 @@
 
 import { SURVEYS, RESCUE_IDS, surveyUrl } from './surveys.js';
 import { showToast } from './toast.js';
+import { facts } from './testhooks.js';
 
 // The sky IS the app. If the boot survey's server never answers, the
 // celestial sphere is simply black — every control works, coordinates
@@ -37,6 +38,7 @@ export function startSkyWatchdog({ spectrum, startSurvey, patienceMs = 0 }) {
   let activeId = startSurvey;
   let failed = false, walking = true, everLive = false, outageShown = false, swapShown = false;
   let since = Date.now();
+  facts.skyWatch = 'walking';   // test-only (js/testhooks.js), never read here
   /** @param {unknown} m */
   const note = (m) => {
     const t = String(m || '');
@@ -67,6 +69,7 @@ export function startSkyWatchdog({ spectrum, startSurvey, patienceMs = 0 }) {
       // happened before. Start the walk again from the top.
       if (everLive && st.layerCount === 0) {
         walking = true; failed = true; i = 0;
+        facts.skyWatch = 'walking';
       }
       return;
     }
@@ -77,6 +80,7 @@ export function startSkyWatchdog({ spectrum, startSurvey, patienceMs = 0 }) {
     if (st.live) {
       walking = false;
       everLive = true;
+      facts.skyWatch = 'live';
       // The base moved to another band and the rail moved with it (the
       // user had not picked a band of their own): say so, once.
       if (activeId !== startSurvey && st.snapped && !swapShown) {
@@ -93,6 +97,7 @@ export function startSkyWatchdog({ spectrum, startSurvey, patienceMs = 0 }) {
         showToast('The sky imagery is not loading. None of the survey servers are answering from this network — a content blocker, a captive Wi-Fi portal, or an outage upstream. Everything else still works.', 'error', 15000);
       }
       walking = false;
+      facts.skyWatch = 'outage';
       return;
     }
     const next = order[i++];

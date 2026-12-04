@@ -508,6 +508,7 @@ export function createSkyLayers(aladin, { baseSurveyId, fallbackIdx, patienceMs,
         }
       }
     }
+    abandonRescueIfBasePainted();
     const b = baseAttempt;
     if (b && b.state === 'loading') {
       if (hasFailed(b)) { dropLayer(b); b.state = 'dead'; }
@@ -531,6 +532,22 @@ export function createSkyLayers(aladin, { baseSurveyId, fallbackIdx, patienceMs,
       shown.add(base.url);
     }
     return !!base.proven;
+  }
+
+  // The watchdog starts a rescue when the base has been SILENT past its
+  // patience, which a slow link or a starved device can also cause: the
+  // base's first tile may still arrive while the rescue is proving itself.
+  // Then the base is a working sky and the band the user opened on, so the
+  // rescue still in progress is abandoned (it would otherwise replace a
+  // painting base, and the watchdog would walk on to another band and say
+  // the first one "isn't loading"). Only on observed tile success: without
+  // resource timing the rescue was started by an explicit error, not silence.
+  function abandonRescueIfBasePainted() {
+    const b = baseAttempt;
+    if (!b || !canSeeTiles || !base.name || !inStack(base.name)) return;
+    if (!ledger.succeededSince(base.url, 0)) return;
+    dropLayer(b);
+    baseAttempt = null;
   }
 
   // A rescue base the engine has accepted goes just ABOVE the base it is
@@ -622,6 +639,7 @@ export function createSkyLayers(aladin, { baseSurveyId, fallbackIdx, patienceMs,
   // black sky, whatever else is going on).
   /** @returns {import('./types/controllers.js').RailBaseState} */
   function baseState() {
+    abandonRescueIfBasePainted();
     const layers = stack();
     return {
       url: baseAttempt ? baseAttempt.url : base.url,

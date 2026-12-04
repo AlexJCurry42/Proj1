@@ -44,9 +44,11 @@ export const overrides = Object.freeze(readOverrides());
 /**
  * What the app reports for the browser suite. Written by the app, never read
  * by it.
- * @type {{bubble: string | null, sfx: number, speedMult: number | null}}
+ * @type {{bubble: string | null, sfx: number, speedMult: number | null, skyWatch: 'walking' | 'live' | 'outage' | null}}
  *   bubble     the crosshair ID bubble's object name, null while none shows (js/centerid.js)
  *   sfx        sound effects the app tried to play (js/sound.js)
  *   speedMult  the playback speed the time slider maps to (js/timeui.js)
+ *   skyWatch   the boot watchdog: still walking its list, ended on a live base, or ended
+ *              with nothing painting (js/watchdog.js); null before it starts
  */
-export const facts = { bubble: null, sfx: 0, speedMult: null };
+export const facts = { bubble: null, sfx: 0, speedMult: null, skyWatch: null };

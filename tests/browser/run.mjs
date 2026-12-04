@@ -1424,26 +1424,40 @@ await scenario('rail: a CDS outage — each CDS-only band says so and the rail g
     geolocation: false, patienceMs: 3000,
     sky: ({ cds }) => (cds ? 'hang' : 'live')
   });
+  // The boot watchdog shares the shortened patience: on a starved runner (and
+  // on WebKit, where a tile counts only once a probe has verified its host)
+  // the boot band can take longer than that to prove itself, and the watchdog
+  // then legitimately rescues the base onto another all-sky band. The
+  // outage is measured against the band the watchdog ENDED on, once it has.
+  await page.waitForFunction(() => window.__testhooks.facts.skyWatch !== 'walking', null, { timeout: 30000 })
+    .catch(() => { throw new Error('the boot watchdog never finished its walk'); });
+  const watch = await page.evaluate(() => window.__testhooks.facts.skyWatch);
+  assert(watch === 'live', `the boot watchdog must end on a live base, ended ${watch}`);
+  const bootName = (await railState(page)).name;
+  const homeSv = SURVEYS.find((s) => s.name === bootName);
+  const home = homeSv?.id;
+  assert(homeSv && !homeSv.cdsOnly && homeSv.coverage !== 'partial', `premise: the sky opened on an all-sky, non-CDS band, not ${home}`);
+  if (home !== TWOMASS) console.log(`      the boot watchdog rescued 2MASS onto ${homeSv.name} first (a slow boot): measured against ${homeSv.name}`);
   await openRail(page);
   const cdsOnly = SURVEYS.filter((s) => s.cdsOnly);
   assert(cdsOnly.length === 3, `expected three CDS-only bands, found ${cdsOnly.map((s) => s.name).join(', ')}`);
   for (const sv of cdsOnly) {
     const before = (await railState(page)).toasts.length;
-    const want = SURVEYS.indexOf(sv), from = SURVEYS.findIndex((s) => s.id === TWOMASS);
+    const want = SURVEYS.indexOf(sv), from = SURVEYS.indexOf(homeSv);
     await pressRail(page, want > from ? 'ArrowDown' : 'ArrowUp', Math.abs(want - from));
-    const msg = `${sv.name} isn't loading right now. Still showing 2MASS.`;
+    const msg = `${sv.name} isn't loading right now. Still showing ${homeSv.name}.`;
     await page.waitForFunction((m) => window.__toasts.some((t) => t.includes(m)), msg, { timeout: 20000 })
-      .catch(() => { throw new Error(`${sv.name}: a band that never loads must be announced`); });
-    await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, TWOMASS, { timeout: 5000 }).catch(() => {});
-    await page.waitForFunction(() => document.getElementById('spectrum-name').textContent === '2MASS', null, { timeout: 5000 }).catch(() => {});
+      .catch(async () => { throw new Error(`${sv.name}: a band that never loads must be announced; toasts: ${(await railState(page)).toasts.join(' | ')}`); });
+    await page.waitForFunction((id) => new URLSearchParams(location.hash.slice(1)).get('survey') === id, home, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction((n) => document.getElementById('spectrum-name').textContent === n, homeSv.name, { timeout: 5000 }).catch(() => {});
     const st = await railState(page);
     const fresh = st.toasts.slice(before).filter((t) => NOT_LOADING_RE.test(t));
     assert(fresh.length === 1 && fresh[0].includes(msg), `${sv.name}: told once, naming both bands: ${fresh.join(' | ')}`);
-    assert(st.name === '2MASS', `${sv.name}: the rail must glide back to what is on screen, reads ${st.name}`);
-    assert(st.hashSurvey === TWOMASS, `${sv.name}: the permalink must glide back too, names ${st.hashSurvey}`);
-    await waitForBand(page, TWOMASS, 5000, `${sv.name}: the previous picture stays: `);
+    assert(st.name === homeSv.name, `${sv.name}: the rail must glide back to what is on screen, reads ${st.name}`);
+    assert(st.hashSurvey === home, `${sv.name}: the permalink must glide back too, names ${st.hashSurvey}`);
+    await waitForBand(page, home, 5000, `${sv.name}: the previous picture stays: `);
     const layers = await engineLayers(page);
-    assert(layers.length === 1 && SV(TWOMASS).urls.includes(layers[0][1]), `${sv.name}: no stray layers: ${JSON.stringify(layers)}`);
+    assert(layers.length === 1 && homeSv.urls.includes(layers[0][1]), `${sv.name}: no stray layers: ${JSON.stringify(layers)}`);
   }
   const st = await railState(page);
   assert(st.layersMin >= 1, `the engine dropped to ${st.layersMin} image layers: ${st.layersZero}`);
