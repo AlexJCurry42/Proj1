@@ -461,6 +461,10 @@ async function newPage(browser, baseURL, {
   if (hideStatus) await ctx.addInitScript(() => { try { const k = 'dsa-testhooks'; const o = JSON.parse(sessionStorage.getItem(k) || '{}'); o.hideTileStatus = true; sessionStorage.setItem(k, JSON.stringify(o)); } catch (e) { /* no storage */ } });
   if (beforeGoto) await beforeGoto(ctx);
   const page = await ctx.newPage();
+  // CPU_THROTTLE=<n> (Chromium): the page runs n times slower, as on a starved runner, to bring out
+  // a scenario that reads the app before it is there (a race), not merely slowly.
+  const cpuThrottle = Number(process.env.CPU_THROTTLE) || 0;
+  if (cpuThrottle > 1 && ENGINE === 'chromium') await (await ctx.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: cpuThrottle });
   lastPage = page;
   page.__errors = [];
   page.__console = [];
@@ -3148,6 +3152,32 @@ async function universeLab(deviceScaleFactor = 1) {
   return { ctx, page };
 }
 const universeDebug = (page) => page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug());
+// The map at rest with the web in: the first step of the web's files delivered (data.js state 'ready', or
+// 'unavailable' when it is not there to draw), no decode at work and the loop asleep. "Asleep, no workers"
+// alone is also true while meta.json or the web's first file is still in flight, before the web has ever
+// been drawn: a starved runner read the light buffer then and found none.
+const WEB_LAYERS = ['web_real', 'web_fill'];
+async function mapSettledWithWeb(page, what, tries = 200) {
+  let d;
+  for (let i = 0; i < tries; i++) {
+    d = await universeDebug(page);
+    const web = WEB_LAYERS.map((id) => d.data?.layers?.[id]?.state);
+    if (d.data && web.some(Boolean) && web.every((s) => s === undefined || s === 'ready' || s === 'unavailable') && !d.looping && d.workers === 0) return d;
+    await page.waitForTimeout(150);
+  }
+  throw new Error(`${what}: the map never settled with the web in: ${JSON.stringify({ looping: d.looping, workers: d.workers, web: WEB_LAYERS.map((id) => d.data?.layers?.[id] ?? null), light: d.light })}`);
+}
+// The device's own offer of half-float render targets, asked of a fresh WebGL2 context (exposure.js lightTargetFormat).
+const offersHalfFloat = (page) => page.evaluate(() => {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const yes = !!gl && !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+  gl?.getExtension('WEBGL_lose_context')?.loseContext();
+  return yes;
+});
+// A leg of a scenario this device cannot run (the rest of the scenario still runs and is checked):
+// printed where it happens and counted in the summary.
+const skippedLegs = [];
+const skipLeg = (what) => { skippedLegs.push(what); console.log(`      skipped: ${what}`); };
 
 await scenario('universe map: the GPU places lattice points and the edge within 0.01 px of an exact reference, 10^7 to 10^27 m', async () => {
   // A quick check at a few decades, foci and two orientations (one with every
@@ -3903,13 +3933,23 @@ await scenario('universe map: the 8-bit fallback matches half-float brightness a
       }
     } });
     await cosmosOn(page);
+    // The half-float leg needs a device that renders into half floats; without them the 8-bit leg still runs.
+    if (format === 'rgba16f' && !(await offersHalfFloat(page))) {
+      skipLeg('the 8-bit fallback\'s half-float reference: no half-float here');
+      await ctx.close();
+      continue;
+    }
     await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    // The light buffer is made the first time the web is drawn, in the format kept for the session. On
+    // the whole universe the map opens on, the web is always in view: there the leg's format is settled
+    // (from 10^12.85 m the web may not be drawn at all, and on a starved runner the views below were
+    // reached before the web had loaded, leaving no light buffer to read).
+    const opening = await mapSettledWithWeb(page, `${format}: the opening view settles`);
+    assert(opening.light?.format === format, `${format}: the light buffer is ${format} as asked, on the opening view: ${JSON.stringify(opening.light)}`);
     // In order from the whole universe the map opens on: each view is entered with the last one's exposure.
     for (const logD of SCALES) {
       await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), { focus: [0, 0, 0], logD, yaw: 0.6, pitch: 0.5 });
-      let d;
-      for (let i = 0; i < 200; i++) { d = await universeDebug(page); if (!d.looping && d.workers === 0) break; await page.waitForTimeout(150); }
-      assert(!d.looping && d.workers === 0, `${format}: the view at 10^${logD} m settles: ${JSON.stringify(d.light)}`);
+      await mapSettledWithWeb(page, `${format}: the view at 10^${logD} m settles`);
       const r = await page.evaluate(async () => {
         const m = await import('./js/universe/mode.js');
         const img = m.universeReadPixels(null), b = atob(img.data);
@@ -3917,12 +3957,13 @@ await scenario('universe map: the 8-bit fallback matches half-float brightness a
         for (let i = 0; i < b.length; i += 4) sum += b.charCodeAt(i) + b.charCodeAt(i + 1) + b.charCodeAt(i + 2);
         return { sum, light: m.universeDebug().light };
       });
-      assert(r.light?.format === format, `the light buffer is ${format} as asked: ${r.light?.format}`);
+      assert(r.light?.format === format, `the light buffer is ${format} as asked: ${JSON.stringify(r.light)}`);
       (rows[logD] ??= {})[format] = { exposure: +r.light.exposure.toPrecision(4), target: +(r.light.target ?? 0).toPrecision(4), statistic: +(r.light.statistic ?? 0).toPrecision(4), sum: r.sum };
     }
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
     await ctx.close();
   }
+  if (!rows[SCALES[0]].rgba16f) return;
   const off = [];
   for (const logD of SCALES) {
     const { rgba16f: h, rgba8: e } = rows[logD];
@@ -4295,6 +4336,12 @@ await scenario('universe map: the Sky | Universe switch hands the subject over: 
   await page.waitForFunction(() => !document.body.classList.contains('universe-on'), null, { timeout: 10000 });
   await navHooks(page);
   await page.evaluate(async () => { window.__nav.state = await import('/js/navstate.js'); });
+  // Every step of the dissolves between the two views, with the label as it reads when the step is told
+  // (js/mapentry.js turns the label on the same event, from a listener added before this one).
+  await page.evaluate(() => {
+    window.__dissolves = [];
+    document.addEventListener('universe:dissolve', (e) => window.__dissolves.push({ ...e.detail, label: document.getElementById('view-label').textContent }));
+  });
   const skyState = () => page.evaluate(() => { const v = window.__nav.state.getViewState(); return { ra: v.sky.raDeg, dec: v.sky.decDeg, fov: v.sky.fovDeg, surveyId: v.surveyId }; });
   const mapOn = async () => {
     await page.click('#world-switch button:last-child');
@@ -4303,11 +4350,19 @@ await scenario('universe map: the Sky | Universe switch hands the subject over: 
     await page.waitForFunction(() => document.getElementById('view-label').textContent === '3D map', null, { timeout: 10000 });
   };
   const viewLabel = () => page.evaluate(() => document.getElementById('view-label').textContent);
-  const skyBack = async () => {
+  // Back to the sky, which lands at `at` (within `tol` degrees; the checks on where it landed follow).
+  // The label turns half way through the landing's dissolve, a 400-ms animation that a starved runner
+  // stretches: it is read once the map has told the dissolve's end, never after a fixed wait.
+  const skyBack = async (at, tol) => {
     assert(await viewLabel() === '3D map', `in the map the label reads "3D map": ${await viewLabel()}`);
+    const n = await page.evaluate(() => window.__dissolves.length);
     await page.click('#world-switch button:first-child');
+    await page.waitForFunction((k) => window.__dissolves.slice(k).some((e) => e.to === 'sky' && e.phase === 'end'), n, { timeout: 10000 });
+    const told = await page.evaluate((k) => window.__dissolves.slice(k), n);
+    const mid = told.find((e) => e.to === 'sky' && e.phase === 'mid');
+    assert(mid?.label === 'Observed sky from Earth', `half way through the landing, the label says the sky is seen from Earth: ${JSON.stringify(told)}`);
     await page.waitForFunction(() => !document.body.classList.contains('universe-on') && window.__nav.owner.viewOwner() === null, null, { timeout: 10000 });
-    await page.waitForTimeout(300);
+    await settledAt(page, at, tol, 'the sky landing from the map');
     assert(await viewLabel() === 'Observed sky from Earth', `landed from the map, the label says the sky is seen from Earth: ${await viewLabel()}`);
   };
   /** A map vector's sky direction. */
@@ -4335,7 +4390,7 @@ await scenario('universe map: the Sky | Universe switch hands the subject over: 
   const vp = page.viewportSize();
   assert(d.earth && d.earth.x > 0 && d.earth.x < vp.width && d.earth.y > 0 && d.earth.y < vp.height, `Earth stays in view: ${JSON.stringify(d.earth)}`);
   assert(/Large Magellanic Cloud, with Earth marked/.test(d.readout), `the readout names it: ${d.readout}`);
-  await skyBack();
+  await skyBack(LMC, 0.5);
   const landed = await skyState();
   assert(sepDeg(landed, LMC) < 0.5, `the sky lands on the object: ${JSON.stringify(landed)}`);
   assert(Math.abs(landed.fov / before.fov - 1) < 0.01 && landed.surveyId === before.surveyId, `field of view and band restored: ${JSON.stringify(before)} -> ${JSON.stringify(landed)}`);
@@ -4353,7 +4408,7 @@ await scenario('universe map: the Sky | Universe switch hands the subject over: 
   const t0 = Date.now(), frames0 = d.frames;
   for (let i = 0; i < 120 && !/Looking out from Earth/.test(d.readout); i++) { await page.waitForTimeout(250); d = await universeDebug(page); }
   assert(/Looking out from Earth/.test(d.readout), `the readout says it looks from Earth: ${d.readout} [${Date.now() - t0} ms, frames ${frames0} -> ${d.frames}, looping ${d.looping}]`);
-  await skyBack();
+  await skyBack(wide, 1e-3);
   const again = await skyState();
   assert(sepDeg(again, wide) < 1e-4 && Math.abs(again.fov / wide.fov - 1) < 1e-3 && again.surveyId === wide.surveyId, `back to the same view: ${JSON.stringify(wide)} -> ${JSON.stringify(again)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
@@ -5055,7 +5110,17 @@ await scenario('universe map: the real asteroid belt at 10^12.5 m is faint light
       }
     } });
     await cosmosOn(page);
+    // The half-float leg needs a device that renders into half floats; without them the 8-bit leg still runs.
+    if (format === 'rgba16f' && !(await offersHalfFloat(page))) {
+      skipLeg('the asteroid belt with half-float buffers: no half-float here');
+      await ctx.close();
+      continue;
+    }
     await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    // The light buffer is made the first time the web is drawn, in the format kept for the session: on the
+    // whole universe the map opens on, where the web is always in view (at 10^12.5 m it may not be drawn).
+    const opening = await mapSettledWithWeb(page, `${format}: the opening view settles`);
+    assert(opening.light?.format === format, `${format}: the light buffer is ${format} as asked, on the opening view: ${JSON.stringify(opening.light)}`);
     await page.evaluate(async () => (await import('./js/clock.js')).setAppTime(new Date('2026-12-04T09:00:00Z')));
     let d;
     for (let i = 0; i < 120; i++) {
@@ -5066,7 +5131,8 @@ await scenario('universe map: the real asteroid belt at 10^12.5 m is faint light
     assert(d.data?.layers?.smallbodies?.state === 'ready', `the real build's small bodies load: ${JSON.stringify(d.data?.layers?.smallbodies)}`);
     const bodies = await page.evaluate(async () => (await import('./js/universe/solarsystem.js')).bodyPositions((await import('./js/clock.js')).appNow()));
     await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), { focus: bodies.sun, logD: 12.5, yaw: 0.6, pitch: 0.5 });
-    await page.waitForTimeout(600);
+    // The web's light (whose buffer's format is the leg's point) is in, and the view drawn and at rest.
+    await mapSettledWithWeb(page, `${format}: the belt's view settles`);
     // The drawing buffer, and where points of the main belt's annulus (2.2 to 3.2 AU from the Sun, in the
     // ecliptic; no planet's orbit guide crosses it) fall on it.
     const r = await page.evaluate(async (sun) => {
@@ -5116,6 +5182,7 @@ await scenario('universe map: the real asteroid belt at 10^12.5 m is faint light
     await ctx.close();
   }
   console.log(`      asteroid belt at 10^12.5 m: ${JSON.stringify(results)}`);
+  if (!results.rgba16f) return;
   // (The web's faint light under the belt is composited from either buffer, so a pixel or two may differ.)
   assert(Math.abs(results.rgba16f.beltLit - results.rgba8.beltLit) <= Math.max(2, 0.02 * results.rgba16f.beltLit),
     `the 8-bit fallback draws the belt as the half-float path does: ${JSON.stringify(results)}`);
@@ -5905,13 +5972,16 @@ await scenario('boot cover: stays up while tiles are delayed, lifts once the fir
     beforeGoto: (c) => c.addInitScript(() => {
       try { const k = 'dsa-testhooks'; const o = JSON.parse(sessionStorage.getItem(k) || '{}'); o.bootCeilingMs = 30000; sessionStorage.setItem(k, JSON.stringify(o)); } catch (e) { /* no storage */ }
       // Gone means seen, then removed: <body> now opens with a script
-      // (js/nightboot.js) before the cover's markup is parsed.
+      // (js/nightboot.js) before the cover's markup is parsed. Lifted means
+      // the cover stopped covering: it lets taps through and fades
+      // (#boot-screen.boot-out); its removal is cleanup half a second later.
       let seen = false;
       new MutationObserver(() => {
         const cover = document.getElementById('boot-screen');
         if (cover) seen = true;
-        else if (seen && !window.__coverGoneAt) window.__coverGoneAt = performance.now();
-      }).observe(document, { childList: true, subtree: true });
+        if (cover?.classList.contains('boot-out') && !window.__coverLiftAt) window.__coverLiftAt = performance.now();
+        if (!cover && seen && !window.__coverGoneAt) window.__coverGoneAt = performance.now();
+      }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
     })
   });
   await page.waitForFunction(() => !!window.__coverGoneAt, null, { timeout: 40000 })
@@ -5920,12 +5990,17 @@ await scenario('boot cover: stays up while tiles are delayed, lifts once the fir
     const es = performance.getEntriesByType('resource');
     const props = es.filter((e) => /\/properties$/.test(e.name)).map((e) => e.responseEnd);
     const tiles = es.filter((e) => /\/Norder\d+\/(Dir\d+\/Npix\d+|Allsky)\./.test(e.name)).map((e) => e.responseEnd);
-    return { gone: window.__coverGoneAt, firstTile: Math.min(...tiles), firstProps: Math.min(...props), signal: performance.getEntriesByName('dsa:first-tile')[0]?.startTime };
+    return { lift: window.__coverLiftAt, gone: window.__coverGoneAt, firstTile: Math.min(...tiles), firstProps: Math.min(...props), signal: performance.getEntriesByName('dsa:first-tile')[0]?.startTime };
   });
-  console.log(`      descriptor ${t.firstProps.toFixed(0)} ms, first tile ${t.firstTile.toFixed(0)} ms, cover gone ${t.gone.toFixed(0)} ms`);
-  assert(t.gone > t.firstTile, `the cover lifted ${(t.firstTile - t.gone).toFixed(0)} ms BEFORE the first tile`);
-  assert(t.gone - t.firstProps > 2500, `the cover lifted only ${(t.gone - t.firstProps).toFixed(0)} ms after the descriptor: the old signal`);
-  assert(t.gone - t.firstTile < 2500, `the cover lingered ${(t.gone - t.firstTile).toFixed(0)} ms after the first tile`);
+  console.log(`      descriptor ${t.firstProps.toFixed(0)} ms, first tile ${t.firstTile.toFixed(0)} ms, signal ${t.signal?.toFixed(0)} ms, cover lifted ${t.lift?.toFixed(0)} ms, gone ${t.gone.toFixed(0)} ms`);
+  // The cover lifts on the app's own first-tile signal (js/bootbar.js), a 400-ms beat after it. How long
+  // it lingers is measured to the lift: on a starved runner the half-second cleanup timer that removes the
+  // faded, click-through cover once ran a second late, and that is not the cover standing in anyone's way.
+  assert(t.lift > 0 && t.lift <= t.gone, `the cover lifted (faded, letting taps through) before it was removed: ${JSON.stringify(t)}`);
+  assert(t.signal >= t.firstTile && t.lift - t.signal >= 400, `the cover lifted on the first-tile signal, after its beat: ${JSON.stringify(t)}`);
+  assert(t.lift > t.firstTile, `the cover lifted ${(t.firstTile - t.lift).toFixed(0)} ms BEFORE the first tile`);
+  assert(t.lift - t.firstProps > 2500, `the cover lifted only ${(t.lift - t.firstProps).toFixed(0)} ms after the descriptor: the old signal`);
+  assert(t.lift - t.firstTile < 2500, `the cover lingered ${(t.lift - t.firstTile).toFixed(0)} ms after the first tile`);
   await waitForBand(page, TWOMASS, 10000, 'after the cover lifted: ');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
@@ -6746,6 +6821,7 @@ await rm(path.join(CACHE, 'engine-test.html'), { force: true });
 console.log(`\n${passed} passed, ${failures.length} failed, ${skips.length} skipped${filteredOut ? ` (${filteredOut} not selected by SCENARIOS)` : ''}${SHARD ? ` (shard ${SHARD.i + 1}/${SHARD.n}; ${shardedOut} in other shards)` : ''}` +
   `${failures.length ? ` — failed: ${failures.join('; ')}` : ''}${skips.length ? ` — skipped: ${skips.join('; ')}` : ''}`);
 if (otherWay.length) console.log(`${otherWay.length} check${otherWay.length > 1 ? 's' : ''} proven another way on ${ENGINE}: ${otherWay.join('; ')}`);
+if (skippedLegs.length) console.log(`${skippedLegs.length} leg${skippedLegs.length > 1 ? 's' : ''} of scenarios skipped on ${ENGINE} (the rest of each was run and checked): ${skippedLegs.join('; ')}`);
 if (anomalies.length) console.log(`${anomalies.length} engine anomal${anomalies.length > 1 ? 'ies' : 'y'} met and worked around on ${ENGINE}: ${anomalies.join('; ')}`);
 if (skips.length && process.env.ALLOW_SKIPS !== '1') {
   console.log(`${skips.length} scenario${skips.length > 1 ? 's' : ''} skipped: the run fails. Set ALLOW_SKIPS=1 to accept skips knowingly.`);
