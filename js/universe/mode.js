@@ -531,6 +531,7 @@ export function universeDebug() {
     data: load ? load.state() : null,
     readout: readout ? readout.textContent : '',
     gpu: renderer ? renderer.live() : null,
+    pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
     ...stats
   };
 }

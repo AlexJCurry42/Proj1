@@ -3246,7 +3246,7 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   const names = await markerNames();
   assert(names.some((n) => /Andromeda \(M31\)/.test(n)) && names.some((n) => /Triangulum/.test(n)) && names.some((n) => /Earth/.test(n)), `the major galaxies and Earth are named: ${names}`);
   const lmcLight = lmc && await brightAround(lmc);
-  assert(lmcLight > 150, `the Large Magellanic Cloud, beside the Milky Way, is bright: ${lmcLight} at ${JSON.stringify(lmc)}`);
+  assert(lmcLight > 150, `the Large Magellanic Cloud, beside the Milky Way, is bright: ${lmcLight} at ${JSON.stringify(lmc)}, GPU point sizes ${JSON.stringify(d.pointSizeRange)}`);
   assert(/million light-years/.test(d.readout), `the readout speaks millions of light-years: ${d.readout}`);
   await shot('local-group');
 

@@ -186,7 +186,9 @@ void main() {
   float kept = uHole.w > 0.0 && safeLength(eyeSpace - uHole.xyz) < uHole.w ? 0.0 : 1.0;
   ${appearance.photometric ? `// Rule H8: a bright source is a larger dot; a resolved glow keeps its true size (H1) when that is larger.
   px = max(px, uPointPx * apparentSizeScale(max(light.r, max(light.g, light.b))));` : ''}
-  gl_PointSize = px;
+  // Never ask for a dot larger than the GPU draws: the GLES spec clamps it, but drivers that drop an
+  // oversized point instead are a known hazard, and the size rules above (H1, H8) can exceed the limit.
+  gl_PointSize = min(px, uMaxPointPx);
   // Rule H5 is for sources of unknown luminosity (the web's census points); a source with a
   // magnitude is already as faint as its distance from the eye makes it (H8), so H5 would count it twice.
   vLight = light * uLight * ${appearance.photometric ? '1.0' : 'backgroundFalloff(gl_Position.w)'} * kept;
