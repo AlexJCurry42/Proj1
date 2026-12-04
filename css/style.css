@@ -1601,6 +1601,17 @@ body.heaven #crosshair{
 }
 .world-switch button[aria-checked="true"]{ color: var(--text-primary); background: rgba(255, 255, 255, 0.16); box-shadow: var(--liquid-edge); }
 body.redlight .world-switch button[aria-checked="true"]{ background: rgba(120, 18, 14, 0.8); }
+/* Which view is on screen, "Observed sky" or "3D map" (JOURNEY 4): a small
+   caption centred under the switch, never in the way of a touch. */
+.view-label{
+  position: fixed; z-index: 61; left: 50%; transform: translateX(-50%);
+  top: calc(116px + var(--safe-top));
+  padding: 2px 10px; border-radius: 999px; pointer-events: none; white-space: nowrap;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.02em; line-height: 16px;
+  color: var(--text-secondary); background: var(--material-thin);
+}
+@media (min-width: 1025px){ .view-label{ top: calc(58px + var(--safe-top)); } }
+body.universe-on .view-label{ top: calc(58px + var(--safe-top)); }
 body.universe-on #layer-dock{ display: none; }
 /* In the map the switch is the way back: it takes the top-centre place of
    the "Back to the sky" button, which would otherwise sit on top of it, and

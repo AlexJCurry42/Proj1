@@ -437,12 +437,12 @@ const SKY_PROBE = (patienceMs) => {
 
 async function newPage(browser, baseURL, {
   geolocation = true, guide = false, viewport = { width: 600, height: 700 },
-  sky = ALL_LIVE, hash = '', settle = 3000, patienceMs = 0, beforeGoto = null, sw = false, hideStatus = false
+  sky = ALL_LIVE, hash = '', settle = 3000, patienceMs = 0, beforeGoto = null, sw = false, hideStatus = false, deviceScaleFactor = 1
 } = {}) {
   // The service worker registers on 127.0.0.1 (js/swboot.js). It is blocked
   // unless a scenario opts in, so its caching never changes what the other
   // scenarios measure.
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, serviceWorkers: sw ? 'allow' : 'block' });
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor, serviceWorkers: sw ? 'allow' : 'block' });
   if (geolocation) {
     await ctx.grantPermissions(['geolocation'], { origin: baseURL });
     await ctx.setGeolocation({ latitude: 37.77, longitude: -122.42 });
@@ -3729,6 +3729,74 @@ await scenario('universe map: ?universe=1 opens the map on the whole universe, d
   d = await universeDebug(page);
   assert(!d.live && !d.canvas && !d.releasePending, `the GPU session must be released after the grace period: ${JSON.stringify(d)}`);
   assert(await page.evaluate(() => !document.getElementById('cosmos-canvas') && !document.getElementById('universe-marks')), 'no map canvas or overlay remains');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: the label "Observed sky" | "3D map" names the view on screen, changes with the scene, clear of every control', async () => {
+  // Without the switch the public sky is as before: no label.
+  {
+    const { ctx, page } = await newPage(browser, baseURL);
+    assert(await page.evaluate(() => !document.getElementById('view-label')), 'without ?universe=1 there is no view label');
+    await ctx.close();
+  }
+  // LABEL_SHOTS=<dir>: the two phone screenshots for the owner, at twice the pixels.
+  const SHOTS = process.env.LABEL_SHOTS;
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 320, height: 640 }, beforeGoto: routeUniverseFixture, deviceScaleFactor: SHOTS ? 2 : 1 });
+  // ?universe=1 opens the map; the sky with the switch on comes first, on the way back.
+  await cosmosOn(page);
+  await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => !document.body.classList.contains('universe-on'), null, { timeout: 10000 });
+  const label = () => page.evaluate(() => {
+    const el = document.getElementById('view-label');
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    const hit = (b) => !(b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom);
+    const covered = [...document.querySelectorAll('button, a[href], input, select, [role="button"], [role="radio"], [role="slider"], [tabindex], #universe-readout')]
+      // The sky and the map themselves fill the screen: everything sits on them.
+      .filter((c) => c !== el && c.id !== 'aladin-lite-div' && c.id !== 'cosmos-canvas' && c.getClientRects().length && getComputedStyle(c).visibility !== 'hidden' && hit(c.getBoundingClientRect()))
+      .map((c) => c.id || c.getAttribute('aria-label') || c.textContent.trim().slice(0, 20));
+    return { text: el.textContent, live: el.getAttribute('aria-live'), role: el.getAttribute('role'), focusable: el.tabIndex >= 0 || !!el.querySelector('[tabindex], button, a'),
+      shown: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0, covered, color: cs.color };
+  });
+  const sizes = [{ width: 320, height: 640 }, { width: 768, height: 1024 }, { width: 1280, height: 800 }];
+  /** @param {string} text @param {string} where */
+  const checkAllSizes = async (text, where) => {
+    for (const vp of sizes) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(300);
+      const l = await label();
+      assert(l.text === text && l.shown, `${where} at ${vp.width} px the label reads "${text}" and is on screen: ${JSON.stringify(l)}`);
+      assert(l.covered.length === 0, `${where} at ${vp.width} px the label covers controls: ${l.covered.join(', ')}`);
+    }
+    await page.setViewportSize(sizes[0]);
+    await page.waitForTimeout(300);
+  };
+  const l = await label();
+  assert(l.role === 'status' && l.live === 'polite' && !l.focusable, `a polite live region, not focusable: ${JSON.stringify(l)}`);
+  await checkAllSizes('Observed sky', 'in the sky');
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'label-sky.png') });
+  // The text changes in the same task as the scene: read it in the scene's own event.
+  await page.evaluate(() => {
+    window.__labelAtSwitch = [];
+    document.addEventListener('universe:state', () => window.__labelAtSwitch.push([document.body.classList.contains('universe-on'), document.getElementById('view-label').textContent]));
+  });
+  await page.click('#world-switch button:last-child');
+  await page.waitForFunction(() => window.__labelAtSwitch.length === 1, null, { timeout: 30000 });
+  assert(JSON.stringify(await page.evaluate(() => window.__labelAtSwitch)) === '[[true,"3D map"]]', 'the label turns to "3D map" as the map takes the screen');
+  for (let i = 0; i < 80 && !((await universeDebug(page)).layers.web_real?.drawn > 0); i++) await page.waitForTimeout(250);
+  await checkAllSizes('3D map', 'in the map');
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'label-map.png') });
+  // Red-light mode applies: the label takes its colour from the red tokens.
+  await page.evaluate(() => document.body.classList.add('redlight'));
+  const red = (await label()).color.match(/[\d.]+/g).map(Number);
+  assert(red[0] > 200 && red[1] < 140 && red[2] < 130, `red-light mode turns the label red: ${red}`);
+  await page.evaluate(() => document.body.classList.remove('redlight'));
+  // Back to the sky.
+  await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => window.__labelAtSwitch.length === 2, null, { timeout: 10000 });
+  assert(JSON.stringify((await page.evaluate(() => window.__labelAtSwitch))[1]) === '[false,"Observed sky"]', 'the label turns back to "Observed sky" with the sky');
+  await checkAllSizes('Observed sky', 'back in the sky');
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

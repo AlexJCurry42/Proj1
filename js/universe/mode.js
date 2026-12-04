@@ -181,8 +181,9 @@ function buildChrome() {
     fontSize: '13px', fontWeight: '600', left: 'calc(12px + var(--safe-left))', bottom: 'calc(12px + var(--safe-bottom))' });
   homeBtn.addEventListener('click', () => { camera.set({ focus: VIEWS.earth.focus }); invalidate(); });
   readout = el('div', { id: 'universe-readout', className: 'glass-panel' });
+  // Below the switch and the view label under it ("3D map", js/mapentry.js).
   readout.setAttribute('role', 'status');
-  Object.assign(readout.style, { display: 'none', position: 'fixed', zIndex: '46', top: 'calc(56px + var(--safe-top))', left: 'calc(12px + var(--safe-left))',
+  Object.assign(readout.style, { display: 'none', position: 'fixed', zIndex: '46', top: 'calc(86px + var(--safe-top))', left: 'calc(12px + var(--safe-left))',
     padding: '6px 10px', fontSize: '12px', lineHeight: '1.45', maxWidth: 'calc(100vw - 24px)', pointerEvents: 'none' });
   document.body.append(legend, infoBtn, exitBtn, homeBtn, readout);
 }

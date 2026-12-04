@@ -81,12 +81,35 @@ function addWorldSwitch() {
   };
   const sky = option('Sky', false), universe = option('Universe', true);
   group.append(sky, universe);
-  document.body.append(group);
+  // The name of the view on screen, under the switch: a polite live region,
+  // never focusable, so a change is read out without moving anyone.
+  const label = document.createElement('div');
+  label.id = 'view-label';
+  label.className = 'view-label';
+  label.setAttribute('role', 'status');
+  label.setAttribute('aria-live', 'polite');
+  label.textContent = viewLabelText('off');
+  document.body.append(group, label);
   document.addEventListener('universe:state', (e) => {
-    const on = /** @type {CustomEvent<{state: string}>} */ (e).detail.state === 'on';
+    const state = /** @type {CustomEvent<{state: string}>} */ (e).detail.state;
+    const on = state === 'on';
     sky.setAttribute('aria-checked', String(!on));
     universe.setAttribute('aria-checked', String(on));
+    label.textContent = viewLabelText(on ? 'on' : 'off');
   });
+}
+
+/**
+ * The always-visible label naming the view on screen (docs/universe/JOURNEY.md
+ * 4, decision 40). It names what is SEEN: the map only once js/universe/mode.js
+ * has switched the scene over (its 'universe:state' event, fired in the same
+ * task as the switch). While the map is loading, or after it failed to open,
+ * the sky is what is on screen, so the label says so.
+ * @param {'off'|'loading'|'on'|'failed'} state the map's state
+ * @returns {'Observed sky'|'3D map'}
+ */
+export function viewLabelText(state) {
+  return state === 'on' ? '3D map' : 'Observed sky';
 }
 
 /**

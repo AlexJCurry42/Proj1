@@ -3373,6 +3373,39 @@ await test('universe/mode: lazy, behind the development switch, and in step with
   assert.match(entry, /addEventListener\('universe:state'/);
 });
 
+await test('mapentry: the view label names what is on screen; the map only once it has the screen', async () => {
+  const { viewLabelText } = await import('../js/mapentry.js');
+  assert.equal(viewLabelText('off'), 'Observed sky');
+  assert.equal(viewLabelText('on'), '3D map');
+  // Loading or failed: the sky is still what is seen, so nothing names the map yet.
+  assert.equal(viewLabelText('loading'), 'Observed sky');
+  assert.equal(viewLabelText('failed'), 'Observed sky');
+  // It changes with the scene: mode.js fires the event in the same call that switches the scene over.
+  const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const mode = read('js/universe/mode.js');
+  assert.match(mode, /document\.body\.classList\.add\('cosmos-on', 'universe-on'\);[^]*?announce\('on', 'request'\);/);
+  assert.match(read('js/mapentry.js'), /label\.textContent = viewLabelText\(on \? 'on' : 'off'\);/);
+});
+
+await test('universe/layers/bodies: a depth-only pass is not counted as drawn', async () => {
+  const { createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+  const noop = () => {};
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : noop) });
+  const program = () => ({ handle: {}, attributes: {}, uniforms: {} });
+  const renderer = /** @type {any} */ ({ gl, program, vertexArray: () => ({}), buffer: () => ({}), free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop });
+  const layer = /** @type {any} */ (createBodiesLayer());
+  layer.init(renderer);
+  layer.setState({ positionsM: { sun: [0, 0, 0], earth: [1.5e11, 0, 0] }, orbitsAu: {} });
+  const fs = {};
+  layer.prepare(fs);
+  layer.opaque(fs, { kind: 'opaque', depthOnly: true });
+  assert.equal(layer.stats().drawn, 0, 'the depth-only pass draws nothing visible');
+  layer.opaque(fs, { kind: 'opaque' });
+  assert.equal(layer.stats().drawn, 2, 'the visible pass counts each body once');
+  layer.opaque(fs, { kind: 'opaque', depthOnly: true });
+  assert.equal(layer.stats().drawn, 2, 'a later depth-only pass adds nothing');
+});
+
 // ------------------------------------------- startup and capabilities ---
 
 // A fake browser for js/capabilities.js: each capability on or off.

@@ -145,7 +145,7 @@ export function createBodiesLayer() {
       return { want: 0, bytes };
     },
 
-    opaque(fs) {
+    opaque(fs, pass) {
       if (prepared?.fs !== fs || !state) return;
       const sun = state.positionsM.sun;
       const u = bodyProgram.uniforms;
@@ -169,7 +169,8 @@ export function createBodiesLayer() {
           gl.uniform1i(u.uMap, 0);
         }
         gl.drawElements(gl.TRIANGLES, sphereIndexCount, gl.UNSIGNED_SHORT, 0);
-        drawn++;
+        // A depth-only pass draws nothing visible: only the visible pass counts.
+        if (!pass.depthOnly) drawn++;
       }
     },
 
