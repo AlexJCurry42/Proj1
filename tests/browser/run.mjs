@@ -5187,8 +5187,15 @@ await scenario('service worker: the map\'s data files are cached by path: a seco
   assert(buildHits() === 0, `a second visit must fetch no build file: ${JSON.stringify(SRV.hits)}`);
   assert(SRV.hits['/universe/meta.json'] >= 1, 'meta.json is asked of the network');
   // A deploy: a new shell version takes over; still zero requests for the build's files.
+  // The app reloads once when a new version takes control (js/swboot.js): wait
+  // for that reload before fetching, or it cuts the page's fetches short
+  // (WebKit: "TypeError: Load failed").
+  const n = await loads(page);
   SRV.body['/sw.js'] = SW_SRC.replace(`'${SW_VERSION}'`, `'${SW_VERSION}-next'`);
-  await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update(); });
+  await page.evaluate(async () => { const r = await navigator.serviceWorker.getRegistration(); await r.update(); }).catch(() => { /* the reload can cut it short */ });
+  await page.waitForFunction((x) => Number(sessionStorage.getItem('loads') || 0) > x, n, { timeout: 60000 })
+    .catch(() => { throw new Error('the new shell version never reloaded the page'); });
+  await page.waitForLoadState('domcontentloaded');
   await page.waitForFunction((v) => caches.keys().then((k) => k.includes(v)), `${SW_VERSION}-next`, { timeout: 60000 });
   await page.waitForFunction(() => navigator.serviceWorker.controller && new Promise((res) => { const ch = new MessageChannel(); ch.port1.onmessage = (e) => res(/-next$/.test(e.data.version)); navigator.serviceWorker.controller.postMessage({ type: 'dsa-version' }, [ch.port2]); }), null, { timeout: 60000 });
   for (const k of Object.keys(SRV.hits)) delete SRV.hits[k];
