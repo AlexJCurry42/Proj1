@@ -12,6 +12,7 @@ import pytest
 
 from tools.universe import meta, tiers, upc
 from tools.universe._container import FormatError
+from tools.universe.builders import cic as cic_mod
 from tools.universe.builders import (fill, fill_output, fill_sample, fill_sim, fill_tags, fill_target,
                                      fill_validate)
 
@@ -157,6 +158,63 @@ def test_alpha_fit_recovers_the_exponent(synthetic):
     target_sigma2 = real['sigma2_fill_at_alpha']
     fit = fill_sample.fit_alpha(xyz, ln_d, n, shell, target_sigma2)
     assert fit['alpha'] == pytest.approx(real['alpha'], abs=0.03)
+
+
+def _expected_cic(parts, shell):
+    """Counts-in-cells statistic the sampled fill would have on average: the
+    particles weighted by their selection probability (fill_sample docstring)."""
+    xyz = np.concatenate([p[0] for p in parts])
+    w = np.concatenate([p[1] for p in parts])
+    _, lo, hi, cell = shell
+    slot, n_cells = cic_mod.assign_cells(xyz, lo, hi, cell)
+    return cic_mod.statistic(slot, n_cells, w).sigma2, float(w[slot >= 0].sum())
+
+
+def test_a_cross_fade_of_two_levels_keeps_the_clumpiness():
+    """Two levels are independent realisations: mixed with weights w and 1 - w
+    their counts in cells add in quadrature, and the fill in a cross-fade was
+    (w^2 + (1 - w)^2) as clumpy as either level, though each was calibrated
+    to the real catalogue (the 400-550 Mpc shell, where L1 hands over to L2,
+    failed the gate at 0.815). Each level calibrated the way run_level does
+    it must give a mix as clumpy as the real value, at the same mean density.
+    The cross-fade spans the whole box so that w is near 1/2 in every cell
+    measured (110-190 Mpc, 20 Mpc cells): before, the ratio was about 0.5."""
+    real = 1.0
+    cic = {'cic_r_lo_mpc': [110.0], 'cic_r_hi_mpc': [190.0], 'cic_cell_mpc': [20.0], 'cic_sigma2': [real]}
+    inner = fill_sim.Level('A', 0, 600.0, 96, 0.0, 300.0, 0.0, 300.0)       # fades out over 0-300 Mpc
+    outer = fill_sim.Level('B', 1, 600.0, 96, 0.0, 300.0, 300.0, 0.0)       # fades in over the same
+    r_test = np.linspace(0.0, 299.0, 50)
+    assert np.allclose(inner.weight(r_test) + outer.weight(r_test), 1.0)
+    table = fill_sim.linear_power()
+    mixed, plain = [], []
+    for level in (inner, outer):
+        field = fill_sim.make_displacement(level, 7, table, FLAT, log=None)
+        bias = fill_sim.bias_field(field)
+        _, xyz = fill_sim.positions(field, 0, level.grid)
+        r = np.sqrt(np.einsum('ij,ij->i', xyz, xyz))
+        d = bias.at(xyz).astype(np.float64)
+        shells = fill_sample.calibration_shells(cic, level)
+        assert shells == [(0, 110.0, 190.0, 20.0)]
+        cal = {'xyz': xyz, 'ln_d': np.log(d), 'n': np.ones(len(xyz))}
+        fits = [fill_sample.fit_alpha(cal['xyz'], cal['ln_d'], cal['n'], shells[0], real)]
+        centre = [0.5 * (fits[0]['r_lo'] + fits[0]['r_hi'])]
+        boosts = fill_sample.blend_boosts(level, shells, cal, cic, fits)
+        r0, width, nbins = fill_sample._radial_bins(level)
+        b = np.floor((r - r0) / width).astype(np.int64)
+        ok = (b >= 0) & (b < nbins)
+        j = np.clip(np.searchsorted(fill_sample.LN_D_EDGES, np.log(d[ok])) - 1, 0, len(fill_sample.LN_D_EDGES) - 2)
+        hist = np.zeros((nbins, len(fill_sample.LN_D_EDGES) - 1))
+        np.add.at(hist, (b[ok], j), 1.0)
+        for out, alpha in ((mixed, fill_sample.AlphaProfile(centre, [fits[0]['alpha']], level=level, boosts=boosts)),
+                           (plain, fill_sample.AlphaProfile(centre, [fits[0]['alpha']]))):
+            a = alpha(r)
+            norm = fill_sample.AlphaNorm(hist, r0, width, alpha)
+            out.append((xyz, level.weight(r) * np.exp(a * np.log(d)) / norm(r, a)))
+    sigma2_mixed, total_mixed = _expected_cic(mixed, (0, 110.0, 190.0, 20.0))
+    sigma2_plain, total_plain = _expected_cic(plain, (0, 110.0, 190.0, 20.0))
+    assert sigma2_plain / real < 0.75                        # the loss the boost repairs
+    assert abs(sigma2_mixed / real - 1) < 0.10, (sigma2_mixed, sigma2_plain)
+    assert abs(total_mixed / total_plain - 1) < 0.02
 
 
 # --------------------------------------------- end to end, honesty, tiers --

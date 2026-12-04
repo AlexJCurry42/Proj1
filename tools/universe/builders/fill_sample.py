@@ -14,6 +14,10 @@ For one level (DATA-DESIGN.md 3.3 and 3.4 steps 3-4):
    selection probability is exactly the expected variance of the sampled
    catalogue, so alpha is found by bisection without random draws. Between
    shell centres alpha is interpolated linearly, beyond them held constant.
+   In a cross-fade between two levels (independent realisations, so their
+   variances add with weights w^2 and (1 - w)^2) each level is fitted again
+   to the real variance times 1 / (w^2 + (1 - w)^2) (blend_gain,
+   blend_boosts): the mix is then as clumpy as the real catalogue.
 4. Which particles become fill galaxies is decided by one deterministic
    uniform u per particle (tools.universe.tiers.uniform of its index), never
    by a random stream:
@@ -47,15 +51,114 @@ def namespace(seed: int, level: fill_sim.Level, what: str = 'select') -> str:
 
 
 class AlphaProfile:
-    """alpha(r): linear between fitted shell centres, constant beyond."""
+    """alpha(r): linear between fitted shell centres, constant beyond.
 
-    def __init__(self, centres, values):
+    With `level` and `boosts`, raised inside the level's cross-fades so that
+    the mix of two independent levels is as clumpy as each (blend_gain):
+    boosts are (r_lo, r_hi, alphas) per calibration shell, alphas fitted at
+    the real variance times each of BLEND_GAINS; at r the shell containing r
+    (else the nearest) gives alpha(gain) - alpha(1), added to the profile."""
+
+    def __init__(self, centres, values, level=None, boosts=None):
         order = np.argsort(centres)
         self.centres = np.asarray(centres, dtype=np.float64)[order]
         self.values = np.asarray(values, dtype=np.float64)[order]
+        self.level = level
+        self.boosts = list(boosts or [])
 
     def __call__(self, r):
-        return np.interp(r, self.centres, self.values)
+        r = np.asarray(r, dtype=np.float64)
+        alpha = np.interp(r, self.centres, self.values)
+        if self.level is None or not self.boosts:
+            return alpha
+        flat_r, alpha = r.ravel(), alpha.ravel()
+        gain = blend_gain(self.level, flat_r)
+        fading = np.flatnonzero(gain > 1.0)
+        rf = flat_r[fading]
+        # each radius to the shell it is in, else the nearest one
+        nearest = np.argmin(np.stack([np.maximum(lo - rf, rf - hi) for lo, hi, _ in self.boosts]), axis=0)
+        for k, (_, _, table) in enumerate(self.boosts):
+            rows = fading[nearest == k]
+            alpha[rows] += np.interp(gain[rows], BLEND_GAINS, table) - table[0]
+        return alpha.reshape(r.shape)
+
+
+# Variance gains at which a shell met by a cross-fade is fitted again (the
+# largest possible is 2, in the middle of a cross-fade).
+BLEND_GAINS = (1.0, 1.25, 1.5, 1.75, 2.0)
+
+
+def blend_gain(level: fill_sim.Level, r):
+    """1 / (w^2 + (1 - w)^2), w the level's blend weight at r: 1 outside its
+    cross-fades, 2 in their middle.
+
+    The two levels of a cross-fade are independent realisations. Mixed with
+    weights w and 1 - w (fill_sim.design_levels: the weights of overlapping
+    levels sum to 1), the variance of their counts in cells adds in
+    quadrature: (w^2 + (1 - w)^2) of each level's, half of it mid-way, though
+    each level is calibrated to the real counts. Each level is therefore made
+    clumpier there by this factor (a larger alpha, fitted the same way), and
+    the mix is as clumpy as the real catalogue again."""
+    w = np.clip(level.weight(r), 0.0, 1.0)
+    return 1.0 / (w * w + (1.0 - w) ** 2)
+
+
+def blend_boosts(level, shells, cal, cic, fits):
+    """(r_lo, r_hi, alphas at BLEND_GAINS) for the calibration shells that the
+    level's cross-fades fall in, or nearest to them; fits are the plain fits
+    of those shells (alpha at gain 1)."""
+    zones = []
+    if level.blend_in > 0:
+        zones.append((level.r_lo, level.r_lo + level.blend_in))
+    if level.blend_out > 0:
+        zones.append((level.r_hi - level.blend_out, level.r_hi))
+    if not zones or not shells:
+        return []
+    los = np.array([s[1] for s in shells])
+    his = np.array([s[2] for s in shells])
+    wanted = set()
+    for a, b in zones:
+        hit = np.flatnonzero((los < b) & (his > a))
+        if len(hit):
+            wanted.update(int(k) for k in hit)
+        else:
+            mid = 0.5 * (a + b)
+            wanted.add(int(np.argmin(np.maximum(los - mid, mid - his))))
+    out = []
+    for k in sorted(wanted):
+        shell, fit = shells[k], fits[k]
+        alphas = [fit['alpha']]
+        for gain in BLEND_GAINS[1:]:
+            alphas.append(fit_alpha(cal['xyz'], cal['ln_d'], cal['n'], shell, cic['cic_sigma2'][shell[0]] * gain)['alpha'])
+        out.append((shell[1], shell[2], np.maximum.accumulate(alphas)))
+    return out
+
+
+class AlphaNorm:
+    """<d^alpha>_r, the mean over the level's particles at radius r, for the
+    alpha each particle is given: from the per-radius histogram of ln(1 + d),
+    tabulated per radial bin over the range of alpha(r) and interpolated in
+    log (alpha changes within a bin in a cross-fade, so the bin centre's
+    alpha would not do)."""
+
+    def __init__(self, hist, r0: float, width: float, alpha, n_alpha: int = 33):
+        self.r0, self.width, self.nbins = r0, width, hist.shape[0]
+        a = alpha(r0 + np.linspace(0.0, self.nbins, 8 * self.nbins + 1) * width)
+        self.a_lo, a_hi = float(a.min()), float(a.max())
+        self.grid = np.linspace(self.a_lo, a_hi, n_alpha) if a_hi > self.a_lo + 1e-9 else np.array([self.a_lo])
+        centres_ln = 0.5 * (LN_D_EDGES[1:] + LN_D_EDGES[:-1])
+        counts = hist.sum(axis=1)
+        mean = (hist @ np.exp(np.outer(centres_ln, self.grid))) / np.maximum(counts, 1)[:, None]
+        self.log_table = np.log(np.where(counts[:, None] > 0, mean, 1.0))
+
+    def __call__(self, r, a):
+        b = np.clip(np.floor((np.asarray(r) - self.r0) / self.width).astype(np.int64), 0, self.nbins - 1)
+        if len(self.grid) == 1:
+            return np.exp(self.log_table[b, 0])
+        x = np.clip((np.asarray(a) - self.a_lo) / (self.grid[1] - self.grid[0]), 0.0, len(self.grid) - 1.0)
+        i = np.minimum(np.floor(x).astype(np.int64), len(self.grid) - 2)
+        f = x - i
+        return np.exp(self.log_table[b, i] * (1.0 - f) + self.log_table[b, i + 1] * f)
 
 
 def _radial_bins(level: fill_sim.Level):
@@ -178,7 +281,15 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
                     f'(cell {fit["cell"]:.0f}): sigma2 real {fit["sigma2_real"]:.3f}, fill '
                     f'{fit["sigma2_fill_at_alpha"]:.3f} (alpha 0: {fit["sigma2_fill_alpha0"]:.3f})'
                     + (f'  [{fit["flag"]}]' if fit['flag'] else ''))
-        alpha = AlphaProfile([0.5 * (f['r_lo'] + f['r_hi']) for f in fits], [f['alpha'] for f in fits])
+        boosts = blend_boosts(level, shells, cal, cic, fits)
+        for lo, hi, table in boosts:
+            if log:
+                log(f'  {level.name} cross-fade alpha for {lo:.0f}-{hi:.0f} Mpc at variance x '
+                    + ', '.join(f'{g:g}: {a:.3f}' for g, a in zip(BLEND_GAINS, table)))
+        alpha = AlphaProfile([0.5 * (f['r_lo'] + f['r_hi']) for f in fits], [f['alpha'] for f in fits],
+                             level=level, boosts=boosts)
+        stats['cross_fade_alpha'] = [{'r_lo': lo, 'r_hi': hi, 'variance_gain': list(BLEND_GAINS),
+                                      'alpha': [round(float(a), 3) for a in table]} for lo, hi, table in boosts]
     else:
         alpha = AlphaProfile([0.0], [fallback_alpha])
     del cal
@@ -186,12 +297,7 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
     stats['alpha_fallback'] = None if fits else fallback_alpha
     stats['timings_s']['calibration'] = time.time() - t0
 
-    # <d^alpha> per radial bin, from the histogram.
-    centres_ln = 0.5 * (LN_D_EDGES[1:] + LN_D_EDGES[:-1])
-    a_bin = alpha(r0 + (np.arange(nbins) + 0.5) * width)
-    counts = hist.sum(axis=1)
-    norm = np.where(counts > 0, (hist * np.exp(a_bin[:, None] * centres_ln[None, :])).sum(axis=1)
-                    / np.maximum(counts, 1), 1.0)
+    norm = AlphaNorm(hist, r0, width, alpha)
 
     # Pass B: sampling.
     p_cap = 1.0 / f_max
@@ -207,8 +313,8 @@ def run_level(level: fill_sim.Level, seed: int, target, cic: dict | None, f_max:
         use = blend > 0
         index, xyz, r, blend = index[use], xyz[use], r[use], blend[use]
         d = bias.at(xyz).astype(np.float64)
-        b = np.clip(np.floor((r - r0) / width).astype(np.int64), 0, nbins - 1)
-        p = blend * target.density(r) * np.exp(alpha(r) * np.log(d)) / norm[b] / nbar
+        a = alpha(r)
+        p = blend * target.density(r) * np.exp(a * np.log(d)) / norm(r, a) / nbar
         expected += p.sum()
         over = np.maximum(p - p_cap, 0.0)
         lost_cap += over.sum()

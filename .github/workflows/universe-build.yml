@@ -198,7 +198,9 @@ jobs:
       - name: Assemble meta.json and validate (Python)
         env:
           BUILD: ${{ steps.id.outputs.build }}
-        run: python -m tools.universe.assemble "$RUNNER_TEMP/out" "$BUILD" --forbid-fixture
+        run: |
+          python -m tools.universe.assemble "$RUNNER_TEMP/out" "$BUILD" --forbid-fixture
+          node tools/universe/first_open.mjs "$RUNNER_TEMP/out" phone
       - name: Check with the app's decoders (JavaScript)
         run: node tools/universe/check_build.mjs "$RUNNER_TEMP/out" --forbid-fixture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
