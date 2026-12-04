@@ -74,6 +74,7 @@ const MARKER_LAYERS = ['landmarks', 'structures', 'clusters'];
 // ---- module state (one instance ever) ----
 let active = false;
 // Chrome: built once, tiny, kept.
+let sliceBtn = null, realOnlyBtn = null;
 let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null, solarNote = null;
 let webNote = null, galaxyNote = null;
 /** The fill has loaded; "Real data only" is on (then nothing simulated is drawn or explained). */
@@ -124,6 +125,16 @@ function noteExploring() {
 const ICON_X = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="7" y1="7" x2="17" y2="17"/><line x1="17" y1="7" x2="7" y2="17"/></svg>';
 const ICON_LEGEND = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="8" r="1.6" fill="currentColor"/><line x1="10.5" y1="8" x2="19" y2="8"/><circle cx="6.5" cy="16" r="1.6" fill="currentColor"/><line x1="10.5" y1="16" x2="19" y2="16"/></svg>';
 
+// A toggle button for one of the web's switches: aria-pressed carries its state.
+/** @param {string} label @param {string} title @param {(on: boolean) => void} set */
+function switchButton(label, title, set) {
+  const b = Object.assign(document.createElement('button'), { className: 'glass-btn', textContent: label, title });
+  b.setAttribute('aria-pressed', 'false');
+  Object.assign(b.style, { width: 'auto', height: '30px', padding: '0 12px', marginRight: '8px', fontSize: '12px', display: 'inline-flex' });
+  b.addEventListener('click', () => set(b.getAttribute('aria-pressed') !== 'true'));
+  return b;
+}
+
 function buildChrome() {
   if (legend) return;
   const el = (tag, props, ...children) => {
@@ -148,6 +159,9 @@ function buildChrome() {
     // Shown while a galaxy model is loaded and in view: what is real, what is modelled, what is simulated.
     galaxyNote = el('p', { className: 'cosmos-key', hidden: true }),
     dataNote = el('p', { className: 'cosmos-hint', hidden: true }),
+    // The web's two switches (ENGINE-DESIGN 5.4). Here until the map menu (decision 10) exists to hold them.
+    el('div', { className: 'universe-switches' }, sliceBtn = switchButton('Slice', 'Thin the view to a slice through the centre, to read walls and filaments', universeSetSlice),
+      realOnlyBtn = switchButton('Real data only', 'Hide the simulated points', universeSetRealOnly)),
     el('p', { className: 'cosmos-credit', textContent: 'In development. Drag to turn, pinch or scroll to zoom; arrow keys and + and − work too.' }),
     close);
   legend.setAttribute('role', 'region');
@@ -627,6 +641,7 @@ export function universeDebug() {
     gpu: renderer ? renderer.live() : null,
     light: renderer ? renderer.light() : null,
     workers: decodeWorkersAlive(),
+    switches: { slice, realOnly },
     budget: governor ? { ...governor.budget({ moving: false }), moving: governor.budget({ moving: true }).points, scale: governor.scale?.() ?? 1 } : null,
     demand,
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
@@ -692,6 +707,7 @@ export function universeProject(posM) {
  */
 export function universeSetRealOnly(on) {
   realOnly = !!on;
+  realOnlyBtn?.setAttribute('aria-pressed', String(realOnly));
   scene?.setRealOnly(realOnly);
   if (simulatedNote) simulatedNote.hidden = !fillReady || realOnly;
   renderer?.touch();
@@ -704,6 +720,7 @@ export function universeSetRealOnly(on) {
  */
 export function universeSetSlice(on) {
   slice = !!on;
+  sliceBtn?.setAttribute('aria-pressed', String(slice));
   scene?.setSlice(slice);
   renderer?.touch();
   invalidate();

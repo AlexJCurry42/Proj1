@@ -3607,6 +3607,26 @@ await scenario('universe map: the governor lowers the point budget under forced 
   await ctx.close();
 });
 
+await scenario('universe map: the Slice switch thins the focal slab and "Real data only" hides the fill; the exposure is measured again after each', async () => {
+  const { ctx, page, debug, until } = await mapLab(DEVICES.desktop);
+  await until((x) => x.layers.web_real?.drawn > 0 && x.layers.web_fill?.drawn > 0 && x.workers === 0 && !x.looping, 'the web and the fill must draw');
+  await page.evaluate(() => window.__map.universeSetView({ focus: [0, 0, 0], logD: 25.3 }));
+  await until((x) => !x.looping, 'the view must settle');
+  const sumOf = () => page.evaluate(() => { const r = window.__map.universeReadPixels(); const b = atob(r.data); let n = 0; for (let i = 0; i < b.length; i += 4) n += b.charCodeAt(i) + b.charCodeAt(i + 1) + b.charCodeAt(i + 2); return n; });
+  const before = { d: await debug(), sum: await sumOf() };
+  await page.click('#cosmos-legend button:has-text("Slice")');
+  const sliced = await until((x) => x.switches.slice && !x.looping && x.light.measurements > before.d.light.measurements, 'Slice must be measured again');
+  const afterSlice = await sumOf();
+  assert(await page.evaluate(() => document.querySelector('#cosmos-legend button[aria-pressed="true"]')?.textContent) === 'Slice', 'the switch shows its state');
+  assert(Math.abs(afterSlice - before.sum) > 0.02 * before.sum, `Slice must change what is drawn: ${before.sum} -> ${afterSlice}`);
+  await page.click('#cosmos-legend button:has-text("Real data only")');
+  const real = await until((x) => x.switches.realOnly && !x.looping && x.layers.web_fill.drawn === 0, '"Real data only" must hide the fill');
+  assert(real.layers.web_real.drawn > 0, 'measured points stay');
+  console.log(`      exposure: ${before.d.light.exposure.toFixed(4)} -> Slice ${sliced.light.exposure.toFixed(4)} -> real only ${real.light.exposure.toFixed(4)}; pixels ${before.sum} -> ${afterSlice}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('universe map: ?universe=1 opens the map on the whole universe, draws the web from meta.json, and returns to the sky', async () => {
   // Without the switch nothing changes: the old row, and not one byte of js/universe/ fetched.
   {
