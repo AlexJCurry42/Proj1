@@ -148,6 +148,32 @@ def published_source(universe_dir) -> Source | None:
     return s
 
 
+def run_source(directory, rank: int, allowed) -> Source:
+    """An earlier run's kept output. Either the loose files a builder wrote
+    (with its manifest fragments beside them), or a build the run assembled
+    itself: meta.json, the files in the folder it names, and any manifest
+    fragments kept elsewhere in the artifact. A layer asked for by name that
+    the run does not hold stops the build: it must never go missing quietly."""
+    directory = Path(directory)
+    if (directory / meta.META_NAME).is_file():
+        s = published_source(directory)
+        s.name, s.rank = f'run {directory.name}', rank
+        if allowed is not None:
+            s.layers = {layer: files for layer, files in s.layers.items() if layer in allowed}
+        for frag_path in sorted(directory.rglob('*.json')):
+            if frag_path.is_file() and _is_fragment(frag_path):
+                frag = json.loads(frag_path.read_text(encoding='utf-8'))
+                for key in ('credits', 'accuracy', 'nr'):
+                    for k, v in (frag.get(key) or {}).items():
+                        getattr(s, key).setdefault(k, v)      # the run's own meta.json wins
+    else:
+        s = _scan(Source(f'run {directory.name}', rank, _files_root(directory)), allowed)
+    missing = sorted((allowed or set()) - set(s.layers))
+    if missing:
+        raise FormatError(f'{s.name} holds no {", ".join(missing)} layer (it has: {", ".join(sorted(s.layers)) or "none"})')
+    return s
+
+
 def parse_source_arg(text: str):
     """'DIR' or 'DIR:layer,layer' -> (Path, set of layers or None)."""
     directory, _, layers = text.partition(':')
@@ -254,7 +280,7 @@ def main(argv=None) -> int:
                 sources.append(p)
         for i, text in enumerate(args.source, start=1):
             directory, allowed = parse_source_arg(text)
-            sources.append(_scan(Source(f'run {directory.name}', i, _files_root(directory)), allowed))
+            sources.append(run_source(directory, i, allowed))
         if args.fresh and Path(args.fresh).is_dir():
             sources.append(_scan(Source('this run', len(args.source) + 1, Path(args.fresh)), None))
         build = gather(args.out, sources)

@@ -82,6 +82,27 @@ class Gather(unittest.TestCase):
             self.run_gather([run])
 
 
+class RunThatKeptABuild(unittest.TestCase):
+    """An earlier run may keep an assembled build (meta.json and a build
+    folder among other folders), as the fill engineer's dev run did."""
+
+    def test_layers_come_from_its_meta_json_with_their_credits(self):
+        s = gather.run_source(FIXTURE, 1, {'web_fill'})
+        self.assertEqual(sorted(s.layers), ['web_fill'])
+        self.assertTrue(all(path.is_file() for path, _, _ in s.layers['web_fill']))
+        self.assertIn('simulated', s.credits)
+
+    def test_a_layer_it_does_not_hold_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / '123'
+            shutil.copytree(FIXTURE, run)
+            m = json.loads((run / 'meta.json').read_text(encoding='utf-8'))
+            m['files'] = [f for f in m['files'] if f['layer'] != 'web_fill']
+            (run / 'meta.json').write_text(json.dumps(m), encoding='utf-8')
+            with self.assertRaisesRegex(FormatError, 'holds no web_fill layer'):
+                gather.run_source(run, 1, {'web_fill'})
+
+
 class Landmarks(unittest.TestCase):
     """A refused check keeps the last verified item; a contradiction drops it."""
 
