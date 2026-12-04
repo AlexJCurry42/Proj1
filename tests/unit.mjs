@@ -1964,7 +1964,14 @@ await test('release gate: every push runs the required checks, and only a commit
     assert.match(wf(f), /\non:\n  workflow_call:/, `${f} is called by the gate`);
     assert.doesNotMatch(wf(f), /\n  push:/, `${f} must not run on push by itself`);
   }
-  assert.match(wf('browser-tests.yml'), /engine: chromium, shard: 1\/1 /, 'Chromium, whole');
+  for (const i of [1, 2, 3]) assert.ok(wf('browser-tests.yml').includes(`{ engine: chromium, shard: ${i}/3 }`), `Chromium shard ${i} of 3`);
+  // A quote inside a single-quoted description once made a whole workflow file invalid (no dispatch, no run).
+  for (const f of ['checks.yml', 'browser-tests.yml', 'universe-build.yml', 'universe-dev.yml', 'data-refresh.yml']) {
+    for (const [i, line] of wf(f).split('\n').entries()) {
+      const m = /^\s+(?:description|name): '(.*)'\s*$/.exec(line);
+      if (m) assert.ok(!/(^|[^'])'([^']|$)/.test(m[1]), `${f}:${i + 1} has an unescaped quote inside a quoted string`);
+    }
+  }
   for (const i of [1, 2, 3, 4]) assert.ok(wf('browser-tests.yml').includes(`{ engine: webkit, shard: ${i}/4 }`), `WebKit shard ${i} of 4`);
   assert.match(wf('browser-tests.yml'), /SHARD: \$\{\{ matrix\.shard \}\}/, 'the shard reaches the runner');
   // One name for branch protection: it runs always and fails unless all three succeeded.
