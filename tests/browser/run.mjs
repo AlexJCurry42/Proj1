@@ -1111,6 +1111,39 @@ await scenario('spectrum: a band change never tears down the base (no black flas
   await ctx.close();
 });
 
+// The same promise through the dispatcher: a band applied from a link pasted
+// into the open tab, then restored by Back and Forward (js/commands.js,
+// 'view.apply' -> 'survey.select'), never shows black on the way.
+await scenario('spectrum: a band applied from a link, then by Back and Forward, never goes black', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false,
+    sky: ({ sv }) => (sv.id === 'P/2MASS/color' ? 'live' : { after: 900, then: 'live' })
+  });
+  await waitForBand(page, 'P/2MASS/color', 15000, 'the boot band: ');
+  const at = await page.evaluate(() => { const [ra, dec] = window.__aladin.getRaDec(); return { ra, dec, fov: window.__aladin.getFov()[0] }; });
+  // The same spot each time, so only the band changes.
+  const link = (id) => `#ra=${at.ra.toFixed(5)}&dec=${at.dec.toFixed(5)}&fov=${at.fov.toFixed(3)}&survey=${encodeURIComponent(id)}&v=1`;
+  const GAIA = 'P/Gaia/color', DSS = 'P/DSS2/color';
+  const watch = async (id, what) => {
+    for (const t0 = Date.now(); Date.now() - t0 < 15000;) {
+      const b = await skyBand(page);
+      assert(b.luma > 30, `${what}: the disc went dark during the switch (luma ${b.luma.toFixed(0)}, ${b.name})`);
+      if (b.id === id) return;
+    }
+    throw new Error(`${what}: ${id} never arrived (showing ${(await skyBand(page)).name})`);
+  };
+  await page.evaluate((h) => { location.hash = h; }, link(GAIA));
+  await watch(GAIA, 'a link to Gaia');
+  await page.evaluate((h) => { location.hash = h; }, link(DSS));
+  await watch(DSS, 'a link to DSS2');
+  await page.evaluate(() => history.back());
+  await watch(GAIA, 'Back to Gaia');
+  await page.evaluate(() => history.forward());
+  await watch(DSS, 'Forward to DSS2');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 // ============================================ the sky must never be black ===
 // Everything below runs on the fake sky (routeSky): each band paints its own
 // colour, so these assert what is ACTUALLY on screen, and each scenario
