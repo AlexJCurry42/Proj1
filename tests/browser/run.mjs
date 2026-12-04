@@ -2081,6 +2081,199 @@ await scenario('search: "Searching…" shows only while the current search is on
   await ctx.close();
 });
 
+// ---- navigation (js/navstate.js, js/commands.js; docs/how-it-works/navigation.md) ----
+// The page's own modules, reached the way the suite reaches js/testhooks.js.
+const navHooks = (page) => page.evaluate(async () => {
+  window.__nav = { owner: await import('/js/cameraowner.js'), commands: await import('/js/commands.js') };
+});
+const skyNow = (page) => page.evaluate(() => {
+  const [ra, dec] = window.__aladin.getRaDec();
+  const h3 = document.getElementById('detail-panel').hidden ? null : document.querySelector('#detail-content h3')?.textContent || null;
+  return { ra, dec, fov: window.__aladin.getFov()[0], panel: h3, entries: history.length, owner: window.__nav.owner.viewOwner(), hash: location.hash };
+});
+const sepDeg = (a, b) => {
+  const r = Math.PI / 180;
+  const c = Math.sin(a.dec * r) * Math.sin(b.dec * r) + Math.cos(a.dec * r) * Math.cos(b.dec * r) * Math.cos((a.ra - b.ra) * r);
+  return Math.acos(Math.min(1, Math.max(-1, c))) / r;
+};
+// Settled at a place: nobody holds the view, and it is within `tol` degrees.
+const settledAt = (page, at, tol, what) => waitFor(page, ([ra, dec, t]) => {
+  if (window.__nav.owner.viewOwner() !== null) return false;
+  const [r0, d0] = window.__aladin.getRaDec();
+  const k = Math.PI / 180;
+  const c = Math.sin(d0 * k) * Math.sin(dec * k) + Math.cos(d0 * k) * Math.cos(dec * k) * Math.cos((r0 - ra) * k);
+  return Math.acos(Math.min(1, Math.max(-1, c))) / k < t;
+}, [at.ra, at.dec, tol], 15000, what);
+const M31 = { ra: 10.6847, dec: 41.269 };
+const M42 = { ra: 83.8221, dec: -5.3911 };
+const SGR = { ra: 266.41683, dec: -29.007811 };
+
+await scenario('navigation: Back and Forward restore the view and the selection; pans never add history', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  await navHooks(page);
+  await watchToasts(page);
+  const start = await skyNow(page);
+  const search = async (q, at, panel) => {
+    await page.fill('#search-input', q);
+    await page.press('#search-input', 'Enter');
+    await waitFor(page, (re) => new RegExp(re).test(document.querySelector('#detail-content h3')?.textContent || ''), panel, 8000, `${q} in the panel`);
+    await settledAt(page, at, 0.05, `${q} landed`);
+  };
+  await search('M31', M31, 'Andromeda');
+  const atM31 = await skyNow(page);
+  assert(atM31.entries === start.entries + 1, `a search is a deliberate navigation: one new history entry (${start.entries} -> ${atM31.entries})`);
+  // A pan by hand, then the address catches up: still the same entry.
+  await page.mouse.move(300, 350);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) await page.mouse.move(300 + i * 10, 350, { steps: 1 });
+  await page.mouse.up();
+  await page.waitForTimeout(900);
+  const panned = await skyNow(page);
+  assert(panned.entries === atM31.entries, `a pan replaces the entry, never adds one (${panned.entries})`);
+  assert(/[#&]v=1(&|$)/.test(panned.hash) && /^#ra=/.test(panned.hash), `the address follows the view, versioned: ${panned.hash}`);
+  await search('M42', M42, 'Orion');
+  const atM42 = await skyNow(page);
+  assert(atM42.entries === start.entries + 2, `second search, second entry (${atM42.entries})`);
+  assert(atM42.fov < 5, `premise: zoomed onto M42 (${atM42.fov})`);
+
+  await page.evaluate(() => history.back());
+  await settledAt(page, panned, 0.01, 'Back to where the pan left M31');
+  await waitFor(page, () => /Andromeda/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 3000, 'Back brings the M31 panel back');
+  const back1 = await skyNow(page);
+  assert(Math.abs(back1.fov - panned.fov) / panned.fov < 0.01, `Back restores the zoom too: ${back1.fov} vs ${panned.fov}`);
+  assert(back1.entries === atM42.entries, 'Back never adds history');
+  await page.evaluate(() => history.forward());
+  await settledAt(page, M42, 0.01, 'Forward to M42');
+  await waitFor(page, () => /Orion/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 3000, 'Forward brings the M42 panel back');
+  await page.evaluate(() => history.go(-2));
+  await settledAt(page, SGR, 0.01, 'Back to the start (Sgr A*)');
+  await waitFor(page, () => document.getElementById('detail-panel').hidden, null, 3000, 'at the start nothing was selected: the panel closes');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('navigation: a drag on the sky stops a flight at once; nothing lands or snaps after it', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  await navHooks(page);
+  await watchToasts(page);
+  // 1. "Show me something cool": the drag ends the flight, and its caption never shows.
+  await page.click('#cool-btn');
+  await waitFor(page, () => window.__nav.owner.viewOwner() === 'flight', null, 8000, 'a tour flight holds the view');
+  await page.waitForTimeout(400); // well into the arc
+  await page.mouse.move(300, 350);
+  await page.mouse.down();
+  const owner = await page.evaluate(() => window.__nav.owner.viewOwner());
+  assert(owner === null, `the drag released the view at once (owner ${owner})`);
+  const held = await skyNow(page);
+  await page.waitForTimeout(600);
+  await page.mouse.up();
+  await page.waitForTimeout(5000); // past any landing and caption the flight would have had
+  const after = await skyNow(page);
+  assert(sepDeg(held, after) < 0.5 && Math.abs(after.fov / held.fov - 1) < 0.05,
+    `the view stays where the hand stopped it: moved ${sepDeg(held, after).toFixed(3)} deg, fov ${held.fov.toFixed(2)} -> ${after.fov.toFixed(2)}`);
+  const tours = await page.evaluate(async () => (await (await fetch('data/tours.json')).json()).destinations.map((t) => `${t.name} — `));
+  const captions = (await toasts(page)).filter((t) => tours.some((p) => t.text.includes(p)));
+  assert(captions.length === 0, `a cancelled flight shows no caption: ${JSON.stringify(captions)}`);
+  // 2. A search flight (the engine's glide, then its zoom): the result says why it stopped, and the zoom never snaps in later.
+  const r = await page.evaluate(async () => {
+    const p = window.__nav.commands.dispatch({ type: 'sky.goto', payload: { raDeg: 83.8221, decDeg: -5.3911, fovDeg: 0.6 } });
+    window.__flight = p;
+    return window.__nav.owner.viewOwner();
+  });
+  assert(r === 'flight', `premise: the flight holds the view (${r})`);
+  await page.waitForTimeout(300);
+  await page.mouse.move(320, 330);
+  await page.mouse.down();
+  await page.mouse.up();
+  const res = await page.evaluate(() => window.__flight);
+  assert(res.status === 'superseded' && /moved the view yourself/.test(res.reason), `the result says so: ${JSON.stringify(res)}`);
+  const stopped = await skyNow(page);
+  await page.waitForTimeout(2000);
+  const later = await skyNow(page);
+  assert(Math.abs(later.fov - stopped.fov) / stopped.fov < 0.02, `no zoom snaps in after the flight stopped: ${stopped.fov.toFixed(2)} -> ${later.fov.toFixed(2)}`);
+  assert(later.owner === null, 'nobody holds the view');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('navigation: select A then B while A is slow: A\'s late answer changes nothing', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
+  await navHooks(page);
+  await watchToasts(page);
+  let asked = 0;
+  // The name service answers A, slowly (4 s), with a real position.
+  await page.route((u) => SESAME_HOST(new URL(u)), async (route) => {
+    asked++;
+    const name = decodeURIComponent(new URL(route.request().url()).search.slice(1));
+    await new Promise((res) => setTimeout(res, 4000));
+    await route.fulfill({ status: 200, headers: CORS, contentType: 'text/xml', body: sesameXml(name, 150.1, 2.2) }).catch(() => { /* page gone */ });
+  });
+  const start = await skyNow(page);
+  // A: a name only the name service knows.
+  await page.fill('#search-input', 'HD 86728');
+  await page.press('#search-input', 'Enter');
+  await waitFor(page, () => document.getElementById('search-form').getAttribute('aria-busy') === 'true', null, 3000, 'A is on the network');
+  // B: picked from the suggestions while A is still out.
+  await page.fill('#search-input', 'Orion Neb');
+  await waitFor(page, () => [...document.querySelectorAll('#search-suggestions li')].some((l) => /Orion Nebula/.test(l.textContent || '')),
+    null, 5000, 'B among the suggestions');
+  await page.evaluate(() => [...document.querySelectorAll('#search-suggestions li')].find((l) => /Orion Nebula/.test(l.textContent || ''))
+    .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true })));
+  await settledAt(page, M42, 0.05, 'B landed');
+  await page.waitForTimeout(5000); // A's answer has arrived by now
+  const end = await skyNow(page);
+  assert(asked >= 1, `premise: A really went to the name service (${asked})`);
+  assert(/Orion/.test(end.panel || ''), `the panel still shows B, got ${end.panel}`);
+  assert(sepDeg(end, M42) < 0.05, `the view stays on B: ${end.ra.toFixed(3)}, ${end.dec.toFixed(3)}`);
+  assert(end.entries === start.entries + 1, `only B made a history entry (${start.entries} -> ${end.entries})`);
+  assert(!(await page.evaluate(() => document.getElementById('search-form').getAttribute('aria-busy'))), '"Searching…" is gone');
+  const errs = (await toasts(page)).filter((t) => /error/.test(t.kind));
+  assert(errs.length === 0, `A says nothing: ${JSON.stringify(errs)}`);
+  // The same through the commands directly: a tap lookup overtaken by a close.
+  const r = await page.evaluate(async () => {
+    const { dispatch } = window.__nav.commands;
+    const slow = dispatch({ type: 'search.run', payload: { query: 'HD 1234' } });
+    await dispatch({ type: 'object.close' });
+    return slow;
+  });
+  assert(r.status === 'superseded', `an overtaken search reports superseded: ${JSON.stringify(r)}`);
+  await page.waitForTimeout(500);
+  assert(await page.evaluate(() => document.getElementById('detail-panel').hidden), 'a closed panel stays closed when the late answer arrives');
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('navigation: legacy links open as before; an address pasted into the open tab is applied, a hostile one ignored', async () => {
+  // A band that left the rail, the inside view and no zoom: opens on 2MASS at the spot, inside.
+  const { ctx, page } = await newPage(browser, baseURL, {
+    geolocation: false, settle: 0, hash: '#ra=83.82200&dec=-5.39100&survey=P%2FNVSS&view=inside'
+  });
+  await navHooks(page);
+  await waitForBand(page, 'P/2MASS/color', 15000, 'a removed band opens on 2MASS: ');
+  const opened = await skyNow(page);
+  assert(sepDeg(opened, M42) < 0.05, `at the linked spot: ${opened.ra.toFixed(3)}, ${opened.dec.toFixed(3)}`);
+  assert(await page.evaluate(() => document.getElementById('view-toggle').getAttribute('aria-pressed') === 'true'), 'the inside view, as linked');
+  await waitFor(page, () => /[#&]v=1(&|$)/.test(location.hash) && new URLSearchParams(location.hash.slice(1)).get('survey') === 'P/2MASS/color' &&
+    new URLSearchParams(location.hash.slice(1)).get('view') === 'inside', null, 5000, 'the address is rewritten in the current format');
+  // Pasted into the address bar of the open tab: applied through the dispatcher.
+  const entries = (await skyNow(page)).entries;
+  await page.evaluate(() => { location.hash = '#ra=10.68470&dec=41.26900&fov=8.000&survey=P%2FGaia%2Fcolor'; });
+  await settledAt(page, M31, 0.01, 'the pasted link took effect');
+  await waitForBand(page, 'P/Gaia/color', 15000, 'the pasted band: ');
+  const pasted = await skyNow(page);
+  assert(Math.abs(pasted.fov - 8) < 0.2, `the pasted zoom: ${pasted.fov}`);
+  assert(pasted.entries === entries + 1, 'a pasted address is one entry, as the browser makes it');
+  // Hostile or broken: nothing moves, nothing breaks.
+  for (const h of ['#ra=NaN&dec=1', `#ra=1&dec=2&survey=${encodeURIComponent('<img src=x onerror=alert(1)>')}&pad=${'x'.repeat(3000)}`, '#ra=1e999&dec=0']) {
+    await page.evaluate((x) => { location.hash = x; }, h);
+    await page.waitForTimeout(500);
+    const now = await skyNow(page);
+    assert(sepDeg(now, M31) < 0.01, `${h.slice(0, 30)}…: the view did not move`);
+  }
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('onboarding: guided tour steps through, persists; ? and / work', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { geolocation: false, guide: true });
   // Menus must NOT open themselves on a first visit — the tour points
