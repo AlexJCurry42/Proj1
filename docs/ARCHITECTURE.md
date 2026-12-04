@@ -65,10 +65,18 @@ This document maps the moving parts and the boundaries between them.
   in `js/viewstate.js`; the layer dock and its lazy loading in
   `js/layersdock.js`; `js/app.js` is boot sequencing and wiring only.
   Starting the engine and fanning out its view events is `js/skyengine.js`;
-  a tap on the sky is `js/skytap.js`; the boot cover's milestones and the
-  failure banner are `js/startup.js`.
+  a tap on the sky is `js/skytap.js` (a tapped Gaia source's own record is
+  `js/tappedsource.js`; a distance from a parallax only through
+  `js/parallax.js`); the boot cover's milestones, the failure banner and the
+  startup card are `js/startup.js`.
+- An engine that cannot start: `js/capabilities.js` probes WebGL2, WebGL,
+  WebAssembly, Workers and storage and says why in plain words;
+  `js/limitedmode.js` carries on without a sky (search, details, About, tour
+  captions). See [docs/how-it-works/startup.md](how-it-works/startup.md).
 - `js/skysession.js` is where other modules get the sky engine and its
-  controllers: `js/app.js` provides them once (`provideSky`), and a module
+  controllers, and whether there is one (`skyState`: starting, ready or
+  unavailable): `js/app.js` provides them once (`provideSky`) or says the
+  sky will not come (`markSkyUnavailable`), and a module
   that needs them, a lazily loaded one included, asks there (`whenSky`,
   `skySession`) instead of being passed them through `js/app.js` or
   reading a global. It only says where they are: taking the view over
@@ -324,14 +332,15 @@ check clean; an error is fixed, never silenced with `@ts-ignore` or
 `@ts-nocheck`. A cast (`/** @type {T} */ (x)`) is used only where an
 invariant the compiler cannot see guarantees it, and the line says which.
 
-Checked today (68 files, the list in `jsconfig.json`):
+Checked today (the list in `jsconfig.json`):
 
 - `js/`: `version`, `nightboot`, `swboot`, `prefs`, `motion`, `clock`,
   `cameraowner`, `surveys`, `bootband`, `services`, `net`, `tilesignal`,
   `testhooks`, `skylayers`, `gestures`, `toast`, `coordformat`, `simbad`,
   `lightbox`, `sound`, `constellation`, `objnames`, `descriptions`,
   `render3d`, `detailpanel`, `tours`, `ui`, `startup`, `skyengine`,
-  `watchdog`, `skytap`, `skysession`,
+  `watchdog`, `skytap`, `skysession`, `tappedsource`, `parallax`,
+  `capabilities`, `limitedmode`,
   `astro`, `observer`, `planets`, `markers`, `overlay`, `grid`,
   `starbloom`, `planetslayer`, `markerfade`, `timesky`, `horizon`;
 - `js/universe/`: `units`, `tiers`, `geometry`, `data`, `upc`, `sbf`,

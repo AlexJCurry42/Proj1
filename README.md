@@ -97,7 +97,8 @@ instant, persistently; by the owner's decision the operating system's
 reduce-motion setting is not consulted), a hushed
 **sound design** synthesized in-code with WebAudio (textural air and
 muted glass-tap responses on flights, wavelength changes, switches and
-panels — plus one bundled Easter-egg music track, supplied by the
+panels; off until switched on with "Sound effects" in the layer dock, by
+the owner's decision — plus one bundled Easter-egg music track, supplied by the
 project owner, that plays only when deliberately triggered), and
 preferences that persist locally. **No tracking, no analytics, no
 accounts — ever.**

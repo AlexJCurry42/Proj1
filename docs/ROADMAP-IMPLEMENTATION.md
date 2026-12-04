@@ -32,7 +32,7 @@ their printed name) and browser scenarios (`tests/browser/run.mjs`, quoted
 by name). "dev" means only on the development branch; "flag" means behind
 `?universe=1`. Nothing was marked E on the strength of code alone.
 
-Defects found during the audit are listed in [section 16](#16-defects-found-during-the-audit-not-fixed)
+Defects found during the audit are listed in [section 16](#16-defects-found-during-the-audit)
 with a reproduction; the owner's open questions in [section 17](#17-blocked-or-needs-the-owner).
 
 ## 0. Summary
@@ -42,19 +42,19 @@ with a reproduction; the owner's open questions in [section 17](#17-blocked-or-n
 | 0.1 Working protocol | 10 | 4 | 4 | 0 | 2 |
 | 1.1 Principles | 7 | 0 | 6 | 0 | 1 |
 | 2 Shared architecture | 26 | 2 | 21 | 3 | 0 |
-| PP-01 Seamless exploration | 33 | 0 | 22 | 8 | 3 |
-| PP-02 UI/UX | 26 | 2 | 16 | 4 | 4 |
-| PP-03 Object profiles | 26 | 0 | 17 | 9 | 0 |
+| PP-01 Seamless exploration | 33 | 1 | 21 | 8 | 3 |
+| PP-02 UI/UX | 26 | 3 | 17 | 3 | 3 |
+| PP-03 Object profiles | 26 | 0 | 18 | 8 | 0 |
 | PP-04 Tours | 24 | 0 | 9 | 14 | 1 |
 | PP-05 Multi-wavelength | 22 | 3 | 7 | 12 | 0 |
 | PP-06 Realism and scale | 13 | 0 | 8 | 4 | 1 |
 | PP-07 Observation planning | 24 | 0 | 10 | 9 | 5 |
 | PP-08 Assistant | 16 | 0 | 0 | 13 | 3 |
-| PP-09 Reliability, licensing | 39 | 2 | 26 | 4 | 7 |
+| PP-09 Reliability, licensing | 39 | 3 | 25 | 4 | 7 |
 | PP-10 Product | 14 | 0 | 9 | 2 | 3 |
-| 13 Milestones, work package | 7 | 4 | 1 | 2 | 0 |
+| 13 Milestones, work package | 7 | 5 | 1 | 1 | 0 |
 | 14 Definition of done | 10 | 0 | 9 | 1 | 0 |
-| **All** | **297** | **17** | **165** | **85** | **30** |
+| **All** | **297** | **21** | **165** | **82** | **29** |
 
 (Counted from the tables below by script; a row's status is the bold letter
 in its third column.)
@@ -93,7 +93,7 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `1.1-2` | Disclose precision limits, epochs, projection, coverage | **P** | README "Known limitations"; About panel; partial bands handled (`js/bootband.js`) | disclosures are in README and About, rarely in context | PP-03, PP-06 |
 | `1.1-3` | Keep sky, Solar System and 3-D map technically distinct; no fabricated positions | **P** | two separate 3-D modes with their own legends | no persistent "Observed sky / 3D map" label | PP-01 |
 | `1.1-4` | Keep the dark, full-bleed, mobile-first design; original identity | **P** | `css/style.css` | layout problems at 320 px and landscape (BASELINE.md S1, S8) | PP-02 |
-| `1.1-5` | Core sky works without sign-in, AI, location, sound or weather | **P** | it does; browser "location consent: boot never asks" | without WebGL2 nothing works (BASELINE.md 3) | PP-09 11.1 |
+| `1.1-5` | Core sky works without sign-in, AI, location, sound or weather | **P** | it does; browser "location consent: boot never asks"; without WebGL2 the app now stays usable (search, details, About, tour captions) and says why: browser "no WebGL2: …" | the sky itself still needs WebGL2 (no static or 2-D sky yet) | PP-09 11.1 |
 | `1.1-6` | Accessibility, privacy, reliability, provenance and performance from the start | **P** | skip link, inert dock, rail accessibility scenarios; no tracking | no WCAG audit, no screen-reader test, no performance gate | PP-02, PP-09 |
 | `1.1-7` | Phase estimates and revenue are hypotheses | **B** | nothing to build | owner-owned | owner |
 
@@ -119,7 +119,7 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `2.2-7` | Namespaced prefs with versioned migration, defaults, reset; storage errors degrade | **P** | `js/prefs.js` (one codec, try/catch); `bootBand` one-time migrations (unit above); Reset in the boot help box clears `dsa-` keys (`js/bootbar.js`) | no per-key version; red light uses its own key (`dsa-redlight`, `js/ui.js`); a refused storage falls back to defaults, not to session values; no reset in settings | |
 | `2.2-8` | init/start/stop/dispose and capability states per feature; idempotent cleanup | **P** | 3-D modes release GL after 15 s (`releaseSession`, `dropGL`); browser "cosmic web: three visits leak…" | sky layers and overlay layers have no dispose; no capability states | |
 | `2.3-1` | Canonical ObjectRecord with stable ids and cross-ids | **M** | | selections are display records without ids (NAVIGATION-AUDIT.md 2.3) | |
-| `2.3-2` | Source and units for every field; null, NaN never shown as zero; competing values kept | **P** | curated JSON carries `source` and `approx` (README "Data sources"); `js/catalogs.js` turns empty numeric cells into `null` | SIMBAD path shows negative distances (D2); Gaia path accepts a missing parallax error (D3); no units on most rows | 2.3-1 |
+| `2.3-2` | Source and units for every field; null, NaN never shown as zero; competing values kept | **P** | curated JSON carries `source` and `approx` (README "Data sources"); `js/catalogs.js` turns empty numeric cells into `null`; `measurement()` in `js/parallax.js` never turns null or '' into 0, used by the SIMBAD and Gaia tap paths (D2, D3 fixed; unit "parallax: …") | no units on most rows; competing values not kept | 2.3-1 |
 | `2.3-3` | Validate datasets at ingestion and runtime; manifest with version, checksum, count, coverage, licence; keep the last valid data | **P** | `data/PROVENANCE.json` (sha256, source, run id); `tools/keep-previous-snapshot.sh`; unit "data refresh: whole-token dataset selection, no partial downloads parsed, shrink guards", "data: every bundled catalogue parses with a plausible record count", "DESI cosmic-web binary: both formats unpack, and reject corruption"; dev "universe/data: meta.json is checked before anything trusts it" | licence identifiers and sampling strategy per bundled dataset | 11.2-1 |
 | `2.3-4` | Local catalogues before remote; show ambiguity; no invented names for anonymous points | **P** | `js/suggest.js` local index, then Sesame; unit "search: a local name wins only when it cannot be a truncated designation"; browser "name search: local names need no network; Sesame fails over…" | Enter on an ambiguous name takes the first answer; no choice list | 2.3-1 |
 | `2.3-5` | Media provenance classes; credits travel with media | **P** | `data/renders.json` credits and licences; unit "data: every object photograph is credited, licensed and linkable" | no "processed / false-colour" class for imagery; no export exists yet | PP-03 |
@@ -141,7 +141,7 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `PP-01 3.2-2` | Scene coordinator (idle, preparing, ready, transitioning, active, failed) | **M** | | | 2.2-1 |
 | `PP-01 3.2-3` | Float64 world positions, local origin, no float32 mixing of scales, clean near/far | **P** | dev: `js/universe/camera.js` float64 and int32 lattices; unit "universe/camera: latticeEye and ts carry every large subtraction in float64"; browser "universe map: the GPU places lattice points and the edge within 0.01 px of an exact reference, 10^7 to 10^27 m" | met only in `js/universe/`; `js/cosmos3d.js` uses one float32 buffer | 3.2-1 |
 | `PP-01 3.2-4` | Documented frame and axis handedness; vetted frame transforms | **P** | `js/astro.js`; unit "raDecToVec / vecToRaDec round-trip, including the RA seam and poles"; docs/universe/FORMATS.md; `tools/universe/frames.py` | heliocentric and galactocentric transforms in the app | |
-| `PP-01 3.2-5` | Named pinned cosmology; light-cone map labelled as inferred | **P** | Planck 2018 in both data builds (`tools/fetch_desi_web.py`, `tools/universe/cosmo.py`) | the live legend says "measured distance" (BASELINE.md S11) | |
+| `PP-01 3.2-5` | Named pinned cosmology; light-cone map labelled as inferred | **E** | Planck 2018 in both data builds (`tools/fetch_desi_web.py`, `tools/universe/cosmo.py`); both legends say direction and redshift are measured and the distance is computed from the redshift with the Planck 2018 cosmology; the map's edge is "the calculated limit of what light has had time to reach us: a model" (decision 34); unit "3-D legends: …" (D6 fixed) | | |
 | `PP-01 3.2-6` | Hysteresis at scale boundaries; explicit step controls | **P** | dev: `js/universe/handover.js`; unit "universe/handover: one rule set for every fade, and nothing narrower than half a decade" | step controls (ladder) | |
 | `PP-01 3.2-7` | 3-D to sky pointing via atan2/asin, "from Earth" label, restore survey and view on return, enter on the object | **M** | `vecToRaDec` exists in `js/astro.js` (unit above) | all of the hand-over | 3.2-2, 2.2-1 |
 | `PP-01 3.2-8` | Manifest and chunks with checksum and decoder version; workers; budgets; cancel on exit | **P** | dev: `universe/meta.json`, UPC1/SBF1 (`js/universe/upc.js`, `sbf.js`), sha256 checked, tiers and budgets; unit "universe/data: …", "universe/tiers: …"; live: worker decode of `desi_web.bin` (unit "DESI worker: decodes off the main thread…") | the map decodes on the main thread (BASELINE.md 5.3: 5 s stalls); no visible-chunk loading | |
@@ -175,7 +175,7 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `PP-02 4.1-3` | Type sizes; tabular numerals | **P** | `font-variant-numeric: tabular-nums` on readouts and detail rows | no type scale tokens | |
 | `PP-02 4.1-4` | 44 x 44 touch targets where feasible | **P** | browser "touch targets: toast ✕, legend ✕ and tour Skip answer across 44 × 44" | top-bar buttons are 36 x 36 (BASELINE.md S13) | |
 | `PP-02 4.2-1` | Desktop layout: brand top, search, left layers, right rail, bottom time, inspector; no duplicate controls | **P** | current layout matches most of this (BASELINE.md screens at 1440) | compare rail; inspector is a plain side sheet | PP-05 |
-| `PP-02 4.2-2` | Mobile: safe areas, dynamic viewport, landscape, keyboard; sheets do not cover critical controls | **P** | `env(safe-area-inset-*)` tokens; browser "phone layout: dock rows never truncate their labels" | 320 px top bar overflow (S1), landscape rail (S8), panel covers search (S3); no `dvh` | |
+| `PP-02 4.2-2` | Mobile: safe areas, dynamic viewport, landscape, keyboard; sheets do not cover critical controls | **P** | `env(safe-area-inset-*)` tokens; browser "phone layout: dock rows never truncate their labels"; top bar fits from 320 px (browser "narrow phones: …", D5 fixed) | landscape rail (S8), panel covers search (S3); no `dvh` | |
 | `PP-02 4.2-3` | Semantic navigation: Explore, Search, Layers, Compare, Tours, Tonight, About | **M** | Search, Layers, About exist as controls | the navigation model | PP-04, PP-05, PP-07 |
 | `PP-02 4.2-4` | Universal search: `/`, suggestions, recents, arrows, Enter, Escape, loading, cancel, coordinates, empty and error states | **P** | `js/searchui.js`, `js/search.js`; browser "onboarding: … ? and / work", "name search: …", "search: "Searching…" …" | arrows and Escape not covered by a named test; Enter reloads the page when the engine failed (D1) | |
 | `PP-02 4.2-5` | Usable view before onboarding; skippable 3 to 5 step tour; no permission before Sky Now; no forced modal | **P** | `js/guide.js`; browser "onboarding: guided tour steps through, persists", "location consent: boot never asks; Sky Now anchors the card" | the guide has six steps | |
@@ -184,16 +184,16 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `PP-02 4.2-8` | Accessibility: keyboard pan/zoom, sliders, focus trapping only in modals, inert hidden content, live regions, text alternatives, WCAG 2.2 AA, screen-reader tests | **P** | browser "skip link: lands on the sky, and the arrow keys pan it", "collapsed dock: inert, no tab stops…", "rail: accessible — inert when folded…"; `aria-live` on toasts and rail | no WCAG audit, no screen-reader test, focus not returned on close (S12) | |
 | `PP-02 4.3-1` | Capture layouts at five widths plus landscape; list problems | **E** | BASELINE.md 4 (60 screenshots, 14 problems) | repeat after changes | |
 | `PP-02 4.3-2` | Token stylesheet and responsive rules, migrated incrementally | **M** | | | |
-| `PP-02 4.3-3` | Shell built with fixtures even without a renderer | **M** | | the shell depends on the engine (BASELINE.md 3) | PP-09 11.1-2 |
+| `PP-02 4.3-3` | Shell built with fixtures even without a renderer | **P** | the chrome and search start before the engine and keep working without it (`js/app.js`, `js/limitedmode.js`; browser "no WebGL2: …") | no fixture-driven shell build for design work | PP-09 11.1-2 |
 | `PP-02 4.3-4` | Reusable sheet, toast, search, badge, legend, button, error, tab components with accessibility tests | **P** | toast and gesture modules (`js/toast.js`, `js/gestures.js`) | the rest as components | |
 | `PP-02 4.3-5` | Visual snapshots of key states with fixture imagery | **M** | the browser suite checks colours, not snapshots | | |
-| `PP-02 4.4-AC1` | No overflow, clipping or unsafe-area collisions at target widths, orientations and 200 % zoom; touch and keyboard alone | **P** | no page overflow at any width (S14) | fails at 320 px (S1, S2) and landscape (S8); 200 % not tested | |
+| `PP-02 4.4-AC1` | No overflow, clipping or unsafe-area collisions at target widths, orientations and 200 % zoom; touch and keyboard alone | **P** | no page overflow at any width (S14); every top- and bottom-bar control on screen and tappable at 320, 360, 375, 390 px (browser "narrow phones: …") | the search pill is cramped at 320 px (S2), landscape (S8); 200 % not tested | |
 | `PP-02 4.4-AC2` | Search, layers, details and view restore without a mouse; focus never in inert content | **P** | no focus in inert content in any captured state | focus not restored (S12); no keyboard-only scenario end to end | |
 | `PP-02 4.4-AC3` | Reduced motion by default, reversible; red light covers all modes | **B** | red light: browser "cosmic web: red-light mode covers the 3-D view", "boot cover: night-vision red mode is on before the boot bar starts…" | reduced motion is the owner's call (O1); the map (flag) has no red-light scenario | owner |
 | `PP-02 4.4-AC4` | Five first-time testers find search, wavelength and 3-D mode | **B** | | testers | people |
 | `PP-02 4.4-AC5` | Consistent controls across scenes; nothing new obscures the sky by default | **P** | 3-D modes share chrome rules | the first-visit guide card covers the map (v119 live-check note) | |
 | `PP-02 4.1-5` | Buttons with consistent icons, labels or tooltips, focus indicators, accessible names | **P** | `aria-label` on top-bar buttons (`index.html`); `:focus-visible` styles | no automated accessible-name check | |
-| `PP-02 4.2-9` | Keep night-vision filtering and sound opt-in; no surprise audio | **B** | sound effects default **on** (`js/layersdock.js` "Sound effects" `checked: true`); browser "sound effects: gestures tick, boot is silent, checkbox mutes" | owner decision (section 17, O4) | owner |
+| `PP-02 4.2-9` | Keep night-vision filtering and sound opt-in; no surprise audio | **E** | sound effects off for a new visitor, a saved choice kept (decision 32; `js/sound.js`, `js/layersdock.js`); browser "sound effects: off for a new visitor, …" and "sound: no audio context while muted; …" (a saved "on" stays on); unit "sound effects: off unless switched on …" | real-device check (iPhone) | |
 | `PP-02 4.2-10` | Contextual labels for projection, wavelength, selected object | **P** | rail pill names the band; view toggle toast names the projection | a persistent context line | |
 | `PP-02 4.3-6` | Adopt the existing guide and dock rather than change their behaviour | **E** | `js/guide.js`, `js/dock.js`; browser scenarios above | | |
 
@@ -213,7 +213,7 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `PP-03 5.2-6` | Black hole fields with mass, uncertainty, method; EHT image vs illustration | **P** | `data/blackholes_*.json` with `source` and `approx`; EHT photographs credited | uncertainty shown as values | |
 | `PP-03 5.2-7` | Satellite fields: element epoch, freshness, passes | **P** | `js/iss.js`; unit "SGP4: a real ISS TLE propagates…"; browser "lazy ISS: …" | epoch and freshness in the panel | |
 | `PP-03 5.2-b1` | Never mix magnitude kinds; state the band | **P** | Gaia magnitude labelled "(Gaia G)" | other paths unlabelled | |
-| `PP-03 5.2-b2` | Field provenance, unit toggles, uncertainty, justified figures; parallax inversion only for good positive parallax | **P** | Gaia path checks S/N ≥ 5 when an error is present (`tappedSourceRecord`) | D2, D3; no unit toggles | 2.3-2 |
+| `PP-03 5.2-b2` | Field provenance, unit toggles, uncertainty, justified figures; parallax inversion only for good positive parallax | **P** | one rule, `js/parallax.js`: a distance only from a positive parallax with an error and S/N ≥ 5 (and ≥ 0.01 mas), significant figures from the relative error, parallax and error shown; SIMBAD asks for `plx_err`; Gaia tap record in `js/tappedsource.js`; unit "parallax: …" (three tests) | no unit toggles (decision 35: a setting comes later); no vetted distance catalogue for poor parallaxes | 2.3-2 |
 | `PP-03 5.2-b3` | Show the base record when enrichment fails; unknown vs not applicable vs conflicting | **P** | tap falls back to the source's own record; browser "tap: a Gaia source is matched within arcseconds, or shown as itself" | the three-way distinction | |
 | `PP-03 5.2-b4` | Related objects only with association evidence | **M** | | | 2.3-1 |
 | `PP-03 5.3-1` | Canonical adapter around the panel and search records | **M** | | | 2.3-1 |
@@ -223,7 +223,7 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `PP-03 5.3-5` | Curated starter catalogue cross-checked; adapters per approved provider | **P** | curated bundles (`data/messier_ngc.json`, black holes, renders) | cross-check record | |
 | `PP-03 5.3-6` | Integrate with tours, compare, planner, sharing, saved lists | **M** | | | PP-04, PP-05, PP-07 |
 | `PP-03 5.4-AC1` | Representative star, planet, exoplanet, nebula, galaxy, black hole and satellite show relevant sourced fields | **P** | some fields for each (rows above) | full set | |
-| `PP-03 5.4-AC2` | Missing uncertainty, null, negative parallax, missing distance, conflicts handled honestly | **M** | | fails today: D2, D3 | |
+| `PP-03 5.4-AC2` | Missing uncertainty, null, negative parallax, missing distance, conflicts handled honestly | **P** | null, missing, negative, zero, tiny and error-less parallaxes give an explicit "Unknown" or "Uncertain" Distance row, never a number (unit "parallax: …", SIMBAD and Gaia fixtures; browser "tap: a Gaia source …") | contradictory records; distances from other sources than parallax | |
 | `PP-03 5.4-AC3` | Select A then B with A delayed: B stays; closing mid-request never reopens | **P** | epoch guards (`js/detailpanel.js`, `js/skytap.js`) | no scenario proves it | |
 | `PP-03 5.4-AC4` | All media labelled; offline and 404 fallbacks; safe external links | **P** | unit "data: every object photograph is credited, licensed and linkable"; links built from fixed hosts (SIMBAD, NED, Wikipedia) in `js/detailpanel.js` | no browser scenario of the offline or 404 fallback (README says a failed photograph falls back to the render; M31 showed no media offline, screens 05b) | |
 | `PP-03 5.4-AC5` | Ids survive refresh and renaming; one identity across features | **M** | | | 2.3-1 |
@@ -359,8 +359,8 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 
 | ID | Requirement | Status | Evidence | Missing | Depends on |
 |---|---|---|---|---|---|
-| `PP-09 11.1-1` | Capability detection (WebGL2, WebAssembly, Workers, storage, motion, geolocation) on real engine start; precise reason and action | **P** | the 20 s engine timeout names WebAssembly and Lockdown (`js/app.js`); storage access guarded (`js/prefs.js`); geolocation errors worded (browser "location denied…") | no WebGL2 check; the WebGL2 failure is reported as a network problem (D4, BASELINE.md 3) | |
-| `PP-09 11.1-2` | Fault-isolated chrome and watchdog; useful low-capability mode; scoped retry and reset; no reload loops | **P** | chrome first, each init isolated (`js/app.js`); watchdog scenarios; Reset in the boot help box | search and everything else dead without the engine; Enter reloads the page (D1) | 2.1-4 |
+| `PP-09 11.1-1` | Capability detection (WebGL2, WebAssembly, Workers, storage, motion, geolocation) on real engine start; precise reason and action | **P** | `js/capabilities.js`: WebGL2, WebGL, WebAssembly (may compile), Workers, storage probed when the real engine start fails, turned into a plain diagnosis with what to do (no network blame, no weakening advice); local report (console, Copy); unit "capabilities: …" (three tests); browser "no WebGL2: …", "no WebAssembly: …"; geolocation errors worded (browser "location denied…") | device motion not probed; real devices (Safari Lockdown Mode, an old phone without WebGL2); WebKit run of the two scenarios | |
+| `PP-09 11.1-2` | Fault-isolated chrome and watchdog; useful low-capability mode; scoped retry and reset; no reload loops | **P** | chrome first, each init isolated (`js/app.js`); watchdog scenarios; Reset in the boot help box; low-capability mode `js/limitedmode.js` (search of bundled catalogues, details, About, tour captions; sky-only controls put away); Try again only where it can help, never automatic; Enter never reloads (D1 fixed; browser "no WebGL2: …") | no static or 2-D sky image; real devices | 2.1-4 |
 | `PP-09 11.1-3` | Context loss and restore, background and foreground, resize, memory pressure; release on exit | **P** | sky: reload banner on `webglcontextlost` (`js/skyengine.js`); map: rebuild at lower tier (`onContextLost`); cosmic web releases GL; browser "cosmic web: three visits leak…" | no `webglcontextrestored`, no `visibilitychange` handling, no test that simulates a lost context on the sky | |
 | `PP-09 11.1-4` | Base path, worker scope, manifest, offline shell, HTTPS, first real tile; atomic, versioned caches | **P** | `sw.js`; ten unit "service worker: …" tests (one is the release guard); browser "service worker: offline start…", "…data outlives a deploy…", "…an update fetches every shell file by version…"; `live-check.yml` | the WebKit slow-network reload failure on dev (BASELINE.md 2.3); what an offline start says about sky tiles that are not cached was not checked | |
 | `PP-09 11.2-1` | docs/LICENSE-AUDIT.md: one row per dependency, asset, dataset, API, survey, provider, artefact | **M** | licences are scattered: README "Data sources", `js/vendor/aladin/LICENSE`, `data/renders.json` | the file; the Easter-egg track's licence; Gaia share-alike for derived star files; Wikipedia CC BY-SA; survey terms | owner for final decisions |
@@ -388,10 +388,10 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `PP-09 11.4-6` | On-demand map: overview first, visible chunks, bytes recorded per scene | **P** | live: 10.08 MB on first 3-D entry; dev map 53.4 MB on first entry | chunked, visible-first loading | PP-01 3.2-8 |
 | `PP-09 11.4-7` | No resource growth over 30 entry/exit cycles | **P** | headless 30 cycles flat: heap 7.2 to 7.4 MB, canvases steady (BASELINE.md 5.4) | the map; GPU memory; devices | devices |
 | `PP-09 11.4-8` | Idle: no continuous rAF, worker or network activity | **M** | | about 40 rAF callbacks per second while the sky is still (BASELINE.md 5.3) | |
-| `PP-09 11.4-9` | Every launch shows real sky or a truthful, actionable fallback | **P** | watchdog and rescue (eight scenarios); fatal banner | the WebGL2 case is not truthful (D4) | 11.1-1 |
+| `PP-09 11.4-9` | Every launch shows real sky or a truthful, actionable fallback | **E** | watchdog and rescue (eight scenarios); the startup card names the missing capability (browser "no WebGL2: …", "no WebAssembly: …"; D4 fixed); fatal banner for later failures | real devices | 11.1-1 |
 | `PP-09 11.5-1` | Docs consistent with behaviour; "How this works" per module with exercises | **P** | README, ARCHITECTURE.md, docs/universe/ | ARCHITECTURE.md "Caching" may predate the worker rewrite (the service-worker engineer's note says so; not re-checked); no per-module pages | |
 | `PP-09 11.5-2` | JSDoc/TS at boundaries; structured errors; no dead flags or duplicate renderers after migration | **P** | 70 files type-checked; `js/net.js` error kinds | two 3-D renderers; `?universe=1` flag still live | PP-01 3.2-1 |
-| `PP-09 11.6-AC1` | Stable branch green; deployed smoke shows real sky; unsupported browser gets a truthful usable fallback | **P** | live green; live-check run on `a09c74d` | fallback fails (D4, D1) | |
+| `PP-09 11.6-AC1` | Stable branch green; deployed smoke shows real sky; unsupported browser gets a truthful usable fallback | **P** | live green; live-check run on `a09c74d`; the unsupported-browser fallback is truthful and usable (browser "no WebGL2: …") | the fallback is not yet deployed; WebKit red on dev (two known scenarios) | |
 | `PP-09 11.6-AC2` | Context loss, offline, upstream failure, invalid or stale data, cache updates: automated plus device evidence | **P** | offline, upstream failure, cache updates automated | context loss on the sky; device evidence | devices |
 | `PP-09 11.6-AC3` | Scientific QA report with references, tolerances, results | **M** | | | 11.2-4 |
 | `PP-09 11.6-AC4` | Complete licence and data-flow inventories; monetisation off until cleared | **M** | | | 11.2-1 |
@@ -429,7 +429,7 @@ there (see [NAVIGATION-AUDIT.md](NAVIGATION-AUDIT.md), section 6).
 | `13.2-2` | Run unit and lint; classify Actions failures | **E** | BASELINE.md 2 | | |
 | `13.2-3` | Reproduce boot with and without WebGL2; first tiles; device checks needed | **E** | BASELINE.md 3 | device runs (3.3) | |
 | `13.2-4` | Audit state, links, selection, clock, survey, camera owner; smallest adapter | **E** | NAVIGATION-AUDIT.md | review | |
-| `13.2-5` | Safe startup diagnostic and fallback with a WebGL2-absence test; fix verified scientific input bugs | **M** | | outside this audit's scope (no code changes); D1 to D4 are the inputs | |
+| `13.2-5` | Safe startup diagnostic and fallback with a WebGL2-absence test; fix verified scientific input bugs | **E** | phase 1 step 5 (docs/how-it-works/startup.md): `js/capabilities.js`, `js/limitedmode.js`, startup card in `js/startup.js`; browser "no WebGL2: …" and "no WebAssembly: …"; parallax rule `js/parallax.js` (D2, D3); also D5, D6 and the sound default (decision 32) | real-device checks (docs/how-it-works/startup.md, "Reproducing") | |
 | `13.2-6` | Report with files, commits, tests, screenshots and the next slice | **P** | this ledger and BASELINE.md | the project manager's report to the owner | |
 | `13 Phase 0` | Inventory, CI logs, licence audit start, screenshots, state map, metrics, rollback plan | **M** | all but two delivered here | licence audit (11.2-1) not started; no written rollback plan beyond README "To go back" (Pages source) | |
 
@@ -442,7 +442,7 @@ project has the means today.
 |---|---|---|---|---|
 | `14-1` | Implemented against the existing app, behind a flag if needed | **P** | flag mechanism exists (`js/mapentry.js` pattern) | a general flag registry |
 | `14-2` | Loading, empty, unsupported, error, stale, offline states | **P** | strong for imagery and catalogues | "unsupported" (no WebGL2) and "stale" |
-| `14-3` | Keyboard, touch, responsive, reduced motion, red light | **P** | red light, skip link, inert dock | reduced motion (O1), 320 px |
+| `14-3` | Keyboard, touch, responsive, reduced motion, red light | **P** | red light, skip link, inert dock; top bar from 320 px (D5 fixed); reduced motion deliberately not consulted (decision 30) | 200 % zoom; landscape rail (S8) |
 | `14-4` | Source, units, frame, epoch, uncertainty, visual type shown | **P** | credits and approx flags | units and uncertainty in the interface |
 | `14-5` | Validated inputs, bounded resources, cancellation, cleanup | **P** | see 2.2-5, 2.2-8 | |
 | `14-6` | Deterministic tests and browser scenarios pass; live and device verified or blocker recorded | **P** | live green | dev red on WebKit; devices |
@@ -451,16 +451,16 @@ project has the means today.
 | `14-9` | Docs and owner explanations; commit, command, result, artefacts | **P** | README, ARCHITECTURE.md | per-milestone notes |
 | `14-10` | Rollback: flag off or previous release; shell and data restored together | **P** | release = fast-forward of a tested commit; data refresh keeps the last good files | going back on the live branch needs a revert commit (no force push); not documented as a procedure |
 
-## 16. Defects found during the audit (not fixed)
+## 16. Defects found during the audit
 
 | # | Defect | Reproduction | Seen on | Ledger rows |
 |---|---|---|---|---|
-| D1 | Without a working sky engine, pressing Enter in the search box submits the plain HTML form and reloads the page to `/?` (the search handlers are attached only after the engine starts) | Boot with WebGL2 removed (BASELINE.md 3, case C), type "M31", press Enter: the main frame navigates `/` → `/?` and the failure banner shows again. Ran (`formreload.mjs`). | live and dev | 11.1-2, 4.2-4 |
-| D2 | A SIMBAD parallax is inverted with no sign or quality test: a negative parallax gives a negative distance, a tiny one an enormous distance, both shown as "N pc (from parallax)" to 0.1 pc | `fetchSimbadNear()` (`js/simbad.js`) with a mocked TAP answer: `plx_value = -2.5` → "-400.0 pc (from parallax)"; `0.05` → "20000.0 pc (from parallax)". Ran (`plx.mjs`, a scratch script that replaces `fetch`). The row text is built in `js/skytap.js`. | live and dev | 2.3-2, 5.2-b2, 5.4-AC2 |
-| D3 | A Gaia source with a parallax but no parallax error is treated as well measured (`goodPlx` is true when the parallax is positive and either its error is missing or the ratio is at least 5, in `tappedSourceRecord`, `js/skytap.js`; `js/app.js` on live) | Read in the code (not run). The specification names this case (5.2, second bullet). | live and dev | 5.2-b2, 5.4-AC2 |
-| D4 | No WebGL2: the banner gives a generic reason and network advice instead of naming the missing graphics capability | BASELINE.md 3, cases C and D (ran) | live and dev | 11.1-1, 11.4-9, 11.6-AC1 |
-| D5 | At 320 px wide the red-light button lies outside the screen and cannot be tapped | BASELINE.md 4.1 S1 (ran; Playwright reported the element outside the viewport) | live | 4.2-2, 4.4-AC1 |
-| D6 | The cosmic web legend calls modelled comoving distances "measured" | BASELINE.md 4.1 S11 (seen) | live | 3.2-5, 1.1-1 |
+| D1 | **Fixed** (phase 1 step 5: search starts with the chrome and never submits the form; browser "no WebGL2: …"; `tools/baseline/formreload.mjs` now sees one navigation). Without a working sky engine, pressing Enter in the search box submits the plain HTML form and reloads the page to `/?` (the search handlers are attached only after the engine starts) | Boot with WebGL2 removed (BASELINE.md 3, case C), type "M31", press Enter: the main frame navigates `/` → `/?` and the failure banner shows again. Ran (`formreload.mjs`). | live and dev | 11.1-2, 4.2-4 |
+| D2 | **Fixed** (phase 1 step 5: `js/parallax.js`; unit "parallax: the SIMBAD tap path …"; `tools/baseline/plx.mjs` -2.5 ± 0.8 mas now gives "Unknown: the measured parallax (−2.50 ± 0.80 mas) is not positive, so it gives no distance"). A SIMBAD parallax is inverted with no sign or quality test: a negative parallax gives a negative distance, a tiny one an enormous distance, both shown as "N pc (from parallax)" to 0.1 pc | `fetchSimbadNear()` (`js/simbad.js`) with a mocked TAP answer: `plx_value = -2.5` → "-400.0 pc (from parallax)"; `0.05` → "20000.0 pc (from parallax)". Ran (`plx.mjs`, a scratch script that replaces `fetch`). The row text is built in `js/skytap.js`. | live and dev | 2.3-2, 5.2-b2, 5.4-AC2 |
+| D3 | **Fixed** (phase 1 step 5: `js/tappedsource.js`; unit "parallax: a tapped Gaia source …"). A Gaia source with a parallax but no parallax error is treated as well measured (`goodPlx` is true when the parallax is positive and either its error is missing or the ratio is at least 5, in `tappedSourceRecord`, `js/skytap.js`; `js/app.js` on live) | Read in the code (not run). The specification names this case (5.2, second bullet). | live and dev | 5.2-b2, 5.4-AC2 |
+| D4 | **Fixed** (phase 1 step 5: `js/capabilities.js` and the startup card; browser "no WebGL2: …"; screenshots `docs/baseline/webgl/phase1-*`). No WebGL2: the banner gives a generic reason and network advice instead of naming the missing graphics capability | BASELINE.md 3, cases C and D (ran) | live and dev | 11.1-1, 11.4-9, 11.6-AC1 |
+| D5 | **Fixed** (phase 1 step 5: below 375 px the tour button's label wraps; browser "narrow phones: …"; bar geometry unchanged at 375 px and wider). At 320 px wide the red-light button lies outside the screen and cannot be tapped | BASELINE.md 4.1 S1 (ran; Playwright reported the element outside the viewport) | live | 4.2-2, 4.4-AC1 |
+| D6 | **Fixed** (phase 1 step 5: both 3-D legends; unit "3-D legends: …"). The cosmic web legend calls modelled comoving distances "measured" | BASELINE.md 4.1 S11 (seen) | live | 3.2-5, 1.1-1 |
 | D7 | The sky keeps a continuous animation loop (about 40 rAF callbacks per second) while nothing changes | BASELINE.md 5.3 (ran, headless) | live | 11.4-8 |
 
 ## 17. Blocked, or needs the owner
