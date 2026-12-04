@@ -2,7 +2,7 @@
 
 Design for decision 26 (owner's words in DECISIONS.md). Read with DECISIONS.md
 (it wins), ENGINE-DESIGN.md 2.4 (hand-over rules H1 to H7), 3 (camera), 7
-(time), and FORMATS.md. Status: approved by the project manager (with the
+(time), FORMATS.md, and the owner's rulings in DECISIONS.md 30 to 41 (section 6a). Status: approved by the project manager (with the
 rulings recorded in section 8). **Paused on 4 December 2026** by the owner's
 master specification, whose order of work puts shared foundations (one
 application state, typed commands, a scene coordinator and renderer
@@ -18,7 +18,7 @@ against that specification before the journey resumes.
 | 2. Nearby stars (stars_near) | Built: STAR_APPEARANCE, bubble fade (H4). Full data run clean (47218120465), not yet published when work stopped |
 | 2b. Naked-eye stand-in (stars_bright) | Built: builder, contract layer, BRIGHT_STAR_APPEARANCE. Full data run clean (47245653685), not yet published |
 | localvolume with the RC3 fill | Built: Andromeda's M_V and size from RC3. Full data run clean (47244519301), not yet published |
-| 3. Milky Way schematic | Not started |
+| 3. Milky Way: the model (decision 38) or, as a stopgap only, the schematic | Not started |
 | 4. Solar System (orbits, planets, small bodies, spacecraft) | Not started. smallbodies and spacecraft builds run, but their writer (solsys_adapter.py) predates the shared format: the SBF1 header shape differs (classes, epoch key, frame text, named fields), so the files are not publishable until it is switched to tools/universe/sbf.py and jsonlayer.py |
 | 5. Earth and Moon globes; the Moon position fix (decision 22) | Not started |
 | 6. Lift-off and landing | Not started; needs js/app.js and js/viewstate.js (other owners) |
@@ -247,7 +247,10 @@ Fade ranges are camera distances (log10 m) unless "eye from X" (H4).
 Exists (v119): the edge spheres fade in from inside over d/R 10^-2.2 to
 10^-1; web exposure falls as d^-1.5 (scene.js); pulling back beyond the edge
 shows the caption "a view no one can have". Nothing new except the ladder
-rung and the legend's per-scale lines.
+rung and the legend's per-scale lines. Wording (decision 34): the edge sphere
+stays at its true distance and is described as the calculated limit of what
+light has had time to reach us, a model, not a wall and not the edge of the
+data. The simulated fill is on by default and always labelled (decision 31).
 
 ## 4. The sky end: lift-off, landing, the switch
 
@@ -262,9 +265,12 @@ starts it. The map opens with:
 - looking along the sky's view centre v, up = north celestial pole (both
   views share it), field of view equal to the sky's, capped at 100 degrees;
 - the same stars in the same places (the star layer seen from Earth) and the
-  globe's real limb as the horizon. Sky and map cross-fade over 400 ms
-  (ARRIVAL_FADE_MS). The two projections differ at the edges; the centre
-  matches.
+  globe's real limb as the horizon. The hand-over is an explicit dissolve
+  (decision 40): sky and map cross-fade over 400 ms (ARRIVAL_FADE_MS), never
+  a cut. The two projections differ at the edges; the centre matches.
+- A small label that is always visible says which view this is: "Observed
+  sky" in the sky view and "3D map" in the map (decision 40). It changes at
+  the midpoint of the dissolve.
 Then one flight of about 2.5 s: altitude rises logarithmically from 10^2 to
 10^7.5 m along L's vertical; the camera turns from v to look down at Earth
 (between 20% and 70% of the flight); the field eases back to 40 degrees.
@@ -326,17 +332,92 @@ light-years, and the brighter stars out to 326 light-years (Gaia,
 Hipparcos). Most stars are fainter and are not drawn yet." Card per star:
 distance, "Light takes N years", source.
 
-**Milky Way:** the engine-drawn schematic of section T3, in one desaturated
-warm-white, no spiral arms, no stars. Label on the map at the centre:
-"Milky Way (schematic)". Legend: "Schematic of our Galaxy: the position of
-its centre (26,700 light-years away) and the tilt of its disc are measured;
-its shape here is approximate. Its stars are not drawn yet." It is replaced
-by the milkyway_model layer when decision 24 is lifted (same H4/H7 rules).
+**Milky Way: a stopgap, not the plan.** Decision 38 brings the detailed
+Milky Way model back: one million real stars, the rest simulated and
+labelled (decision 23). The plan for this scale is therefore the
+milkyway_model layer (DATA-DESIGN; the fixture already has a
+milkyway_model.upc), with the H4/H7 rules of T3 unchanged: the model fades in
+by eye from the Sun and leaves the 100 pc around the Sun to the measured
+stars. The engine-drawn schematic below is only a stopgap until that data
+exists: one desaturated warm-white, no spiral arms, no stars, plane and
+centre only. Label on the map at the centre: "Milky Way (schematic)".
+Legend: "Schematic of our Galaxy: the position of its centre (26,700
+light-years away) and the tilt of its disc are measured; its shape here is
+approximate. Its stars are not drawn yet." Skip the schematic if the model
+is close.
 
-**Andromeda and the other Local Group galaxies** (decision 21 models
-deferred with 24): round glows of measured size and brightness. Card:
+**Andromeda and the other Local Group galaxies** (the Andromeda model and
+its stars stay deferred, decisions 24 and 38): round glows of measured size
+and brightness (built; Andromeda's from RC3, see Build status). Card:
 "Real position, distance and brightness; drawn as a glow until its model is
 built."
+
+## 6a. Owner's rulings since this design (decisions 30 to 41) and where they land here
+
+- **30, motion:** animations stay always on; the OS reduce-motion setting is
+  not consulted. Lift-off, landing, the ladder's flights and every fade here
+  run in full for everyone.
+- **31, fill:** on by default and always labelled (T6, section 5).
+- **34, edge:** reworded as a calculated limit, a model (T6).
+- **35, units:** light-years by default, with a unit setting for parsecs and
+  scientific notation to come. All wording here is in light-years; the
+  readout and cards must take the unit from that setting when it exists
+  (scale.js is the one place to change).
+- **36, loading:** a light overview first, the rest on demand, within the
+  specification's memory and frame-rate budgets. For the layers of this
+  design:
+  - Already light enough to load whole as the overview: localvolume
+    (about 0.66 MB JSON), stars_bright (47 KB), stars_named, spacecraft,
+    landmarks.
+  - Need tiers by brightness: stars_near. Its t0 (48,304 stars, 0.37 MB) is
+    the overview; the rest of the measured stars within 100 pc (about
+    310,000) become further tiers loaded when the camera is among them.
+  - Need regions and level of detail: the Milky Way model (one million real
+    stars, decision 38), by sky region and brightness tier, loaded by where
+    the eye is. smallbodies (about 1.4 MB) may load on approach to the
+    Solar System scale rather than at entry.
+  - Already tiered: web_real and web_fill.
+  - The load order follows the camera's scale (ENGINE-DESIGN 8.1): what the
+    camera is near loads first.
+- **37:** the Map of the universe replaces the cosmic web (js/cosmos3d.js)
+  when it is released to everyone. Nothing here depends on the old mode.
+- **38, Milky Way:** the detailed model is back. The schematic is a stopgap
+  (section 6); Andromeda's model stays deferred.
+- **40, sky and map:** continuous travel with an explicit dissolve at the
+  hand-over and an always-visible "Observed sky" / "3D map" label (section 4).
+
+## 6b. The specification's order of work (MASTER-SPEC.md 3.4) and the parts of this design each step implements
+
+1. **State and adapters, with deterministic math tests.** The camera
+   contract changes of section 4 (View.fovDeg, the eye allowed down to the
+   surface), the Navigator flights, and the ladder and "Dive to Earth" as
+   typed commands on the shared application state. H1 to H9 are already
+   pure functions with unit tests and belong in those math tests.
+2. **Sky to 3-D hand-off (the first vertical slice).** Section 4 whole:
+   lift-off, landing, the dissolve, the "Observed sky" / "3D map" label, the
+   switch as shortcut, the sky hand-off module with skyView()/showSky(), and
+   the over-pull gesture. It also needs the star layer seen from Earth for
+   the dissolve to line up (built), including the naked-eye stars (built).
+3. **Solar System and curated nearby targets.** T1 (Earth and Moon globes,
+   the Moon position fix first), T2 (Sun, orbits, planets as true-size lit
+   spheres, small bodies after the foundation-writer switch, spacecraft) and
+   stars_named. Time sync at the app clock (section T1).
+4. **Measured Local Group and permitted star data, with sparse or partial
+   coverage indicators.** T3 and T4 as built: localvolume (with RC3),
+   stars_near, stars_bright, H7, H8, H9. Coverage indicators still to add:
+   the bubble's edge said in the legend while it fades, and a per-star mark
+   for poor distances (stars_bright's dist_quality).
+5. **Scale-dependent LOD, scene breadcrumbs, transition tuning, optional Milky
+   Way schematic.** The ladder as breadcrumbs (section 2), re-checking the
+   H8 exposure curve and the H9 census on real data (Build status), the
+   tiers and regions of 6a, and the Milky Way: the model per decision 38, the
+   schematic only if the model is not ready.
+6. **Deep-cosmos data and scale tools; repeat entry and exit stability.** T5
+   and T6 and the upper rungs of the ladder; the 13 Mpc density comparison.
+
+The specification puts the Local Group (its step 4) after the Solar System
+(its step 3). The parts built here inward from the web stay valid. They are
+proven on the fixture and do not depend on the steps before them.
 
 ## 7. Build order (step 2), each one push with a browser scenario on the fixture and a screenshot
 
