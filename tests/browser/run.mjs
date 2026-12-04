@@ -4406,32 +4406,26 @@ await scenario('service worker: offline start, and a slow network falls back to 
   // Diagnostic (WebKit slow reload): when does the registration go?
   const regTrail = [];
   const tReg = Date.now();
-  let sampling = true;
-  const sampler = (async () => {
-    let last = '';
-    while (sampling) {
-      const st = await page.evaluate(async () => `${!!navigator.serviceWorker.controller}/${(await navigator.serviceWorker.getRegistrations()).length}`).catch(() => 'n/a');
-      if (st !== last) { regTrail.push(`${((Date.now() - tReg) / 1000).toFixed(1)}s ctl/regs=${st}`); last = st; }
-      await new Promise((r) => setTimeout(r, 300));
-    }
-  })();
-  const mark = (what) => regTrail.push(`${((Date.now() - tReg) / 1000).toFixed(1)}s ${what}`);
+  // (Sampled at three moments only: polling it every 300 ms made the
+  // failure go away, run 47282423947.)
+  const mark = async (what) => {
+    const st = await page.evaluate(async () => `${!!navigator.serviceWorker.controller}/${(await navigator.serviceWorker.getRegistrations()).length}`).catch(() => 'n/a');
+    regTrail.push(`${((Date.now() - tReg) / 1000).toFixed(1)}s ${what} ctl/regs=${st}`);
+  };
   try {
     // Offline: the installed app still starts, and the sky (routed) paints.
+    await mark('after the session');
     SRV.down = true;
-    mark('offline reload');
     const routed = ctx.__skyRouted;
     await page.reload();
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
       .catch(() => offlineBootFailed(page, 'offline start failed: '));
     assert(await page.evaluate(() => !!navigator.serviceWorker.controller && !!document.getElementById('spectrum-rail')),
       'offline start: the page must be the installed app, under the worker');
-    mark('offline band');
+    await mark('offline, booted');
     await offlineBand(page, ctx, 'offline start: ', routed);
+    await mark('offline, after the band check');
     SRV.down = false;
-    mark('online');
-    sampling = false;
-    await sampler;
     // A weak signal: the page answers after 9 s. The installed page shows
     // after the 2.5 s race. A page that arrives is shown, never stored: the
     // installed page is the one released with this version's code, and a
@@ -4468,7 +4462,7 @@ await scenario('service worker: offline start, and a slow network falls back to 
     }
     assert(took < 6000, `the page took ${took} ms: the navigation must fall back to the cache after ~2.5 s`);
     assert(!fresh, 'the slow answer cannot have been shown that fast');
-    console.log(`      slow network: page shown after ${took} ms`);
+    console.log(`      slow network: page shown after ${took} ms; registration: ${regTrail.join(" | ")}`);
     await page.waitForTimeout(9000);
     const installedPage = () => page.evaluate(async (v) => (await (await (await caches.open(v)).match('./'))?.text()) || '', SW_VERSION);
     assert(!(await installedPage()).includes('dsa-test-fresh'), 'a late network answer must not replace the installed page');
@@ -4480,7 +4474,7 @@ await scenario('service worker: offline start, and a slow network falls back to 
     assert(!(await installedPage()).includes('dsa-test-fresh'), 'a navigation must never replace the installed page');
     printFailedLoads(page);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
-  } finally { sampling = false; resetServer(); await ctx.close(); }
+  } finally { resetServer(); await ctx.close(); }
 });
 
 await scenario('service worker: data outlives a deploy, the 10 MB map is checked at most daily, one reload per version', async () => {
