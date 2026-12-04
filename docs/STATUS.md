@@ -1,12 +1,12 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 4 December 2026, night. Development: `claude/universe-map-v119` (**v133**). Live: **v125** (`8525100`).
+Updated: 4 December 2026, night. Development: `claude/universe-map-v119` (**v134**). Live: **v125** (`8525100`).
 
 ## Now
 - Live is v125 (`8525100`, governor fix; pushed on the owner's word, green on "All checks passed"). Live check
   47408819744 on the deployed v125: PASSED. Branch protection: the session's access is refused; owner clicks.
-- Development v133 adds: view hand-over ("Observed sky from Earth"), asteroid belt, idle loop D7, seven-rung
-  scale ladder, 400 ms sky/map dissolve, 8-bit exposure fix, tap -> fly -> card. Each proven locally on Chromium and WebKit.
+- Development v134 adds: view hand-over ("Observed sky from Earth"), asteroid belt, idle loop D7, seven-rung
+  scale ladder, 400 ms sky/map dissolve, 8-bit exposure fix, tap -> fly -> card, "Dive to Earth"/"Land". Each proven locally on Chromium and WebKit.
 - CI flakes: "rail: a CDS outage" FIXED in v133 (watchdog rescue raced a slow boot; product + test). Open:
   (a) the sky engine's WebAssembly core traps on WebKit runners ("Out of bounds memory access … webclient_update",
   then "recursive use of an object"): fails flight, navigation, star bloom; CRASH_RE in run.mjs does not match
@@ -22,7 +22,8 @@ Updated: 4 December 2026, night. Development: `claude/universe-map-v119` (**v133
   NEXT: re-dispatch universe-dev.yml script=tools/universe/builders/galaxy.py keep_output=true; then publish.
 
 ## Next items, in order (one or two engineers at a time; briefs as in this chat)
-1. (Owner) required check "All checks passed" on live. "Dive to Earth"/"Land" (engineer running).
+1. (Owner) required check "All checks passed" on live. Governor scenario on WebKit: "Spread syntax … null" seen
+   twice (debug snapshot reads a GPU value after a lost context): small item. ENGINE-CONTRACTS showView now dives.
 2. CI flakes (b) above: the new map scenarios under load.
 3. Read the publish run; re-run galaxy.py; publish stars (also stars_near, stars_bright, localvolume, globes).
 4. Card extras (measured-by, size, Fly here; picking of unnamed points; sky -> card link); "Dive to Earth" / "Land".
