@@ -790,6 +790,68 @@ await scenario('sky: the void around the sphere is pure black', async () => {
   await ctx.close();
 });
 
+// Specification rule: no continuous frame loop when idle. Every
+// requestAnimationFrame request is tagged with the module that asked
+// (the first /js/ frame of its stack), so the app's own loops and the
+// viewer's internal loop (js/vendor/aladin) are counted apart.
+const RAF_TAGGER = () => {
+  const orig = window.requestAnimationFrame.bind(window);
+  window.__rafLog = [];
+  window.requestAnimationFrame = function (cb) {
+    const st = String(new Error().stack || '').split('\n');
+    let tag = 'other';
+    for (const l of st) {
+      const m = l.match(/\/js\/([\w/.-]+\.js)/);
+      if (m) { tag = m[1].startsWith('vendor/aladin') ? 'viewer' : m[1]; break; }
+    }
+    window.__rafLog.push([performance.now(), tag]);
+    return orig(cb);
+  };
+};
+const rafCount = (page, ms) => page.evaluate(async (ms) => {
+  const t0 = performance.now();
+  await new Promise((r) => setTimeout(r, ms));
+  const by = {};
+  for (const [t, tag] of window.__rafLog) if (t >= t0) by[tag] = (by[tag] || 0) + 1;
+  const ours = Object.entries(by).filter(([k]) => k !== 'viewer').reduce((s, [, n]) => s + n, 0);
+  return { ours, viewer: by.viewer || 0, by };
+}, ms);
+// Settled: none of the app's own frames for 1.5 s (bounded: an animation
+// such as the horizon lock's leveling glide may still be finishing). A loop
+// that never rests runs out the bound and is then counted below, so the
+// failure names the frames rather than a timeout.
+const ourFramesRest = (page) => page.waitForFunction(() => {
+  const ours = window.__rafLog.filter(([, tag]) => tag !== 'viewer');
+  return !ours.length || performance.now() - ours[ours.length - 1][0] > 1500;
+}, null, { timeout: 20000, polling: 250 }).catch(() => { /* still asking: the count shows it */ });
+
+await scenario('sky: idle asks for no animation frames of its own', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, {
+    beforeGoto: (c) => c.addInitScript(RAF_TAGGER)
+  });
+  await ourFramesRest(page);
+  const idle = await rafCount(page, 5000);
+  console.log(`      idle 5 s: ours ${idle.ours}, viewer ${idle.viewer} ${JSON.stringify(idle.by)}`);
+  assert(idle.ours <= 10, `the app's own loops must stop when idle: ${idle.ours} frames in 5 s ${JSON.stringify(idle.by)}`);
+  // A drag: the overlays follow the sky (frames resume), then stop again.
+  const drag = page.evaluate(async () => {
+    const t0 = performance.now();
+    await new Promise((r) => setTimeout(r, 1200));
+    return window.__rafLog.filter(([t, tag]) => t >= t0 && tag !== 'viewer').length;
+  });
+  await page.mouse.move(300, 350);
+  await page.mouse.down();
+  for (let i = 1; i <= 15; i++) await page.mouse.move(300 + i * 8, 350, { steps: 1 });
+  await page.mouse.up();
+  const during = await drag;
+  assert(during > 0, 'the overlays must redraw while the sky is dragged');
+  await ourFramesRest(page);
+  const after = await rafCount(page, 5000);
+  console.log(`      drag: ours ${during}; after drag 5 s: ours ${after.ours}, viewer ${after.viewer} ${JSON.stringify(after.by)}`);
+  assert(after.ours <= 10, `the loops must stop again after a drag: ${after.ours} frames in 5 s ${JSON.stringify(after.by)}`);
+  await ctx.close();
+});
+
 await scenario('location consent: boot never asks; Sky Now anchors the card', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { geolocation: false });
   await page.waitForTimeout(1200);

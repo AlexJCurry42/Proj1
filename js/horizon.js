@@ -241,10 +241,12 @@ export function initHorizonLock(aladin, onPosition) {
     if (pointerDown) return;                 // finger owns the view: watch, don't steer
     if (viewOwner()) return;                 // a flight, gyro or playback drives it: an assist never competes (js/cameraowner.js)
     if (now - lastActivityT < REST_MS) return; // inertia still coasting: wait for quiet
+    // Nothing left to steer: stand down now rather than ask for frames until
+    // the 2.8-s window closes (no idle frame loop); the next move wakes it.
     const scale = fovScale();
-    if (scale <= 0 || budget <= 0) return;
+    if (scale <= 0 || budget <= 0) { cancelAnimationFrame(raf); raf = null; return; }
     let err = zenithTilt();
-    if (err == null || Math.abs(err) <= 3) { latchedSign = 0; return; }
+    if (err == null || Math.abs(err) <= 3) { latchedSign = 0; cancelAnimationFrame(raf); raf = null; return; }
     if (latchedSign === 0) latchedSign = err >= 0 ? 1 : -1;
     // Near 180° the short way is ambiguous; stay on the episode's latched
     // side even when noise flips the measurement.
@@ -262,9 +264,11 @@ export function initHorizonLock(aladin, onPosition) {
     lastActivityT = now - REST_MS;
   }
   const wake = (fresh = false) => {
-    lastActivityT = performance.now();
+    const now = performance.now();
+    const episodeOver = now - lastActivityT > 2800; // the loop may stand down early; the episode still lasts the window
+    lastActivityT = now;
     if (!enabled || !observer) return;
-    if (fresh || !raf) {
+    if (fresh || (!raf && episodeOver)) {
       // Allowance scales with the mess to clean up: small tilts get the
       // gentle minimum, a hard swipe gets enough to actually finish.
       const err = zenithTilt();

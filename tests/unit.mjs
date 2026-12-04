@@ -334,6 +334,32 @@ await test('constellation zones: famous objects land in the right constellation'
   }
 });
 
+await test('overlay loop: redraws on any change, stops asking for frames once the view rests', async () => {
+  const { frameDecision, REST_FRAMES } = await import('../js/overlay.js');
+  const still = { sig: 'v|a', lastSig: 'v|a', engineSig: 'v', lastEngineSig: 'v', quiet: 0, fading: false, everyFrame: false, dirty: false };
+  // A still view with nothing to do: no repaint, and after REST_FRAMES frames the loop stops.
+  let q = 0, d;
+  for (let i = 0; i < REST_FRAMES; i++) {
+    d = frameDecision({ ...still, quiet: q });
+    assert.equal(d.draw, false, 'nothing changed: no repaint');
+    assert.equal(d.rest, i === REST_FRAMES - 1, `frame ${i}: rests only after ${REST_FRAMES} still frames`);
+    q = d.quiet;
+  }
+  // A moving view repaints and restarts the count.
+  d = frameDecision({ ...still, quiet: 100, sig: 'w|a', engineSig: 'w' });
+  assert.deepEqual(d, { draw: true, quiet: 0, rest: false });
+  // A layer's heartbeat (extraSig only) repaints but does not keep the loop alive.
+  d = frameDecision({ ...still, quiet: REST_FRAMES, sig: 'v|b' });
+  assert.deepEqual(d, { draw: true, quiet: REST_FRAMES + 1, rest: true });
+  // Dirty (time change, selection, marker, resize), fades and every-frame layers repaint and never rest.
+  for (const k of ['dirty', 'fading', 'everyFrame']) {
+    d = frameDecision({ ...still, quiet: 500, [k]: true });
+    assert.equal(d.draw, true, `${k}: repaint`);
+    assert.equal(d.rest, false, `${k}: keep the loop`);
+  }
+  assert.equal(frameDecision({ ...still, quiet: 500, dirty: true }).quiet, 0, 'dirty restarts the still count');
+});
+
 await test('camera-owner arbiter: mutual exclusion + eviction chain', async () => {
   const { acquireView, releaseView, viewOwner } = await import('../js/cameraowner.js');
   const log = [];
