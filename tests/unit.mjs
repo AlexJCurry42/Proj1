@@ -2504,6 +2504,11 @@ await test('universe/localgroup: LVDB items become an int32 lattice with magnitu
   assert.ok(Math.abs(fv('abs_mag') + 21.2) < 0.06);
   assert.ok(Math.abs(10 ** fv('log_glow_radius_pc') / (776250 * Math.tan(95.3 / 60 * Math.PI / 180)) - 1) < 0.03);
   assert.equal(filled.markers[0].absMag, -21.2);
+  // Names follow the galaxy's own light: shown at the Local Group's scale, gone once H9 has merged it into the web.
+  const M = await import('../js/universe/markers.js');
+  const named = (logD) => M.placeMarkers(U.camera.frameState({ focus: [0.573, 0.108, 0.512].map((x) => x * MPC_M), logD, yaw: 0.9, pitch: 0.35 }, PHONE_VIEW),
+    filled.markers).length;
+  assert.equal(named(22.75), 1); assert.equal(named(24.2), 0);
   assert.equal(LG.absoluteMagnitude({ MV: -9, MV_rc3: -12 }), -9, "LVDB's value first");
   assert.deepEqual(r.markers.map((m) => m.name), ['Andromeda'], 'named from M_V -14 and brighter');
   assert.deepEqual(r.hole, { origin: 'SSB', radiusM: 13 * MPC_M });

@@ -11,7 +11,7 @@
 
 import { project } from './camera.js';
 import { unitMetres, KPC_M } from './units.js';
-import { apparentLight, magLimit } from './handover.js';
+import { apparentLight, magLimit, censusWeight } from './handover.js';
 
 /** A marker with a known brightness is named only while it draws at least this light (rule H8). */
 export const NAME_MIN_LIGHT = 0.12;
@@ -31,8 +31,10 @@ const MILKY_WAY_FROM_D_M = 1e19;
 /**
  * A named marker: where it is relative to a data-file origin, in metres.
  * `absMag`, when known, ties the name to the thing being visible (rule H8): a
- * galaxy too faint to draw at this scale is not named.
- * @typedef {{id: string, name: string, kind: string, origin: 'geocentre'|'heliocentre'|'SSB', posM: readonly number[], minD?: number, absMag?: number}} Marker
+ * galaxy too faint to draw at this scale is not named. `census`: the thing
+ * merges into the web's census at large scales (rule H9), so only its own
+ * share of the light, 1 - censusWeight, counts toward being named.
+ * @typedef {{id: string, name: string, kind: string, origin: 'geocentre'|'heliocentre'|'SSB', posM: readonly number[], minD?: number, absMag?: number, census?: boolean}} Marker
  */
 
 /** @param {number} raDeg @param {number} decDeg @param {number} r */
@@ -78,7 +80,10 @@ export function placeMarkers(fs, markers) {
     if (mk.minD && fs.d < mk.minD) continue;
     const o = fs.origins[mk.origin];
     const at = [o[0] + mk.posM[0], o[1] + mk.posM[1], o[2] + mk.posM[2]];
-    if (mk.absMag !== undefined && apparentLight(mk.absMag, Math.hypot(at[0] - fs.eye[0], at[1] - fs.eye[1], at[2] - fs.eye[2]), magLimit(fs.d)) < NAME_MIN_LIGHT) continue;
+    if (mk.absMag !== undefined) {
+      const own = apparentLight(mk.absMag, Math.hypot(at[0] - fs.eye[0], at[1] - fs.eye[1], at[2] - fs.eye[2]), magLimit(fs.d));
+      if (own * (mk.census ? 1 - censusWeight(fs.d) : 1) < NAME_MIN_LIGHT) continue;
+    }
     const p = project(fs, at);
     if (!p || p.w > RELEVANT_DEPTH || p.x < 0 || p.y < 0 || p.x > fs.cssW || p.y > fs.cssH) continue;
     candidates.push({ marker: mk, x: p.x, y: p.y, w: p.w });

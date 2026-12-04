@@ -104,7 +104,7 @@ export function localVolumePoints(envelope) {
     logRadius[i] = toBin(r ? Math.log10(r) : null, LOCALVOLUME_ATTR_SCALES.log_glow_radius_pc);
     if (mv !== null ? mv <= NAMED_BRIGHTER_THAN_MV : NAMED_WITHOUT_MV.has(it.kind)) {
       markers.push({ id: it.id, name: it.name || it.id, kind: 'localvolume', origin, posM: it[key].map((/** @type {number} */ x) => x * m),
-        ...(mv !== null ? { absMag: mv } : {}) });
+        census: true, ...(mv !== null ? { absMag: mv } : {}) });
     }
   });
   // The sphere the builder states it covers (outer_radius_Mpc). A build
