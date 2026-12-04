@@ -122,17 +122,17 @@ vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
 export const GALAXY_UNMEASURED_ABS_MAG = -6;
 /**
  * Galaxies with measured luminosity and size (the Local Volume): a glow of
- * their measured half-light radius (rule H1: drawn to twice that radius),
+ * the radius localgroup.js gives their glow (rule H1: twice the half-light radius, or the isophotal radius),
  * as bright as they look from the eye (H8), blending into the web's equal
  * light per galaxy at large scales (H9: uCensus, the weight, and
  * uCensusLight, the web's light per point). Colour by type, as the web.
  */
 export const GALAXY_APPEARANCE = Object.freeze({
   photometric: true,
-  attributes: Object.freeze(['abs_mag', 'log_radius_pc']),
+  attributes: Object.freeze(['abs_mag', 'log_glow_radius_pc']),
   radius: `
 float pointRadiusM(vec4 value, bvec4 measured) {
-  return measured.y ? 2.0 * exp2(value.y * ${Math.log2(10)}) * ${PC_M.toExponential(6)} : 0.0;
+  return measured.y ? exp2(value.y * ${Math.log2(10)}) * ${PC_M.toExponential(6)} : 0.0;
 }
 `,
   glsl: `

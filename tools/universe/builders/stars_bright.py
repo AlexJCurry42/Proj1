@@ -61,13 +61,14 @@ QUALITY_LIMITS = (0.10, 0.20)     # relative parallax error: below the first is 
 
 COUNT_RANGE = (3_000, 10_000)
 SAMPLE_COUNT_RANGE = (500, 3_500)
-# Sanity checks: well-known naked-eye stars beyond 100 pc must be present,
+# Sanity checks: well-known naked-eye stars beyond 100 pc must be present (Canopus, at
+# about 95 pc, belongs to stars_near and is rightly absent here),
 # somewhere in a broad window (the run reports the distance it found).
 KNOWN = {
     "Rigel": (78.6345, -8.2016, 150.0, 400.0),
     "Betelgeuse": (88.7929, 7.4071, 100.0, 300.0),
     "Deneb": (310.3580, 45.2803, 200.0, 1200.0),
-    "Canopus": (95.9880, -52.6957, 60.0, 150.0),
+    "Antares": (247.3519, -26.4320, 100.0, 300.0),
 }
 KNOWN_RADIUS_DEG = 0.05
 

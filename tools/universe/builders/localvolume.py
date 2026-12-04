@@ -11,6 +11,9 @@ never disagree.
   python tools/universe/builders/localvolume.py [--exclusions tools/universe/curated/localvolume_exclusions.csv]
   python tools/universe/builders/localvolume.py --lvdb-file comb_all.csv   (no network; sha256 still checked)
   python tools/universe/builders/localvolume.py --probe-rc3   (which services serve RC3, and its columns)
+
+Galaxies LVDB gives no M_V or half-light radius for (Andromeda among them)
+get RC3's values in separate fields (MV_rc3, r25_arcmin; nearby/rc3.py).
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from tools.universe.builders.nearby import adapter, lvdb, net, rc3
+from tools.universe.builders.nearby import adapter, lvdb, net, rc3, starmath
 from tools.universe.builders.nearby.report import Report
 
 LAYER = "localvolume"
@@ -50,6 +53,13 @@ CREDITS = {
                  f"Astrophysics 8, 142), release {lvdb.RELEASE}, and the distance references it cites."),
         "url": lvdb.REPOSITORY,
         "license": "CC0-1.0",
+    },
+    "rc3": {
+        "short": "RC3",
+        "text": ("Brightness and size for galaxies the Local Volume Database gives none for: de Vaucouleurs et al. "
+                 "1991, Third Reference Catalogue of Bright Galaxies (RC3), via NASA HEASARC."),
+        "url": "https://heasarc.gsfc.nasa.gov/w3browse/all/rc3.html",
+        "license": "Published catalogue; cited as requested",
     },
 }
 ACCURACY = ("Distances are measured from the galaxies' own stars (red giants, variable stars, "
@@ -134,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--exclusions", type=Path,
                         help=f"also write {EXCLUSIONS_NAME} here (for committing to tools/universe/curated/)")
     parser.add_argument("--probe-rc3", action="store_true", help="report RC3's services and columns, and stop")
+    parser.add_argument("--no-rc3", action="store_true", help="leave out the RC3 fill (no network beyond LVDB)")
     args = parser.parse_args(argv)
     if args.probe_rc3:
         rc3.probe(print)
@@ -177,6 +188,22 @@ def main(argv: list[str] | None = None) -> int:
             report.stage(f"  {item['name']}", f"{item['dist_kpc']:,} kpc ({item['dist_method']}, {item['dist_ref']}), "
                          f"host {item['host']}, xyz_Mpc {item['xyz_Mpc']}")
 
+    if args.no_rc3:
+        report.stage("RC3 fill", "skipped (--no-rc3)")
+    else:
+        filled = rc3.fill(items, rc3.fetch(cache=adapter.cache_dir()), starmath.angular_sep_deg)
+        report.stage("RC3 fill for items LVDB gives no M_V or size", f"{filled['matched']} matched; "
+                     f"M_V {filled['MV']}, size {filled['size']}")
+        for key in ("lvdb:m_031", "lvdb:m_033", "lvdb:m_081", "lvdb:ngc_5128"):
+            item = next((i for i in items if i["id"] == key), None)
+            if item:
+                report.stage(f"  {item['name']}", f"MV {item.get('MV')} MV_rc3 {item.get('MV_rc3')} "
+                             f"rhalf {item.get('rhalf_arcmin')}' r25 {item.get('r25_arcmin')}' ({item.get('rc3_name')})")
+        m31 = next((i for i in items if i["id"] == "lvdb:m_031"), None)
+        if m31 is not None:
+            report.check("Andromeda gets RC3's brightness and size",
+                         -22.5 < (m31.get("MV_rc3") or 0) < -20.0 and 80 < (m31.get("r25_arcmin") or 0) < 110,
+                         f"MV_rc3 {m31.get('MV_rc3')}, r25 {m31.get('r25_arcmin')}'")
     validate(report, items, rows, names, args.sample)
     report.gate()
 
@@ -185,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
     entry = adapter.write_json_layer(
         out / f"{LAYER}.json", layer=LAYER, items=items,
         source=f"LVDB {lvdb.RELEASE} ({lvdb.URL}) + tools/universe/curated/localvolume_*.csv",
-        license="CC0-1.0", credit_ids=["lvdb"], build=build,
+        license="CC0-1.0", credit_ids=["lvdb"] if args.no_rc3 else ["lvdb", "rc3"], build=build,
         extras={"outer_radius_Mpc": OUTER_RADIUS_MPC, "distances": "heliocentric, redshift-independent",
                 "lvdb": {"release": lvdb.RELEASE, "sha256": lvdb.SHA256}})
     report.stage(f"wrote {entry['path']}", f"{entry['bytes']:,} bytes, sha256 {entry['sha256'][:16]}...")

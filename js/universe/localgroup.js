@@ -7,10 +7,13 @@
 //
 // What each galaxy carries to the GPU: its kind in the cls word (early
 // types amber, the rest warm, as the web's palette), its absolute magnitude
-// M_V (rule H8) and its half-light radius in parsecs, from the measured
-// angular radius and distance (rule H1). A value LVDB does not give is
-// stored as missing and the shader says so (GALAXY_UNMEASURED_ABS_MAG; no
-// size: a point).
+// M_V (rule H8) and the radius of its glow in parsecs (rule H1): twice
+// LVDB's half-light radius, or, for a galaxy LVDB gives no size for, RC3's
+// isophotal radius (r25_arcmin: where the disc fades to 25 mag/arcsec^2).
+// LVDB's values come first; RC3's (MV_rc3, r25_arcmin, added by the builder
+// with their source) fill only what LVDB lacks: Andromeda has neither in
+// LVDB. A value neither gives is stored as missing and the shader says so
+// (GALAXY_UNMEASURED_ABS_MAG; no size: a point).
 
 import { unitMetres, PC_M, MPC_M } from './units.js';
 import { CLS_SOURCE_SHIFT, KIND_RED_GALAXY } from './data.js';
@@ -30,7 +33,7 @@ const MILKY_WAY_IDS = new Set(['curated:milky_way']);
 /** Byte encodings of the two attributes (a bin of 255 means "not measured"). */
 export const LOCALVOLUME_ATTR_SCALES = Object.freeze({
   abs_mag: Object.freeze({ min: -24, max: 2, max_bin: 254, missing: 255 }),
-  log_radius_pc: Object.freeze({ min: 0, max: 5, max_bin: 254, missing: 255 })
+  log_glow_radius_pc: Object.freeze({ min: 0, max: 5, max_bin: 254, missing: 255 })
 });
 /** Galaxies at least this luminous (M_V) carry a name on the map. */
 export const NAMED_BRIGHTER_THAN_MV = -14;
@@ -51,6 +54,23 @@ export function halfLightRadiusPc(item) {
   const a = item.rhalf_arcmin, r = item.dist_kpc;
   if (typeof a !== 'number' || typeof r !== 'number' || !(a > 0) || !(r > 0)) return null;
   return r * 1000 * Math.tan(a / 60 * Math.PI / 180);
+}
+
+/**
+ * The radius a galaxy's glow is drawn to, in parsecs: twice its half-light
+ * radius (LVDB), else its isophotal radius (RC3), else null (a point).
+ * @param {{rhalf_arcmin?: number | null, r25_arcmin?: number | null, dist_kpc?: number | null}} item
+ */
+export function glowRadiusPc(item) {
+  const half = halfLightRadiusPc(item);
+  if (half) return 2 * half;
+  return halfLightRadiusPc({ rhalf_arcmin: item.r25_arcmin, dist_kpc: item.dist_kpc });
+}
+
+/** Absolute V magnitude: LVDB's, else RC3's, else null. @param {{MV?: number | null, MV_rc3?: number | null}} item */
+export function absoluteMagnitude(item) {
+  if (typeof item.MV === 'number') return item.MV;
+  return typeof item.MV_rc3 === 'number' ? item.MV_rc3 : null;
 }
 
 /**
@@ -78,12 +98,13 @@ export function localVolumePoints(envelope) {
       points[i * 4 + k] = q;
     }
     points[i * 4 + 3] = (EARLY_KINDS.has(it.kind) ? KIND_RED_GALAXY : 0) | CLS_REDSHIFT_INDEPENDENT | (SOURCE_LVDB << CLS_SOURCE_SHIFT);
-    absMag[i] = toBin(it.MV, LOCALVOLUME_ATTR_SCALES.abs_mag);
-    const r = halfLightRadiusPc(it);
-    logRadius[i] = toBin(r ? Math.log10(r) : null, LOCALVOLUME_ATTR_SCALES.log_radius_pc);
-    if (typeof it.MV === 'number' ? it.MV <= NAMED_BRIGHTER_THAN_MV : NAMED_WITHOUT_MV.has(it.kind)) {
+    const mv = absoluteMagnitude(it);
+    absMag[i] = toBin(mv, LOCALVOLUME_ATTR_SCALES.abs_mag);
+    const r = glowRadiusPc(it);
+    logRadius[i] = toBin(r ? Math.log10(r) : null, LOCALVOLUME_ATTR_SCALES.log_glow_radius_pc);
+    if (mv !== null ? mv <= NAMED_BRIGHTER_THAN_MV : NAMED_WITHOUT_MV.has(it.kind)) {
       markers.push({ id: it.id, name: it.name || it.id, kind: 'localvolume', origin, posM: it[key].map((/** @type {number} */ x) => x * m),
-        ...(typeof it.MV === 'number' ? { absMag: it.MV } : {}) });
+        ...(mv !== null ? { absMag: mv } : {}) });
     }
   });
   // The sphere the builder states it covers (outer_radius_Mpc). A build
@@ -93,7 +114,7 @@ export function localVolumePoints(envelope) {
     set: {
       points, simulated: false,
       lattice: { origin, centreM: [0, 0, 0], stepM: LOCALVOLUME_STEP_M },
-      attrs: { abs_mag: absMag, log_radius_pc: logRadius },
+      attrs: { abs_mag: absMag, log_glow_radius_pc: logRadius },
       attrScales: LOCALVOLUME_ATTR_SCALES
     },
     markers,

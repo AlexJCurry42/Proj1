@@ -3065,8 +3065,8 @@ await scenario('universe map: the GPU twins of H8 (brightness from the eye), H1 
         out.stars.push({ logD, p, gpu: c.light[i], cpu, size: c.size[i], cpuSize: 1.6 * H.apparentSizeScale(cpu) });
       });
     }
-    // H1 and surface brightness: a galaxy of M_V -18 with a 2 kpc half-light
-    // radius, seen from 20 and 40 kpc: drawn at its true size, same brightness per pixel.
+    // H1 and surface brightness: a galaxy of M_V -18 with a 2 kpc glow radius,
+    // seen from 20 and 40 kpc: drawn at its true size, same brightness per pixel.
     const g = Int32Array.from([0, 0, 0, 0]);
     const gAttrs = Uint8Array.from([Math.round((-18 + 24) / 26 * 254), Math.round(Math.log10(2000) / 5 * 254)]);
     const rPc = 10 ** (gAttrs[1] * 5 / 254);
@@ -3074,7 +3074,7 @@ await scenario('universe map: the GPU twins of H8 (brightness from the eye), H1 
     // One camera (one exposure), 20 kpc from the first copy; the second copy is 20 kpc farther along the view.
     const gc = capture(GALAXY_APPEARANCE, { view: { focus: [0, 0, 0], logD: Math.log10(20000 * PC_M), yaw: Math.PI, pitch: 0 },
       points: Int32Array.from([0, 0, 0, 0, 20000, 0, 0, 0]), stepM: PC_M, attrs: Uint8Array.from([...gAttrs, ...gAttrs]), ...gScale, uniforms: { uCensus: 0, uCensusLight: 0 } });
-    out.glow = [20, 40].map((kpc, i) => ({ kpc, light: gc.light[i], size: gc.size[i], expectSize: 2 * 2 * rPc / (kpc * 1000) * gc.fs.fy * gc.fs.cssH / 2 }));
+    out.glow = [20, 40].map((kpc, i) => ({ kpc, light: gc.light[i], size: gc.size[i], expectSize: 2 * rPc / (kpc * 1000) * gc.fs.fy * gc.fs.cssH / 2 }));
     // H9 at the census end: the light is exactly uCensusLight (times the warm galaxy colour, red 0xfa).
     out.census = capture(GALAXY_APPEARANCE, { view: { focus: [0, 0, 0], logD: 22, yaw: 0, pitch: 0 }, points: g, stepM: PC_M, attrs: gAttrs, ...gScale,
       uniforms: { uCensus: 1, uCensusLight: 0.123 } }).light[0];
@@ -3207,10 +3207,18 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
     return universeDebug(page);
   };
   // Light on the CANVAS only: the marker overlay (dots and names) is hidden while measuring.
+  // Every element over the canvas (markers, legend, readout, buttons, the
+  // switch) is hidden while measuring: their size differs between engines
+  // (font metrics), and a panel over a galaxy is not the galaxy being dim.
   const canvasShot = async (clip) => {
-    await page.evaluate(() => { document.getElementById('universe-marks').style.visibility = 'hidden'; });
+    await page.evaluate(() => {
+      const canvas = document.getElementById('cosmos-canvas');
+      for (const el of document.body.children) if (el !== canvas && el instanceof HTMLElement && el.style.visibility !== 'hidden') { el.dataset.measureHidden = '1'; el.style.visibility = 'hidden'; }
+    });
     try { return decodePng(await page.screenshot(clip ? { clip } : {})); }
-    finally { await page.evaluate(() => { document.getElementById('universe-marks').style.visibility = ''; }); }
+    finally {
+      await page.evaluate(() => { for (const el of document.querySelectorAll('[data-measure-hidden]')) { el.style.visibility = ''; delete el.dataset.measureHidden; } });
+    }
   };
   const brightAround = async (p, radius = 6) => {
     const img = await canvasShot({ x: Math.round(p.x) - radius, y: Math.round(p.y) - radius, width: 2 * radius, height: 2 * radius });
@@ -3226,10 +3234,12 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   const lmc = await projectOnPage([0.0027, 0.0169, -0.0465].map((x) => x * MPC_M));
   const m31p = await projectOnPage(m31);
   assert(m31p && Math.abs(m31p.x - 195) < 2 && Math.abs(m31p.y - 422) < 2, `Andromeda is at the centre: ${JSON.stringify(m31p)}`);
-  assert(await brightAround(m31p) > 60, 'Andromeda glows at its place');
+  const m31Light = await brightAround(m31p);
+  assert(m31Light > 60, `Andromeda glows at its place: ${m31Light} at ${JSON.stringify(m31p)}`);
   const names = await markerNames();
   assert(names.some((n) => /Andromeda \(M31\)/.test(n)) && names.some((n) => /Triangulum/.test(n)) && names.some((n) => /Earth/.test(n)), `the major galaxies and Earth are named: ${names}`);
-  assert(lmc && await brightAround(lmc) > 150, 'the Large Magellanic Cloud, beside the Milky Way, is bright');
+  const lmcLight = lmc && await brightAround(lmc);
+  assert(lmcLight > 150, `the Large Magellanic Cloud, beside the Milky Way, is bright: ${lmcLight} at ${JSON.stringify(lmc)}`);
   assert(/million light-years/.test(d.readout), `the readout speaks millions of light-years: ${d.readout}`);
   await shot('local-group');
 
@@ -3246,7 +3256,8 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   // The fixture holds 9,000 synthetic stars, mostly faint (five times sparser than the real build): a few shine here.
   assert(stars > 8, `stars shine at the nearby-star scale: ${stars} bright pixels`);
   const siriusP = await projectOnPage(sirius);
-  assert(await brightAround(siriusP) > 200, 'Sirius shines at its place');
+  const siriusLight = await brightAround(siriusP);
+  assert(siriusLight > 200, `Sirius shines at its place: ${siriusLight} at ${JSON.stringify(siriusP)}`);
   const starNames = await markerNames();
   assert(starNames.some((n) => /Sirius/.test(n)) && starNames.some((n) => /Earth/.test(n)), `named stars and Earth are marked: ${starNames}`);
   assert(d.layers.localvolume.drawn === 5 && /light-years/.test(d.readout), `the galaxies stay in the scene (faint, far away): ${d.readout}`);

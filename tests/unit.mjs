@@ -2495,8 +2495,16 @@ await test('universe/localgroup: LVDB items become an int32 lattice with magnitu
   assert.equal(r.set.attrs.abs_mag[2], s.abs_mag.missing, 'no M_V: stored as not measured');
   // Andromeda's half-light radius: 776.25 kpc x tan(1 deg) = 13.55 kpc.
   assert.ok(Math.abs(LG.halfLightRadiusPc(env.items[1]) - 13549.5) < 1);
-  assert.ok(Math.abs(10 ** value('log_radius_pc', 0) / 13549.5 - 1) < 0.03);
-  assert.equal(r.set.attrs.log_radius_pc[1], s.log_radius_pc.missing, 'no angular size: a point');
+  assert.ok(Math.abs(10 ** value('log_glow_radius_pc', 0) / (2 * 13549.5) - 1) < 0.03, 'the glow: twice the half-light radius');
+  assert.equal(r.set.attrs.log_glow_radius_pc[1], s.log_glow_radius_pc.missing, 'no angular size: a point');
+  // RC3 fills what LVDB lacks, never more: its isophotal radius is the glow; its M_V names the galaxy.
+  const filled = LG.localVolumePoints({ ...env, items: [{ id: 'lvdb:m_031', name: 'Andromeda Galaxy (M31)', kind: 'spiral', MV: null, MV_rc3: -21.2,
+    rhalf_arcmin: null, r25_arcmin: 95.3, dist_kpc: 776.25, xyz_Mpc: [0.573, 0.108, 0.512] }] });
+  const fv = (name) => s[name].min + filled.set.attrs[name][0] / s[name].max_bin * (s[name].max - s[name].min);
+  assert.ok(Math.abs(fv('abs_mag') + 21.2) < 0.06);
+  assert.ok(Math.abs(10 ** fv('log_glow_radius_pc') / (776250 * Math.tan(95.3 / 60 * Math.PI / 180)) - 1) < 0.03);
+  assert.equal(filled.markers[0].absMag, -21.2);
+  assert.equal(LG.absoluteMagnitude({ MV: -9, MV_rc3: -12 }), -9, "LVDB's value first");
   assert.deepEqual(r.markers.map((m) => m.name), ['Andromeda'], 'named from M_V -14 and brighter');
   assert.deepEqual(r.hole, { origin: 'SSB', radiusM: 13 * MPC_M });
   assert.equal(LG.localVolumePoints({ ...env, outer_radius_Mpc: undefined }).hole, null, 'no stated extent: the web is not cut');

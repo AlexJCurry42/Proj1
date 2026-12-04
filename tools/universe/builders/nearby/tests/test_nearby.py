@@ -97,6 +97,25 @@ def test_lvdb_items_carry_host_reference():
     assert np.linalg.norm(sat["xyz_Mpc"]) == pytest.approx(1.0, rel=1e-6)
 
 
+def test_rc3_fills_only_what_lvdb_lacks():
+    from tools.universe.builders.nearby import rc3
+    items = [
+        {"id": "a", "ra": 10.6839, "dec": 41.2657, "dist_kpc": 776.25, "MV": None, "rhalf_arcmin": None},
+        {"id": "b", "ra": 50.0, "dec": 0.0, "dist_kpc": 100.0, "MV": -10.0, "rhalf_arcmin": 2.0},
+        {"id": "c", "ra": 80.0, "dec": 0.0, "dist_kpc": 100.0, "MV": None, "rhalf_arcmin": None},
+    ]
+    table = {"name": np.array(["NGC 224", "B", "far"]), "ra": np.array([10.685, 50.0, 80.1]),
+             "dec": np.array([41.26889, 0.0, 0.0]), "bt_mag_corr": np.array([3.36, 9.0, 9.0]),
+             "bv_color_tot_corr": np.array([0.68, 0.5, 0.5]), "log_d25": np.array([3.28, 1.0, 1.0])}
+    counts = rc3.fill(items, table, starmath.angular_sep_deg)
+    assert counts == {"matched": 1, "MV": 1, "size": 1}
+    # (3.36 - 0.68) - 5 log10(776.25 kpc / 10 pc) = 2.68 - 24.45
+    assert items[0]["MV_rc3"] == pytest.approx(2.68 - 5 * np.log10(77625), abs=0.006)
+    assert items[0]["r25_arcmin"] == pytest.approx(10 ** 3.28 * 0.05, abs=1e-3) and items[0]["rc3_name"] == "NGC 224"
+    assert "MV_rc3" not in items[1], "never replaces what LVDB measured"
+    assert "rc3_name" not in items[2], "6 arcmin away is not a match"
+
+
 def test_stars_bright_quality_and_overlap_with_stars_near():
     from tools.universe.builders import stars_bright as sb
     # Relative parallax error below 10 % is 0, below 20 % is 1, else 2.
