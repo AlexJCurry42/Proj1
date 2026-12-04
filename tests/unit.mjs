@@ -3638,12 +3638,39 @@ await test('mapentry: the view label names what is on screen; the map only once 
   assert.equal(viewLabelText('off', true), 'Observed sky from Earth');
   assert.equal(viewLabelText('failed', true), 'Observed sky from Earth');
   assert.equal(viewLabelText('on', true), '3D map');
-  // It changes with the scene: mode.js fires the event in the same call that switches the scene over.
+  // It changes at the midpoint of the dissolve between the views (mode.js's 'universe:dissolve', phase 'mid'),
+  // which every entry and exit starts after the scene's own event.
   const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   const mode = read('js/universe/mode.js');
-  assert.match(mode, /document\.body\.classList\.add\('cosmos-on', 'universe-on'\);[^]*?announce\('on', 'request'\);/);
-  assert.match(read('js/mapentry.js'), /label\.textContent = viewLabelText\(on \? 'on' : 'off', landedFromMap\);/);
+  assert.match(mode, /document\.body\.classList\.add\('cosmos-on', 'universe-on'\);[^]*?announce\('on', 'request'\);\n[^\n]*\n  startDissolve\('map'\);/);
+  assert.match(mode, /announce\('off', reason\);[^]*?startDissolve\('sky'\);/);
+  assert.match(read('js/mapentry.js'), /if \(phase === 'mid'\) label\.textContent = viewLabelText\(to === 'map' \? 'on' : 'off', landedFromMap\);/);
   assert.match(read('js/mapentry.js'), /if \(mapOn && !on\) landedFromMap = true;\n    mapOn = on;/);
+});
+
+await test('universe/handover: lift-off and landing dissolve the sky and the map over 400 ms; the label turns half way; instant with animations off', () => {
+  const { skyMapDissolve: D, ARRIVAL_FADE_MS } = U.handover;
+  assert.equal(ARRIVAL_FADE_MS, 400);
+  // Lift-off: the map's opacity rises 0 -> 1 as a smoothstep in time; the sky's share is the rest.
+  const up = [-50, 0, 100, 200, 300, 400, 900].map((t) => D(t, 'map'));
+  assert.deepEqual(up.map((s) => +s.map.toFixed(4)), [0, 0, 0.1563, 0.5, 0.8438, 1, 1]);
+  for (const s of up) assert.ok(Math.abs(s.map + s.sky - 1) < 1e-12, 'the two views share the screen: never both gone');
+  assert.deepEqual(up.map((s) => s.label), ['sky', 'sky', 'sky', 'map', 'map', 'map', 'map']);
+  assert.deepEqual(up.map((s) => s.done), [false, false, false, false, false, true, true]);
+  // Landing is the exact reverse.
+  for (const t of [0, 50, 150, 199, 200, 250, 399, 400]) {
+    const a = D(t, 'map'), b = D(t, 'sky');
+    assert.ok(Math.abs(a.map - b.sky) < 1e-12 && a.done === b.done, `landing mirrors lift-off at ${t} ms`);
+    assert.equal(b.label, t >= 200 ? 'sky' : 'map');
+  }
+  // Monotonic and continuous: no frame jumps.
+  let last = 0;
+  for (let t = 0; t <= 400; t += 4) { const m = D(t, 'map').map; assert.ok(m >= last && m - last < 0.02); last = m; }
+  // Animations off: the end state at once, whatever the time.
+  for (const t of [0, 10, 1000]) {
+    assert.deepEqual(D(t, 'map', false), { map: 1, sky: 0, label: 'map', done: true });
+    assert.deepEqual(D(t, 'sky', false), { map: 0, sky: 1, label: 'sky', done: true });
+  }
 });
 
 await test('universe/camera: sky and map hand their subject over: directions round-trip, object, direction or unchanged', async () => {

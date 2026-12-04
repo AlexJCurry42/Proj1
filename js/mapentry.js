@@ -176,15 +176,20 @@ function addWorldSwitch() {
     if (!on && reason === 'user') void landSky();
     sky.setAttribute('aria-checked', String(!on));
     universe.setAttribute('aria-checked', String(on));
-    label.textContent = viewLabelText(on ? 'on' : 'off', landedFromMap);
+  });
+  // The label turns at the midpoint of the dissolve between the two views
+  // (JOURNEY 4, decision 40; in the switch's own task when it is instant).
+  document.addEventListener('universe:dissolve', (e) => {
+    const { to, phase } = /** @type {CustomEvent<{to: string, phase: string}>} */ (e).detail;
+    if (phase === 'mid') label.textContent = viewLabelText(to === 'map' ? 'on' : 'off', landedFromMap);
   });
 }
 
 /**
  * The always-visible label naming the view on screen (docs/universe/JOURNEY.md
  * 4, decision 40). It names what is SEEN: the map only once js/universe/mode.js
- * has switched the scene over (its 'universe:state' event, fired in the same
- * task as the switch). While the map is loading, or after it failed to open,
+ * has dissolved the scene half way over (its 'universe:dissolve' event,
+ * phase 'mid'). While the map is loading, or after it failed to open,
  * the sky is what is on screen, so the label says so. Back from the map,
  * where the eye can be anywhere, it adds that the sky is seen from Earth.
  * @param {'off'|'loading'|'on'|'failed'} state the map's state

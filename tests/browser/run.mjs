@@ -3923,17 +3923,17 @@ await scenario('universe map: ?universe=1 opens the map on the whole universe, d
   const turned = await universeDebug(page);
   assert(Math.abs(turned.view.yaw - zoomed.view.yaw) > 0.2 && turned.frames > zoomed.frames, 'a drag must orbit and redraw');
   // Back to the sky through the Sky | Universe switch: the sky and its controls return, the switches follow, the GPU is given back.
-  // The canvas is read in the exit's own event (the same task as the exit), not after a wall-clock wait
-  // that a busy machine can stretch past the 500 ms grace.
+  // The canvas is read in the event that ends the landing's dissolve (the same task as its end), not after a
+  // wall-clock wait that a busy machine can stretch past the 500 ms grace.
   await page.evaluate(async () => {
     const mode = window.__universeMode = await import('./js/universe/mode.js');
     window.__atExit = null;
-    document.addEventListener('universe:state', (e) => { if (e.detail.state === 'off' && !window.__atExit) window.__atExit = mode.universeDebug(); });
+    document.addEventListener('universe:dissolve', (e) => { if (e.detail.to === 'sky' && e.detail.phase === 'end' && !window.__atExit) window.__atExit = mode.universeDebug(); });
   });
   await page.click('#world-switch button:first-child');
   await page.waitForFunction(() => window.__atExit, null, { timeout: 10000 });
   const atExit = await page.evaluate(() => ({ state: window.__atExit.state, canvas: window.__atExit.canvas, live: window.__atExit.live, releasePending: window.__atExit.releasePending }));
-  assert(atExit.state === 'off' && atExit.canvas?.width === 1 && atExit.canvas.height === 1, `leaving shrinks the canvas at once: ${JSON.stringify(atExit)}`);
+  assert(atExit.state === 'off' && atExit.canvas?.width === 1 && atExit.canvas.height === 1, `the landing's end shrinks the canvas at once: ${JSON.stringify(atExit)}`);
   assert(atExit.live && atExit.releasePending, `the GPU session is kept for the grace period, not dropped at once: ${JSON.stringify(atExit)}`);
   await page.waitForTimeout(200);
   d = await universeDebug(page);
@@ -3994,10 +3994,10 @@ await scenario('universe map: the label "Observed sky" | "3D map" names the view
   // Back from the map that ?universe=1 opened, the sky is said to be seen from Earth.
   await checkAllSizes('Observed sky from Earth', 'in the sky');
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'label-sky.png') });
-  // The text changes in the same task as the scene: read it in the scene's own event.
+  // The text changes half way through the dissolve between the views: read it in that event.
   await page.evaluate(() => {
     window.__labelAtSwitch = [];
-    document.addEventListener('universe:state', () => window.__labelAtSwitch.push([document.body.classList.contains('universe-on'), document.getElementById('view-label').textContent]));
+    document.addEventListener('universe:dissolve', (e) => e.detail.phase === 'mid' && window.__labelAtSwitch.push([document.body.classList.contains('universe-on'), document.getElementById('view-label').textContent]));
   });
   await page.click('#world-switch button:last-child');
   await page.waitForFunction(() => window.__labelAtSwitch.length === 1, null, { timeout: 30000 });
@@ -4232,6 +4232,8 @@ await scenario('universe map: the Sky | Universe switch hands the subject over: 
   const mapOn = async () => {
     await page.click('#world-switch button:last-child');
     await cosmosOn(page);
+    // The label turns half way through lift-off's dissolve.
+    await page.waitForFunction(() => document.getElementById('view-label').textContent === '3D map', null, { timeout: 10000 });
   };
   const viewLabel = () => page.evaluate(() => document.getElementById('view-label').textContent);
   const skyBack = async () => {
@@ -4287,6 +4289,168 @@ await scenario('universe map: the Sky | Universe switch hands the subject over: 
   await skyBack();
   const again = await skyState();
   assert(sepDeg(again, wide) < 1e-4 && Math.abs(again.fov / wide.fov - 1) < 1e-3 && again.surveyId === wide.surveyId, `back to the same view: ${JSON.stringify(wide)} -> ${JSON.stringify(again)}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: lift-off and landing: sky and map dissolve over 400 ms, both on screen mid-way, ending as the instant switch ends; instant with animations off; an input mid-way completes the switch', async () => {
+  // LIFTOFF_SHOTS=<dir>: three frames of lift-off for the owner (start, middle, end).
+  const SHOTS = process.env.LIFTOFF_SHOTS;
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: routeUniverseFixture });
+  // ?universe=1 opens the map; back to the sky first, where lift-off begins.
+  await cosmosOn(page);
+  await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('cosmos-canvas')).display === 'none', null, { timeout: 10000 });
+  // The dissolve's clock is held by the test (mode.js setDissolveClock), so "mid-way" is exactly mid-way.
+  await page.evaluate(async () => {
+    const m = window.__um = await import('./js/universe/mode.js');
+    window.__nav = { state: await import('/js/navstate.js'), motion: await import('/js/motion.js') };
+    window.__t = 0;
+    m.setDissolveClock(() => window.__t);
+    window.__ev = [];
+    document.addEventListener('universe:state', (e) => { window.__ev.push(`state:${e.detail.state}`); queueMicrotask(() => window.__ev.push('next-microtask')); });
+    document.addEventListener('universe:dissolve', (e) => window.__ev.push(`${e.detail.to}:${e.detail.phase}:${document.getElementById('view-label').textContent}`));
+  });
+  const frames = (n = 2) => page.evaluate((k) => new Promise((r) => { const f = () => (--k ? requestAnimationFrame(f) : r()); requestAnimationFrame(f); }), n);
+  const at = async (t) => { await page.evaluate((x) => { window.__t = x; }, t); await frames(); };
+  // Both layers as they are on screen: the map's canvas (its light read from its drawing buffer through the
+  // universeReadPixels hook, never a page screenshot) and the sky's Aladin view under it.
+  const snap = () => page.evaluate(() => {
+    const m = window.__um, c = document.getElementById('cosmos-canvas'), sky = document.getElementById('aladin-lite-div');
+    const d = m.universeDebug(), cs = c && getComputedStyle(c), ss = getComputedStyle(sky);
+    const px = m.universeReadPixels();
+    let light = 0;
+    if (px) { const b = atob(px.data); for (let i = 0; i < b.length; i += 4) light += b.charCodeAt(i) + b.charCodeAt(i + 1) + b.charCodeAt(i + 2); }
+    const skyCanvas = [...sky.querySelectorAll('canvas')].some((k) => k.width > 1 && k.height > 1);
+    const v = window.__nav.state.getViewState().sky;
+    return {
+      state: d.state, dissolve: d.dissolve, universeOn: document.body.classList.contains('universe-on'),
+      map: { shown: !!cs && cs.display !== 'none', opacity: cs ? Number(cs.opacity) : 0, touches: cs ? cs.pointerEvents : null, light, canvas: d.canvas },
+      sky: { shown: ss.visibility === 'visible' && ss.display !== 'none' && skyCanvas, view: v && { ra: v.raDeg, dec: v.decDeg, fov: v.fovDeg } },
+      label: document.getElementById('view-label').textContent, checked: document.querySelector('#world-switch [aria-checked="true"]')?.textContent,
+      view: d.view
+    };
+  });
+  // What an end state is, compared between the dissolve and the instant switch (the view to 1e-9).
+  const endOf = (s) => JSON.stringify({ ...s, dissolve: null, map: { ...s.map, light: undefined }, sky: { ...s.sky, view: s.sky.view && Object.fromEntries(Object.entries(s.sky.view).map(([k, x]) => [k, x.toFixed(6)])) },
+    view: { ...s.view, focus: s.view.focus.map((x) => x.toFixed(3)), logD: s.view.logD.toFixed(9), yaw: s.view.yaw.toFixed(9), pitch: s.view.pitch.toFixed(9) } });
+
+  // 1. Lift-off, held at its start: the map is there at opacity 0 over the whole sky.
+  await page.click('#world-switch button:last-child');
+  await cosmosOn(page);
+  await frames();
+  let s = await snap();
+  assert(s.state === 'on' && s.dissolve?.to === 'map' && s.map.opacity === 0 && s.sky.shown && s.label === 'Observed sky from Earth',
+    `lift-off starts on the sky, the map unseen over it: ${JSON.stringify({ ...s, view: 0 })}`);
+  // The map draws underneath meanwhile (the data arrives while the clock is held).
+  await page.waitForFunction(() => window.__um.universeDebug().layers.web_real?.drawn > 0, null, { timeout: 60000 }).catch(() => {});
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '1-start.png') });
+  await at(200);
+  s = await snap();
+  assert(s.dissolve?.to === 'map' && Math.abs(s.map.opacity - 0.5) < 0.02 && s.sky.shown && s.map.shown && s.map.light > 0,
+    `mid-way both views are on screen, the map at half over the sky, drawing: ${JSON.stringify({ ...s, view: 0 })}`);
+  assert(s.label === '3D map' && s.universeOn, `the label turns at the midpoint: ${s.label}`);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '2-mid.png') });
+  await at(400);
+  const lifted = await snap();
+  assert(!lifted.dissolve && lifted.map.opacity === 1 && !lifted.sky.shown && lifted.label === '3D map' && lifted.checked === 'Universe',
+    `lift-off ends on the map alone: ${JSON.stringify({ ...lifted, view: 0 })}`);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, '3-end.png') });
+  assert(JSON.stringify(await page.evaluate(() => window.__ev.filter((e) => /^map:/.test(e)))) === '["map:mid:3D map","map:end:3D map"]', 'one midpoint, one end');
+
+  // 2. Landing, held: the sky is back under the fading map at once, and touches go to it.
+  await page.evaluate(() => { window.__t = 1000; window.__ev = []; });
+  await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => window.__um.universeDebug().dissolve?.to === 'sky', null, { timeout: 10000 });
+  s = await snap();
+  assert(s.state === 'off' && s.map.opacity === 1 && s.map.touches === 'none' && s.sky.shown && s.label === '3D map', `landing starts on the map over the sky: ${JSON.stringify({ ...s, view: 0 })}`);
+  await at(1200);
+  s = await snap();
+  assert(Math.abs(s.map.opacity - 0.5) < 0.02 && s.map.shown && s.map.light > 0 && s.sky.shown && s.label === 'Observed sky from Earth',
+    `mid-way through landing both views are on screen: ${JSON.stringify({ ...s, view: 0 })}`);
+  await at(1400);
+  const landed = await snap();
+  assert(!landed.dissolve && !landed.map.shown && landed.map.canvas?.width === 1 && landed.sky.shown && landed.checked === 'Sky',
+    `landing ends on the sky alone, the map's buffers given back: ${JSON.stringify({ ...landed, view: 0 })}`);
+
+  // 3. Animations off: the same switch is instant, in the switch's own task, and ends in exactly the same state.
+  await page.evaluate(() => { window.__nav.motion.setAnimationsEnabled(false); window.__ev = []; });
+  await page.click('#world-switch button:last-child');
+  await page.waitForFunction(() => window.__ev.includes('next-microtask'), null, { timeout: 30000 });
+  assert(JSON.stringify(await page.evaluate(() => window.__ev)) === '["state:on","map:mid:3D map","map:end:3D map","next-microtask"]',
+    `animations off: lift-off is instant: ${await page.evaluate(() => window.__ev)}`);
+  // Read at the next frame: with animations off every element still carries a 0.001 ms transition
+  // (style.css), which WebKit applies to the sky's visibility too.
+  await frames();
+  s = await snap();
+  assert(endOf(s) === endOf(lifted), `the instant lift-off ends where the dissolve ended:\n${endOf(s)}\n${endOf(lifted)}`);
+  await page.evaluate(() => { window.__ev = []; });
+  await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => window.__ev.includes('next-microtask'), null, { timeout: 30000 });
+  assert(JSON.stringify(await page.evaluate(() => window.__ev)) === '["state:off","sky:mid:Observed sky from Earth","sky:end:Observed sky from Earth","next-microtask"]',
+    `animations off: landing is instant: ${await page.evaluate(() => window.__ev)}`);
+  await frames();
+  s = await snap();
+  assert(endOf(s) === endOf(landed), `the instant landing ends where the dissolve ended:\n${endOf(s)}\n${endOf(landed)}`);
+  await page.evaluate(() => window.__nav.motion.setAnimationsEnabled(true));
+
+  // 4. An input mid-way completes the switch (the clock stays held: it is the input, not time, that ends it).
+  await page.evaluate(() => { window.__t = 5000; });
+  await page.click('#world-switch button:last-child');
+  await cosmosOn(page);
+  await at(5200);
+  assert((await snap()).dissolve?.to === 'map', 'held mid-way through lift-off');
+  await page.mouse.move(195, 600);
+  await page.mouse.down();
+  await page.mouse.up();
+  await frames();
+  s = await snap();
+  assert(endOf(s) === endOf({ ...lifted, view: s.view }), `a touch mid-way through lift-off completes it:\n${endOf(s)}\n${endOf({ ...lifted, view: s.view })}`);
+  await page.evaluate(() => { window.__t = 6000; });
+  await page.click('#world-switch button:first-child');
+  await page.waitForFunction(() => window.__um.universeDebug().dissolve?.to === 'sky', null, { timeout: 10000 });
+  await at(6200);
+  await page.keyboard.press('Shift');
+  await frames();
+  s = await snap();
+  assert(endOf(s) === endOf({ ...landed, sky: s.sky, view: s.view }) && s.sky.shown, `a key mid-way through landing completes it: ${endOf(s)}`);
+
+  // 5. In real time each runs to completion, and in no frame are both views gone.
+  await page.evaluate(() => {
+    window.__um.setDissolveClock(null);
+    window.__frames = [];
+    const c = () => document.getElementById('cosmos-canvas');
+    const f = () => {
+      const k = c(), cs = k && getComputedStyle(k), ss = getComputedStyle(document.getElementById('aladin-lite-div'));
+      window.__frames.push({ map: cs && cs.display !== 'none' ? Number(cs.opacity) : 0, sky: ss.visibility === 'visible' });
+      window.__sampling = requestAnimationFrame(f);
+    };
+    window.__sampling = requestAnimationFrame(f);
+    window.__ev = [];
+  });
+  for (const [button, to] of [['last', 'map'], ['first', 'sky']]) {
+    await page.click(`#world-switch button:${button}-child`);
+    await page.waitForFunction((x) => window.__ev.some((e) => e.startsWith(`${x}:end`)), to, { timeout: 10000 });
+  }
+  const run = await page.evaluate(() => { cancelAnimationFrame(window.__sampling); return { frames: window.__frames, ev: window.__ev }; });
+  const blank = run.frames.filter((f) => !f.sky && f.map < 1);
+  assert(blank.length === 0, `a frame with neither view whole: ${JSON.stringify(blank.slice(0, 3))}`);
+  assert(run.frames.filter((f) => f.sky && f.map > 0.05 && f.map < 0.95).length >= 4, `the dissolves are seen in frames: ${JSON.stringify(run.frames.map((f) => f.map.toFixed(2)))}`);
+  assert(['map:mid', 'map:end', 'sky:mid', 'sky:end'].every((p) => run.ev.some((e) => e.startsWith(p))), `both ran to completion: ${run.ev}`);
+  s = await snap();
+  assert(endOf(s) === endOf({ ...landed, sky: s.sky }) && s.sky.shown, `real time ends as the instant switch does: ${endOf(s)}`);
+
+  // 6. The "Earth's surface" rung lands through the same dissolve.
+  await page.click('#world-switch button:last-child');
+  await page.waitForFunction(() => window.__ev.filter((e) => e.startsWith('map:end')).length === 2, null, { timeout: 10000 });
+  await page.evaluate(() => { window.__ev = []; });
+  // (Clicked in the page: on a phone the open legend can stand where the ladder is.)
+  await page.evaluate(() => document.querySelector('#universe-ladder [data-rung="earth-surface"]').click());
+  await page.waitForFunction(() => window.__ev.some((e) => e.startsWith('sky:end')), null, { timeout: 30000 });
+  const ev = await page.evaluate(() => window.__ev);
+  assert(JSON.stringify(ev) === '["state:off","next-microtask","sky:mid:Observed sky from Earth","sky:end:Observed sky from Earth"]', `the rung lands by the dissolve: ${ev}`);
+  s = await snap();
+  assert(!s.map.shown && s.map.canvas?.width === 1 && s.sky.shown && s.state === 'off', `and ends on the sky: ${JSON.stringify({ ...s, view: 0 })}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

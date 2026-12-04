@@ -27,6 +27,9 @@
 //   universeState()                'off' | 'on'
 //   showView('whole' | 'earth')    the opening view, and the dive to Earth
 //   document event 'universe:state', detail { state, reason }
+//   document event 'universe:dissolve', detail { to: 'map'|'sky', phase: 'mid'|'end' }: every entry
+//                                  and exit cross-fades the two views (lift-off and landing, JOURNEY 4);
+//                                  the view label turns at 'mid'
 // Any control anywhere in the app may call the functions (after a dynamic
 // import: this module is lazy and must stay out of the boot graph) and
 // keeps itself in step by listening for the event, which also fires when
@@ -52,9 +55,17 @@ import { createMarkerOverlay, markersFromEnvelope, FIXED_MARKERS } from './marke
 import { readoutLines, distanceText, createCosmology, SCALE_RUNGS, nearestRung } from './scale.js';
 import { motionOK } from '../motion.js';
 import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
+import { skyMapDissolve } from './handover.js';
 
 /** The event every entry control listens for. detail: { state: 'off'|'on', reason }. */
 export const UNIVERSE_STATE_EVENT = 'universe:state';
+/**
+ * The dissolve between the sky and the map (handover.js skyMapDissolve).
+ * detail: { to: 'map'|'sky', phase: 'mid'|'end' }: 'mid' when the view label
+ * turns, 'end' when the dissolve is over (both in the switch's own task when
+ * it is instant).
+ */
+export const UNIVERSE_DISSOLVE_EVENT = 'universe:dissolve';
 
 // How long the GPU session outlives an exit: long enough that "back to the
 // sky, one more look" is instant, short enough that a finished visit does
@@ -124,6 +135,9 @@ let openedKey = '', dataSettled = false;
 /** @type {ReturnType<typeof landingPlan> | null} */
 let handback = null;
 const stats = { frames: 0, releases: 0, contextsLost: 0, markers: 0 };
+/** @type {{to: 'map'|'sky', start: number, mid: boolean, raf: number | null} | null} the dissolve under way */
+let dissolve = null;
+let dissolveNow = () => performance.now();   // its clock: a test lever (setDissolveClock)
 
 function announce(state, reason) {
   document.dispatchEvent(new CustomEvent(UNIVERSE_STATE_EVENT, { detail: { state, reason } }));
@@ -423,6 +437,7 @@ async function startData() {
 // Forget the session and take its canvas out of the page. Callers have
 // already freed what they could (a lost context cannot free anything).
 function dropSession() {
+  finishDissolve();
   if (raf != null) cancelAnimationFrame(raf);
   raf = null;
   load?.cancel();
@@ -476,6 +491,99 @@ function onContextLost() {
   releaseTimer = null;
   dropSession();
   if (wasActive) showToast('The map lost its graphics context. Open it again to reload it.', 'info', 7000);
+}
+
+// ---- the dissolve between the sky and the map (JOURNEY 4, decision 40) ----
+// Lift-off (to the map) and landing (to the sky) are one cross-fade, written
+// once here: every way in or out (the Sky | Universe switch, the dock,
+// "Back to the sky", Escape, the "Earth's surface" rung, eviction) passes
+// through it. The map's canvas and its markers fade over the sky; the sky
+// stays on screen underneath until the dissolve ends, so no frame shows
+// neither. Any input during it completes the switch at once: never a half
+// state. With the Animations setting off it is instant.
+const SKY_VIEW_IDS = ['aladin-lite-div', 'overlay-canvas'];
+const DISSOLVE_INPUTS = ['pointerdown', 'wheel', 'keydown', 'touchstart'];
+
+/** @param {'map'|'sky'} to @param {'mid'|'end'} phase */
+function tellDissolve(to, phase) {
+  document.dispatchEvent(new CustomEvent(UNIVERSE_DISSOLVE_EVENT, { detail: { to, phase } }));
+}
+
+/** The map's share of the screen: its canvas and its markers. @param {number | null} opacity null: as styled */
+function setMapOpacity(opacity) {
+  const v = opacity === null ? '' : String(opacity);
+  if (canvas) canvas.style.opacity = v;
+  const m = document.getElementById('universe-marks');
+  if (m) m.style.opacity = v;
+}
+
+/** Keep the sky on screen under the map while the map dissolves in (body.cosmos-on hides it otherwise). @param {boolean} on */
+function holdSky(on) {
+  for (const id of SKY_VIEW_IDS) {
+    const el = document.getElementById(id);
+    if (el) el.style.visibility = on ? 'visible' : '';
+  }
+}
+
+/** The state a dissolve ends in, the same whether it ran or was instant. @param {'map'|'sky'} to */
+function endDissolve(to) {
+  setMapOpacity(null);
+  if (canvas) canvas.style.pointerEvents = '';
+  if (to === 'map') {
+    holdSky(false);
+    return;
+  }
+  marks?.show(false);
+  if (canvas) {
+    canvas.style.display = 'none';
+    // The full-resolution colour and depth buffers go NOW; the rest of the
+    // session survives the grace period for an instant return.
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
+
+/** The instant switch: the label turns and the end state is reached in this task. @param {'map'|'sky'} to */
+function cutTo(to) {
+  tellDissolve(to, 'mid');
+  endDissolve(to);
+  tellDissolve(to, 'end');
+}
+
+/** Begin the dissolve to `to` (a dissolve under way completes first). @param {'map'|'sky'} to */
+function startDissolve(to) {
+  finishDissolve();
+  if (!motionOK() || !canvas) { cutTo(to); return; }
+  dissolve = { to, start: dissolveNow(), mid: false, raf: null };
+  if (to === 'map') holdSky(true);
+  // Leaving, the fading map lets touches through to the sky.
+  else canvas.style.pointerEvents = 'none';
+  setMapOpacity(skyMapDissolve(0, to).map);
+  for (const type of DISSOLVE_INPUTS) window.addEventListener(type, finishDissolve, true);
+  dissolve.raf = requestAnimationFrame(stepDissolve);
+}
+
+function stepDissolve() {
+  const d = dissolve;
+  if (!d) return;
+  d.raf = null;
+  const s = skyMapDissolve(dissolveNow() - d.start, d.to);
+  if (s.done) { finishDissolve(); return; }
+  setMapOpacity(s.map);
+  if (!d.mid && s.label === d.to) { d.mid = true; tellDissolve(d.to, 'mid'); }
+  d.raf = requestAnimationFrame(stepDissolve);
+}
+
+/** Complete the dissolve under way at once (its end, an input, another switch, a release). */
+function finishDissolve() {
+  const d = dissolve;
+  if (!d) return;
+  dissolve = null;
+  if (d.raf != null) cancelAnimationFrame(d.raf);
+  for (const type of DISSOLVE_INPUTS) window.removeEventListener(type, finishDissolve, true);
+  if (!d.mid) tellDissolve(d.to, 'mid');
+  endDissolve(d.to);
+  tellDissolve(d.to, 'end');
 }
 
 // ---- render loop ----
@@ -651,6 +759,7 @@ function setSkyControlsInert(on) {
 /** @param {import('./camera.js').SkyHandoff} [handoff] */
 function enter(handoff) {
   if (active) return true;
+  finishDissolve();
   buildChrome();
   if (!renderer) {
     try {
@@ -695,13 +804,20 @@ function enter(handoff) {
     openedKey = '';
   }
   resize();
+  // Draw now, so the map has its picture from the first frame it is seen in.
+  if (raf != null) cancelAnimationFrame(raf);
+  raf = null;
+  frame();
   exitBtn.focus({ preventScroll: true });
   announce('on', 'request');
+  // Lift-off: the map dissolves in over the sky.
+  startDissolve('map');
   return true;
 }
 
 function exit(reason) {
   if (!active) return;
+  finishDissolve();
   active = false;
   flights.stop();
   handback = landingPlan(camera.view().focus, opened);
@@ -716,24 +832,19 @@ function exit(reason) {
   const hadFocus = [exitBtn, infoBtn, homeBtn, legend, ladder].some((el) => el.contains(document.activeElement));
   document.body.classList.remove('cosmos-on', 'universe-on');
   setSkyControlsInert(false);
-  if (canvas) {
-    canvas.style.display = 'none';
-    // The full-resolution colour and depth buffers go NOW; the rest of the
-    // session survives the grace period for an instant return.
-    canvas.width = 1;
-    canvas.height = 1;
-  }
   setLegend(false);
   exitBtn.style.display = 'none';
   infoBtn.style.display = 'none';
   homeBtn.style.display = 'none';
   readout.style.display = 'none';
   ladder.style.display = 'none';
-  marks?.show(false);
   if (hadFocus) document.getElementById('aladin-lite-div')?.focus({ preventScroll: true });
   clearTimeout(releaseTimer);
   releaseTimer = renderer ? setTimeout(releaseSession, releaseGraceMs) : null;
   announce('off', reason);
+  // Landing: the map dissolves away over the sky (a lost context has nothing left to show: at once).
+  if (reason === 'context-lost') cutTo('sky');
+  else startDissolve('sky');
 }
 
 // setUniverseMap, universeState, showView and UNIVERSE_STATE_EVENT are the
@@ -811,6 +922,7 @@ export function universeDebug() {
     switches: { slice, realOnly },
     budget: governor ? { ...governor.budget({ moving: false }), moving: governor.budget({ moving: true }).points, scale: governor.scale?.() ?? 1 } : null,
     demand,
+    dissolve: dissolve ? { to: dissolve.to, map: Number(canvas?.style.opacity), mid: dissolve.mid } : null,
     ladder: { current: ladderCurrent, flying: flights.flying(), target: flights.target()?.logD ?? null },
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
     ...stats
@@ -837,7 +949,7 @@ export function universeSetView(view) {
  * @param {{x: number, y: number, width: number, height: number} | null} [clip]  CSS px; null: the whole canvas
  */
 export function universeReadPixels(clip = null) {
-  if (!active || !renderer) return null;
+  if ((!active && !dissolve) || !renderer) return null;
   const viewport = renderer.viewport();
   lastFs = camera.frameState(viewport, { time: appNow().getTime(), sunM });
   renderer.frame(lastFs, scene.layers, governor.budget({ moving: false }));
@@ -905,6 +1017,9 @@ export function setLightFormat(format) { lightFormat = format; }
 
 /** Make every frame take at least `ms` (0: off): the test suite's lever for the governor. @param {number} ms */
 export function setFrameDelay(ms) { frameDelayMs = ms; }
+
+/** The dissolve's clock (ms; null: performance.now): the test suite's lever, to hold a dissolve mid-way. @param {(() => number) | null} fn */
+export function setDissolveClock(fn) { dissolveNow = fn || (() => performance.now()); }
 
 /** Shorten (or restore) the release grace period: the test suite's lever. */
 export function setReleaseGrace(ms) { releaseGraceMs = ms; }

@@ -115,6 +115,30 @@ export function arrivalFade(elapsedMs) {
   return Math.max(0, Math.min(1, elapsedMs / ARRIVAL_FADE_MS));
 }
 
+// ---- the sky end: the dissolve between the sky and the map ----
+
+/**
+ * The dissolve between the observed sky and the map (JOURNEY 4, decision
+ * 40): every hand-over, lift-off (to 'map') and landing (to 'sky') alike,
+ * cross-fades the two over ARRIVAL_FADE_MS, never a cut. `map` is the map's
+ * opacity, drawn over the sky, which stays on screen underneath until the
+ * dissolve ends, so the sky's share of what is seen is `sky` = 1 - `map`
+ * and no frame is without either. A smoothstep in time (H6). The always-visible
+ * label turns at the midpoint (`label`). With animations off it is instant:
+ * the end state at once.
+ * @param {number} elapsedMs since the dissolve began
+ * @param {'map'|'sky'} to the view being handed to
+ * @param {boolean} [animate] the Animations setting
+ * @returns {{map: number, sky: number, label: 'map'|'sky', done: boolean}}
+ */
+export function skyMapDissolve(elapsedMs, to, animate = true) {
+  const from = to === 'map' ? 'sky' : 'map';
+  const e = animate ? Math.max(0, elapsedMs) : ARRIVAL_FADE_MS;
+  const w = smoothstep(0, ARRIVAL_FADE_MS, e);   // weight of the view arriving
+  const map = to === 'map' ? w : 1 - w;
+  return { map, sky: 1 - map, label: e >= ARRIVAL_FADE_MS / 2 ? to : from, done: e >= ARRIVAL_FADE_MS };
+}
+
 // ---- H7: masked overlaps ----
 
 /**
