@@ -56,6 +56,13 @@ The tests use the standard library's unittest so the pinned set stays numpy only
     from_frame(M, xyz), frame_lonlat_to_radec(M, lon, lat), radec_to_frame_lonlat(M, ra, dec),
     angular_separation_deg(...), sky_basis(ra, dec)
 
+`tools.universe.healpix`: vec2pix_nest(order, xyz), radec2pix_nest(order, ra, dec), npix(order)
+(numpy only; equal to healpy's nested pixels).
+`tools.universe.regions`: write_region_layer(out_dir, layer=, xyz=, tier_sizes=, lattice=, cls=, attrs=,
+simulated=, source=, license=, credit_ids=, build=, extra=) writes a galaxy-model layer (milkyway_stars,
+milkyway_sim, andromeda_stars, andromeda_sim; FORMATS.md 2a) as brightness tiers split into HEALPix regions.
+`python -m tools.universe.make_fixture` also writes tests/fixtures/universe-galaxy/ (the fixture plus the
+four galaxy layers) until the engine reads those layers (make_fixture.GALAXY_IN_MAIN_FIXTURE).
 `tools.universe.jsonlayer`: write_layer(path, layer, items, *, source, license, credit_ids, build,
 epoch_tdb_jd=None, extra=None), read_layer(path).
 `tools.universe.sbf`: write_sbf(path, *, a, e, inc_deg, node_deg, peri_deg, M_deg, H, cls,

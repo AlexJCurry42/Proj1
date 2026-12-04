@@ -51,12 +51,51 @@ bytes}], simulated, source, license, credit_ids, build`. Position = center + v *
 only with bit 7 set, and must be zero when bit 7 is clear; 5 group-compressed; 6
 redshift-independent distance; 7 environment classified (U3); 8-11 source (0 desi_dr1,
 1 sdss_dr17, 2 6dfgs, 3 2mrs, 4 milliquas, 5 2dfgrs, 6 gaia_dr3, 7 hipparcos, 8 lvdb, 9 model,
-15 simulated; 10-14 rejected); 12-15 must be zero. Agreement rule: header `simulated` true iff
+10 phat (the Panchromatic Hubble Andromeda Treasury, andromeda_stars), 15 simulated; 11-14
+rejected); 12-15 must be zero. Agreement rule: header `simulated` true iff
 every point has source 15, false iff none has; meta.json's entry must agree too
 (`checkAgainstManifest`). The credit id of a per-point source is the source key (U4).
 
 `decoded_sha256` (meta.json, U5) = sha256 of `points` as little-endian int16, then each further
 attribute block's N bytes in header order.
+
+## 2a. The galaxy-model layers (decisions 23, 38, 42)
+Four UPC1 layers, pc, origin SSB, tiering `regions` (tools/universe/contract.py `GALAXY_LAYERS`,
+`GALAXY_SCALES`; writer tools/universe/regions.py):
+
+| Layer | simulated | cls kind, source (every point) | u8 blocks after cls | HEALPix order | Lattice centre (step 1 pc) |
+|---|---|---|---|---|---|
+| `milkyway_stars` | false | 4 star, 6 gaia_dr3 | `abs_g`, `bp_rp` | 1 (48 regions) | the Galactic centre |
+| `milkyway_sim` | true | 4 star, 15 simulated | `abs_g`, `bp_rp`, `comp` | 1 | the Galactic centre |
+| `andromeda_stars` | false | 4 star, 10 phat | `abs_mag`, `colour`, `depth_pc` | 6 (0.92 deg pixels) | M31 |
+| `andromeda_sim` | true | 4 star, 15 simulated | `abs_mag`, `colour`, `comp` | 6 | M31 |
+
+- **Tiers by brightness, regions by sky.** Fraction null. Points are ranked brightest first;
+  tier 0 is ONE all-sky file (`<layer>_t0.upc`, region null), the light overview loaded with the
+  map. Each further tier k holds the next points in rank and is split into one file per HEALPix
+  NESTED pixel (`<layer>_t<k>_r<pixel, zero-padded>.upc`) of the direction from the SSB, ICRS
+  (RA as longitude), at the layer's order; empty regions have no file. The region of a point is
+  that of its stored (quantised) position. More real stars later are more or larger tiers: the
+  format does not change. All tiers share one lattice (U5): int16 at 1 pc reaches 32.8 kpc.
+- **Header fields (top level, all required):** `healpix_order` (int, the table's) and `region`
+  (null in tier 0, else the pixel); `selection` (what was chosen and why, the brightness order);
+  `attr_scales` exactly `GALAXY_SCALES` for the scaled blocks: `abs_g` -10..15 (max_bin 255;
+  wider than stars_near's -5..20 because giants kpc away are brighter than -5), `bp_rp` -0.5..4.5
+  (254, missing 255), `abs_mag` -10..6 (255), `colour` -1..5 (254, missing 255), `depth_pc`
+  -30000..30000 (254). `comp` is unscaled: 0 thin disc, 1 thick disc, 2 bar/bulge, 3 spiral arm
+  (in Andromeda: the star-forming ring and arms), 4 halo, 5 globular cluster.
+  Simulated layers also: `model` (the structural model, with citations), `components` (the comp
+  list), `seed` (int; the draw is deterministic); milkyway_sim also `completeness` (the rule that
+  keeps it only where the real stars are incomplete). Both andromeda layers also: `depth`
+  (`"modelled"`), `depth_model` (the disc model: inclination, position angle, near side, with
+  sources), `band` (what `abs_mag` is in, e.g. `hst_acs_f814w_vega`) and `colour_system` (what
+  `colour` is, e.g. `hst_acs_f475w_minus_f814w_vega`). `depth_pc` is the modelled offset along
+  the line of sight from M31's distance, positive = farther.
+- **meta.json entries** of these layers carry two more fields, `healpix_order` and `region`
+  (the header's), so the engine can choose regions near the eye without fetching headers. A
+  (layer, tier, region) names one file; tier 0 has exactly one file.
+- Real and simulated never share a file: the validator holds every point to its layer's one kind
+  and one source, and every region file's points to its pixel.
 
 ## 3. SBF1 small bodies
 Framing as section 1, magic "SBF1". Header: `layer ("smallbodies"), count, epoch_tdb_jd, unit
@@ -82,9 +121,11 @@ license}}, accuracy {layer: sentence}`.
 File entry: `id, path (= id + extension), format (upc1|sbf1|json|image), layer, tier, fraction,
 count, unit, origin, simulated, bytes, sha256, license, credit_ids` plus `decoded_sha256` (UPC1)
 or `width, height, media_type` (image). `tier` is an integer for UPC1 files and null otherwise
-(demo stage). Files are ordered by layer, then tier. Layers and their unit/origin are fixed in
-tools/universe/contract.py: earth_color, smallbodies, spacecraft, stars_near, stars_named,
-milkyway_model, localvolume, web_real, web_fill (simulated), clusters, structures, landmarks.
+(demo stage). Files are ordered by layer, then tier, then id. Layers and their unit/origin are fixed in
+tools/universe/contract.py: earth_color, smallbodies, spacecraft, stars_near, stars_bright, stars_named,
+milkyway_model, milkyway_stars, milkyway_sim (simulated), andromeda_stars, andromeda_sim (simulated),
+localvolume, web_real, web_fill (simulated), clusters, structures, landmarks. Region-tiered layers
+add `healpix_order` and `region` to their entries (section 2a).
 Apply the equal-fraction rule only to web_real and web_fill; every web_fill tier boundary is
 also a web_real tier boundary.
 

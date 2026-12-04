@@ -23,7 +23,8 @@ import numpy as np
 
 from . import MAX_FILE_BYTES, frames, meta as meta_mod, sbf, upc
 from ._container import FormatError
-from .contract import LAYERS
+from .contract import GALAXY_COMPONENTS, GALAXY_LAYERS, GALAXY_SCALES, LAYERS
+from .healpix import vec2pix_nest
 
 
 class ValidationError(Exception):
@@ -162,6 +163,8 @@ def check_layer_rules(points: upc.PointFile) -> None:
         for name, scale in (('abs_g', upc.SCALE_ABS_G), ('bp_rp', upc.SCALE_BP_RP)):
             if name not in points.attrs or scales.get(name) != scale:
                 raise FormatError(f'stars_near: needs the "{name}" block with attr_scales {scale}')
+    elif layer in GALAXY_LAYERS:
+        check_galaxy_layer(points)
     elif layer == 'milkyway_model':
         if h.get('schematic') is not True:
             raise FormatError('milkyway_model: the header must say schematic: true')
@@ -175,6 +178,44 @@ def check_layer_rules(points: upc.PointFile) -> None:
                 (cluster != (comp == upc.MILKYWAY_COMPONENTS.index('globular_cluster'))).any():
             raise FormatError('milkyway_model: points are model particles, except globular clusters, '
                               'which are kind star_cluster with comp 5')
+
+
+def check_galaxy_layer(points: upc.PointFile) -> None:
+    """A file of milkyway_stars, milkyway_sim, andromeda_stars or andromeda_sim
+    (FORMATS.md 2a): its blocks, scales, header fields, one kind and one
+    source for every point (so real and simulated never share a file), and
+    every point inside the file's sky region."""
+    h, layer = points.header, points.header['layer']
+    spec = GALAXY_LAYERS[layer]
+    names = [a['name'] for a in h['attrs'][1:]]
+    if names != list(spec.attrs):
+        raise FormatError(f'{layer}: attribute blocks must be {list(spec.attrs)}, got {names}')
+    if h.get('attr_scales') != {name: GALAXY_SCALES[name] for name in spec.scaled}:
+        raise FormatError(f'{layer}: attr_scales must be exactly the contract\'s for {list(spec.scaled)}')
+    for key in spec.header:
+        if key not in h or h[key] in ('', None, []):
+            raise FormatError(f'{layer}: the header needs "{key}"')
+    if layer.startswith('andromeda_') and h['depth'] != 'modelled':
+        raise FormatError(f'{layer}: depth along the line of sight is modelled; the header must say depth: "modelled"')
+    if 'components' in spec.header and h['components'] != list(GALAXY_COMPONENTS):
+        raise FormatError(f'{layer}: components must list {list(GALAXY_COMPONENTS)}')
+    if 'comp' in points.attrs and int(points.attrs['comp'].max()) >= len(GALAXY_COMPONENTS):
+        raise FormatError(f'{layer}: comp holds an unassigned component')
+    if h.get('schematic'):
+        raise FormatError(f'{layer}: not a schematic layer')
+    if (upc.cls_kind(points.cls) != upc.KIND[spec.kind]).any():
+        raise FormatError(f'{layer}: every point must be of kind {spec.kind}')
+    if (upc.cls_source(points.cls) != upc.SOURCE[spec.source]).any():
+        raise FormatError(f'{layer}: every point must come from source {spec.source}')
+    if (h.get('healpix_order'), 'region' in h) != (spec.healpix_order, True):
+        raise FormatError(f'{layer}: the header needs healpix_order {spec.healpix_order} and region')
+    if (h['region'] is None) != (h['tier'] == 0):
+        raise FormatError(f'{layer} tier {h["tier"]}: region must be null for tier 0 and a pixel above it')
+    if h['region'] is not None:
+        pix = vec2pix_nest(spec.healpix_order, points.positions())
+        if (pix != h['region']).any():
+            raise FormatError(f'{layer} tier {h["tier"]} region {h["region"]}: '
+                              f'{int((pix != h["region"]).sum())} point(s) lie outside the region')
 
 
 def check_sources_credited(points: upc.PointFile, credit_ids) -> None:

@@ -46,6 +46,15 @@ AS_OF = '2026-12-03'
 NOTE = 'SYNTHETIC TEST FIXTURE, not survey data (tools/universe/make_fixture.py)'
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO / 'tests' / 'fixtures' / 'universe'
+# The galaxy-model layers (make_fixture_galaxy.py) are written into a fixture of
+# their own, the main fixture plus those layers, until the engine accepts them
+# (js/universe/data.js, upc.js); then this switch puts them in the main fixture.
+GALAXY_IN_MAIN_FIXTURE = False
+GALAXY_FIXTURE_VERSION = 1
+DEFAULT_GALAXY_OUT = REPO / 'tests' / 'fixtures' / 'universe-galaxy'
+GALAXY_BUILD = meta.build_id('20261204', {'fixture': f'seed {SEED}, version {FIXTURE_VERSION}',
+                                          'galaxy': f'version {GALAXY_FIXTURE_VERSION}'})
+MAIN_STAGES = ['fixture', 'fixture_galaxy'] if GALAXY_IN_MAIN_FIXTURE else ['fixture']
 LAND_MASK = REPO / 'assets' / 'earth_land.png'
 
 
@@ -671,13 +680,9 @@ def build(ctx) -> dict:
             'fixture': True}
 
 
-def main(argv=None) -> int:
+def _write_fixture(out: Path, stages, build_id) -> int:
     from . import build as driver        # the driver imports this module as a stage
 
-    parser = argparse.ArgumentParser(description='Write the fixture universe.')
-    parser.add_argument('--out', default=str(DEFAULT_OUT), help=f'directory to rewrite (default {DEFAULT_OUT})')
-    args = parser.parse_args(argv)
-    out = Path(args.out)
     if out.exists():
         # Only ever remove what a previous run of this tool wrote.
         stale = [p for p in out.iterdir() if p.name != meta.META_NAME and not BUILD_RE.fullmatch(p.name)]
@@ -686,10 +691,30 @@ def main(argv=None) -> int:
             return 1
         shutil.rmtree(out)
     # The fixture downloads nothing, so the cache directory is never created.
-    summary = driver.run(['fixture'], out, out / 'unused-cache', build=BUILD)
+    summary = driver.run(stages, out, out / 'unused-cache', build=build_id)
     print(f'fixture {summary["build"]}: {summary["files"]} files, {summary["bytes"]} bytes in {out}')
     for layer, count in summary['points'].items():
         print(f'  {layer}: {count}')
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description='Write the fixture universe (and the galaxy fixture beside it).')
+    parser.add_argument('--out', help=f'write only the main fixture, into this directory (default {DEFAULT_OUT})')
+    parser.add_argument('--galaxy-out', help='write only the galaxy fixture, into this directory '
+                        f'(default {DEFAULT_GALAXY_OUT})')
+    args = parser.parse_args(argv)
+    jobs = []
+    if args.out or not args.galaxy_out:
+        jobs.append((Path(args.out or DEFAULT_OUT), MAIN_STAGES, BUILD))
+    if args.galaxy_out or not args.out:
+        jobs.append((Path(args.galaxy_out or DEFAULT_GALAXY_OUT), ['fixture', 'fixture_galaxy'], GALAXY_BUILD))
+    for out, stages, build_id in jobs:
+        if GALAXY_IN_MAIN_FIXTURE and out == DEFAULT_GALAXY_OUT:
+            continue
+        status = _write_fixture(out, stages, build_id)
+        if status:
+            return status
     return 0
 
 

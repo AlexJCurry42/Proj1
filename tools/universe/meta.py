@@ -27,7 +27,8 @@ from pathlib import Path
 from . import MAX_FILE_BYTES, cosmo, frames, jsonlayer, sbf, upc
 from ._container import (FormatError, canonical_json, is_int, is_number, need_bool, need_choice,
                          need_int, need_number, need_str, only_keys)
-from .contract import BUILD_RE, FILE_RE, FORMAT_BY_EXTENSION, ID_RE, LAYERS, ORIGINS, UNITS
+from .contract import BUILD_RE, FILE_RE, FORMAT_BY_EXTENSION, GALAXY_LAYERS, ID_RE, LAYERS, ORIGINS, UNITS
+from .healpix import npix
 
 FORMAT = 1
 META_NAME = 'meta.json'
@@ -55,6 +56,8 @@ FILE_KEYS = ('id', 'path', 'format', 'layer', 'tier', 'fraction', 'count', 'unit
              'simulated', 'bytes', 'sha256', 'license', 'credit_ids')
 FILE_KEYS_BY_FORMAT = {'upc1': ('decoded_sha256',), 'sbf1': (), 'json': (),
                        'image': ('width', 'height', 'media_type')}
+# Files of a layer tiered by sky region (FORMATS.md 2a) also carry these.
+REGION_KEYS = ('healpix_order', 'region')
 NR_LAYERS = ('web_real', 'web_fill')
 SHA_LEN = 64
 
@@ -137,6 +140,8 @@ def describe_file(path, image_info=None) -> tuple:
         h = obj.header
         entry.update(layer=h['layer'], tier=h['tier'], fraction=h['fraction'], count=h['count'])
         extra = {'decoded_sha256': obj.decoded_sha256()}
+        if h['layer'] in LAYERS and LAYERS[h['layer']].tiering == 'regions':
+            extra.update({key: h.get(key) for key in REGION_KEYS})
     elif fmt == 'sbf1':
         obj = sbf.decode(data)
         h = obj.header
@@ -254,7 +259,8 @@ def _check_file(e, i):
         raise FormatError(f'{what} must be an object')
     need_choice(e.get('format'), tuple(FILE_KEYS_BY_FORMAT), f'{what}.format')
     fmt = e['format']
-    only_keys(e, FILE_KEYS + FILE_KEYS_BY_FORMAT[fmt], (), what)
+    by_region = e.get('layer') in LAYERS and LAYERS[e['layer']].tiering == 'regions'
+    only_keys(e, FILE_KEYS + FILE_KEYS_BY_FORMAT[fmt] + (REGION_KEYS if by_region else ()), (), what)
     what = f'files[{i}] ({e["id"]})'
     need_str(e['id'], f'{what}.id', ID_RE)
     need_str(e['path'], f'{what}.path', FILE_RE)
@@ -290,6 +296,28 @@ def _check_file(e, i):
         raise FormatError(f'{what}: only UPC1 files have a tier and fraction')
 
 
+def _check_regions(layer: str, mine) -> None:
+    """A layer tiered by sky region (FORMATS.md 2a): fraction null; tier 0 is
+    one all-sky file (region null); every further tier holds distinct regions,
+    HEALPix NESTED pixels at the layer's one order."""
+    order = GALAXY_LAYERS[layer].healpix_order
+    seen = set()
+    for e in mine:
+        what = f'layer {layer} tier {e["tier"]} ({e["id"]})'
+        if e['fraction'] is not None:
+            raise FormatError(f'{what}: a layer tiered by brightness has fraction null')
+        if e['healpix_order'] != order or not is_int(e['healpix_order']):
+            raise FormatError(f'{what}: healpix_order must be {order}, got {e["healpix_order"]!r}')
+        if e['tier'] == 0:
+            if e['region'] is not None:
+                raise FormatError(f'{what}: tier 0 is one all-sky file, region null')
+        elif not (is_int(e['region']) and 0 <= e['region'] < npix(order)):
+            raise FormatError(f'{what}: region must be a pixel 0..{npix(order) - 1}, got {e["region"]!r}')
+        if (e['tier'], e['region']) in seen:
+            raise FormatError(f'{what}: a second file for the same tier and region')
+        seen.add((e['tier'], e['region']))
+
+
 def _check_tiers(files):
     """Each point layer's tiers: 0..n-1 once each; uniform layers tile
     [0, f] from 0 without gaps; priority layers carry no fraction; a single
@@ -300,11 +328,15 @@ def _check_tiers(files):
             if layer.format in ('sbf1', 'json') and len(mine) > 1:
                 raise FormatError(f'layer {layer.id} has {len(mine)} files, expected one')
             continue
-        if [e['tier'] for e in mine] != list(range(len(mine))):
-            raise FormatError(f'layer {layer.id}: tiers must be 0..n-1, each once, got '
-                              f'{[e["tier"] for e in mine]}')
+        tiers = [e['tier'] for e in mine]
+        if (sorted(set(tiers)) != list(range(len(set(tiers)))) if layer.tiering == 'regions'
+                else tiers != list(range(len(mine)))):
+            raise FormatError(f'layer {layer.id}: tiers must be 0..n-1, each once'
+                              f'{" (or once per region)" if layer.tiering == "regions" else ""}, got {tiers}')
         fractions = [e['fraction'] for e in mine]
-        if layer.tiering == 'priority':
+        if layer.tiering == 'regions':
+            _check_regions(layer.id, mine)
+        elif layer.tiering == 'priority':
             if any(f is not None for f in fractions):
                 raise FormatError(f'layer {layer.id} is tiered by priority: fraction must be null')
         elif layer.tiering == 'single':

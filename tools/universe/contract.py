@@ -34,7 +34,7 @@ class Layer:
     unit: str | None       # None for images
     origin: str
     simulated: bool
-    tiering: str | None    # upc1 only: 'uniform' | 'priority' | 'single'
+    tiering: str | None    # upc1 only: 'uniform' | 'priority' | 'single' | 'regions'
     required: bool         # must be present in a complete (publishable) build
 
 
@@ -47,6 +47,10 @@ LAYERS = {layer.id: layer for layer in (
     Layer('stars_bright',   'upc1',  'pc',  'SSB',         False, 'priority', False),
     Layer('stars_named',    'json',  'pc',  'SSB',         False, None,       True),
     Layer('milkyway_model', 'upc1',  'pc',  'SSB',         False, 'single',   True),
+    Layer('milkyway_stars', 'upc1',  'pc',  'SSB',         False, 'regions',  False),
+    Layer('milkyway_sim',   'upc1',  'pc',  'SSB',         True,  'regions',  False),
+    Layer('andromeda_stars', 'upc1', 'pc',  'SSB',         False, 'regions',  False),
+    Layer('andromeda_sim',  'upc1',  'pc',  'SSB',         True,  'regions',  False),
     Layer('localvolume',    'json',  'Mpc', 'SSB',         False, None,       True),
     Layer('web_real',       'upc1',  'Mpc', 'SSB',         False, 'uniform',  True),
     Layer('web_fill',       'upc1',  'Mpc', 'SSB',         True,  'uniform',  True),
@@ -56,3 +60,57 @@ LAYERS = {layer.id: layer for layer in (
 )}
 
 FORMAT_BY_EXTENSION = {'upc': 'upc1', 'bin': 'sbf1', 'json': 'json', 'jpg': 'image', 'png': 'image'}
+
+
+# ------------------------------------------------ the galaxy-model layers --
+#
+# FORMATS.md section 2a. Tiered by priority (brightest first, fraction null).
+# Tier 0 is one all-sky file (region null); every further tier is split into
+# sky regions: HEALPix NESTED pixels at the layer's order, of the direction
+# from the SSB in ICRS (tools/universe/healpix.py). All tiers of a layer
+# share one lattice: milkyway_* centred on the Galactic centre, andromeda_*
+# on M31, step 1 pc (int16 reaches 32.8 kpc either side of the centre).
+
+@dataclass(frozen=True)
+class GalaxyLayer:
+    """What a galaxy-model layer's files carry beyond the UPC1 basics."""
+    healpix_order: int     # the order of every region file of the layer
+    attrs: tuple           # the u8 blocks after cls, in this order
+    scaled: tuple          # those of them with an attr_scales entry (GALAXY_SCALES)
+    kind: str              # every point's cls kind (upc.KIND key)
+    source: str            # every point's cls source (upc.SOURCE key)
+    header: tuple          # top-level header fields required besides healpix_order and region
+
+
+_ANDROMEDA_HEADER = ('depth', 'depth_model', 'band', 'colour_system')
+_SIM_HEADER = ('model', 'components', 'seed')
+
+GALAXY_LAYERS = {
+    'milkyway_stars': GalaxyLayer(1, ('abs_g', 'bp_rp'), ('abs_g', 'bp_rp'), 'star', 'gaia_dr3',
+                                  ('selection',)),
+    'milkyway_sim': GalaxyLayer(1, ('abs_g', 'bp_rp', 'comp'), ('abs_g', 'bp_rp'), 'star', 'simulated',
+                                ('selection', 'completeness') + _SIM_HEADER),
+    'andromeda_stars': GalaxyLayer(6, ('abs_mag', 'colour', 'depth_pc'), ('abs_mag', 'colour', 'depth_pc'),
+                                   'star', 'phat', ('selection',) + _ANDROMEDA_HEADER),
+    'andromeda_sim': GalaxyLayer(6, ('abs_mag', 'colour', 'comp'), ('abs_mag', 'colour'), 'star', 'simulated',
+                                 ('selection',) + _SIM_HEADER + _ANDROMEDA_HEADER),
+}
+
+# The u8 scales of the galaxy layers: value = min + bin / max_bin * (max - min).
+# abs_g reaches -10, not the -5 of stars_near: giants several kpc away are brighter than -5.
+GALAXY_SCALES = {
+    'abs_g': {'min': -10.0, 'max': 15.0, 'max_bin': 255},
+    'bp_rp': {'min': -0.5, 'max': 4.5, 'max_bin': 254, 'missing': 255},
+    'abs_mag': {'min': -10.0, 'max': 6.0, 'max_bin': 255},
+    'colour': {'min': -1.0, 'max': 5.0, 'max_bin': 254, 'missing': 255},
+    'depth_pc': {'min': -30000.0, 'max': 30000.0, 'max_bin': 254},
+}
+
+# Values of comp (the milkyway_model list, shared; in andromeda_sim value 3 is
+# the star-forming ring and arms).
+GALAXY_COMPONENTS = ('thin_disc', 'thick_disc', 'bar_bulge', 'spiral_arm', 'halo', 'globular_cluster')
+
+# Size budget of the four layers together (decision 23 and the brief): the
+# real stars come first and the simulated layers shrink to fit.
+GALAXY_BUDGET = {'bytes': 40_000_000, 'tier0_bytes': 1_000_000, 'tier0_points': 60_000,
+                 'real_stars': 1_100_000}

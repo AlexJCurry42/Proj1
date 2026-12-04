@@ -62,8 +62,9 @@ _BUILDERS = ('earth', 'smallbodies', 'spacecraft', 'stars', 'milkyway', 'localvo
 STAGES = {name: f'tools.universe.builders.{name}' for name in _BUILDERS}
 # Not part of "all": the synthetic fixture, for exercising the pipeline.
 STAGES['fixture'] = 'tools.universe.make_fixture'
+STAGES['fixture_galaxy'] = 'tools.universe.make_fixture_galaxy'    # its galaxy-model layers
 
-REAL_STAGES = tuple(s for s in STAGES if s != 'fixture')
+REAL_STAGES = tuple(s for s in STAGES if not s.startswith('fixture'))
 
 SOURCES_LOCK = Path(__file__).resolve().parent / 'sources.lock.json'
 DOWNLOAD_LIMIT = 4_000_000_000      # bytes; a source larger than this is streamed by its builder

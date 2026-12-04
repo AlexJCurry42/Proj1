@@ -63,7 +63,7 @@ KINDS = ('galaxy', 'red_galaxy', 'blue_galaxy', 'quasar', 'star', 'star_cluster'
          'model_particle', None)
 ENVIRONMENTS = ('void', 'wall', 'filament', 'node')
 SOURCES = ('desi_dr1', 'sdss_dr17', '6dfgs', '2mrs', 'milliquas', '2dfgrs', 'gaia_dr3',
-           'hipparcos', 'lvdb', 'model', None, None, None, None, None, 'simulated')
+           'hipparcos', 'lvdb', 'model', 'phat', None, None, None, None, 'simulated')
 
 KIND = {name: i for i, name in enumerate(KINDS) if name}
 ENVIRONMENT = {name: i for i, name in enumerate(ENVIRONMENTS)}
