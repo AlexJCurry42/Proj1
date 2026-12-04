@@ -3111,6 +3111,70 @@ await test('universe/data: a load session delivers the real web and the fill tog
   assert.throws(() => cancelled.on('ready', () => {}), /unknown event/);
 });
 
+await test('universe/tiers: the governor shrinks the budget on slow frames and grows it back on fast ones, within the floor and the tier', () => {
+  const { createGovernor, BUDGETS, GOVERNOR } = U.tiers;
+  const g = createGovernor('phone');
+  assert.deepEqual([g.budget({ moving: true }).points, g.budget({ moving: false }).points], [1.2e6, 2.5e6]);
+  let t = 0;
+  // A second of 30 ms frames: one step down (x 0.75), not more.
+  for (; t < 1100; t += 30) g.sample(30, t);
+  near(g.scale(), 0.75, 1e-12, 'one slow second');
+  assert.equal(g.budget({ moving: true }).points, 0.9e6);
+  // Fast frames for under three seconds change nothing; for three seconds, one step up.
+  for (const end = t + 2000; t < end; t += 8) g.sample(8, t);
+  near(g.scale(), 0.75, 1e-12, 'two fast seconds');
+  for (const end = t + 1200; t < end; t += 8) g.sample(8, t);
+  near(g.scale(), 0.75 * 1.15, 1e-12, 'three fast seconds');
+  // Slow for ever: never below the floor.
+  for (const end = t + 30000; t < end; t += 40) g.sample(40, t);
+  assert.equal(g.budget({ moving: true }).points, GOVERNOR.floorPoints);
+  // Fast for ever: never above the tier's own figures.
+  for (const end = t + 120000; t < end; t += 8) g.sample(8, t);
+  assert.equal(g.scale(), 1);
+  assert.deepEqual([g.budget({ moving: true }).points, g.budget({ moving: false }).points], [BUDGETS.phone.pointsMoving, BUDGETS.phone.pointsAtRest]);
+  // A few slow frames among fast ones (under 10%) are not a slow 90th percentile.
+  const h = createGovernor('tablet');
+  for (let i = 0, s = 0; s < 1500; i++, s += 10) h.sample(i % 20 === 0 ? 60 : 10, s);
+  assert.equal(h.scale(), 1);
+  assert.equal(createGovernor('desktop').budget({ moving: false }).points, Infinity);
+  assert.throws(() => createGovernor('watch'), /unknown tier/);
+});
+
+await test("universe/tiers and data: the web's next tier loads only when the view needs it and it fits; a gated job waits in its place", async () => {
+  const { refineWanted } = U.tiers;
+  const base = { visibleChunks: 40, saturated: 20, visibleResident: 400000, pendingBytes: 0, budgetPoints: 2.5e6, heldBytes: 60e6, stepBytes: 38e6, capBytes: 110 * 2 ** 20 };
+  assert.equal(refineWanted(base), true);
+  assert.equal(refineWanted({ ...base, visibleResident: 2e6 }), false, 'the points in view already fill the budget');
+  assert.equal(refineWanted({ ...base, saturated: 5 }), false, 'the eye is not close enough for detail');
+  assert.equal(refineWanted({ ...base, pendingBytes: 1 }), false, 'the last step is still uploading');
+  assert.equal(refineWanted({ ...base, heldBytes: 80e6 }), false, 'the step would not fit under the tier\'s ceiling');
+  assert.equal(refineWanted({ ...base, visibleChunks: 0, saturated: 0 }), false, 'nothing of the web in view');
+
+  const { planFiles, createLoadSession } = U.data;
+  const { jobs } = planFiles(U.data.readMeta(fakeMeta((m) => { for (const f of m.files) f.count = 2; return m; })), { metaUrl: META_URL_FOR_TESTS, tier: 'tablet' });
+  let open = false;
+  const started = [];
+  const session = createLoadSession({
+    jobs, gate: (j) => j.chain !== 'web' || j.step === 0 || open,
+    loader: { load: async (j) => { started.push(j.id); await new Promise((r) => setTimeout(r, 1)); return j.format === 'upc1'
+      ? { header: { layer: j.layer, simulated: j.simulated, count: 2 }, points: Int16Array.from([0, 0, 0, j.simulated ? 15 << 8 : 0, 1, 1, 1, j.simulated ? 15 << 8 : 0]) } : {}; } }
+  });
+  const idle = new Promise((r) => session.on('idle', r));
+  let done = false;
+  session.on('done', () => { done = true; });
+  session.start();
+  const { waiting } = await idle;
+  assert.ok(!done && waiting.length > 0 && waiting.every((j) => j.chain === 'web' && j.step > 0), `only the web's refinements wait: ${waiting.map((j) => j.id)}`);
+  assert.ok(started.includes('stars_t1') && started.includes('clusters'), 'what comes after a waiting job is not held up by it');
+  assert.equal(session.state().waiting, waiting.length);
+  open = true;
+  const finished = new Promise((r) => session.on('done', r));
+  session.poke();
+  await finished;
+  assert.deepEqual(started.filter((id) => id.startsWith('web_real')), ['web_real_t0', 'web_real_t1', 'web_real_t2'], 'a chain\'s steps start in order');
+  assert.equal(session.state().layers.web_real.fraction, 0.2);
+});
+
 await test('universe/data: the fixture build reads, plans and decodes the way the demo uses it', async () => {
   const { readMeta, planFiles, verifyDecoded } = U.data;
   const { parseUPC } = await import('../js/universe/upc.js');

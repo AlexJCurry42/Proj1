@@ -97,6 +97,8 @@ const SHELL = [
   'js/universe/bodies.js',
   'js/universe/chunks.js',
   'js/universe/data.js',
+  'js/universe/decodepool.js',
+  'js/universe/decodeworker.js', // module Worker: not reachable by the import walk
   'js/universe/exposure.js',
   'js/universe/geometry.js',
   'js/universe/gl.js',

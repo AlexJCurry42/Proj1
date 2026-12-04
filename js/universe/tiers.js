@@ -6,8 +6,9 @@
 // The numbers are the design's. The byte arithmetic is exact; the frame
 // budgets are estimates until measured on a real iPhone, which is why the
 // governor exists: it adapts the drawn-point budget to the frame times it
-// sees. This file fixes the governor's INTERFACE and ships the one that
-// does not adapt; the adaptive one is the data stream's.
+// sees (createGovernor; fixedGovernor for deterministic tests). Loading in
+// stages (decision 36) asks refineWanted whether the view needs the web's
+// next tier.
 
 const MB = 1024 * 1024;
 
@@ -94,8 +95,9 @@ export const GOVERNOR = Object.freeze({
  * Keeps the frame rate by adjusting how many points a frame may draw.
  *
  * @typedef {Object} Governor
- * @property {(frameMs:number) => void} sample
+ * @property {(frameMs:number, nowMs?:number) => void} sample
  *           Report one frame's duration (requestAnimationFrame delta) while the person is interacting.
+ * @property {() => number} [scale]  the share of the tier's budgets granted now (1: all of them)
  * @property {(state:{moving:boolean}) => {points:number}} budget
  *           The point budget for the next frame; it is what LayerRegistry.prepare is given.
  */
@@ -115,3 +117,65 @@ export function fixedGovernor(tier) {
     budget: ({ moving }) => ({ points: moving ? b.pointsMoving : b.pointsAtRest })
   });
 }
+
+/**
+ * The governor that adapts (ENGINE-DESIGN 8.2). Over the last second of
+ * interaction, a 90th-percentile frame slower than GOVERNOR.slowFrameMs
+ * multiplies the budget by `shrink` (never below floorPoints); three seconds
+ * of frames all faster than fastFrameMs multiply it by `grow`, up to the
+ * tier's own figures. After each change it judges afresh: a window must
+ * fill again before the next step, so one slow second costs one step.
+ * Frame times are reported by the mode only while the view is moving.
+ * @param {string} tier
+ * @returns {Governor & {scale: () => number}}
+ */
+export function createGovernor(tier) {
+  const b = BUDGETS[tier];
+  if (!b) throw new Error(`unknown tier "${tier}"`);
+  const G = GOVERNOR;
+  let scale = 1;
+  /** @type {{t: number, ms: number}[]} */
+  let samples = [];
+  let since = -Infinity;     // when the current judging window opened
+  return {
+    sample(frameMs, nowMs = performance.now()) {
+      if (!(frameMs > 0)) return;
+      if (since === -Infinity) since = nowMs;
+      samples.push({ t: nowMs, ms: frameMs });
+      samples = samples.filter((s) => s.t > nowMs - G.fastWindowMs);
+      const last = samples.filter((s) => s.t > nowMs - G.slowWindowMs).map((s) => s.ms).sort((x, y) => x - y);
+      if (nowMs - since >= G.slowWindowMs && last.length >= 5 && last[Math.floor(0.9 * (last.length - 1))] > G.slowFrameMs) {
+        scale = Math.max(G.floorPoints / b.pointsMoving, scale * G.shrink);
+        samples = []; since = nowMs;
+      } else if (nowMs - since >= G.fastWindowMs && samples.every((s) => s.ms < G.fastFrameMs) && scale < 1) {
+        scale = Math.min(1, scale * G.grow);
+        samples = []; since = nowMs;
+      }
+    },
+    budget: ({ moving }) => ({ points: Math.max(G.floorPoints, (moving ? b.pointsMoving : b.pointsAtRest) * scale) }),
+    scale: () => scale
+  };
+}
+
+/**
+ * Loading in stages (decision 36): does the view need the web's next tier
+ * now? Only when all of these hold:
+ *  - the points of the web in view are well under the frame's budget, so
+ *    more would be drawn, not thinned away;
+ *  - at least a quarter of the chunks in view are saturated (they would
+ *    draw more points than they have): the eye is close enough for detail;
+ *  - the last step has finished uploading;
+ *  - the next step fits under the tier's GPU ceiling with what is held.
+ * @param {{visibleChunks: number, saturated: number, visibleResident: number, pendingBytes: number,
+ *   budgetPoints: number, heldBytes: number, stepBytes: number, capBytes: number}} s
+ */
+export function refineWanted({ visibleChunks, saturated, visibleResident, pendingBytes, budgetPoints, heldBytes, stepBytes, capBytes }) {
+  return visibleChunks > 0 && pendingBytes === 0
+    && visibleResident < REFINE_BUDGET_SHARE * budgetPoints
+    && saturated >= REFINE_SATURATED_SHARE * visibleChunks
+    && heldBytes + stepBytes <= capBytes;
+}
+/** The web's next tier is fetched only while the points in view are under this share of the budget. */
+export const REFINE_BUDGET_SHARE = 0.5;
+/** ... and at least this share of the chunks in view would draw more than they hold. */
+export const REFINE_SATURATED_SHARE = 0.25;

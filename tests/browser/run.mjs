@@ -3512,6 +3512,101 @@ const routeUniverseFixtureAt = (dir) => (ctx) => ctx.route((url) => url.pathname
 // The galaxy models' fixture (tests/fixtures/universe-galaxy: the whole fixture plus their four layers).
 const routeUniverseFixture = routeUniverseFixtureAt('tests/fixtures/universe');
 
+// The map alone in a blank page (no sky engine), on the fixture build, as a given device.
+async function mapLab(device) {
+  const ctx = await browser.newContext({ serviceWorkers: 'block', ...device });
+  await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+  await routeUniverseFixture(ctx);
+  const page = await ctx.newPage();
+  lastPage = page;
+  page.__errors = [];
+  page.__console = [];
+  page.on('pageerror', (e) => page.__errors.push(e.message));
+  page.on('console', (m) => { page.__console.push(`[${m.type()}] ${m.text()}`.slice(0, 300)); });
+  const requests = [];
+  page.on('request', (q) => { if (/\/universe\/u-/.test(q.url())) requests.push(new URL(q.url()).pathname.split('/').pop()); });
+  await page.goto(`${baseURL}/map-lab.html`);
+  await page.evaluate(async () => { window.__map = await import('./js/universe/mode.js'); await window.__map.setUniverseMap(true); });
+  const debug = () => page.evaluate(() => window.__map.universeDebug());
+  const until = async (cond, what, ms = 30000) => {
+    let d;
+    for (const end = Date.now() + ms; Date.now() < end; await page.waitForTimeout(200)) if (cond(d = await debug())) return d;
+    throw new Error(`${what}: ${JSON.stringify({ state: d?.state, live: d?.live, lost: d?.contextsLost, tier: d?.tier, data: d?.data, layers: d?.layers?.web_real, workers: d?.workers, budget: d?.budget })} ${page.__errors.join("; ")} ${page.__console.slice(-5).join(" ")}`);
+  };
+  return { ctx, page, debug, until, requests };
+}
+const DEVICES = {
+  phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  tablet: { viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
+  desktop: { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 }
+};
+
+await scenario('universe map: loading in stages: the tier is the device, files decode in workers that end with the load, chunks draw within the budget', async () => {
+  const { BUDGETS } = await import('../../js/universe/tiers.js');
+  const fixture = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+  const fractionOf = Object.fromEntries(fixture.files.map((f) => [f.path.split('/').pop(), f.fraction]));
+  for (const [name, device] of Object.entries(DEVICES)) {
+    // Playwright emulates a phone or tablet (isMobile, a coarse pointer) on Chromium only; elsewhere the desktop runs.
+    if (device.isMobile && ENGINE !== 'chromium') { noteOtherWay(`the ${name} tier by device emulation (Chromium only)`); continue; }
+    const { ctx, page, until, requests } = await mapLab(device);
+    const d = await until((x) => x.data && x.data.layers.web_real?.state === 'ready' && x.data.waiting === 0 && x.data.loadedBytes >= x.data.totalBytes && x.workers === 0 && x.layers.web_real.drawn > 0,
+      `${name}: the load must finish, draw, and end its workers`);
+    const b = BUDGETS[name];
+    assert(d.tier === name, `the tier must follow the device: ${name} -> ${d.tier}`);
+    assert(d.budget.points === b.pointsAtRest || (b.pointsAtRest === Infinity && d.budget.points === null), `at rest the frame may draw the tier's budget: ${JSON.stringify(d.budget)}`);
+    assert(d.light.size[0] === Math.round(device.viewport.width * (device.deviceScaleFactor || 1) * b.hdrScale), `the light buffer is at the tier's scale: ${d.light.size}`);
+    // Never beyond the device's sampling fraction (fill on: the fill's own fraction binds the real web too).
+    const web = requests.filter((f) => /^web_/.test(f));
+    assert(web.length > 0 && web.every((f) => fractionOf[f] && fractionOf[f][1] <= b.fraction + 1e-9), `${name} fetched web files beyond f = ${b.fraction}: ${web}`);
+    assert(d.layers.web_real.chunks >= 2, `files arrive as chunks: ${JSON.stringify(d.layers.web_real)}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    console.log(`      ${name}: tier ${d.tier}, f ${d.data.layers.web_real.fraction}, budget ${d.budget.points}, light ${d.light.size}, web files ${web.join(' ')}`);
+    await ctx.close();
+  }
+});
+
+await scenario('universe map: the governor lowers the point budget under forced slow frames; a lost context rebuilds one tier lower, once; three visits leak nothing', async () => {
+  const device = ENGINE === 'chromium' ? DEVICES.tablet : DEVICES.desktop;
+  const { ctx, page, debug, until } = await mapLab(device);
+  await until((x) => x.layers.web_real?.drawn > 0 && x.workers === 0, 'the web must load');
+  const tier0 = (await debug()).tier;
+  // 30 ms frames while the view turns, for two seconds: the 90th percentile is over 22 ms, so the budget shrinks.
+  await page.evaluate(async () => {
+    window.__map.setFrameDelay(30);
+    const start = performance.now();
+    while (performance.now() - start < 2200) {
+      const v = window.__map.universeDebug().view;
+      window.__map.universeSetView({ yaw: v.yaw + 0.01 });
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+    window.__map.setFrameDelay(0);
+  });
+  const slow = await debug();
+  assert(slow.budget.scale < 1, `slow frames must lower the budget: ${JSON.stringify(slow.budget)}`);
+  console.log(`      governor after 2.2 s of 30 ms frames: ${JSON.stringify(slow.budget)}`);
+  // A lost context while the map is open: rebuilt one tier down, and the data comes back.
+  await page.evaluate(() => document.getElementById('cosmos-canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+  const lower = await until((x) => x.contextsLost === 1 && x.state === 'on' && x.layers.web_real?.drawn > 0, 'the map must come back one tier lower');
+  const expected = { desktop: 'tablet', tablet: 'phone' }[tier0];
+  assert(lower.tier === expected, `one tier lower: ${tier0} -> ${lower.tier}`);
+  assert(/lower detail/.test(await page.evaluate(() => document.getElementById('toast-container').textContent)), 'the person is told the map was reloaded at lower detail');
+  // A second loss gives up: back to the sky.
+  await page.evaluate(() => document.getElementById('cosmos-canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
+  await until((x) => x.contextsLost === 2 && x.state === 'off' && !x.live, 'a second loss must leave the map');
+  // Three visits: nothing left behind (canvas, GPU session, workers).
+  await page.evaluate(() => window.__map.setReleaseGrace(100));
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => window.__map.setUniverseMap(true));
+    await until((x) => x.layers.web_real?.drawn > 0 && x.workers === 0, `visit ${i + 1} must draw the web`);
+    await page.evaluate(() => window.__map.setUniverseMap(false));
+    await until((x) => !x.live && x.workers === 0, `visit ${i + 1} must give everything back`, 5000);
+  }
+  const left = await page.evaluate(() => ({ canvases: document.querySelectorAll('canvas').length, d: window.__map.universeDebug() }));
+  assert(left.canvases === 0 && !left.d.gpu && left.d.workers === 0 && left.d.releases >= 3, `three visits must leak nothing: ${JSON.stringify({ canvases: left.canvases, gpu: left.d.gpu, workers: left.d.workers, releases: left.d.releases })}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('universe map: ?universe=1 opens the map on the whole universe, draws the web from meta.json, and returns to the sky', async () => {
   // Without the switch nothing changes: the old row, and not one byte of js/universe/ fetched.
   {

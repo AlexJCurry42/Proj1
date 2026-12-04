@@ -148,7 +148,7 @@ export function createScene(renderer) {
       const layer = /** @type {any} */ (layers.get(job.layer));
       if (!layer?.addPoints) return false;
       layer.addPoints({ points: data.points, lattice: latticeOf(data.header), simulated: job.simulated,
-        attrs: data.attrs, attrScales: data.header.attr_scales || null });
+        attrs: data.attrs, attrScales: data.header.attr_scales || null, chunks: data.chunks || null });
       if (GALAXY_MODEL_LAYERS.includes(job.layer)) modelsLoaded.add(job.layer);
       return true;
     },

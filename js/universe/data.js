@@ -292,16 +292,22 @@ export function verifyDecoded(job, { header, points }) {
  *                                                      real web and the fill always advance to a new fraction together
  *   'layer'     { layer, state, fraction, simulated }  a layer's LayerLoadState changed
  *   'done'      { failed: FileJob[] }                  nothing is left to load
+ *   'idle'      { waiting: FileJob[] }                 nothing is loading; the jobs left wait for their gate
  * A failed file ends its chain at the step before it: a lost higher tier
  * keeps the lower fraction, and every other layer continues.
  *
- * @param {{jobs:FileJob[], loader:Loader, concurrency?:number}} options
+ * Loading in stages (decision 36): a job the `gate` refuses is not started
+ * yet. It waits, in its place, while later jobs that the gate lets through
+ * go ahead, until poke() finds the gate open. The map gates the web's
+ * refinements on what the view needs (mode.js); everything else is let through.
+ *
+ * @param {{jobs:FileJob[], loader:Loader, concurrency?:number, gate?:(job: FileJob) => boolean}} options
  *        `concurrency` matches the decode pool (two workers by design).
  * @returns {LoadSession}
  */
-export function createLoadSession({ jobs, loader, concurrency = 2 }) {
+export function createLoadSession({ jobs, loader, concurrency = 2, gate = () => true }) {
   /** @type {{ [K in keyof LoadEvents]: Set<(detail: LoadEvents[K]) => void> }} */
-  const listeners = { progress: new Set(), file: new Set(), layer: new Set(), done: new Set() };
+  const listeners = { progress: new Set(), file: new Set(), layer: new Set(), done: new Set(), idle: new Set() };
   /** @template {keyof LoadEvents} K @param {K} type @param {LoadEvents[K]} detail */
   const emit = (type, detail) => {
     for (const fn of /** @type {Set<(detail: LoadEvents[K]) => void>} */ (listeners[type])) {
@@ -320,7 +326,9 @@ export function createLoadSession({ jobs, loader, concurrency = 2 }) {
   const chains = new Map();        // chain -> { delivered: next step to deliver, brokenAt: first failed step }
   /** @type {Map<string, LayerLoadState>} */
   const layers = new Map();        // layer -> LayerLoadState
-  let next = 0, running = 0, started = false, finished = false;
+  /** @type {FileJob[]} */
+  const queue = [...jobs];         // not yet started, in plan order
+  let running = 0, started = false, finished = false, idleSaid = false;
 
   for (const j of jobs) {
     if (!chains.has(j.chain)) chains.set(j.chain, { delivered: 0, brokenAt: Infinity });
@@ -395,15 +403,25 @@ export function createLoadSession({ jobs, loader, concurrency = 2 }) {
   }
 
   function pump() {
-    while (running < concurrency && next < jobs.length) {
-      const job = jobs[next++];
-      if (job.step >= chainOf(job.chain).brokenAt) continue;   // its chain ended below it
+    if (!started || abort.signal.aborted) return;
+    for (let i = 0; running < concurrency && i < queue.length;) {
+      const job = queue[i];
+      if (job.step >= chainOf(job.chain).brokenAt) { queue.splice(i, 1); continue; }   // its chain ended below it
+      // A job waits for its gate, and for the step before it in its chain to be under way.
+      const earlier = queue.some((j, k) => k < i && j.chain === job.chain && j.step < job.step);
+      if (earlier || !gate(job)) { i++; continue; }
+      queue.splice(i, 1);
       running++;
+      idleSaid = false;
       run(job).finally(() => { running--; pump(); });
     }
-    if (!running && next >= jobs.length && !finished && !abort.signal.aborted) {
+    if (running || finished || abort.signal.aborted) return;
+    if (!queue.length) {
       finished = true;
       emit('done', { failed: [...failed] });
+    } else if (!idleSaid) {
+      idleSaid = true;
+      emit('idle', { waiting: [...queue] });
     }
   }
 
@@ -416,12 +434,14 @@ export function createLoadSession({ jobs, loader, concurrency = 2 }) {
     },
     /** Begin loading. Calling it twice does nothing. */
     start() { if (!started) { started = true; pump(); } },
+    poke() { pump(); },
     /** Stop: in-flight loads are aborted and no further event is emitted. */
     cancel() { abort.abort(); },
     /** A snapshot for the legend and the debug hook. */
     state: () => ({
       loadedBytes: [...loaded.values()].reduce((a, b) => a + b, 0), totalBytes,
-      layers: Object.fromEntries([...layers].map(([id, st]) => [id, { ...st }]))
+      layers: Object.fromEntries([...layers].map(([id, st]) => [id, { ...st }])),
+      waiting: queue.length
     })
   };
 }

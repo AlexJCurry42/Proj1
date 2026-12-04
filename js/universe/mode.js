@@ -38,11 +38,12 @@ import { raDecToVec } from '../astro.js';
 import { createRenderer } from './gl.js';
 import { createCamera, project, sizePx, metresPerPx, VIEWS } from './camera.js';
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
-import { detectTier, lowerTier, fixedGovernor, BUDGETS } from './tiers.js';
+import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
-import { META_URL, readMeta, planFiles, createLoadSession, WEB_FILL } from './data.js';
+import { META_URL, readMeta, planFiles, createLoadSession, WEB_FILL, WEB_REAL } from './data.js';
 import { latticeOf } from './layer.js';
 import { createFetchLoader } from './loader.js';
+import { createDecodePool, decodeWorkersAlive } from './decodepool.js';
 import { attachInput } from './input.js';
 import { createMarkerOverlay, markersFromEnvelope } from './markers.js';
 import { readoutLines, distanceText, createCosmology } from './scale.js';
@@ -64,10 +65,8 @@ const SKY_ONLY = '[data-sky-only]';
 // over: one press turns the view 3 degrees or zooms by half again.
 const KEY_ORBIT_RAD = 3 * Math.PI / 180;
 const KEY_ZOOM_FACTOR = 1.5;
-// The demo loads the web at the phone tier's sampling fraction on every
-// device: enough to show the web, light on an iPhone (ENGINE-DESIGN 8.2).
-// Device tiers and the governor come with the data stream.
-const DATA_TIER = 'phone';
+// Frames further apart than this are not one interaction: the governor is not told about them.
+const GOVERNOR_GAP_MS = 250;
 // JSON layers drawn as named markers, and the order their files load in
 // after the web (DATA-DESIGN A7, U6).
 const MARKER_LAYERS = ['landmarks', 'structures', 'clusters'];
@@ -80,7 +79,7 @@ let webNote = null, galaxyNote = null;
 /** The fill has loaded; "Real data only" is on (then nothing simulated is drawn or explained). */
 let fillReady = false, realOnly = false;
 // The GPU session: built per visit, released after the grace period.
-let canvas = null, renderer = null, scene = null, governor = null, input = null, marks = null, load = null;
+let canvas = null, renderer = null, scene = null, governor = null, input = null, marks = null, load = null, pool = null;
 let cosmology = null;             // from meta.json's distance_table, once loaded
 let tier = null;                 // chosen on first entry; a lost context lowers it once
 let rebuiltLower = false;
@@ -202,7 +201,7 @@ function startSession() {
     throw err;
   }
   canvas = c;
-  governor = fixedGovernor(tier);
+  governor = createGovernor(tier);
   marks = createMarkerOverlay(document.body);
   input = attachInput(c, camera, { viewport: () => renderer.viewport(), wake: invalidate, onExplore: noteExploring });
   startData();
@@ -230,8 +229,21 @@ async function startData() {
   try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
   const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...SCENE_OTHER_LAYERS, ...MARKER_LAYERS];
   const wanted = new Set(order);
-  const { jobs } = planFiles(meta, { metaUrl, tier: DATA_TIER, layerOrder: order });
-  load = createLoadSession({ jobs: jobs.filter((j) => wanted.has(j.layer)), loader: createFetchLoader() });
+  const { jobs } = planFiles(meta, { metaUrl, tier, layerOrder: order });
+  // Loading in stages (decision 36): every layer's first step comes with the map; the web's further
+  // tiers wait until the view needs them (refineWanted, judged each frame in webDemand) and fit.
+  const gate = (/** @type {import('../types/providers.js').FileJob} */ job) => job.chain !== 'web' || job.step === 0 || refineOpen(job);
+  // The decode workers exist while there is something to decode: made on demand, ended when the load is done and with the session.
+  const decodePool = () => (renderer === mine && typeof Worker === 'function' ? (pool ||= createDecodePool()) : null);
+  const mineJobs = jobs.filter((j) => wanted.has(j.layer));
+  /** @param {import('../types/providers.js').FileJob} job */
+  const refineOpen = (job) => {
+    // The whole step must fit: the real web and the fill of that step come together.
+    const stepBytes = mineJobs.filter((j) => j.chain === job.chain && j.step === job.step).reduce((n, j) => n + 8 * (j.count ?? j.bytes), 0);
+    return !!demand && refineWanted({ ...demand, stepBytes });
+  };
+  load = createLoadSession({ jobs: mineJobs, loader: createFetchLoader({ pool: decodePool }), gate });
+  load.on('idle', () => { pool?.terminate(); pool = null; });
   load.on('file', ({ job, data }) => {
     if (job.format === 'upc1') {
       try {
@@ -257,6 +269,7 @@ async function startData() {
       simulatedNote.hidden = !fillReady || realOnly;
     }
   });
+  load.on('done', () => { pool?.terminate(); pool = null; });
   load.on('done', ({ failed }) => setDataNote(failed.length ? `Some data could not be loaded (${failed.map((j) => j.layer).join(', ')}).` : ''));
   load.start();
 }
@@ -267,10 +280,12 @@ function dropSession() {
   if (raf != null) cancelAnimationFrame(raf);
   raf = null;
   load?.cancel();
+  pool?.terminate();
+  pool = null;
   input?.detach();
   marks?.dispose();
   canvas?.remove();
-  canvas = renderer = scene = governor = lastFs = input = marks = load = null;
+  canvas = renderer = scene = governor = lastFs = input = marks = load = demand = null;
   simulatedNote.hidden = true;
   fillReady = false;
   setDataNote('');
@@ -326,22 +341,49 @@ function invalidate() {
   if (active && renderer && raf == null) raf = requestAnimationFrame(frame);
 }
 
+// What the web in view would gain from its next tier, for the load session's gate (refineWanted).
+/** @type {null | {visibleChunks: number, saturated: number, visibleResident: number, pendingBytes: number, budgetPoints: number, heldBytes: number, capBytes: number}} */
+let demand = null;
+function webDemand() {
+  const parts = [WEB_REAL, WEB_FILL].map((id) => /** @type {any} */ (scene.layers.get(id))?.demand?.()).filter(Boolean);
+  const sum = (/** @type {string} */ k) => parts.reduce((n, p) => n + p[k], 0);
+  const b = BUDGETS[tier];
+  // What the screen and the light buffers hold besides the layers' buffers (colour, depth, the HDR targets).
+  const screenBytes = canvas.width * canvas.height * 8 * 1.5;
+  demand = {
+    visibleChunks: sum('visibleChunks'), saturated: sum('saturated'), visibleResident: sum('visibleResident'), pendingBytes: sum('pendingBytes'),
+    budgetPoints: governor.budget({ moving: false }).points, heldBytes: renderer.live().bufferBytes + screenBytes, capBytes: b.gpuCapBytes
+  };
+  if (load?.state().waiting) load.poke();
+}
+
+let lastFrameMs = 0;
+let frameDelayMs = 0;   // the test suite's lever: a forced slow frame (setFrameDelay)
 function frame() {
   raf = null;
   if (!active || !renderer) return;
+  const now = performance.now();
+  if (frameDelayMs) while (performance.now() - now < frameDelayMs) { /* a slow frame, on purpose */ }
   const v = camera.view();
   const viewKey = `${v.focus},${v.logD},${v.yaw},${v.pitch}`;
   if (dirty || viewKey !== lastViewKey) {
+    // The governor hears the frame times of interaction only: frames in a run, while the view moves.
+    const moving = viewKey !== lastViewKey;
+    if (moving && lastFrameMs && now - lastFrameMs < GOVERNOR_GAP_MS) governor.sample(performance.now() - lastFrameMs, now);
+    lastFrameMs = now;
     lastViewKey = viewKey;
     lastFs = camera.frameState(renderer.viewport(), { time: appNow().getTime(), sunM });
-    const plan = renderer.frame(lastFs, scene.layers, governor.budget({ moving: false }));
+    const plan = renderer.frame(lastFs, scene.layers, governor.budget({ moving }));
     stats.frames++;
-    dirty = plan.animating;
+    webDemand();
+    // A moving frame draws to the moving budget; the frame after it, at rest, draws the full one.
+    dirty = plan.animating || moving;
     stats.markers = marks.update(lastFs);
     updateNotes(lastFs);
     showReadout(lastFs);
   }
   if (dirty) raf = requestAnimationFrame(frame);
+  else lastFrameMs = 0;
 }
 
 // The legend says what is in view: the Solar System's accuracy while it is
@@ -584,6 +626,9 @@ export function universeDebug() {
     readout: readout ? readout.textContent : '',
     gpu: renderer ? renderer.live() : null,
     light: renderer ? renderer.light() : null,
+    workers: decodeWorkersAlive(),
+    budget: governor ? { ...governor.budget({ moving: false }), moving: governor.budget({ moving: true }).points, scale: governor.scale?.() ?? 1 } : null,
+    demand,
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
     ...stats
   };
@@ -671,6 +716,9 @@ export function universeSetSlice(on) {
  * @param {'auto'|'rgba8'} format
  */
 export function setLightFormat(format) { lightFormat = format; }
+
+/** Make every frame take at least `ms` (0: off): the test suite's lever for the governor. @param {number} ms */
+export function setFrameDelay(ms) { frameDelayMs = ms; }
 
 /** Shorten (or restore) the release grace period: the test suite's lever. */
 export function setReleaseGrace(ms) { releaseGraceMs = ms; }

@@ -97,7 +97,7 @@ function packAttributes(names, attrs, scales, count) {
  *        values for the float uniforms the appearance declares, per frame (built from handover.js rules)
  * @param {boolean} [options.web]  the web drawn as light: light buffer, measured exposure, kernel, slab (exposure.js)
  * @returns {Layer & {addPoints:(set: PointSet) => void, setRealOnly:(on: boolean) => void, setSlab:(name: 'soft'|'slice') => void,
- *   clear: () => void, demand: () => {visibleResident: number, saturated: number, pendingBytes: number}}}
+ *   clear: () => void, demand: () => {visibleChunks: number, visibleResident: number, saturated: number, pendingBytes: number}}}
  */
 export function createPointLayer({ id, fade = () => 1, light = 1, appearance = WEB_APPEARANCE, hole = () => null, uniforms = () => ({}), web = false }) {
   const attributeCount = appearance.attributes.length;
@@ -123,7 +123,7 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
   /** @type {{fs: FrameState, alpha: number, now: number, items: DrawItem[]} | null} */
   let prepared = null;
   let drawn = 0;
-  let demand = { visibleResident: 0, saturated: 0, pendingBytes: 0 };
+  let demand = { visibleChunks: 0, visibleResident: 0, saturated: 0, pendingBytes: 0 };
 
   // Send the next chunks of every set still uploading, within this frame's allowance.
   /** @param {FrameState} fs @param {number} now */
@@ -210,6 +210,7 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
       /** @type {DrawItem[]} */
       const items = [];
       let want = 0, visibleResident = 0, saturated = 0, fading = false;
+      const screenPx2 = fs.cssW * fs.cssH;
       if (alpha > 0) {
         for (const s of sets) {
           if (s.simulated && realOnly) continue;
@@ -222,13 +223,14 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
             const n = chunkWant(seen.areaPx2, c.count);
             items.push({ set: s, chunk: c, index: i, n });
             want += n;
-            visibleResident += c.count;
+            // The share of the chunk in view: its sphere's projected area against the screen's.
+            visibleResident += c.count * Math.min(1, screenPx2 / seen.areaPx2);
             if (POINTS_PER_PX2 * seen.areaPx2 > c.count) saturated++;
             fading ||= arrivalFade(now - s.arrivedMs[i]) < 1;
           }
         }
       }
-      demand = { visibleResident, saturated, pendingBytes: sets.reduce((b, s) => b + (s.source ? s.bytes : 0), 0) };
+      demand = { visibleChunks: items.length, visibleResident: Math.round(visibleResident), saturated, pendingBytes: sets.reduce((b, s) => b + (s.source ? s.bytes : 0), 0) };
       prepared = { fs, alpha, now, items };
       return {
         want,
@@ -291,7 +293,7 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
       }
     },
 
-    /** What more data would give this layer: points of its chunks in view, how many of those chunks would draw more if they had it, bytes still to upload. */
+    /** What more data would give this layer: its chunks in view, about how many of their points fall in the view, how many of those chunks would draw more if they had it, bytes still to upload. */
     demand: () => demand,
 
     dispose() {

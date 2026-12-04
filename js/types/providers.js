@@ -159,6 +159,7 @@
  * @property {{ job: FileJob, data: any }} file
  * @property {{ layer: string } & LayerLoadState} layer
  * @property {{ failed: FileJob[] }} done
+ * @property {{ waiting: FileJob[] }} idle   nothing is loading and what is left waits for its gate
  */
 
 /**
@@ -166,7 +167,8 @@
  * @property {<K extends keyof LoadEvents>(type: K, fn: (detail: LoadEvents[K]) => void) => () => boolean} on
  * @property {() => void} start   Begin loading. Calling it twice does nothing.
  * @property {() => void} cancel  Stop: in-flight loads are aborted and no further event is emitted.
- * @property {() => { loadedBytes: number, totalBytes: number, layers: Record<string, LayerLoadState> }} state
+ * @property {() => void} poke    The gate may now open for a waiting job: look again.
+ * @property {() => { loadedBytes: number, totalBytes: number, layers: Record<string, LayerLoadState>, waiting: number }} state
  *           A snapshot for the legend and the debug hook.
  */
 

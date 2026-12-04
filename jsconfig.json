@@ -61,6 +61,8 @@
     "js/universe/gl.js",
     "js/universe/exposure.js",
     "js/universe/chunks.js",
+    "js/universe/decodepool.js",
+    "js/universe/decodeworker.js",
     "js/universe/shaders/composite.js",
     "js/universe/shaders/chunks.js",
     "js/universe/shaders/points.js",
