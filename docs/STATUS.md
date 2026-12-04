@@ -3,25 +3,24 @@
 Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Live: **v124** (`8c217a5`).
 
 ## Now
-- v124 is live (site serves v124). Released on the owner's instruction with ONE known failure on that commit:
-  Chromium "universe map: the governor…" (a product fault in the map, behind `?universe=1`; see wip/README).
-  Everything else on `8c217a5` is green on both engines (run 47337983583, attempt 2).
-- Live check run 47341338513 FAILED on the runner (WebKit page crashed; "worker controls the page: false").
-  Probed the real site from the workspace: worker controls on both engines, cache dsa-shell-v124, no 4xx.
-  Second live check 47343610143: PASSED on both engines (the first failure was the runner). Live Checks run 47340166562: only the governor shard failed.
-- Branch protection on live is NOT on (this commit would not satisfy it). Pages source is still "branch".
+- Live is v124 (`8c217a5`), with the known governor fault behind `?universe=1`. Second live check 47343610143
+  PASSED on both engines (the first failure was the runner).
+- v125 candidate on development = governor fix only (frames up to 1 s heard; last 3 frames judged when a second
+  holds fewer). Proven locally: Chromium normal + throttled x3, WebKit, SHARD=2/3, unit 137, lint, types.
+  Waiting for "All checks passed" on the exact commit, then the owner's word to push live, then protection.
+- Branch protection on live is NOT on. Pages source is still "branch".
 
 ## Paused, saved as patches in `docs/handoff/wip/` (README there has each next step)
-- governor (must be fixed before the map's public switch-on) · view hand-over · asteroid belt · idle loop (D7).
+- view hand-over · asteroid belt (engineer running) · idle loop (D7).
 
 ## Data builds on the runners
-- Star data (galaxy.py): 3 of 800,000 stars fail the parallax check (smallest ratio 9.9837 vs 9.99). Fix: fetch
-  the archive's `parallax_over_error` (COLUMNS in tools/universe/builders/nearby/gaia.py) and check that.
+- Star data: check now reads the archive's `parallax_over_error` (strictly > 10, merged `4e2a09c`); full
+  galaxy.py run dispatched on universe-dev.yml (keep_output) on 4 Dec; not yet read; then publish.
 - Real web + fill: web rebuilt (8 files, 89.5 MB); fill re-dispatched with `--completeness-from out`
   (universe-build.yml, publish=false); run 47340057382 still on "Run the builders" when read (4 Dec, no log yet). First real publish of the new scheme not yet done.
 
 ## Next items, in order (one or two engineers at a time)
-1. Read the live check and the live Checks run; governor fix; then turn on the required check "All checks passed".
+1. v125 (governor) green -> owner's word -> live -> turn on the required check "All checks passed".
 2. Star-data check fix, re-run, publish. Read the web+fill build; publish.
 3. Resume: view hand-over, asteroid belt, idle loop. Then the scale ladder, lift-off/landing dissolve.
 4. Map interaction; public switch-on (needs way home, real stars, scale ladder); spec phases 2 to 8.
