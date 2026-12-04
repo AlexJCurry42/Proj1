@@ -161,8 +161,8 @@ owner's choice.
     which is removed when the map is released to everyone.
 38. **O10, the Milky Way: the detailed model is brought back** (un-deferred),
     with its one million real stars and the rest simulated and labelled, as
-    in decision 23. The Andromeda model and its stars stay deferred
-    (decision 24) until the owner says otherwise.
+    in decision 23. (Andromeda's model was brought back the same day:
+    decision 42.)
 39. **O11, backend and accounts: the README's promise stays absolute** ("no
     accounts, no backend, no tracking, ever"). The specification's optional
     online assistant, telemetry and paid tiers are dropped from the plan;
@@ -175,6 +175,16 @@ owner's choice.
     branch protection) remain the owner's to change; until then the project
     manager applies decision 29.
 
+42. **Andromeda's detailed model is brought back too** (owner, 4 December
+    2026: "Bring back Andromeda's detailed model too"). Decision 24 no
+    longer defers anything: both the Milky Way and the Andromeda detailed
+    models are to be built, as decision 23 describes. For Andromeda its real
+    stars sit at their measured sky positions, with depth along the line of
+    sight marked as modelled because no individual distances exist; the
+    rest of its stars are a simulated, labelled population. The scale is as
+    decision 23 set it: about one million real stars across the two models,
+    the rest simulated, with the pipeline, format and loading built so more
+    real stars can be added later without redesign.
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map

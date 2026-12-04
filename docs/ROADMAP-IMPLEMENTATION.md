@@ -497,7 +497,7 @@ unresolved (blocks commercial use); O5 the two repository settings remain
 the owner's; O6 the edge sphere stays, reworded as a model; O7 light-years
 by default with a unit setting; O8 overview first, full data on demand; O9
 the Map of the universe replaces the cosmic web at public release; O10 the
-detailed Milky Way model is brought back, Andromeda stays deferred; O11 no
+detailed Milky Way model is brought back, and Andromeda's too (decision 42); O11 no
 accounts, backend or tracking, ever (the online assistant, telemetry and
 paid tiers are dropped); O12 continuous travel with a dissolve and an
 always-visible sky or map label. Rows of this ledger that depend on these
