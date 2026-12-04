@@ -36,7 +36,4 @@ Updated: 4 December 2026, evening. Development: `claude/universe-map-v119` (**v1
 ## Waiting on the owner
 - Word to push live (v125). Looks: belt, ladder, dissolve pictures sent 4 Dec (all on development only).
 - Delete branch `data-refresh/47274451659-1`; Pages source = GitHub Actions; iPhone checks; `main`: keep or delete.
-
-## Backlog
-- `docs/handoff/ADDITIONAL-ITEMS.txt` (29, 6, 20 done); iPhone preview proposal; Dependabot PR #2; viewer
-  crash from memory pressure has no reload prompt.
+- Backlog: `docs/handoff/ADDITIONAL-ITEMS.txt` (29, 6, 20 done); iPhone preview; Dependabot PR #2; no reload prompt after a viewer crash.
