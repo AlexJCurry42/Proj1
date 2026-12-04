@@ -82,8 +82,8 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 //            a CDN edge still holding the previous deploy's copy
 // Every response carries an ETag, and a matching If-None-Match gets a 304,
 // the way GitHub Pages answers.
-const SRV = { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {} };
-const resetServer = () => Object.assign(SRV, { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {} });
+const SRV = { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {}, log: [] };
+const resetServer = () => Object.assign(SRV, { down: false, delay: {}, body: {}, hits: {}, queries: {}, status: {}, redirect: {}, stale: {}, log: [] });
 function startServer() {
   return new Promise((resolve) => {
     const srv = createServer(async (req, res) => {
@@ -92,6 +92,8 @@ function startServer() {
         let p = decodeURIComponent(u.pathname);
         const asked = p;
         SRV.hits[asked] = (SRV.hits[asked] || 0) + 1;
+        SRV.log.push({ t: Date.now(), p: asked, q: u.search, cc: req.headers['cache-control'] || '', mode: req.headers['sec-fetch-mode'] || '' });
+        if (SRV.log.length > 2000) SRV.log.shift();
         (SRV.queries[asked] ||= []).push(u.search);
         if (SRV.down) { req.socket.destroy(); return; }
         if (SRV.delay[asked]) await new Promise((r) => setTimeout(r, SRV.delay[asked]));
@@ -4674,6 +4676,71 @@ await scenario('service worker: an update fetches every shell file by version, s
     printFailedLoads(page);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { resetServer(); await ctx.close(); }
+});
+
+// ---- diagnostics: run only when SCENARIOS names them ----
+// The WebKit slow-reload question (see the running note): what the worker
+// and the server see during a reload on a slow network, after different
+// histories, and with variants of sw.js. Each experiment prints one line.
+const SW_DIAG = `// diagnostic hook (tests/browser/run.mjs)
+const __id = Math.random().toString(36).slice(2, 7);
+const __log = (ev) => fetch('/__swlog?' + new URLSearchParams({ id: __id, ev })).catch(() => {});
+__log('start');
+self.addEventListener('install', () => __log('install'));
+self.addEventListener('activate', () => __log('activate'));
+self.addEventListener('fetch', (e) => { if (e.request.mode === 'navigate') __log('nav ' + e.request.cache + ' ' + new URL(e.request.url).pathname); });
+const __rw = FetchEvent.prototype.respondWith;
+FetchEvent.prototype.respondWith = function (p) {
+  if (this.request.mode === 'navigate') Promise.resolve(p).then((r) => __log('respond ' + r.status + ' ' + r.type), (err) => __log('respond-error ' + err));
+  return __rw.call(this, p);
+};
+`;
+async function diagnostic(name, fn) {
+  if (!ONLY || !ONLY.test(name)) { filteredOut++; return; }
+  await scenario(name, fn);
+}
+await diagnostic('diagnostic: WebKit slow reload', async () => {
+  const fixture = await readFile(path.join(CACHE, 'engine-test.html'), 'utf8');
+  const marker = '<meta name="dsa-test-fresh" content="yes" />';
+  const navTiming = (page) => page.evaluate(() => {
+    const n = performance.getEntriesByType('navigation')[0];
+    return n ? { type: n.type, workerStart: Math.round(n.workerStart), responseStart: Math.round(n.responseStart) } : null;
+  });
+  async function experiment(label, { variant = (src) => src, offlineFirst = 0, act = 'reload', delay = 9000, idle = 0 }) {
+    const { ctx, page } = await swSession({ swBody: SW_DIAG + variant(SW_SRC) });
+    try {
+      if (offlineFirst) {
+        SRV.down = true;
+        await page.reload();
+        await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 }).catch(() => {});
+        await page.waitForTimeout(offlineFirst);
+        SRV.down = false;
+      }
+      if (idle) await page.waitForTimeout(idle);
+      SRV.body['/'] = fixture.replace('</head>', `${marker}\n</head>`);
+      if (delay) SRV.delay['/'] = delay;
+      SRV.log = [];
+      const t0 = Date.now();
+      if (act === 'reload') await page.reload({ waitUntil: 'domcontentloaded' });
+      else await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' });
+      const took = Date.now() - t0;
+      const fresh = await page.evaluate(() => !!document.querySelector('meta[name="dsa-test-fresh"]'));
+      const timing = await navTiming(page);
+      await page.waitForTimeout(Math.max(500, delay + 500 - took));
+      const log = SRV.log.filter((r) => r.p === '/' || r.p === '/__swlog' || r.p === '/sw.js')
+        .map((r) => `${r.t - t0} ${r.p}${r.p === '/__swlog' ? ` ${new URLSearchParams(r.q).get('id')} ${new URLSearchParams(r.q).get('ev')}` : `${r.q} [${r.cc}|${r.mode}]`}`);
+      console.log(`      DIAG ${ENGINE} ${label}: ${JSON.stringify({ took, fresh, timing, log })}`);
+    } finally { resetServer(); await ctx.close(); }
+  }
+  const instant = (src) => src.replace('const NAV_TIMEOUT_MS = 2500;', 'const NAV_TIMEOUT_MS = 0;');
+  await experiment('A reload slow, fresh session', {});
+  await experiment('B reload slow after an offline reload (+3 s)', { offlineFirst: 3000 });
+  await experiment('C reload slow after an offline reload (+20 s)', { offlineFirst: 20000 });
+  await experiment('D reload slow after idle 20 s (no offline)', { idle: 20000 });
+  await experiment('E reload fast after an offline reload (+20 s)', { offlineFirst: 20000, delay: 0 });
+  await experiment('F navigation slow after an offline reload (+20 s)', { offlineFirst: 20000, act: 'goto' });
+  await experiment('G reload slow, timeout 0, after an offline reload (+20 s)', { offlineFirst: 20000, variant: instant });
+  await experiment('H reload slow, timeout 0, fresh session', { variant: instant });
 });
 
 // ---------------------------------------------------------------- done ---
