@@ -243,6 +243,15 @@ owner's choice.
     `docs/STATUS.md`; new requests go to its backlog unless the owner says
     "now".
 
+52. **Answers of 4 December 2026 (new chat).** Links keep carrying view and
+    band only. Sharing a zenith-centred view warns once that the link shows
+    roughly the sharer's latitude. A flight stops time-lapse and gyro
+    tracking (kept). Public switch-on of the map needs: the way home, real
+    Milky Way and Andromeda stars, and the scale ladder; tap/card/"see it in
+    the sky", the map menu and the unit toggle may follow it. Pictures of
+    the map's look come after v124. A private iPhone preview of development
+    is to be proposed after v124. Pushes go in batches only.
+
 ## Settled by the project manager on the architects' recommendations
 
 - Fill style: desaturated grey-violet at reduced brightness, hollow close up

@@ -14,7 +14,7 @@ Updated: 4 December 2026. Development: `claude/universe-map-v119`. Live: v123 (`
 - (b) WebKit suite split into four shards (`SHARD=i/n` in `tests/browser/run.mjs`): done, timing unmeasured.
 - (c) Build stamp only in `meta.json`: queued (item 4).
 - (d) Required check: one job, "All checks passed", now exists; protection on live not yet turned on.
-- Completeness map (run 47260637072, expires 7 Dec): being re-uploaded by "Keep an artifact" with 90 days.
+- Completeness map (run 47260637072, expires 7 Dec): kept as `kept-universe-dev-out-47260637072` (run 47327517065) until 4 March 2027.
 
 ## Next items, in order
 1. v124: Back/Forward on WebKit (Opus, ~120k).
@@ -28,4 +28,5 @@ Then: fill rebuilt; history clean-up; sky to map travel; map interaction; public
 - Unit test "shell code never changes under an unchanged VERSION" fails until the v124 lock is re-recorded.
 
 ## Backlog (owner requests not marked "now")
-- (empty)
+- After v124: pictures of the map's look for the owner; propose the private iPhone preview (with the Pages clicks).
+- Zenith-share latitude warning (once).
