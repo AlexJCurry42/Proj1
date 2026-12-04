@@ -226,7 +226,17 @@ jobs:
           if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -q -m "Universe build $BUILD"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          # Others push to this branch while a build runs. The build touches
+          # only universe/, so its one commit is replayed on whatever arrived
+          # meanwhile; never forced.
+          pushed=
+          for attempt in 1 2 3 4 5; do
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then pushed=1; break; fi
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              pull --rebase origin "${GITHUB_REF_NAME}"
+            sleep $((attempt * 5))
+          done
+          [[ -n "$pushed" ]] || { echo "::error::could not push the build after five attempts"; exit 1; }
           # A push made with this token starts no workflow: run the release
           # gate on the commit, so it carries the required checks like any
           # other (and is published, if this is the live branch, only after).
