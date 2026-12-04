@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       reuse_runs:
-        description: 'Run ids whose kept output (universe-dev-out, or a keep-artifact.yml run's kept-universe-dev-out-RUNID) is reused, space-separated, later over earlier; RUNID:layer,layer takes only those layers (e.g. 47208503555:web_fill)'
+        description: 'Run ids whose kept output (universe-dev-out, or a keep-artifact.yml run with kept-universe-dev-out-RUNID) is reused, space-separated, later over earlier; RUNID:layer,layer takes only those layers (e.g. 47208503555:web_fill)'
         required: false
         default: ''
   push:
