@@ -118,13 +118,25 @@ def _files_root(directory: Path) -> Path:
 
 
 def _scan(source: Source, allowed) -> Source:
-    for path in sorted(source.directory.iterdir()):
-        if path.is_dir():
-            continue
+    # Fragments first: an image says nothing about its layer, licence or
+    # credit, so a run's image is a layer file only when a fragment of the
+    # same run names it ("images": {file name: {layer, license, credit_ids}},
+    # the shape assemble reads); an image no fragment names stays a side file.
+    images = {}
+    paths = [p for p in sorted(source.directory.iterdir()) if not p.is_dir()]
+    for path in paths:
         if _is_fragment(path):
             frag = json.loads(path.read_text(encoding='utf-8'))
             for key in ('credits', 'accuracy', 'nr'):
                 getattr(source, key).update(frag.get(key) or {})
+            images.update(frag.get('images') or {})
+    for path in paths:
+        if _is_fragment(path):
+            continue
+        if path.suffix in ('.jpg', '.png') and path.name in images and _is_layer_file(path):
+            info = {k: images[path.name][k] for k in ('layer', 'license', 'credit_ids')}
+            if allowed is None or info['layer'] in allowed:
+                source.layers.setdefault(info['layer'], []).append((path, 'image', info))
         elif _is_layer_file(path) and path.suffix != '.jpg' and path.suffix != '.png':
             entry, _, _ = meta.describe_file(path)
             if allowed is None or entry['layer'] in allowed:

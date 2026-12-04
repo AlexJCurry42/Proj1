@@ -76,6 +76,27 @@ class Gather(unittest.TestCase):
         shutil.rmtree(self.tmp / 'out')
         self.assertNotEqual(self.run_gather([published, fresh]), build)
 
+    def test_a_run_hands_over_an_image_its_fragment_names(self):
+        d = self.tmp / 'run'
+        d.mkdir()
+        shutil.copy(FX / 'earth_color_128.png', d / 'earth_color_128.png')
+        credit = {'nasa_bmng': {'short': 'NASA', 'text': 'Blue Marble', 'url': None, 'license': 'Public domain (NASA)'}}
+        info = {'layer': 'earth_color', 'license': 'Public domain (NASA)', 'credit_ids': ['nasa_bmng']}
+        (d / 'manifest-globes.json').write_text(json.dumps({'credits': credit, 'accuracy': {'earth_color': 'A picture.'},
+                                                            'images': {'earth_color_128.png': info}}))
+        run = gather._scan(gather.Source('run', 1, d), None)
+        self.assertIn('earth_color', run.layers)
+        build = self.run_gather([run])
+        out = self.tmp / 'out' / build
+        self.assertTrue((out / 'earth_color_128.png').is_file())
+        frag = json.loads((out / 'manifest-gathered.json').read_text())
+        self.assertEqual(frag['images']['earth_color_128.png'], info)
+        # An image no fragment names stays a side file: nothing is published without its licence and credit.
+        d2 = self.tmp / 'bare'
+        d2.mkdir()
+        shutil.copy(FX / 'earth_color_128.png', d2 / 'earth_color_128.png')
+        self.assertNotIn('earth_color', gather._scan(gather.Source('bare', 1, d2), None).layers)
+
     def test_a_credit_no_source_gives_stops_the_build(self):
         run = self.source('run', 1, ['web_fill_t0.upc'], {}, {})
         with self.assertRaisesRegex(FormatError, 'simulated'):
