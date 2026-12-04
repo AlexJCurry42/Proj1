@@ -61,8 +61,8 @@ This document maps the moving parts and the boundaries between them.
   removing or reordering bands never needs a migration. Older installs
   saved a rail position; `js/bootband.js` converts it once, against the rail
   of that install's era. See [Which band the sky opens on](#which-band-the-sky-opens-on).
-- View state (mode, zoom floors, permalink hash, arrow-key panning) lives
-  in `js/viewstate.js`; the layer dock and its lazy loading in
+- The view controller (mode, zoom floors, share button, arrow-key panning)
+  lives in `js/viewstate.js`; the layer dock and its lazy loading in
   `js/layersdock.js`; `js/app.js` is boot sequencing and wiring only.
   Starting the engine and fanning out its view events is `js/skyengine.js`;
   a tap on the sky is `js/skytap.js` (a tapped Gaia source's own record is
@@ -85,8 +85,17 @@ This document maps the moving parts and the boundaries between them.
   (`js/universe/`): its development switch (`?universe=1`), the Sky | Universe
   switch and the automatic opening; the dock's Universe row opens the map
   through it. When the map is released, this is its public entry.
-- `js/cameraowner.js` makes the three features that take over the view
-  (gyro tracking, time-lapse playback, the 3-D mode) mutually exclusive.
+- `js/navstate.js` is the one view state (`ViewState`: scene, sky view,
+  band, time, selection), read on demand from the modules above, never kept
+  as a copy; it reads and writes links and owns the address and its history
+  entries. `js/commands.js` is the dispatcher every change of view goes
+  through (search, selection, time, band, projection, scene, tours, Back and
+  Forward), with checked payloads and results. See
+  [docs/how-it-works/navigation.md](how-it-works/navigation.md).
+- `js/cameraowner.js` is the one camera arbiter: flights, gyro tracking,
+  time-lapse playback and the two 3-D modes are mutually exclusive, and
+  manual input (reported by `js/viewstate.js`) ends an owner that yields to
+  it.
 
 ## Imagery hosting and recovery
 
@@ -335,7 +344,7 @@ invariant the compiler cannot see guarantees it, and the line says which.
 Checked today (the list in `jsconfig.json`):
 
 - `js/`: `version`, `nightboot`, `swboot`, `prefs`, `motion`, `clock`,
-  `cameraowner`, `surveys`, `bootband`, `services`, `net`, `tilesignal`,
+  `cameraowner`, `navstate`, `commands`, `surveys`, `bootband`, `services`, `net`, `tilesignal`,
   `testhooks`, `skylayers`, `gestures`, `toast`, `coordformat`, `simbad`,
   `lightbox`, `sound`, `constellation`, `objnames`, `descriptions`,
   `render3d`, `detailpanel`, `tours`, `ui`, `startup`, `skyengine`,
@@ -372,6 +381,7 @@ unit test checks both).
 | `map-engine.js` | `FrameState`, `View`, `Viewport`, `Camera`, `Navigator`, `AttachInput`, `Renderer`, `Program`, `Pass`, `Layer`, `LayerRegistry`, `Scene` | `universe/camera.js`, `gl.js`, `layer.js`, `scene.js`, `layers/*.js` |
 | `sky-engine.js` | `SkyEngine`, `SkyFactory` (the engine's `A`), `SkyCatalog`, `SkySource`, `SkyImageLayer`, `SkyEngineView`; the overlay's `SkyOverlay`, `OverlayLayerSpec`, `OverlayView` | Aladin Lite (vendored); `overlay.js` |
 | `controllers.js` | `ViewOwnership`, `AppClock`, `UniverseModeSwitch`, `Rail` | `cameraowner.js`, `clock.js`, `universe/mode.js`, `spectrum.js` |
+| `navigation.js` | `ViewState`, `LinkView`, `ViewTarget`, `Command`, `CommandResult`, `NavPorts`, `TourStop`, `SearchOutcome`, `LookupOutcome` | `navstate.js`, `commands.js` (ports: `detailpanel.js`, `searchui.js`, `skytap.js`, `tours.js`, `timeui.js`, `layersdock.js`) |
 | `providers.js` | `ServiceKey`, `Mirror`, `Service`, `NetError`, `MirrorAnswer`, `CatalogueFetch`, `NameResolution`, `NameResolver`, `Meta`, `MetaFile`, `FileJob`, `Loader`, `LoadSession` | `services.js`, `net.js`, `search.js`, `universe/data.js`, `universe/loader.js` |
 
 `sky-engine.js` is the whole surface of Aladin Lite the app relies on,

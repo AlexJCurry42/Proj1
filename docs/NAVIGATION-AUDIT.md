@@ -1,6 +1,9 @@
 # Navigation audit (Phase 0, work package step 4)
 
-Status: **a proposal for review, nothing here is built.** Written 4 December 2026
+Status: **built** (December 2026) as `js/navstate.js` and `js/commands.js`;
+how it works, and where the build differs from section 6, is in
+[how-it-works/navigation.md](how-it-works/navigation.md). The text below is
+the audit as written, before the build. Written 4 December 2026
 against the development branch `claude/universe-map-v119` at `b2af258`
 (the live branch `claude/deep-sky-atlas-81s2ak` at `47359c0` has the same
 navigation code, before `js/app.js` was split; where they differ it is said).
