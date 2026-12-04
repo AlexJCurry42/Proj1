@@ -36,6 +36,7 @@ import { getOverlay } from './overlay.js';
 import { initTimeSky } from './timesky.js';
 import { nudgeUntilPressed, initViewState } from './viewstate.js';
 import { parseLink, dropLink, initAddress } from './navstate.js';
+import { listenToHistory } from './commands.js';
 import { initLayersDock } from './layersdock.js';
 import { overrides } from './testhooks.js';
 import { boot, initDebugConsole, showFatalError } from './startup.js';
@@ -257,8 +258,10 @@ async function main() {
   // The sky's engine and controllers, for modules that need them later
   // (js/skysession.js): the one place they are handed over.
   provideSky({ aladin, onZoom, onPosition, spectrum, view });
-  // From here the address follows the view (js/navstate.js).
+  // From here the address follows the view (js/navstate.js), and Back and
+  // Forward restore it through the dispatcher (js/commands.js).
   initAddress();
+  listenToHistory();
 
   // Everything interactive is wired. This marks the chrome ready; the boot
   // screen actually lifts once the sky has also begun to paint (bootbar.js),

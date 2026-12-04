@@ -3527,6 +3527,7 @@ function navRig({ ready = true } = {}) {
     skyState: () => state,
     whenSky: (fn) => waiting.push(fn),
     push: () => { pushes++; },
+    record: () => {},
     notify: () => { notes++; },
     setTime: (d) => calls.push(['time', d && d.toISOString()]),
     selection: () => shown,

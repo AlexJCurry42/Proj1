@@ -36,7 +36,7 @@ import { motionOK } from './motion.js';
 import { normRa, raDecToVec, angularSepDeg } from './astro.js';
 import {
   SCENES, FOV_MIN, FOV_MAX, checkUtc, cleanDetail, sceneOfOwner, getViewState, selectionRecord,
-  noteViewStateChanged, pushAddress, cancelAddressWrite, historyTarget
+  noteViewStateChanged, pushAddress, writeAddress, cancelAddressWrite, historyTarget
 } from './navstate.js';
 
 /** @typedef {import('./types/navigation.js').Command} Command */
@@ -254,6 +254,7 @@ export function flyTo(aladin, ra, dec, fovDeg, { animate = motionOK(), signal } 
  * @property {() => import('./skysession.js').SkyState} [skyState]
  * @property {(fn: (s: SkySession) => void) => void} [whenSky]
  * @property {() => void} [push]       open a history entry (js/navstate.js pushAddress)
+ * @property {() => void} [record]     write the current entry now (js/navstate.js writeAddress)
  * @property {() => void} [notify]     the view state changed (js/navstate.js)
  * @property {typeof flyTo} [fly]
  * @property {(d: Date | null) => void} [setTime]
@@ -277,6 +278,7 @@ export function createDispatcher(deps = {}) {
     skyState: deps.skyState ?? skyState,
     whenSky: deps.whenSky ?? whenSky,
     push: deps.push ?? pushAddress,
+    record: deps.record ?? writeAddress,
     notify: deps.notify ?? noteViewStateChanged,
     fly: deps.fly ?? flyTo,
     setTime: deps.setTime ?? setAppTime,
@@ -321,6 +323,9 @@ export function createDispatcher(deps = {}) {
     try { landed = await run(); } catch (err) { console.error('flight failed:', err); }
     if (task.current()) releaseView('flight');
     env.notify();
+    // Landed: record the entry at once, not after the address's usual pause,
+    // so a Back pressed right away leaves an entry that Forward restores exactly.
+    if (landed && task.current()) env.record();
     if (landed) return applied();
     return task.signal.aborted ? stopped(task) : superseded(STOPPED.steered);
   }
