@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       scripts:
-        description: 'Builders to run, separated by ";", each "path [args]" (e.g. tools/universe/builders/web_real.py --sample; tools/universe/builders/clusters.py); may be empty'
+        description: 'Builders to run, separated by ";", each "path [args]" (e.g. tools/universe/builders/web_real.py --sample; tools/universe/builders/clusters.py; tools/universe/builders/galaxy.py for the four Milky Way and Andromeda star layers); may be empty'
         required: false
         default: ''
       publish:

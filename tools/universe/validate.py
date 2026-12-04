@@ -23,7 +23,7 @@ import numpy as np
 
 from . import MAX_FILE_BYTES, frames, meta as meta_mod, sbf, upc
 from ._container import FormatError
-from .contract import GALAXY_COMPONENTS, GALAXY_LAYERS, GALAXY_SCALES, LAYERS
+from .contract import GALAXY_BUDGET, GALAXY_COMPONENTS, GALAXY_LAYERS, GALAXY_SCALES, LAYERS
 from .healpix import vec2pix_nest
 
 
@@ -218,6 +218,67 @@ def check_galaxy_layer(points: upc.PointFile) -> None:
                               f'{int((pix != h["region"]).sum())} point(s) lie outside the region')
 
 
+GALACTIC_CENTRE_KPC = (7.9, 8.4)        # GRAVITY 2018/2019/2021 all fall in here; the map draws 8.2
+M31_DIST_KPC = (740.0, 790.0)           # as check_m31
+M31_PA_DEG = (30.0, 45.0)               # RC3 35 deg; kinematic studies 37-38 deg
+
+
+def _principal_axes(xyz):
+    """Eigenvalues (ascending) and eigenvectors (columns) of the position covariance."""
+    d = xyz - xyz.mean(axis=0)
+    return np.linalg.eigh(d.T @ d / len(d))
+
+
+def check_galaxy_frames(positions: dict, entries) -> None:
+    """Would catch a wrong frame or scale in the galaxy-model layers: positions
+    {layer: all points of all its tiers, pc from the SSB}."""
+    def angle(a, b):
+        return math.degrees(math.acos(min(1.0, abs(float(a @ b) / np.linalg.norm(a) / np.linalg.norm(b)))))
+
+    mw = np.concatenate([positions[k] for k in ('milkyway_sim',) if k in positions] or [np.zeros((0, 3))])
+    if len(mw) > 100:
+        centre = np.median(mw, axis=0)
+        gc_dir = frames.radec_to_xyz(*frames.GALACTIC_CENTRE_RADEC, 1.0)
+        dist = float(np.linalg.norm(centre)) / 1000.0
+        if not GALACTIC_CENTRE_KPC[0] <= dist <= GALACTIC_CENTRE_KPC[1] or angle(centre, gc_dir) > 2.0:
+            raise FormatError(f'milkyway_sim: its median point is {dist:.2f} kpc away, {angle(centre, gc_dir):.2f} deg from '
+                              f'the Galactic centre; expected {GALACTIC_CENTRE_KPC} kpc within 2 deg')
+        values, vectors = _principal_axes(mw)
+        pole = frames.ICRS_TO_GALACTIC[2]
+        if values[0] > 0.2 * values[2] or angle(vectors[:, 0], pole) > 3.0:
+            raise FormatError(f'milkyway_sim: not a disc in the Galactic plane (flattening {values[0] / values[2]:.3f}, '
+                              f'short axis {angle(vectors[:, 0], pole):.1f} deg from the Galactic pole)')
+    stars = positions.get('milkyway_stars')
+    if stars is not None and len(stars) and float(np.linalg.norm(stars, axis=1).min()) < 99.0:
+        raise FormatError('milkyway_stars: a star inside the 100 pc of stars_near (rule H7)')
+    m31 = np.concatenate([positions[k] for k in ('andromeda_stars', 'andromeda_sim') if k in positions]
+                         or [np.zeros((0, 3))])
+    if len(m31) > 100:
+        centre = np.median(m31, axis=0)
+        ra, dec, dist = frames.xyz_to_radec(centre)
+        sep = float(frames.angular_separation_deg(ra, dec, 10.685, 41.269))
+        if not M31_DIST_KPC[0] <= dist / 1000.0 <= M31_DIST_KPC[1] or sep > 0.3:
+            raise FormatError(f'andromeda layers: median point at {dist / 1000:.1f} kpc, {sep:.2f} deg from M31; '
+                              f'expected {M31_DIST_KPC} kpc within 0.3 deg')
+        _, east, north = frames.sky_basis(ra, dec)
+        d = m31 - centre
+        sky = np.stack([d @ east, d @ north], axis=1)
+        values, vectors = np.linalg.eigh(sky.T @ sky / len(sky))
+        major = vectors[:, 1]
+        pa = math.degrees(math.atan2(major[0], major[1])) % 180.0
+        if not M31_PA_DEG[0] <= pa <= M31_PA_DEG[1]:
+            raise FormatError(f'andromeda layers: the major axis on the sky is at position angle {pa:.1f} deg, '
+                              f'expected {M31_PA_DEG}')
+    real = sum(e['count'] for e in entries if e['layer'] in ('milkyway_stars', 'andromeda_stars'))
+    total = sum(e['bytes'] for e in entries)
+    t0 = [e for e in entries if e['tier'] == 0]
+    if real > GALAXY_BUDGET['real_stars'] or total > GALAXY_BUDGET['bytes'] \
+            or sum(e['bytes'] for e in t0) > GALAXY_BUDGET['tier0_bytes'] \
+            or sum(e['count'] for e in t0) > GALAXY_BUDGET['tier0_points']:
+        raise FormatError(f'galaxy layers over budget: {real} real stars, {total} bytes, tier 0 '
+                          f'{sum(e["count"] for e in t0)} points and {sum(e["bytes"] for e in t0)} bytes ({GALAXY_BUDGET})')
+
+
 def check_sources_credited(points: upc.PointFile, credit_ids) -> None:
     """Every survey a file's points come from is among its credits: the
     credit id of a per-point source is the source's key."""
@@ -315,6 +376,13 @@ def validate_build(root, *, complete: bool = False, forbid_fixture: bool = False
                             'all tiers of a layer share one centre and step')
         if layer.tiering == 'uniform' and len(mine) > 1:
             attempt(check_tier_counts, layer.id, mine)
+
+    galaxy = [e for e in meta['files'] if e['layer'] in GALAXY_LAYERS and e['path'] in decoded]
+    if galaxy:
+        positions = {}
+        for e in galaxy:
+            positions.setdefault(e['layer'], []).append(decoded[e['path']].positions())
+        attempt(check_galaxy_frames, {k: np.concatenate(v) for k, v in positions.items()}, galaxy)
 
     if known_objects:
         for (layer, tier), check in KNOWN_OBJECT_CHECKS.items():

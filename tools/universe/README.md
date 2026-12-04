@@ -79,3 +79,13 @@ Stage X is the module `tools.universe.builders.X` with `build(ctx) -> dict` (and
 `ctx.cache_dir`, `ctx.work_dir`, `ctx.fetch(source_id)`; return `credits`, `accuracy`, `nr`,
 `scale_anchors`, `images`. See the docstring of tools/universe/build.py.
 Run: `python -m tools.universe.build --stages "web_real" --out DIR --cache DIR`.
+
+## The galaxy builder (milkyway_stars, milkyway_sim, andromeda_stars, andromeda_sim)
+
+`python tools/universe/builders/galaxy.py [--sample]`, run on a runner by universe-dev.yml or as
+one of universe-build.yml's scripts (it writes loose files and manifest-galaxy.json for gather).
+Real stars: Gaia DR3 from IRSA (galaxy_mw.py, the nearby/ access path and cache) and PHAT from
+NOIRLab's Astro Data Lab (galaxy_m31.py). Simulated stars: galaxy_sim.py, with every number the
+models use, and where it was checked, in galaxy_params.py. Counts and tiers are constants at the
+top of galaxy.py; more real stars later = a larger count, same format. galaxy_probe.py reports
+which sources answer.

@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Script to run, under tools/universe/ (e.g. tools/universe/builders/web_real.py)'
+        description: 'Script to run, under tools/universe/ (e.g. tools/universe/builders/web_real.py, tools/universe/builders/galaxy.py)'
         required: true
       args:
         description: 'Arguments (letters, digits, space and = . , _ / : - only)'

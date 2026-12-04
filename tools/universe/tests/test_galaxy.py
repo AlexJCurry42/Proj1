@@ -94,6 +94,43 @@ class RegionWriterTest(unittest.TestCase):
             meta._check_tiers(files)
 
 
+class GalaxyFrameChecksTest(unittest.TestCase):
+    """check_galaxy_frames passes the galaxy fixture and catches a wrong frame or scale."""
+
+    @classmethod
+    def setUpClass(cls):
+        root = make_fixture.DEFAULT_GALAXY_OUT
+        m = meta.read_meta(root)
+        cls.entries = [e for e in m['files'] if e['layer'] in validate.GALAXY_LAYERS]
+        pos = {}
+        for e in cls.entries:
+            pos.setdefault(e['layer'], []).append(upc.read_upc(root / m['base'] / e['path']).positions())
+        cls.pos = {k: np.concatenate(v) for k, v in pos.items()}
+
+    def _fails(self, **changed):
+        with self.assertRaises(FormatError):
+            validate.check_galaxy_frames(dict(self.pos, **changed), self.entries)
+
+    def test_fixture_passes(self):
+        validate.check_galaxy_frames(self.pos, self.entries)
+
+    def test_wrong_frames_are_caught(self):
+        mw = self.pos['milkyway_sim']
+        gc = np.median(mw, axis=0)
+        tilt = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0.0]])
+        self._fails(milkyway_sim=gc + (mw - gc) @ tilt.T)              # disc not in the Galactic plane
+        self._fails(milkyway_sim=mw / 1000.0)                          # kpc written as pc
+        self._fails(milkyway_stars=self.pos['milkyway_stars'] * 0.01)  # stars inside stars_near's bubble
+        self._fails(andromeda_stars=self.pos['andromeda_stars'] * 0.5, andromeda_sim=self.pos['andromeda_sim'] * 0.5)
+        m31 = np.concatenate([self.pos['andromeda_stars'], self.pos['andromeda_sim']])
+        c = np.median(m31, axis=0)
+        u = c / np.linalg.norm(c)
+        k = np.array([[0, -u[2], u[1]], [u[2], 0, -u[0]], [-u[1], u[0], 0]])
+        turn = np.eye(3) + np.sin(0.7) * k + (1 - np.cos(0.7)) * k @ k   # 40 degrees about the line of sight
+        self._fails(andromeda_stars=c + (self.pos['andromeda_stars'] - c) @ turn.T,
+                    andromeda_sim=c + (self.pos['andromeda_sim'] - c) @ turn.T)
+
+
 class GalaxyFixtureTest(unittest.TestCase):
     def test_regenerates_byte_for_byte(self):
         if make_fixture.GALAXY_IN_MAIN_FIXTURE:
