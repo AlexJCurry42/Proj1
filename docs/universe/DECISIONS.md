@@ -195,6 +195,31 @@ owner's choice.
     governs what depends on what: the sky lift-off and landing, the scale
     ladder and "Dive to Earth" wait for the shared view state and command
     dispatcher, and every scene is built on the engine's shared rules.
+44. **A release waits for Safari's engine** (owner, 4 December 2026, asked
+    how to handle v124 when it passed on Chromium and failed two scenarios
+    on WebKit: "Fix first"). Both failures are explained and both engines
+    pass on the exact commit before v124 goes live. The v123 exception
+    (released on the owner's instruction with known WebKit failures) was
+    for that release only.
+45. **The map's first open is made lighter by rebuilding the simulated
+    fill,** not by delaying or hiding it (owner, 4 December 2026: "Rebuild
+    fill lighter"). The fill stays on by default (decision 31) and shows
+    from the first frame; its first tier is light enough that everything a
+    phone downloads on first opening the map is about 12 MB (it was 31 MB,
+    20 MB of it the fill's first tier), with more arriving on demand
+    (decision 36).
+46. **Data publishing stops growing the repository, and the old builds are
+    removed from history** (owner, 4 December 2026: "Stop growth and clean
+    history"). First, publishing is changed so a layer that did not change
+    keeps the same bytes at the same address. Then the earlier builds are
+    removed from history. That second step rewrites history and needs a
+    force-push, which is otherwise forbidden in this project: it is done
+    once, by the project manager, only after the growth has stopped, with
+    no engineer pushing, and after telling the owner exactly which branches
+    are rewritten and getting the go-ahead at that moment.
+47. **Three engineers at a time, release work first** (owner, 4 December
+    2026). When more work is open than slots, what gates the next release
+    takes the slots first.
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
