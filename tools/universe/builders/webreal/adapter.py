@@ -8,12 +8,12 @@ below, so the rest of the package never imports the foundation directly.
 from __future__ import annotations
 
 import os
-import time
 from pathlib import Path
 
 import numpy as np
 
 from tools.universe import cosmo, frames, tiers, upc
+from tools.universe.gather import PROVISIONAL_BUILD
 
 C_KMS = cosmo.C_KMS
 H0_KMS_MPC = cosmo.H0
@@ -119,12 +119,12 @@ def read_point_file(path: Path):
 
 
 def build_id() -> str:
-    """The build id every header names: $UNIVERSE_BUILD (set by universe-build.yml),
-    or for development runs today's date with an all-zero hash, which the
-    format accepts and which no real build (hash of its inputs) will carry."""
-    return os.environ.get('UNIVERSE_BUILD') or time.strftime('u-%Y%m%d-0000000', time.gmtime())
+    """The build id every header names: $UNIVERSE_BUILD when set, otherwise the
+    provisional id u-00000000-0000000 that tools.universe.gather replaces with
+    the content-derived id of the build the files end up in."""
+    return os.environ.get('UNIVERSE_BUILD') or PROVISIONAL_BUILD
 
 
 # ------------------------------------------------ shared classifier modules
-# tools/universe/builders/environment.py and cic.py (owned by the fill
-# engineer) are on the branch but not yet called by this builder (deferred).
+# tools/universe/builders/environment.py, cic.py and skyshells.py (owned by the
+# fill engineer) are imported directly by envtags.py and clustering.py.

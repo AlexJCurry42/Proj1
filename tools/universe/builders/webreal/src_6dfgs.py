@@ -1,6 +1,7 @@
 """6dF Galaxy Survey DR3 redshifts (Jones et al. 2004, 2005, 2009, MNRAS 399, 683).
 
-Source: HEASARC's copy of the final redshift release, TAP table `sixdfgs`
+Source: HEASARC's copy of the final redshift release, TAP table `sixdfgs`, read in
+RA bands (one long answer overflows, run 47212130487)
 (124,647 rows; columns listed by probe run 47204501403). The team's own file
 (http://www-wfau.roe.ac.uk/6dFGS/6dFGSzDR3.txt.gz, read by the predecessor's
 probe 47069089789) answered HTTP 404 on 3 Dec 2026 (run 47196007790), and so
@@ -25,8 +26,9 @@ import numpy as np
 from . import adapter, cache, tap
 from .catalog import KIND_GALAXY, Catalog
 
-QUERY = ('SELECT name, ra, dec, radial_velocity, radial_velocity_error, radial_velocity_qualflag '
-         'FROM sixdfgs')
+COLUMNS = 'name, ra, dec, radial_velocity, radial_velocity_error, radial_velocity_qualflag'
+RA_STEP_DEG = 10.0           # ~3,500 rows per query on average (36 queries)
+
 Z_MIN, Z_MAX = 0.001, 3.5
 GOOD_QUALITY = (3, 4, 9)
 EXPECTED_ROWS = 124_647
@@ -51,7 +53,7 @@ def _filled(column) -> np.ndarray:
 
 
 def _read() -> tuple[Catalog, dict]:
-    table = tap.query_votable(tap.HEASARC_TAP, QUERY)
+    table = tap.query_votable_by_ra(tap.HEASARC_TAP, COLUMNS, 'sixdfgs', RA_STEP_DEG)
     if len(table) != EXPECTED_ROWS:
         raise SystemExit(f'6dFGS: HEASARC returned {len(table)} rows, expected {EXPECTED_ROWS}')
     cols = select(*(_filled(table[c]) for c in ('name', 'ra', 'dec', 'radial_velocity',
@@ -66,4 +68,4 @@ def _read() -> tuple[Catalog, dict]:
 def load(sample: bool) -> tuple[Catalog, dict]:
     """The whole table (one query) in every mode; read once, then cached (cache.py)."""
     return cache.cached_catalog('6dfgs', [], __file__, _read,
-                                fixed_identity=f'{tap.HEASARC_TAP}|{QUERY}')
+                                fixed_identity=f'{tap.HEASARC_TAP}|sixdfgs|{COLUMNS}|{RA_STEP_DEG}')

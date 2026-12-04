@@ -61,3 +61,27 @@ def query_votable(url: str, query: str, timeout: int = 900):
     if len(table) >= MAXREC:
         raise TapError(f'{url}: {len(table)} rows, treated as truncated')
     return table
+
+
+def query_votable_by_ra(url: str, columns: str, table: str, ra_step_deg: float,
+                        where: str = '', timeout: int = 900):
+    """A whole table in RA bands, one query at a time, checked against COUNT(*).
+
+    HEASARC answers a long result with QUERY_STATUS = OVERFLOW (run 47212130487:
+    the 124,647-row sixdfgs table in one query); bands of `ra_step_deg` keep each
+    answer short, and any band that still overflows stops the build.
+    """
+    from astropy.table import vstack
+    extra = f' AND ({where})' if where else ''
+    edges = np.arange(0.0, 360.0 + ra_step_deg / 2, ra_step_deg)
+    edges[-1] = 360.0001          # include ra = 360 exactly, should a catalogue use it
+    parts = [query_votable(url, f'SELECT {columns} FROM {table} WHERE ra >= {lo:.4f} AND ra < {hi:.4f}'
+                                f'{extra}', timeout=timeout)
+             for lo, hi in zip(edges[:-1], edges[1:])]
+    result = vstack([p for p in parts if len(p)])
+    count = query_votable(url, f'SELECT COUNT(*) AS n FROM {table}'
+                               f'{" WHERE " + where if where else ""}', timeout=timeout)
+    expected = int(count['n'][0])
+    if len(result) != expected:
+        raise TapError(f'{table}: {len(result)} rows in RA bands, COUNT(*) says {expected}')
+    return result

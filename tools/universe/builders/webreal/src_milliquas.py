@@ -26,7 +26,9 @@ import numpy as np
 from . import cache, tap
 from .catalog import KIND_GALAXY, KIND_QUASAR, Catalog
 
-QUERY = "SELECT name, ra, dec, broad_type, redshift FROM milliquas WHERE redshift >= 0.001"
+COLUMNS = "name, ra, dec, broad_type, redshift"
+WHERE = "redshift >= 0.001"
+RA_STEP_DEG = 1.0            # ~2,800 rows per query on average (360 queries)
 Z_MIN, Z_MAX = 0.001, 5.0
 QUASAR_TYPES, AGN_TYPES = ('Q', 'K'), ('A', 'N')
 EXPECTED_KEPT = (700_000, 960_000)
@@ -47,7 +49,7 @@ def select(name, ra, dec, broad_type, redshift) -> dict[str, np.ndarray]:
 
 def _read() -> tuple[Catalog, dict]:
     from .src_6dfgs import _filled
-    table = tap.query_votable(tap.HEASARC_TAP, QUERY)
+    table = tap.query_votable_by_ra(tap.HEASARC_TAP, COLUMNS, 'milliquas', RA_STEP_DEG, where=WHERE)
     cols = select(*(_filled(table[c]) for c in ('name', 'ra', 'dec', 'broad_type', 'redshift')))
     cat = Catalog.build('milliquas', cols['ra'], cols['dec'], cols['z'], cols['kind'], cols['id'])
     # Rows repeating a name AND position are one object listed twice: keep the first.
@@ -63,4 +65,4 @@ def _read() -> tuple[Catalog, dict]:
 def load(sample: bool) -> tuple[Catalog, dict]:
     """One query in every mode; read once, then cached (cache.py)."""
     return cache.cached_catalog('milliquas', [], __file__, _read,
-                                fixed_identity=f'{tap.HEASARC_TAP}|{QUERY}')
+                                fixed_identity=f'{tap.HEASARC_TAP}|milliquas|{COLUMNS}|{WHERE}|{RA_STEP_DEG}')
