@@ -9,9 +9,9 @@
 // RELEVANT_DEPTH focus distances away), greedy placement by rank with no two
 // labels overlapping, and a cap per frame.
 
-import { project } from './camera.js';
-import { unitMetres, KPC_M } from './units.js';
-import { apparentLight, magLimit, censusWeight } from './handover.js';
+import { project, sizePx } from './camera.js';
+import { unitMetres, KPC_M, EARTH_RADIUS_M } from './units.js';
+import { apparentLight, magLimit, censusWeight, markerAlpha, childAlpha } from './handover.js';
 
 /** A marker with a known brightness is named only while it draws at least this light (rule H8). */
 export const NAME_MIN_LIGHT = 0.12;
@@ -34,7 +34,11 @@ const MILKY_WAY_FROM_D_M = 1e19;
  * galaxy too faint to draw at this scale is not named. `census`: the thing
  * merges into the web's census at large scales (rule H9), so only its own
  * share of the light, 1 - censusWeight, counts toward being named.
- * @typedef {{id: string, name: string, kind: string, origin: 'geocentre'|'heliocentre'|'SSB', posM: readonly number[], minD?: number, absMag?: number, census?: boolean}} Marker
+ * `radiusM`: the thing's own radius; its marker gives way as it grows on
+ * screen (rule H2). `parentId`: the marker it collapses into as the two
+ * close on screen (rule H3: the Moon into Earth, the planets into the Sun).
+ * @typedef {{id: string, name: string, kind: string, origin: 'geocentre'|'heliocentre'|'SSB', posM: readonly number[], minD?: number,
+ *            absMag?: number, census?: boolean, radiusM?: number, parentId?: string}} Marker
  */
 
 /** @param {number} raDeg @param {number} decDeg @param {number} r */
@@ -44,9 +48,9 @@ const radec = (raDeg, decDeg, r) => {
 };
 
 /** Lower rank wins a collision. @type {Record<string, number>} */
-const RANK = { earth: 0, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
+const RANK = { earth: 0, sun: 0, planet: 1, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
 /** @type {Record<string, string>} */
-const COLOUR = { earth: '#64d2ff', galaxy: '#ffd60a', localvolume: '#fadca8', stars_named: '#fff4d6', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
+const COLOUR = { earth: '#64d2ff', sun: '#ffe08a', planet: '#e8dcc4', galaxy: '#ffd60a', localvolume: '#fadca8', stars_named: '#fff4d6', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
 
 /**
  * Marker records from a JSON layer's envelope (U6: `unit`, `origin`, and
@@ -64,17 +68,23 @@ export function markersFromEnvelope(kind, envelope) {
 
 /** The two markers the map always has: Earth, and the Milky Way. @type {readonly Marker[]} */
 export const FIXED_MARKERS = Object.freeze([
-  { id: 'home:earth', name: 'Earth', kind: 'earth', origin: 'geocentre', posM: [0, 0, 0] },
+  { id: 'home:earth', name: 'Earth', kind: 'earth', origin: 'geocentre', posM: [0, 0, 0], radiusM: EARTH_RADIUS_M },
   { id: 'galaxy:milky-way', name: 'Milky Way', kind: 'galaxy', origin: 'SSB', posM: radec(GALACTIC_CENTRE_RA, GALACTIC_CENTRE_DEC, GALACTIC_CENTRE_KPC * KPC_M), minD: MILKY_WAY_FROM_D_M }
 ]);
 
 /**
  * Which markers to show for a frame, and where: a pure function.
  * @param {FrameState} fs @param {readonly Marker[]} markers
- * @returns {{marker: Marker, x: number, y: number}[]}
+ * Each comes with its opacity: rules H2 and H3 fade it, they never switch it.
+ * Among markers of one rank the brighter thing (a known magnitude) is placed
+ * first, then the nearer: Andromeda keeps its name over M110.
+ * @returns {{marker: Marker, x: number, y: number, alpha: number}[]}
  */
 export function placeMarkers(fs, markers) {
-  /** @type {{marker: Marker, x: number, y: number, w: number}[]} */
+  const byId = new Map(markers.map((m) => [m.id, m]));
+  /** @param {Marker} m */
+  const screenOf = (m) => { const o = fs.origins[m.origin]; return project(fs, [o[0] + m.posM[0], o[1] + m.posM[1], o[2] + m.posM[2]]); };
+  /** @type {{marker: Marker, x: number, y: number, w: number, alpha: number}[]} */
   const candidates = [];
   for (const mk of markers) {
     if (mk.minD && fs.d < mk.minD) continue;
@@ -86,18 +96,25 @@ export function placeMarkers(fs, markers) {
     }
     const p = project(fs, at);
     if (!p || p.w > RELEVANT_DEPTH || p.x < 0 || p.y < 0 || p.x > fs.cssW || p.y > fs.cssH) continue;
-    candidates.push({ marker: mk, x: p.x, y: p.y, w: p.w });
+    let alpha = 1;
+    if (mk.radiusM) alpha *= markerAlpha(sizePx(fs, 2 * mk.radiusM, p.w));
+    const parent = mk.parentId ? byId.get(mk.parentId) : undefined;
+    const pp = parent && screenOf(parent);
+    if (pp) alpha *= childAlpha(Math.hypot(p.x - pp.x, p.y - pp.y));
+    if (!(alpha > 0)) continue;
+    candidates.push({ marker: mk, x: p.x, y: p.y, w: p.w, alpha });
   }
-  candidates.sort((a, b) => RANK[a.marker.kind] - RANK[b.marker.kind] || a.w - b.w);
-  /** @type {{marker: Marker, x: number, y: number, box: {x: number, y: number, w: number, h: number}}[]} */
+  candidates.sort((a, b) => RANK[a.marker.kind] - RANK[b.marker.kind]
+    || (a.marker.absMag ?? Infinity) - (b.marker.absMag ?? Infinity) || a.w - b.w);
+  /** @type {{marker: Marker, x: number, y: number, alpha: number, box: {x: number, y: number, w: number, h: number}}[]} */
   const placed = [];
   for (const c of candidates) {
     if (placed.length >= MAX_MARKERS) break;
     const box = { x: c.x - DOT_PX / 2, y: c.y - LABEL_H / 2, w: DOT_PX + 4 + c.marker.name.length * CHAR_PX, h: LABEL_H };
     if (placed.some((p) => box.x < p.box.x + p.box.w && p.box.x < box.x + box.w && box.y < p.box.y + p.box.h && p.box.y < box.y + box.h)) continue;
-    placed.push({ marker: c.marker, x: c.x, y: c.y, box });
+    placed.push({ marker: c.marker, x: c.x, y: c.y, alpha: c.alpha, box });
   }
-  return placed.map(({ marker, x, y }) => ({ marker, x, y }));
+  return placed.map(({ marker, x, y, alpha }) => ({ marker, x, y, alpha }));
 }
 
 /** The overlay: pooled elements, redrawn by the mode after each frame. @param {HTMLElement} parent */
@@ -134,10 +151,11 @@ export function createMarkerOverlay(parent) {
     /** @param {FrameState} fs */
     update(fs) {
       const shown = placeMarkers(fs, [...sets.values()].flat());
-      shown.forEach(({ marker, x, y }, i) => {
+      shown.forEach(({ marker, x, y, alpha }, i) => {
         const el = element(i);
         el.style.display = 'flex';
         el.style.color = COLOUR[marker.kind];
+        el.style.opacity = alpha >= 1 ? '' : alpha.toFixed(3);
         el.style.transform = `translate(${(x - DOT_PX / 2).toFixed(1)}px, ${(y - LABEL_H / 2).toFixed(1)}px)`;
         /** @type {ChildNode} */ (el.lastChild).textContent = marker.name;
       });

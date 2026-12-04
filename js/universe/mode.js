@@ -335,9 +335,17 @@ function resize() {
 }
 const onResize = () => { if (active && renderer) resize(); };
 
+// The Solar System at the app clock: the Sun's position for the frame state,
+// the bodies and their markers. On entry and when the clock moves, never per frame.
 function updateSun() {
-  const s = computeSunPosition(appNow());
-  sunM = raDecToVec(s.ra, s.dec).map((x) => x * s.distanceAu * AU_M);
+  if (scene) {
+    const ss = scene.setTime(appNow());
+    sunM = [...ss.sunM];
+    marks?.set('bodies', ss.markers);
+  } else {
+    const s = computeSunPosition(appNow());
+    sunM = raDecToVec(s.ra, s.dec).map((x) => x * s.distanceAu * AU_M);
+  }
   invalidate();
 }
 

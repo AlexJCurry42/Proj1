@@ -12,6 +12,10 @@ import { KPC_M } from './units.js';
 import { STAR_APPEARANCE, BRIGHT_STAR_APPEARANCE, GALAXY_APPEARANCE } from './shaders/points.js';
 import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
 import { markersFromEnvelope } from './markers.js';
+import { createBodiesLayer } from './layers/bodies.js';
+import { solarSystemAt } from './solarsystem.js';
+import { SUN_ABS_MAG } from './bodies.js';
+import { CLS_SOURCE_SHIFT } from './data.js';
 
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
 /** @typedef {import('../types/map-engine.js').Scene} Scene */
@@ -51,6 +55,8 @@ const webFade = (() => {
   return (/** @type {FrameState} */ fs) => region(fs) * webExposure(fs.d);
 })();
 
+/** cls source of a value the engine computes from a model, not a catalogue point (FORMATS.md 2: 9 model). */
+const SOURCE_MODEL = 9;
 export const STARS_NEAR = 'stars_near', STARS_BRIGHT = 'stars_bright', STARS_NAMED = 'stars_named';
 // Rule H4 for the measured stars around the Sun (about 100 pc): the bubble
 // fades as the EYE leaves it, 10^19.3 to 10^20.1 m from home (ENGINE-DESIGN
@@ -78,6 +84,21 @@ export function createScene(renderer) {
   /** @param {FrameState} fs */
   const webHole = (fs) => localHole && { centreM: fs.origins[localHole.origin], radiusM: localHole.radiusM };
   layers.add(createEdgeLayer());
+  // The Solar System at the app clock: bodies at true size and their orbit guides.
+  const bodies = createBodiesLayer();
+  layers.add(bodies);
+  // The Sun seen from afar is a star (rule H8): one point at the heliocentre,
+  // hidden by the Sun's own sphere (depth) wherever that sphere is drawn.
+  const sunStar = createPointLayer({ id: 'sun_star', appearance: STAR_APPEARANCE });
+  layers.add(sunStar);
+  sunStar.addPoints({
+    points: Int32Array.from([0, 0, 0, 4 | (SOURCE_MODEL << CLS_SOURCE_SHIFT)]), simulated: false,
+    lattice: { origin: 'heliocentre', centreM: [0, 0, 0], stepM: 1 },
+    attrs: { abs_g: Uint8Array.of(0), bp_rp: Uint8Array.of(255) },
+    attrScales: { abs_g: { min: SUN_ABS_MAG, max: SUN_ABS_MAG + 1, max_bin: 255 }, bp_rp: { min: -0.5, max: 4.5, max_bin: 254, missing: 255 } }
+  });
+  /** @type {{orbitsAu: Record<string, Float64Array>, atMs: number} | null} */
+  let orbitsCache = null;
   for (const id of [WEB_REAL, WEB_FILL]) layers.add(createPointLayer({ id, fade: webFade, light: WEB_LIGHT, hole: webHole }));
   layers.add(createPointLayer({ id: STARS_NEAR, appearance: STAR_APPEARANCE, fade: regionFade(STARS_FADE) }));
   // The naked-eye stars beyond the bubble (a stand-in, JOURNEY.md 6): a
@@ -89,6 +110,12 @@ export function createScene(renderer) {
   layers.add(localVolume);
   return {
     layers,
+    setTime(date) {
+      const ss = solarSystemAt(date, orbitsCache);
+      orbitsCache = { orbitsAu: ss.orbitsAu, atMs: ss.orbitsAtMs };
+      bodies.setState(ss);
+      return { sunM: ss.positionsM.sun, markers: ss.markers };
+    },
     addJson(layer, envelope) {
       if (layer === LOCALVOLUME) {
         const lv = localVolumePoints(envelope);

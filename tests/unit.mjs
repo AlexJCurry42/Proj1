@@ -2552,6 +2552,57 @@ await test('universe/localgroup: LVDB items become an int32 lattice with magnitu
   assert.equal(LG.localVolumePoints({ ...env, outer_radius_Mpc: undefined }).hole, null, 'no stated extent: the web is not cut');
 });
 
+await test('universe/solarsystem: bodies at the clock, orbit guides closed and to scale, markers with radius and parent', async () => {
+  const SS = await import('../js/universe/solarsystem.js');
+  const { AU_M } = U.units;
+  const date = new Date('2026-12-04T12:00:00Z');
+  const p = SS.bodyPositions(date);
+  const r = (v) => Math.hypot(...v);
+  assert.deepEqual(p.earth, [0, 0, 0], 'Earth is the world origin');
+  assert.ok(Math.abs(r(p.sun) / AU_M - 1) < 0.02, 'the Sun about 1 AU away');
+  assert.ok(r(p.moon) > 356e6 && r(p.moon) < 407e6, 'the Moon inside its perigee-apogee range');
+  for (const id of ['mercury', 'venus', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune', 'pluto']) assert.ok(r(p[id]) > 0.2 * AU_M, id);
+  const o = SS.orbitGuides(date);
+  const earth = o.earth, n = earth.length / 3;
+  for (let i = 0; i < n; i++) assert.ok(Math.abs(Math.hypot(earth[i * 3], earth[i * 3 + 1], earth[i * 3 + 2]) - 1) < 0.02, 'Earth orbit about 1 AU');
+  // Jupiter's position at the clock lies on its orbit guide (both from the same elements), to well under 0.1 AU.
+  const jHelio = p.jupiter.map((x, k) => (x - p.sun[k]) / AU_M);
+  let best = Infinity;
+  for (let i = 0; i < o.jupiter.length / 3; i++) best = Math.min(best, Math.hypot(o.jupiter[i * 3] - jHelio[0], o.jupiter[i * 3 + 1] - jHelio[1], o.jupiter[i * 3 + 2] - jHelio[2]));
+  assert.ok(best < 0.1, `Jupiter sits on its guide: ${best.toFixed(3)} AU`);
+  const m = SS.bodyMarkers(p);
+  assert.equal(m.find((x) => x.id === 'body:moon').parentId, 'home:earth');
+  assert.equal(m.find((x) => x.id === 'body:mars').parentId, 'body:sun');
+  assert.ok(!m.find((x) => x.id === 'body:earth'), "Earth's marker is the map's own");
+  assert.ok(m.every((x) => x.radiusM > 0));
+});
+
+await test('universe/markers: H2 gives way to the body, H3 collapses the child into its parent, the brighter galaxy keeps its name', async () => {
+  const M = await import('../js/universe/markers.js');
+  const at = (logD, focus = [0, 0, 0]) => U.camera.frameState({ focus, logD, yaw: 0.4, pitch: 0.3 }, PHONE_VIEW);
+  const earth = M.FIXED_MARKERS.find((x) => x.id === 'home:earth');
+  const alphaOf = (fs, list, id) => M.placeMarkers(fs, list).find((x) => x.marker.id === id)?.alpha ?? 0;
+  // H2 (390 px phone, 40 degree view): Earth's marker is full from afar and gone once the globe is large.
+  assert.equal(alphaOf(at(9.5), [earth], 'home:earth'), 1);
+  assert.equal(alphaOf(at(8.0), [earth], 'home:earth'), 0);
+  // H3: the Moon's marker collapses into Earth's as their separation shrinks (about 10^9.84 to 10^10.17 m).
+  // North of Earth on screen (up is the pole), so the two names never collide side by side.
+  const moon = { id: 'body:moon', name: 'Moon', kind: 'planet', origin: 'geocentre', posM: [0, 0, 3.844e8], radiusM: 1.7374e6, parentId: 'home:earth' };
+  const sideways = (logD) => U.camera.frameState({ focus: [0, 0, 0], logD, yaw: Math.PI / 2, pitch: 0 }, PHONE_VIEW);
+  assert.equal(alphaOf(sideways(9.6), [earth, moon], 'body:moon'), 1);
+  assert.equal(alphaOf(sideways(10.4), [earth, moon], 'body:moon'), 0);
+  const mid = alphaOf(sideways(10.0), [earth, moon], 'body:moon');
+  assert.ok(mid > 0 && mid < 1, `a fade, not a switch: ${mid}`);
+  // Two galaxies on top of each other: the brighter (Andromeda, M_V -21.8) keeps its name over M110 (-16), nearer or not.
+  const MPC = U.units.MPC_M;
+  const m31 = { id: 'lvdb:m_031', name: 'Andromeda Galaxy (M31)', kind: 'localvolume', origin: 'SSB', posM: [0.573 * MPC, 0.108 * MPC, 0.512 * MPC], absMag: -21.77 };
+  const fs = at(22.75, m31.posM);
+  // M110 a little way from Andromeda toward the eye: nearer, on the same spot of the screen.
+  const m110 = { ...m31, id: 'lvdb:ngc_205', name: 'M110 (NGC 205)', posM: m31.posM.map((x, k) => x + (fs.eye[k] - x) * 0.05), absMag: -16.4 };
+  const names = M.placeMarkers(fs, [m110, m31]).map((x) => x.marker.name);
+  assert.deepEqual(names, ['Andromeda Galaxy (M31)'], `only one fits, and it is Andromeda: ${names}`);
+});
+
 await test('universe/labels: the record and the six statuses are a closed vocabulary', () => {
   const { labelRecord, labelText, LABEL_STATUS, LABEL_KINDS } = U.labels;
   assert.deepEqual(Object.keys(LABEL_STATUS), ['established', 'debated', 'single-study', 'model-derived', 'schematic', 'simulated']);

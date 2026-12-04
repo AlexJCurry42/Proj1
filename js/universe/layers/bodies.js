@@ -1,0 +1,172 @@
+// Map of the universe: the Solar System's bodies and their orbits.
+//
+// - The Sun, the planets, Pluto, Earth and the Moon as spheres of their true
+//   mean radius (rule H1; js/universe/bodies.js), at their positions at the
+//   app clock (js/planets.js, geocentric J2000), the day side facing the
+//   Sun. Illustrative flat tints: "size and position real; surface not
+//   drawn". Opaque: they write depth and hide what is behind them.
+// - Each planet's orbit (and Pluto's) as a guide: the ellipse of its mean
+//   elements at the app clock, an int32 lattice about the Sun (1e-5 AU,
+//   about 1,500 km), drawn while its radius at the camera's scale is in a window of
+//   apparent sizes (sizeWindowAlpha), so orbits frame the planetary system
+//   and step aside both up close and from far away.
+//
+// The scene positions everything through setTime(date), called by the mode
+// when the clock moves (never per frame, ENGINE-DESIGN 7).
+
+import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT } from '../shaders/bodies.js';
+import { unitSphere } from '../geometry.js';
+import { sizePx, project } from '../camera.js';
+import { sizeWindowAlpha } from '../handover.js';
+import { BODIES } from '../bodies.js';
+import { AU_M, M_PER_KM } from '../units.js';
+
+/** @typedef {import('../../types/map-engine.js').Layer} Layer */
+/** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
+/** @typedef {import('../../types/map-engine.js').Program} Program */
+/** @typedef {import('../../types/map-engine.js').FrameState} FrameState */
+/** @typedef {import('../../types/map-engine.js').Vec3} Vec3 */
+
+/** The orbit lattice: 1e-5 AU a step about the Sun (int32 reaches 21,000 AU). */
+export const ORBIT_STEP_M = 1e-5 * AU_M;
+/** An orbit shows while its radius on screen is in this window (CSS px): it frames the system, never fills the view. */
+export const ORBIT_WINDOW = Object.freeze({ inFrom: 18, inTo: 60, outFrom: 1500, outTo: 6000 });
+const ORBIT_COLOUR = [0.55, 0.65, 0.85], ORBIT_ALPHA = 0.35;
+
+/**
+ * @typedef {Object} SolarSystemState
+ * @property {Readonly<Record<string, Vec3>>} positionsM   geocentric world metres, by body id
+ * @property {Readonly<Record<string, Float64Array>>} orbitsAu  heliocentric J2000 equatorial AU triples, by body id
+ */
+
+/** @returns {Layer & {setState: (state: SolarSystemState) => void, screenOf: (id: string) => ({x: number, y: number, w: number} | null)}} */
+export function createBodiesLayer() {
+  /** @type {Renderer} */ let renderer;
+  /** @type {WebGL2RenderingContext} */ let gl;
+  /** @type {Program} */ let bodyProgram;
+  /** @type {Program} */ let orbitProgram;
+  /** @type {WebGLVertexArrayObject} */ let sphereVao;
+  /** @type {WebGLBuffer[]} */ const owned = [];
+  let sphereIndexCount = 0, bytes = 0;
+  /** @type {SolarSystemState | null} */ let state = null;
+  /** @type {{id: string, vao: WebGLVertexArrayObject, buffer: WebGLBuffer, count: number, aAu: number}[]} */
+  let orbits = [];
+  /** @type {{fs: FrameState, orbitAlpha: Map<string, number>} | null} */ let prepared = null;
+  let drawn = 0;
+
+  function freeOrbits() {
+    for (const o of orbits) { renderer.free(o.buffer); renderer.free(o.vao); bytes -= o.count * 12; }
+    orbits = [];
+  }
+
+  return {
+    id: 'bodies',
+
+    init(r) {
+      renderer = r;
+      gl = r.gl;
+      bodyProgram = r.program(BODY_VERTEX, BODY_FRAGMENT);
+      orbitProgram = r.program(ORBIT_VERTEX, ORBIT_FRAGMENT);
+      const mesh = unitSphere(64, 32);
+      sphereVao = r.vertexArray();
+      gl.bindVertexArray(sphereVao);
+      const positions = r.buffer(gl.ARRAY_BUFFER, mesh.positions);
+      gl.enableVertexAttribArray(bodyProgram.attributes.aPos);
+      gl.vertexAttribPointer(bodyProgram.attributes.aPos, 3, gl.FLOAT, false, 0, 0);
+      const indices = r.buffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indices);
+      gl.bindVertexArray(null);
+      owned.push(positions, indices);
+      sphereIndexCount = mesh.indices.length;
+      bytes = mesh.positions.byteLength + mesh.indices.byteLength;
+    },
+
+    /** New positions and orbits (from the app clock). Orbits are rebuilt only when given. */
+    setState(next) {
+      const rebuild = !state || state.orbitsAu !== next.orbitsAu;
+      state = next;
+      if (!rebuild || !renderer) return;
+      freeOrbits();
+      for (const [id, au] of Object.entries(next.orbitsAu)) {
+        const count = au.length / 3;
+        const q = new Int32Array(au.length);
+        for (let i = 0; i < au.length; i++) q[i] = Math.round(au[i] * AU_M / ORBIT_STEP_M);
+        const vao = renderer.vertexArray();
+        gl.bindVertexArray(vao);
+        const buffer = renderer.buffer(gl.ARRAY_BUFFER, q);
+        gl.enableVertexAttribArray(orbitProgram.attributes.aQ);
+        gl.vertexAttribIPointer(orbitProgram.attributes.aQ, 3, gl.INT, 0, 0);
+        gl.bindVertexArray(null);
+        let aAu = 0;
+        for (let i = 0; i < count; i++) aAu = Math.max(aAu, Math.hypot(au[i * 3], au[i * 3 + 1], au[i * 3 + 2]));
+        orbits.push({ id, vao, buffer, count, aAu });
+        bytes += q.byteLength;
+      }
+    },
+
+    prepare(fs) {
+      drawn = 0;
+      /** @type {Map<string, number>} */
+      const orbitAlpha = new Map();
+      if (state) {
+        for (const o of orbits) {
+          // Its size at the camera's own scale (radius against the focus distance): judged from the eye's distance
+          // to the Sun, an orbit the eye sits on would pass for small while it cuts the view as a straight line.
+          const px = sizePx(fs, o.aAu * AU_M, 1);
+          const a = sizeWindowAlpha(px, ORBIT_WINDOW) * ORBIT_ALPHA;
+          if (a > 0) orbitAlpha.set(o.id, a);
+        }
+      }
+      prepared = { fs, orbitAlpha };
+      return { want: 0, bytes };
+    },
+
+    opaque(fs) {
+      if (prepared?.fs !== fs || !state) return;
+      const sun = state.positionsM.sun;
+      const u = bodyProgram.uniforms;
+      gl.useProgram(bodyProgram.handle);
+      renderer.bindFrame(bodyProgram, fs);
+      gl.bindVertexArray(sphereVao);
+      for (const b of BODIES) {
+        const at = state.positionsM[b.id];
+        if (!at) continue;
+        renderer.bindLocal(bodyProgram, fs, at, b.radiusKm * M_PER_KM);
+        const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(...d) || 1;
+        gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
+        gl.uniform3fv(u.uTint, b.tint);
+        gl.uniform1f(u.uGlow, b.kind === 'star' ? 1 : 0);
+        gl.drawElements(gl.TRIANGLES, sphereIndexCount, gl.UNSIGNED_SHORT, 0);
+        drawn++;
+      }
+    },
+
+    lines(fs) {
+      if (prepared?.fs !== fs || !prepared.orbitAlpha.size) return;
+      gl.useProgram(orbitProgram.handle);
+      renderer.bindFrame(orbitProgram, fs);
+      renderer.bindLattice(orbitProgram, fs, fs.origins.heliocentre, ORBIT_STEP_M);
+      for (const o of orbits) {
+        const a = prepared.orbitAlpha.get(o.id);
+        if (!a) continue;
+        gl.uniform4f(orbitProgram.uniforms.uColour, ORBIT_COLOUR[0], ORBIT_COLOUR[1], ORBIT_COLOUR[2], a);
+        gl.bindVertexArray(o.vao);
+        gl.drawArrays(gl.LINE_LOOP, 0, o.count);
+      }
+    },
+
+    /** Where a body is on screen in the last prepared frame (for tests and markers). @param {string} id */
+    screenOf(id) {
+      const at = state?.positionsM[id];
+      return at && prepared ? project(prepared.fs, at) : null;
+    },
+
+    dispose() {
+      freeOrbits();
+      for (const o of [...owned, sphereVao, bodyProgram, orbitProgram]) renderer.free(o);
+      owned.length = 0;
+      prepared = null;
+    },
+
+    stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn, bytes })
+  };
+}

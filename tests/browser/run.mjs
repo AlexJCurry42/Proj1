@@ -3350,6 +3350,97 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   await ctx.close();
 });
 
+await scenario('universe map: the Solar System at the app clock: true-size bodies lit by the real Sun, orbit guides, markers that give way', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: routeUniverseFixture });
+  await cosmosOn(page);
+  const shots = process.env.UNIVERSE_SHOTS;
+  const shot = async (name) => { if (shots) { await mkdir(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, `${name}.png`) }); } };
+  await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+  const read = async (clip) => {
+    const r = await page.evaluate(async (c) => (await import('./js/universe/mode.js')).universeReadPixels(c), clip || null);
+    return { w: r.w, h: r.h, ch: r.ch, data: Buffer.from(r.data, 'base64') };
+  };
+  const settle = async (view) => {
+    await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), view);
+    await page.waitForTimeout(600);
+    return universeDebug(page);
+  };
+  // Where the bodies are at the app clock, as the map computes them.
+  const bodies = await page.evaluate(async () => {
+    const { bodyPositions } = await import('./js/universe/solarsystem.js');
+    const { appNow } = await import('./js/clock.js');
+    return bodyPositions(appNow());
+  });
+  const onPage = (posM) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), posM);
+  const markerNames = () => page.evaluate(() => [...document.querySelectorAll('#universe-marks > div')]
+    .filter((m) => m.style.display !== 'none' && Number(m.style.opacity || 1) > 0.5).map((m) => m.textContent));
+  const sum = (img, x, y) => { const k = (y * img.w + x) * img.ch; return img.data[k] + img.data[k + 1] + img.data[k + 2]; };
+
+  // 1. The Solar System's scale (the ladder's rung, 10^12.85 m), focus the Sun: the Sun shines, planets are named, orbits frame them.
+  let d = await settle({ focus: bodies.sun, logD: 12.85, yaw: 0.6, pitch: 0.5 });
+  assert(d.layers.bodies.drawn === 11, `the Sun, eight planets, Pluto and the Moon are drawn: ${JSON.stringify(d.layers.bodies)}`);
+  const sunP = await onPage(bodies.sun);
+  const around = await read({ x: Math.round(sunP.x) - 4, y: Math.round(sunP.y) - 4, width: 8, height: 8 });
+  let sunBest = 0;
+  for (let y = 0; y < around.h; y++) for (let x = 0; x < around.w; x++) sunBest = Math.max(sunBest, sum(around, x, y));
+  assert(sunBest > 500, `the Sun shines at its place: ${sunBest}`);
+  const names = await markerNames();
+  for (const n of ['Jupiter', 'Saturn']) assert(names.some((x) => x.includes(n)), `${n} is named at this scale: ${names}`);
+  // Orbit guides: faint lines away from any body (count dim-but-lit pixels on the canvas).
+  const whole = await read();
+  let guide = 0;
+  for (let y = 0; y < whole.h; y += 2) for (let x = 0; x < whole.w; x += 2) { const v = sum(whole, x, y); if (v > 60 && v < 400) guide++; }
+  assert(guide > 100, `orbit guides are drawn: ${guide} pixels`);
+  await shot('solar-system');
+
+  // 2. Jupiter close up: a disc of its true radius, lit on the side facing the Sun.
+  const jupiter = bodies.jupiter;
+  d = await settle({ focus: jupiter, logD: Math.log10(69911e3 * 6), yaw: 0.6, pitch: 0.2 });
+  const fsInfo = await page.evaluate(async (q) => {
+    const m = await import('./js/universe/mode.js');
+    const { sizePx } = await import('./js/universe/camera.js');
+    const dbg = m.universeDebug();
+    const p = m.universeProject(q.j);
+    // The Sun's direction on screen from Jupiter: project a point 0.1 radius toward the Sun.
+    const toSun = q.s.map((x, k) => x - q.j[k]), n = Math.hypot(...toSun);
+    const sunward = m.universeProject(q.j.map((x, k) => x + toSun[k] / n * 69911e3 * 0.6));
+    return { p, sunward, radiusPx: sizePx({ d: 10 ** dbg.view.logD, fy: 1 / Math.tan(20 * Math.PI / 180), cssH: 390 }, 69911e3, p.w) };
+  }, { j: jupiter, s: bodies.sun });
+  const img = await read();
+  // Measure the disc's radius from its centre toward the Sun on screen: that side is lit to the limb
+  // (the night side is darker than the sky, so its edge cannot be found against it).
+  const ux = fsInfo.sunward.x - fsInfo.p.x, uy = fsInfo.sunward.y - fsInfo.p.y, un = Math.hypot(ux, uy);
+  const bg = sum(img, 2, 2) + 6;   // the sky's own value in a corner, plus a margin
+  let measured = 0;
+  for (let t = 0; t < 400; t += 0.25) {
+    const x = Math.round(fsInfo.p.x + ux / un * t), y = Math.round(fsInfo.p.y + uy / un * t);
+    if (x < 0 || y < 0 || x >= img.w || y >= img.h || sum(img, x, y) <= bg) break;
+    measured = t;
+  }
+  assert(Math.abs(measured / fsInfo.radiusPx - 1) < 0.06, `Jupiter's disc is its true size: ${measured} px against ${fsInfo.radiusPx.toFixed(1)} px`);
+  // Day side: the point toward the Sun is lit, the opposite point dark.
+  const sx = Math.round(fsInfo.sunward.x), sy = Math.round(fsInfo.sunward.y);
+  const ox = Math.round(2 * fsInfo.p.x - fsInfo.sunward.x), oy = Math.round(2 * fsInfo.p.y - fsInfo.sunward.y);
+  assert(sum(img, sx, sy) > 3 * sum(img, ox, oy) && sum(img, sx, sy) > 200, `lit toward the Sun (${sum(img, sx, sy)}), dark away (${sum(img, ox, oy)})`);
+  await shot('jupiter');
+
+  // 3. Earth and the Moon (10^9.05 m, the ladder's Moon distance, focus Earth): the Moon is marked; Earth is
+  // about 6 px across, so its own marker is still there (H2 hands it over between 10^9.06 and 10^8.76 m on a phone).
+  d = await settle({ focus: [0, 0, 0], logD: 9.05, yaw: 0.6, pitch: 0.3 });
+  const em = await markerNames();
+  assert(em.some((x) => x.includes('Moon')) && em.some((x) => x === 'Earth'), `at 10^9 m the Moon and Earth are marked: ${em}`);
+  await shot('earth-moon');
+  d = await settle({ focus: [0, 0, 0], logD: 8.6, yaw: 0.6, pitch: 0.3 });
+  const close = await markerNames();
+  assert(!close.some((x) => x === 'Earth'), `closer in, the globe is large enough to see and its marker has given way: ${close}`);
+  // 4. Far out (10^15 m), the planets have collapsed into the Sun (H3): no planet names, the Sun's own only.
+  d = await settle({ focus: bodies.sun, logD: 15, yaw: 0.6, pitch: 0.5 });
+  const far = await markerNames();
+  assert(!far.some((x) => /Jupiter|Saturn|Mars/.test(x)), `planets collapse into the Sun from afar: ${far}`);
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
 await scenario('phone layout: dock rows never truncate their labels', async () => {
   // iPhone-class viewport: the dock narrows via the max-width media query,
   // and "Horizon & compass" once ellipsized there — the first thing a

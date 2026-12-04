@@ -94,6 +94,7 @@ const SHELL = [
   // The v119 map (js/universe/), behind the development switch in
   // js/mapentry.js: what js/universe/mode.js loads.
   'js/universe/camera.js',
+  'js/universe/bodies.js',
   'js/universe/data.js',
   'js/universe/geometry.js',
   'js/universe/gl.js',
@@ -101,6 +102,7 @@ const SHELL = [
   'js/universe/input.js',
   'js/universe/labels.js',
   'js/universe/layer.js',
+  'js/universe/layers/bodies.js',
   'js/universe/layers/edge.js',
   'js/universe/layers/points.js',
   'js/universe/loader.js',
@@ -109,9 +111,11 @@ const SHELL = [
   'js/universe/mode.js',
   'js/universe/scale.js',
   'js/universe/scene.js',
+  'js/universe/shaders/bodies.js',
   'js/universe/shaders/chunks.js',
   'js/universe/shaders/points.js',
   'js/universe/shaders/shell.js',
+  'js/universe/solarsystem.js',
   'js/universe/tiers.js',
   'js/universe/units.js',
   'js/universe/upc.js',

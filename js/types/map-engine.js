@@ -198,6 +198,9 @@
  *           A JSON layer the scene draws or names (FORMATS.md 5): it takes the
  *           envelope and returns the named markers it brings, or null for a
  *           layer it does not handle.
+ * @property {(date: Date) => {sunM: Vec3, markers: import('../universe/markers.js').Marker[]}} setTime
+ *           Put the Solar System at `date` (the app clock); returns the Sun's position, for the
+ *           frame state's heliocentre, and the bodies' markers.
  * @property {() => void} dispose
  */
 

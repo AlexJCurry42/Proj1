@@ -147,6 +147,38 @@ export function computePlanetPositions(date = new Date()) {
   return results;
 }
 
+/** The bodies of the planet table (the Earth-Moon barycentre's row is 'earth'). */
+export const ORBIT_BODIES = /** @type {(keyof typeof ELEMENTS)[]} */ (Object.keys(ELEMENTS));
+
+/**
+ * One whole orbit of a body as its elements stand at `date`: `n` points
+ * evenly spaced in eccentric anomaly (denser where the orbit bends most),
+ * heliocentric, J2000 equatorial, in AU, as x, y, z triples (float64). A
+ * guide for the eye, from the same mean elements as the positions: it is
+ * the instantaneous ellipse, not the path the body will actually trace.
+ * @param {keyof typeof ELEMENTS} body @param {Date} date @param {number} [n]
+ */
+export function planetOrbit(body, date, n = 256) {
+  const T = centuriesSinceJ2000(date);
+  const el = ELEMENTS[body];
+  const a = el.a[0] + el.a[1] * T, e = el.e[0] + el.e[1] * T, I = (el.I[0] + el.I[1] * T) * DEG2RAD;
+  const node = (el.node[0] + el.node[1] * T) * DEG2RAD, w = (el.peri[0] + el.peri[1] * T) * DEG2RAD - node;
+  const eps = OBLIQUITY_J2000_DEG * DEG2RAD;
+  const out = new Float64Array(n * 3);
+  for (let k = 0; k < n; k++) {
+    const E = k / n * 2 * Math.PI;
+    const xp = a * (Math.cos(E) - e), yp = a * Math.sqrt(1 - e * e) * Math.sin(E);
+    const xo = Math.cos(w) * xp - Math.sin(w) * yp, yo = Math.sin(w) * xp + Math.cos(w) * yp;
+    const x = Math.cos(node) * xo - Math.sin(node) * yo * Math.cos(I);
+    const y = Math.sin(node) * xo + Math.cos(node) * yo * Math.cos(I);
+    const z = yo * Math.sin(I);
+    out[k * 3] = x;
+    out[k * 3 + 1] = y * Math.cos(eps) - z * Math.sin(eps);
+    out[k * 3 + 2] = y * Math.sin(eps) + z * Math.cos(eps);
+  }
+  return out;
+}
+
 export const PLANET_LABELS = {
   mercury: 'Mercury', venus: 'Venus', mars: 'Mars', jupiter: 'Jupiter',
   saturn: 'Saturn', uranus: 'Uranus', neptune: 'Neptune', pluto: 'Pluto'
