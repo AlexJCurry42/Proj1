@@ -34,6 +34,8 @@ import { arrivalFade, holeUniform } from '../handover.js';
 const POINT_PX = 1.6;
 /** WebGL caps an attribute's stride at 255 bytes. */
 const MAX_STRIDE_BYTES = 255;
+/** Bytes per point in the attribute buffer: always 4 (MAX_POINT_ATTRIBUTES), aligned for every GPU. */
+const ATTR_STRIDE_BYTES = 4;
 /** A byte attribute with no scale in the header is read as its bin number. */
 const BIN_SCALE = Object.freeze({ min: 0, max: 255, max_bin: 255 });
 
@@ -45,12 +47,14 @@ const BIN_SCALE = Object.freeze({ min: 0, max: 255, max_bin: 255 });
  */
 function packAttributes(names, attrs, scales, count) {
   const n = names.length;
-  const bytes = new Uint8Array(count * n);
+  // Four bytes a point whatever the count: Metal (WebKit, iPhone) wants 4-byte-aligned vertex strides,
+  // and a 2- or 3-byte stride falls to ANGLE's software conversion, a known source of engine-specific bugs.
+  const bytes = new Uint8Array(count * ATTR_STRIDE_BYTES);
   const min = [0, 0, 0, 0], scale = [0, 0, 0, 0], missing = [-1, -1, -1, -1];
   names.forEach((name, k) => {
     const block = attrs?.[name];
     if (!(block instanceof Uint8Array) || block.length !== count) throw new Error(`the file has no "${name}" attribute for its ${count} points`);
-    for (let i = 0; i < count; i++) bytes[i * n + k] = block[i];
+    for (let i = 0; i < count; i++) bytes[i * ATTR_STRIDE_BYTES + k] = block[i];
     /** @type {AttrScale} */
     const s = scales?.[name] || BIN_SCALE;
     min[k] = s.min;
@@ -166,7 +170,7 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
           gl.uniform4fv(u.uAttrScale, s.attributes.scale);
           gl.uniform4fv(u.uAttrMissing, s.attributes.missing);
           gl.bindBuffer(gl.ARRAY_BUFFER, s.attributes.buffer);
-          gl.vertexAttribPointer(attributes.aAttr, attributeCount, gl.UNSIGNED_BYTE, true, k * attributeCount, 0);
+          gl.vertexAttribPointer(attributes.aAttr, attributeCount, gl.UNSIGNED_BYTE, true, k * ATTR_STRIDE_BYTES, 0);
         }
         gl.drawArrays(gl.POINTS, 0, n);
         drawn += n;

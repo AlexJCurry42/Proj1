@@ -2982,7 +2982,7 @@ await scenario('universe map: decoded point files and the edge draw through the 
   assert(Math.abs(s.starB[0] / s.starB[2] - 0.2) < 0.04 && Math.abs(s.starB[1]) < 0.03 * s.starB[2], `attribute scale or the missing bin decoded wrongly: ${s.starB}`);
   assert(r.statsAll.web_real.resident === 3 && r.statsAll.web_real.bytes === 24 && r.statsAll.web_real.drawn === 3,
     `the web holds 8 bytes a point and nothing else: ${JSON.stringify(r.statsAll.web_real)}`);
-  assert(r.statsAll.stars.bytes === 2 * 8 + 2 * 2, `a star holds its lattice record and its declared bytes: ${JSON.stringify(r.statsAll.stars)}`);
+  assert(r.statsAll.stars.bytes === 2 * 8 + 2 * 4, `a star holds its lattice record and one 4-byte attribute record (aligned for every GPU): ${JSON.stringify(r.statsAll.stars)}`);
   assert(r.state.web_fill.state === 'ready' && r.state.web_fill.simulated === true, `layer state: ${JSON.stringify(r.state)}`);
   assert(r.realOnly.fillDrawn === 0 && Math.abs(sum(r.realOnly.simulated)) < 30 && sum(r.realOnly.galaxy) > 150 && r.realOnly.want === 5,
     `"Real data only" must draw no simulated point and leave measured ones: ${JSON.stringify(r.realOnly)}`);
@@ -3233,6 +3233,17 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
     for (let k = 0; k < img.data.length; k += img.ch) best = Math.max(best, img.data[k] + img.data[k + 1] + img.data[k + 2]);
     return best;
   };
+  // Where the light near a point is: the brightest pixel within `radius` and its offset (to tell "dimmer" from "elsewhere").
+  const brightestNear = async (p, radius = 60) => {
+    const x0 = Math.max(0, Math.round(p.x) - radius), y0 = Math.max(0, Math.round(p.y) - radius);
+    const img = await canvasShot({ x: x0, y: y0, width: 2 * radius, height: 2 * radius });
+    let best = 0, at = null;
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
+      const k = (y * img.w + x) * img.ch, v = img.data[k] + img.data[k + 1] + img.data[k + 2];
+      if (v > best) { best = v; at = [x * (2 * radius) / img.w + x0 - p.x, y * (2 * radius) / img.h + y0 - p.y].map((c) => Math.round(c)); }
+    }
+    return { best, at };
+  };
   const markerNames = () => page.evaluate(() => [...document.querySelectorAll('#universe-marks > div')].filter((m) => m.style.display !== 'none').map((m) => m.textContent));
   const projectOnPage = (posM) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), posM);
 
@@ -3246,7 +3257,11 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   const names = await markerNames();
   assert(names.some((n) => /Andromeda \(M31\)/.test(n)) && names.some((n) => /Triangulum/.test(n)) && names.some((n) => /Earth/.test(n)), `the major galaxies and Earth are named: ${names}`);
   const lmcLight = lmc && await brightAround(lmc);
-  assert(lmcLight > 150, `the Large Magellanic Cloud, beside the Milky Way, is bright: ${lmcLight} at ${JSON.stringify(lmc)}, GPU point sizes ${JSON.stringify(d.pointSizeRange)}`);
+  if (!(lmcLight > 150)) {
+    const near = await brightestNear(lmc), m31near = await brightestNear(m31p);
+    assert(false, `the Large Magellanic Cloud, beside the Milky Way, is bright: ${lmcLight} at ${JSON.stringify(lmc)}; brightest within 60 px ${JSON.stringify(near)}; ` +
+      `Andromeda ${m31Light}, brightest near it ${JSON.stringify(m31near)}; GPU point sizes ${JSON.stringify(d.pointSizeRange)}; layer ${JSON.stringify(d.layers.localvolume)}`);
+  }
   assert(/million light-years/.test(d.readout), `the readout speaks millions of light-years: ${d.readout}`);
   await shot('local-group');
 
