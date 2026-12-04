@@ -185,6 +185,16 @@ owner's choice.
     decision 23 set it: about one million real stars across the two models,
     the rest simulated, with the pipeline, format and loading built so more
     real stars can be added later without redesign.
+43. **Earth, the Solar System, the Milky Way and Andromeda are worked on
+    now, not held back** (owner, 4 December 2026, when asked what should
+    take the next engineer slot: "Along with earth, solar systems, and milky
+    way and andromeda"). The pause placed on the journey's scenes when the
+    specification arrived is lifted for these: the Earth and Moon globes,
+    the Solar System, and the Milky Way and Andromeda detailed models
+    proceed alongside the renderer work. The specification's order still
+    governs what depends on what: the sky lift-off and landing, the scale
+    ladder and "Dive to Earth" wait for the shared view state and command
+    dispatcher, and every scene is built on the engine's shared rules.
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
