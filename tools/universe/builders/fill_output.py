@@ -7,8 +7,9 @@ Honesty rules enforced here (DATA-DESIGN.md A4 and 3.4 step 7):
 * the credit id is `simulated` and nothing else;
 * the lattice is the real web's (centre at the origin, 0.5 Mpc step, A5), the
   same for every tier (U5);
-* tiers are the A6 fraction intervals up to f_max, which must be one of the
-  real web's tier boundaries (the equal-fraction rule; assemble re-checks it).
+* tiers are the real web's own fraction intervals (contract.WEB_TIER_EDGES)
+  up to f_max, which must be one of those edges (the equal-fraction rule;
+  assemble re-checks it).
 """
 
 from __future__ import annotations
@@ -18,7 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
-from tools.universe import tiers, upc
+from tools.universe import upc
+from tools.universe.contract import WEB_TIER_EDGES
 
 LAYER = 'web_fill'
 CREDIT = 'simulated'
@@ -34,32 +36,37 @@ CREDIT_ENTRY = {'short': 'Simulated', 'url': None, 'license': LICENSE,
 ACCURACY = PUBLIC_TEXT
 
 
+# Where the fill stops (A6: the fill need not go above the fraction a device
+# draws it at). 0.10 is the phone's and the tablet's fraction (js/universe/
+# tiers.js); the next edge, 0.20, would double the fill to about 80 MB
+# (stand-in build, 406 MB per unit fraction), past the 55 MB it may weigh.
+DEFAULT_MAX_FRACTION = 0.10
+
+
 def fraction_intervals(f_max: float) -> list:
-    """The A6 tier intervals up to f_max (which must be a boundary)."""
-    intervals = [(lo, hi) for lo, hi in tiers.tier_intervals() if hi <= f_max + 1e-12]
+    """The real web's tier intervals up to f_max (which must be one of its edges)."""
+    edges = WEB_TIER_EDGES
+    intervals = [(lo, hi) for lo, hi in zip(edges[:-1], edges[1:]) if hi <= f_max + 1e-12]
     if not intervals or abs(intervals[-1][1] - f_max) > 1e-12:
-        raise ValueError(f'the fill must stop at a tier boundary {tiers.TIER_FRACTIONS[1:]}, got {f_max}')
+        raise ValueError(f'the fill must stop at a tier boundary of the real web {edges[1:]}, got {f_max}')
     return intervals
 
 
-# Split a tier whose file would pass this (the hosting warns at 50 MB), as the
-# real-web builder does; 5.6 bytes per point is a little above the measured
-# 5.25 (runner 47202202276). Every split boundary must also be one of the real
-# web's (assemble checks it), so the two builders must split alike.
+# The hosting warns at 50 MB; both web writers refuse a file above this.
 MAX_FILE_BYTES = 48_000_000
-BYTES_PER_POINT = 5.6
+# The fill's budget (decision 45): tier 0 small enough that a phone's whole
+# first open (every layer's tier 0: about 6.3 MB of other layers and 1 MB of
+# real web at f = 0.01) stays near 12 MB, and the fill in total at most 55 MB.
+TIER0_MAX_BYTES = 5_000_000
+TOTAL_MAX_BYTES = 55_000_000
 
 
 def split_intervals(t, f_max: float) -> list:
-    """Tier intervals up to f_max; a tier too large for one file is split by
-    fraction into equal parts (contract update U5: no part files)."""
-    out = []
-    for lo, hi in fraction_intervals(f_max):
-        count = int(np.count_nonzero((t >= lo) & (t < hi)))
-        parts = max(1, int(np.ceil(count * BYTES_PER_POINT / MAX_FILE_BYTES)))
-        cuts = np.linspace(lo, hi, parts + 1)
-        out.extend((round(float(a), 6), round(float(b), 6)) for a, b in zip(cuts[:-1], cuts[1:]))
-    return out
+    """Tier intervals up to f_max. No size-driven split any more: every edge
+    must be one of the real web's, so a tier too large for one file is refused
+    by the writer (and by fill_validate.check_budget) instead."""
+    del t
+    return fraction_intervals(f_max)
 
 
 def fill_cls(kind, env_code, classified) -> np.ndarray:

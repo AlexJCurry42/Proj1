@@ -75,7 +75,7 @@ def test_pipeline_end_to_end(tmp_path, monkeypatch):
     coma = [line for line in summary['checks'] if 'fingers of God on Coma' in line][0]
     assert coma.startswith('PASS')
     assert summary['groups']['compressed'] > 10_000
-    assert [e['fraction'] for e in summary['files']] == [[0.0, 0.05], [0.05, 0.1]]
+    assert [e['fraction'] for e in summary['files']] == [[0.0, 0.01], [0.01, 0.05], [0.05, 0.1]]
     assert summary['distance_mpc'][0] >= 3.0
     total = 0
     for entry in summary['files']:

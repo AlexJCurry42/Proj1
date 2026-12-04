@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       reuse_runs:
-        description: 'Run ids whose kept output (universe-dev-out) is reused, space-separated, later over earlier; RUNID:layer,layer takes only those layers (e.g. 47208503555:web_fill)'
+        description: 'Run ids whose kept output (universe-dev-out, or a keep-artifact.yml run's kept-universe-dev-out-RUNID) is reused, space-separated, later over earlier; RUNID:layer,layer takes only those layers (e.g. 47208503555:web_fill)'
         required: false
         default: ''
   push:
@@ -123,7 +123,13 @@ jobs:
           for token in $REUSE_RUNS; do
             [[ "$token" =~ ^([0-9]+)(:[a-z_]+(,[a-z_]+)*)?$ ]] || { echo "::error::bad reuse_runs entry '$token'"; exit 2; }
             run="${BASH_REMATCH[1]}"
-            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name universe-dev-out --dir "$RUNNER_TEMP/reuse/$run"
+            # A run of universe-dev.yml holds universe-dev-out; a run of
+            # keep-artifact.yml holds the same, re-uploaded for longer, as
+            # kept-universe-dev-out-<its run id>.
+            names="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[].name')"
+            name="$(grep -xE 'universe-dev-out|kept-universe-dev-out-[0-9]+' <<< "$names" | sort | tail -1 || true)"
+            [[ -n "$name" ]] || { echo "::error::run $run holds neither universe-dev-out nor a kept copy of it"; exit 2; }
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/reuse/$run"
             find "$RUNNER_TEMP/reuse/$run" -type f -printf '%s\t%P\n' | sort -k2
             echo "$RUNNER_TEMP/reuse/$run${BASH_REMATCH[2]}" >> "$RUNNER_TEMP/sources.txt"
           done
@@ -153,6 +159,8 @@ jobs:
         run: |
           set -euo pipefail
           export UNIVERSE_BUILD=u-00000000-0000000 UNIVERSE_OUT="$RUNNER_TEMP/fresh" UNIVERSE_CACHE="$GITHUB_WORKSPACE/.universe-cache"
+          # Earlier runs' output fetched above (fill.py --completeness-from RUNID reads its map there).
+          export UNIVERSE_REUSE="$RUNNER_TEMP/reuse"
           mkdir -p "$UNIVERSE_OUT" "$UNIVERSE_CACHE"
           while IFS=$'\t' read -r script args; do
             echo "::group::$script $args"

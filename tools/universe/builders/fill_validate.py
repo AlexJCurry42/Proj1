@@ -11,6 +11,9 @@ Gating checks (DATA-DESIGN.md 3.4 step 8, the project manager's additions):
   power         large-scale power today against linear theory, per level
   honesty       every written file: layer web_fill, simulated true, every point
                 source 15, credit "simulated"
+  budget        the tiers are the real web's (contract.WEB_TIER_EDGES), tier 0
+                at most fill_output.TIER0_MAX_BYTES, the whole fill at most
+                TOTAL_MAX_BYTES, no file over MAX_FILE_BYTES (decision 45)
   determinism   the same seed gives the same points (checked by the caller)
 Diagnostics: the hand-over at the edge of the real data (total density by
 completeness band), the density profile, a slab image.
@@ -26,9 +29,10 @@ from pathlib import Path
 import numpy as np
 
 from tools.universe import upc
+from tools.universe.contract import WEB_TIER_EDGES
 
 from . import cic as cic_mod
-from . import fill_target
+from . import fill_output, fill_target
 
 DENSITY_TOLERANCE = 0.10
 DENSITY_MIN_VOLUME = 2.0e7          # Mpc^3 of fully unmeasured volume in a shell (cosmic variance < ~3%)
@@ -154,6 +158,25 @@ def check_files(paths):
         if not upc.cls_is_simulated(pf.cls).all():
             problems.append(f'{Path(p).name}: a point is not source 15')
     return _result('honesty', not problems, {'files': len(paths), 'points': points, 'problems': problems})
+
+
+def check_budget(entries):
+    """The written tiers against the first-open budget and the real web's edges."""
+    entries = sorted(entries, key=lambda e: e['tier'])
+    edges = [entries[0]['fraction'][0]] + [e['fraction'][1] for e in entries] if entries else []
+    sizes = [e['bytes'] for e in entries]
+    problems = []
+    if not entries or edges != list(WEB_TIER_EDGES[:len(edges)]):
+        problems.append(f'tier edges {edges} are not the real web\'s {list(WEB_TIER_EDGES)} from 0')
+    if sizes and sizes[0] > fill_output.TIER0_MAX_BYTES:
+        problems.append(f'tier 0 is {sizes[0]} bytes, over {fill_output.TIER0_MAX_BYTES}')
+    if sum(sizes) > fill_output.TOTAL_MAX_BYTES:
+        problems.append(f'the fill is {sum(sizes)} bytes, over {fill_output.TOTAL_MAX_BYTES}')
+    if any(b > fill_output.MAX_FILE_BYTES for b in sizes):
+        problems.append(f'a file is over {fill_output.MAX_FILE_BYTES} bytes')
+    return _result('budget', not problems, {'edges': edges, 'bytes': sizes, 'total': sum(sizes),
+                                            'tier0_max': fill_output.TIER0_MAX_BYTES,
+                                            'total_max': fill_output.TOTAL_MAX_BYTES, 'problems': problems})
 
 
 def gate(results):

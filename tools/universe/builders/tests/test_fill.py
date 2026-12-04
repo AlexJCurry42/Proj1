@@ -15,6 +15,8 @@ from tools.universe._container import FormatError
 from tools.universe.builders import (fill, fill_output, fill_sample, fill_sim, fill_tags, fill_target,
                                      fill_validate)
 
+REPO = Path(__file__).resolve().parents[4]
+
 FLAT = fill_sim.Growth(np.array([0.0, 1e6]), np.array([1.0, 1.0]))      # no lightcone: D = 1 everywhere
 
 
@@ -176,7 +178,7 @@ def test_small_build_passes_its_own_validation(small_build):
         assert checks[name]['passed'], checks[name]
     assert checks['void']['detail']['fill_points_inside'] == 0
     assert checks['mask']['detail']['points_where_completeness_ge_0.7'] == 0
-    assert sorted(p.name for p in out.glob('web_fill_t*.upc')) == ['web_fill_t0.upc', 'web_fill_t1.upc']
+    assert sorted(p.name for p in out.glob('web_fill_t*.upc')) == ['web_fill_t0.upc', 'web_fill_t1.upc', 'web_fill_t2.upc']
     assert report['shipped']['classified'] > 0
 
 
@@ -195,9 +197,10 @@ def test_every_fill_point_is_marked_simulated(small_build):
 
 def test_tiers_are_uniform_in_fraction(small_build):
     _, out, _ = small_build
-    counts = [upc.read_upc(out / f'web_fill_t{k}.upc').count for k in (0, 1)]
+    counts = [upc.read_upc(out / f'web_fill_t{k}.upc').count for k in (0, 1, 2)]
     total = sum(counts)
-    assert abs(counts[0] - total / 2) < 5 * math.sqrt(total / 4) + 1
+    for count, share in zip(counts, (0.1, 0.4, 0.5)):       # [0, .01), [.01, .05), [.05, .10)
+        assert abs(count - total * share) < 5 * math.sqrt(total * share * (1 - share)) + 1
 
 
 def test_no_simulated_point_reaches_a_real_file_and_the_reverse():
@@ -224,8 +227,8 @@ def test_no_simulated_point_reaches_a_real_file_and_the_reverse():
 
 def test_fill_must_stop_at_a_real_tier_boundary():
     with pytest.raises(ValueError):
-        fill_output.fraction_intervals(0.3)
-    assert fill_output.fraction_intervals(0.10) == [(0.0, 0.05), (0.05, 0.10)]
+        fill_output.fraction_intervals(0.15)
+    assert fill_output.fraction_intervals(0.10) == [(0.0, 0.01), (0.01, 0.05), (0.05, 0.10)]
     files = [{'layer': 'web_real', 'tier': 0, 'fraction': [0.0, 0.05]},
              {'layer': 'web_real', 'tier': 1, 'fraction': [0.05, 0.1]},
              {'layer': 'web_fill', 'tier': 0, 'fraction': [0.0, 0.05]},
@@ -247,7 +250,7 @@ def test_assembled_with_real_files_keeps_layers_apart(small_build, tmp_path):
     cls = upc.make_cls(np.zeros(len(xyz), dtype=np.int64), source=upc.SOURCE['desi_dr1'])
     build_dir = tmp_path / 'u-20261203-0000000'
     shutil.copytree(out, build_dir)
-    for k, (lo, hi) in enumerate([(0.0, 0.05), (0.05, 0.10)]):
+    for k, (lo, hi) in enumerate(fill_output.fraction_intervals(0.10)):
         sel = (u >= lo) & (u < hi)
         upc.write_upc(build_dir / f'web_real_t{k}.upc', layer='web_real', tier=k, fraction=[lo, hi], unit='Mpc',
                       origin='SSB', lattice=fill_output.LATTICE, v=fill_output.LATTICE.quantise(xyz[sel]),
@@ -259,7 +262,7 @@ def test_assembled_with_real_files_keeps_layers_apart(small_build, tmp_path):
     fill.assemble_and_check(tmp_path, 'u-20261203-0000000')
     m = json.loads((tmp_path / 'meta.json').read_text())
     for e in m['files']:
-        pf = upc.read_upc(build_dir / e['path'])
+        pf = upc.read_upc(tmp_path / e['path'])     # paths are <stamp>/<name>
         assert e['simulated'] == (e['layer'] == 'web_fill')
         assert upc.cls_is_simulated(pf.cls).all() == (e['layer'] == 'web_fill')
         assert not upc.cls_is_simulated(pf.cls).any() or e['layer'] == 'web_fill'
@@ -294,10 +297,54 @@ def test_a_shell_straddling_two_levels_calibrates_both():
     assert fill_sample.calibration_shells(cic, l3) == [(1, 1500.0, 2500.0, 60.0)]
 
 
-def test_a_tier_too_large_for_one_file_is_split_by_fraction(monkeypatch):
-    t = np.random.default_rng(1).uniform(0, 0.4, 100_000)
-    assert fill_output.split_intervals(t, 0.4) == [(0.0, 0.05), (0.05, 0.1), (0.1, 0.2), (0.2, 0.4)]
-    monkeypatch.setattr(fill_output, 'MAX_FILE_BYTES', 60_000)     # about 10,700 points per file
-    split = fill_output.split_intervals(t, 0.4)
-    assert split[-1][1] == 0.4 and len(split) > 4
-    assert all(np.count_nonzero((t >= a) & (t < b)) * 5.6 <= 60_000 * 1.1 for a, b in split)
+def test_the_fill_is_tiered_at_the_real_webs_edges_and_within_its_budget():
+    """Decision 45: the fill splits where the real web does, and tier 0 is light."""
+    from tools.universe import contract
+    from tools.universe.builders.webreal import outputs
+    for f_max in (0.01, 0.05, 0.10, 0.40):
+        assert fill_output.fraction_intervals(f_max) == outputs.tier_intervals(max_fraction=f_max)
+    assert contract.WEB_TIER_EDGES[:4] == (0.0, 0.01, 0.05, 0.10)
+    assert fill_output.split_intervals(np.zeros(3), 0.10) == fill_output.fraction_intervals(0.10)
+    # The fixture build: its two web layers share the edges, and the first
+    # open (every layer's tier 0) is mostly not the fill's.
+    meta_doc = json.loads((REPO / 'tests' / 'fixtures' / 'universe' / 'meta.json').read_text())
+    web = {layer: sorted((e for e in meta_doc['files'] if e['layer'] == layer), key=lambda e: e['tier'])
+           for layer in ('web_real', 'web_fill')}
+    edges = {k: [v[0]['fraction'][0]] + [e['fraction'][1] for e in v] for k, v in web.items()}
+    assert edges['web_real'] == list(contract.WEB_TIER_EDGES)
+    assert edges['web_fill'] == list(contract.WEB_TIER_EDGES[:len(edges['web_fill'])])
+    first_open = sum(e['bytes'] for e in meta_doc['files'] if (e['tier'] or 0) == 0 and e['format'] != 'image')
+    fill_t0 = web['web_fill'][0]['bytes']
+    assert fill_t0 <= 0.15 * sum(e['bytes'] for e in web['web_fill'])      # 0.01 of 0.10, with the header
+    assert fill_t0 < 0.05 * first_open
+    # The gate on the real build: budget passes at the planned sizes, fails above.
+    def entries(sizes):
+        return [{'tier': k, 'fraction': list(iv), 'bytes': b}
+                for k, (iv, b) in enumerate(zip(fill_output.fraction_intervals(0.10), sizes))]
+    assert fill_validate.check_budget(entries([4_100_000, 16_300_000, 20_400_000]))['passed']
+    assert not fill_validate.check_budget(entries([20_300_000, 16_300_000, 20_400_000]))['passed']
+    assert not fill_validate.check_budget(entries([4_100_000, 30_000_000, 30_000_000]))['passed']
+    wrong = [{'tier': 0, 'fraction': [0.0, 0.05], 'bytes': 1}, {'tier': 1, 'fraction': [0.05, 0.1], 'bytes': 1}]
+    assert not fill_validate.check_budget(wrong)['passed']
+
+
+def test_the_map_comes_from_a_kept_run_and_must_match_this_runs(tmp_path):
+    """universe-build.yml fetches reuse_runs under $UNIVERSE_REUSE/RUNID (a kept
+    artifact may sit in a folder of its own); a map the real-web builder wrote
+    in this run must hold the same arrays."""
+    kept = tmp_path / 'reuse' / '47327517065' / 'out' / 'web'
+    kept.mkdir(parents=True)
+    np.savez(kept / 'completeness.npz', edges=np.arange(3.0))
+    out = tmp_path / 'fresh'
+    out.mkdir()
+    got = fill.completeness_from_run('47327517065', out, reuse=tmp_path / 'reuse')
+    assert got == kept / 'completeness.npz'
+    (out / 'web').mkdir()
+    np.savez(out / 'web' / 'completeness.npz', edges=np.arange(3.0))
+    assert fill.completeness_from_run('47327517065', out, reuse=tmp_path / 'reuse') == got
+    np.savez(out / 'web' / 'completeness.npz', edges=np.arange(4.0))
+    with pytest.raises(SystemExit, match='differs'):
+        fill.completeness_from_run('47327517065', out, reuse=tmp_path / 'reuse')
+    assert fill.completeness_from_run('out', out) == out / 'web' / 'completeness.npz'
+    with pytest.raises(SystemExit, match='one completeness.npz'):
+        fill.completeness_from_run('1', out, reuse=tmp_path / 'reuse')

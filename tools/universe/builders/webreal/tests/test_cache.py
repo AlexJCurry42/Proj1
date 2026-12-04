@@ -81,8 +81,9 @@ def test_gate_pauses_and_gives_up(monkeypatch):
 def test_tier_edges_are_the_agreed_list():
     from tools.universe.builders.webreal import outputs
     assert outputs.tier_intervals(max_fraction=1.0) == [
-        (0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.30), (0.30, 0.40), (0.40, 0.70), (0.70, 1.00)]
-    assert outputs.tier_intervals(max_fraction=0.10) == [(0.0, 0.05), (0.05, 0.10)]
+        (0.0, 0.01), (0.01, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.30), (0.30, 0.40), (0.40, 0.70),
+        (0.70, 1.00)]
+    assert outputs.tier_intervals(max_fraction=0.10) == [(0.0, 0.01), (0.01, 0.05), (0.05, 0.10)]
 
 
 def test_credits_meet_the_meta_rules():

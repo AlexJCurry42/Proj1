@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from tools.universe import contract
+
 from . import adapter, density
 from .catalog import SOURCES
 
@@ -40,13 +42,13 @@ class Points:
     src: np.ndarray       # (N,) uint8 source index (for credits per file)
 
 
-# The tier boundaries of BOTH web layers, agreed with the fill builder (its
-# note, 3-4 Dec 2026): the design's F = 0, .05, .10, .20, .40, 1.0 with the two
-# tiers too large for one file split at FIXED fractions, [0.2, 0.4) at 0.3
-# (the fill's ~81 MB tier) and [0.4, 1.0) at 0.7 (the real web's ~57 MB tier),
-# so every fill boundary is a real-web boundary whatever the counts are. The
-# writer still refuses any file above MAX_FILE_BYTES.
-WEB_TIER_EDGES = (0.0, 0.05, 0.10, 0.20, 0.30, 0.40, 0.70, 1.00)
+# The tier boundaries of BOTH web layers, shared with the fill builder
+# (contract.WEB_TIER_EDGES): the design's F = 0, .05, .10, .20, .40, 1.0 with
+# 0.01 added for a light first open (decision 45) and the two tiers too large
+# for one file split at FIXED fractions, 0.3 and 0.7, so every fill boundary
+# is a real-web boundary whatever the counts are. The writer still refuses
+# any file above MAX_FILE_BYTES.
+WEB_TIER_EDGES = contract.WEB_TIER_EDGES
 
 
 def tier_intervals(u: np.ndarray | None = None, sizes_per_point: float | None = None,

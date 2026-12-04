@@ -137,7 +137,8 @@ The image layers (earth_color, moon_color) are equirectangular JPEG or PNG, 2:1,
 longitude 0, top row north; the Moon's longitude 0 is the mean sub-Earth point (built by
 tools/universe/builders/globes.py, which names them in `images` of its manifest fragment).
 Apply the equal-fraction rule only to web_real and web_fill; every web_fill tier boundary is
-also a web_real tier boundary.
+also a web_real tier boundary. Both are written at the edges 0, .01, .05, .10, .20, .30, .40, .70, 1.0
+(contract.WEB_TIER_EDGES); the fill stops at 0.10.
 
 ## 5. JSON layers (U6)
 Envelope: `layer, count, unit, frame ("ICRS"), origin, simulated (false), source, license,

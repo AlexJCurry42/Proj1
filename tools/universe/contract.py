@@ -29,6 +29,14 @@ STAMPED_PATH_RE = re.compile(r'(u-[0-9]{8}-[0-9a-f]{7})/([a-z][a-z0-9_]*\.(?:upc
 # The fraction boundaries of DATA-DESIGN A6. Tier k holds u in [F[k], F[k+1]).
 TIER_FRACTIONS = (0.0, 0.05, 0.10, 0.20, 0.40, 1.00)
 
+# The fraction edges BOTH web layers (web_real and web_fill) are written at:
+# the design's F with 0.01 added below 0.05, so the first open of the map is
+# light (decision 45: tier 0 of the real web and the fill together about
+# 5 MB, against 25 MB at 0.05), and the two tiers too large for one file split
+# at 0.30 and 0.70. Fixed, so every fill edge is a real-web edge whatever the
+# counts are (the equal-fraction rule; assemble re-checks it).
+WEB_TIER_EDGES = (0.0, 0.01, 0.05, 0.10, 0.20, 0.30, 0.40, 0.70, 1.00)
+
 
 @dataclass(frozen=True)
 class Layer:

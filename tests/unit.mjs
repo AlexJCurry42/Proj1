@@ -3222,11 +3222,11 @@ await test('universe/data: the fixture build reads, plans and decodes the way th
   const plan = planFiles(meta, { metaUrl, tier: 'phone' });
   const ids = plan.jobs.map((j) => j.id);
   assert.equal(plan.fraction, 0.10);
-  for (const id of ['web_real_t0', 'web_real_t1', 'web_fill_t0', 'web_fill_t1', 'clusters', 'landmarks', 'structures']) assert.ok(ids.includes(id), id);
-  assert.ok(!ids.includes('web_real_t2') && !ids.includes('stars_near_t1'), 'the phone tier stops at f = 0.10 and star tier 0');
+  for (const id of ['web_real_t0', 'web_real_t1', 'web_real_t2', 'web_fill_t0', 'web_fill_t1', 'web_fill_t2', 'clusters', 'landmarks', 'structures']) assert.ok(ids.includes(id), id);
+  assert.ok(!ids.includes('web_real_t3') && !ids.includes('stars_near_t1'), 'the phone tier stops at f = 0.10 and star tier 0');
   // Every planned point file decodes with the foundation's parser and passes the simulated guard.
   for (const job of plan.jobs.filter((j) => j.format === 'upc1')) {
-    const decoded = parseUPC(readFileSync(new URL(job.url)).buffer.slice(0));
+    const decoded = parseUPC(Uint8Array.from(readFileSync(new URL(job.url))).buffer);
     verifyDecoded(job, decoded);
     U.layer.latticeOf(decoded.header);
   }
@@ -3252,7 +3252,7 @@ await test('universe/data: the galaxy fixture reads; the map plans tier 0 of eac
   const realOnly = planFiles(meta, { metaUrl, tier: 'phone', realOnly: true }).jobs.map((j) => j.id);
   assert.ok(realOnly.includes('andromeda_stars_t0') && !realOnly.includes('andromeda_sim_t0') && !realOnly.includes('milkyway_sim_t0'), 'Real data only leaves the simulated models out');
   for (const job of planFiles(meta, { metaUrl, tier: 'phone' }).jobs.filter((j) => j.format === 'upc1')) {
-    const decoded = parseUPC(readFileSync(new URL(job.url)).buffer.slice(0));
+    const decoded = parseUPC(Uint8Array.from(readFileSync(new URL(job.url))).buffer);
     verifyDecoded(job, decoded);
   }
   // A simulated layer is one the format names; any other layer claiming to be simulated is refused.

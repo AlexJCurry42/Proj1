@@ -2,13 +2,18 @@
 model predicts where no survey has looked. Never measured data.
 
     python tools/universe/builders/fill.py --completeness PATH [options]
+    python tools/universe/builders/fill.py --completeness-from RUNID   # in universe-build.yml
     python tools/universe/builders/fill.py --standin-from universe/u-20261203-0000000 --max-fraction 0.10 \\
         --with-real universe/u-20261203-0000000
     python tools/universe/builders/fill.py --synthetic --grid-scale 0.125
 
 Input is the real-web builder's completeness.npz (fill_target.py lists its
-arrays). Until that file exists, --synthetic writes a synthetic one and
---standin-from DIR derives one from the web_real files of an existing build.
+arrays). --completeness-from RUNID takes it from an earlier run's kept output
+fetched by universe-build.yml (reuse_runs, under $UNIVERSE_REUSE/RUNID); if the
+real-web builder also ran in this run ($UNIVERSE_OUT/web/completeness.npz), the
+two maps must be the same, so the hand-over follows the published real web.
+--synthetic writes a synthetic map and --standin-from DIR derives one from the
+web_real files of an existing build (tests and trials only).
 
 Steps (DATA-DESIGN.md section 3, with the project manager's decisions):
   1. per level (fill_sim.design_levels), in a fresh process so its memory is
@@ -24,7 +29,9 @@ Steps (DATA-DESIGN.md section 3, with the project manager's decisions):
      fill, a manifest fragment for them is taken from DIR's meta.json, and the
      foundation's assemble step and check_build.mjs must accept the result.
 
-Output: OUT/BUILD/ (the files assemble reads) and OUT/fill-report/ (report
+Output: the web_fill files and manifest-fill.json in OUT itself, where
+universe-build.yml's gather step reads a builder's files (OUT/BUILD/ instead
+with --with-real, which assembles a build there), and OUT/fill-report/ (report
 JSON, slab image). OUT is --out, else $UNIVERSE_OUT, else ./out.
 """
 
@@ -112,7 +119,7 @@ def _digest(arrays):
 # ------------------------------------------------------------------ build --
 
 def build_fill(interchange_path, out_dir, report_dir, work, *, seed=DEFAULT_SEED, grid_scale=1.0,
-               f_max=0.40, build=None, workers=-1, verify_determinism=False, real_dir=None, enforce=True):
+               f_max=fill_output.DEFAULT_MAX_FRACTION, build=None, workers=-1, verify_determinism=False, real_dir=None, enforce=True):
     """The whole fill. Returns the report dict; raises FillValidationError when
     a gating check fails (enforce=False only for tests at toy sizes, where the
     density checks cannot be met)."""
@@ -185,6 +192,7 @@ def build_fill(interchange_path, out_dir, report_dir, work, *, seed=DEFAULT_SEED
                fill_validate.check_clumpiness(ship_xyz, target, f_max),
                fill_validate.check_power(level_stats),
                fill_validate.check_files(files),
+               fill_validate.check_budget(entries),
                determinism]
     results = [x for x in results if x]
     diagnostics = {'density_profile [r_lo, r_hi, n_t per Mpc^3 at f=1]': target.profile(),
@@ -332,15 +340,45 @@ def build(ctx) -> dict:
 
 # -------------------------------------------------------------------- CLI --
 
+def completeness_from_run(run_id, out, reuse=None):
+    """The one completeness.npz in an earlier run's kept output. If this run's
+    real-web builder wrote one too, the two must hold the same arrays."""
+    fresh = Path(out) / 'web' / 'completeness.npz'
+    if run_id == 'out':          # the map this run's real-web builder just wrote
+        if not fresh.is_file():
+            raise SystemExit(f'--completeness-from out: no {fresh} (run web_real.py first)')
+        log(f'fill: completeness map {fresh} (this run)')
+        return fresh
+    if not str(run_id).isdigit():
+        raise SystemExit(f'--completeness-from takes a run id or "out", got {run_id!r}')
+    reuse = Path(reuse or os.environ.get('UNIVERSE_REUSE') or 'reuse')
+    found = sorted((reuse / str(run_id)).rglob('completeness.npz'))
+    if len(found) != 1:
+        raise SystemExit(f'expected one completeness.npz under {reuse / str(run_id)}, found {len(found)} '
+                         '(is the run in reuse_runs?)')
+    if fresh.is_file():
+        a, b = np.load(found[0]), np.load(fresh)
+        same = sorted(a.files) == sorted(b.files) and all(np.array_equal(a[k], b[k]) for k in a.files)
+        if not same:
+            raise SystemExit(f'the completeness map of run {run_id} differs from the one the real-web builder '
+                             f'wrote in this run ({fresh}): the fill must hand over by the published real web\'s map')
+        log(f'fill: the map of run {run_id} matches this run\'s real-web map')
+    log(f'fill: completeness map {found[0]}')
+    return found[0]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument('--completeness', help='the real-web builder\'s completeness.npz')
+    src.add_argument('--completeness-from', metavar='RUNID',
+                     help='the completeness.npz in an earlier run\'s kept output, fetched under $UNIVERSE_REUSE/RUNID; '
+                          '"out": the one the real-web builder wrote earlier in this run')
     src.add_argument('--synthetic', action='store_true', help='generate and use a synthetic interchange')
     src.add_argument('--standin-from', help='derive the interchange from the web_real files of this build dir')
     ap.add_argument('--seed', type=int, default=DEFAULT_SEED)
     ap.add_argument('--grid-scale', type=float, default=1.0, help='shrink the level grids (tests)')
-    ap.add_argument('--max-fraction', type=float, default=0.40)
+    ap.add_argument('--max-fraction', type=float, default=fill_output.DEFAULT_MAX_FRACTION)
     ap.add_argument('--with-real', help='build dir whose web_real files are assembled with the fill')
     ap.add_argument('--verify-determinism', action='store_true')
     ap.add_argument('--out', default=os.environ.get('UNIVERSE_OUT') or 'out')
@@ -354,16 +392,23 @@ def main(argv=None) -> int:
         interchange = fill_target.synthetic_interchange(work / 'completeness-synthetic.npz')
     elif args.standin_from:
         interchange = fill_target.standin_from_build(args.standin_from, work / 'completeness-standin.npz', log=log)
+    elif args.completeness_from:
+        interchange = completeness_from_run(args.completeness_from, out)
     else:
         interchange = Path(args.completeness)
     build_id = None
     if args.with_real:
         build_id = json.loads((Path(args.with_real).parent / 'meta.json').read_text())['build']
     build_id = build_id or os.environ.get('UNIVERSE_BUILD') or time.strftime('u-%Y%m%d-0000000', time.gmtime())
-    build_dir = out / build_id
-    if build_dir.exists():
-        shutil.rmtree(build_dir)
-    build_dir.mkdir(parents=True)
+    if args.with_real:
+        build_dir = out / build_id
+        if build_dir.exists():
+            shutil.rmtree(build_dir)
+        build_dir.mkdir(parents=True)
+    else:
+        build_dir = out
+        for p in [*out.glob(f'{fill_output.LAYER}_t*.upc'), out / 'manifest-fill.json']:
+            p.unlink(missing_ok=True)
     try:
         build_fill(interchange, build_dir, out / 'fill-report', work, seed=args.seed, grid_scale=args.grid_scale,
                    f_max=args.max_fraction, build=build_id, workers=args.workers,

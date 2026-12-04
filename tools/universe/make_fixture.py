@@ -37,7 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from . import cosmo, frames, jsonlayer, meta, sbf, tiers, upc
-from .contract import BUILD_RE, TIER_FRACTIONS
+from .contract import BUILD_RE, WEB_TIER_EDGES
 
 SEED = 119
 FIXTURE_VERSION = 1          # bump when the fixture's content is changed on purpose
@@ -92,7 +92,7 @@ WEB_STEP_MPC = 0.5
 REAL_DEPTH_MPC = 6950.0            # z = 3.5
 FILL_FULL_MPC = 9632.0             # z = 10: the fill is at full density to here...
 FILL_END_MPC = 10950.0             # ...and tapers to nothing at z = 20
-FILL_FRACTIONS = TIER_FRACTIONS[:5]    # the fill stops at f = 0.40
+FILL_FRACTIONS = WEB_TIER_EDGES[:4]    # the fill stops at f = 0.10, at the real web's edges
 
 # Real clusters given a knot of synthetic galaxies: (ra, dec, Mpc, members).
 KNOTS = {'coma': (194.95, 27.98, 102.2, 160), 'virgo': (187.706, 12.391, 16.5, 90),
@@ -197,7 +197,7 @@ def _write_web(out: Path, build: str) -> dict:
     lattice = upc.Lattice((0.0, 0.0, 0.0), WEB_STEP_MPC)
     real_credits = ['desi_dr1', 'sdss_dr17', '6dfgs', '2mrs', 'milliquas']
     for layer, data, fractions, simulated, credit_ids in (
-            ('web_real', real, TIER_FRACTIONS, False, real_credits),
+            ('web_real', real, WEB_TIER_EDGES, False, real_credits),
             ('web_fill', fill, FILL_FRACTIONS, True, ['simulated'])):
         tier = tiers.assign_tiers(data['u'], fractions)
         v = lattice.quantise(data['pos'])
