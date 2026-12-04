@@ -223,6 +223,7 @@ def run(out_dir: Path, opts: Options) -> dict:
         k = int(np.searchsorted(edges, r, side='right') - 1)
         if 0 <= k < len(edges) - 1:
             diag.append(diagnostics.coverage_image(diag_dir / f'coverage_{int(r)}.png', coverage, k))
+    diag.append(diagnostics.coverage_summary(coverage))
     _log(f'diagnostics: {diag}')
     names = [credits[k]['short'] for k in present]
     fragment = {'credits': {k: {f: credits[k][f] for f in ('short', 'text', 'url', 'license')}

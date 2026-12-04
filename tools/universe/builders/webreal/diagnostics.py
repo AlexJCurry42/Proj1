@@ -61,6 +61,27 @@ def slab_image(path: Path, xyz: np.ndarray, cls: np.ndarray, axis: int = 2, half
             'unclassified/void/wall/filament/node': counts.tolist()}
 
 
+def coverage_summary(coverage: density.Coverage) -> dict:
+    """Numbers the fill builder needs to judge the interchange, logged by the build:
+    sky fraction at completeness >= 0.7 / >= 0.3 per shell, the inner shells' target
+    densities, and observed / model counts by completeness band (all shells to 2,000 Mpc),
+    which says whether real points fall below the model in partly covered sky."""
+    e, c, obs = coverage.edges, coverage.completeness, coverage.observed_ratio
+    shells = [k for k in range(len(e) - 1) if e[k] in (0, 25, 50, 100, 200, 300, 500, 1000, 1500, 2000,
+                                                       3000, 5000)]
+    sky = {f'{e[k]:.0f}-{e[k + 1]:.0f}': [round(float((c[k] >= 0.7).mean()), 3),
+                                          round(float((c[k] >= 0.3).mean()), 3)] for k in shells}
+    near = {f'{e[k]:.0f}-{e[k + 1]:.0f}': float(f'{coverage.n_target[k]:.4g}') for k in range(6)}
+    inner = e[1:] <= 2000.0
+    bands = {}
+    for lo, hi in ((0.05, 0.3), (0.3, 0.5), (0.5, 0.7), (0.7, 0.9), (0.9, 1.01)):
+        sel = (c[inner] >= lo) & (c[inner] < hi)
+        model = float(c[inner][sel].sum())
+        bands[f'{lo}-{hi}'] = round(float(obs[inner][sel].sum()) / model, 3) if model > 0 else None
+    return {'sky_fraction_C>=0.7_and_C>=0.3': sky, 'n_target_inner_shells': near,
+            'observed_over_model_by_C_band_to_2000Mpc': bands}
+
+
 def _corr(a: np.ndarray, b: np.ndarray) -> float | None:
     """Pearson correlation, None when either map is constant."""
     if np.std(a) == 0 or np.std(b) == 0:
