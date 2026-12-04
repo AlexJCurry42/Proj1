@@ -65,8 +65,11 @@ const SKY_ONLY = '[data-sky-only]';
 // over: one press turns the view 3 degrees or zooms by half again.
 const KEY_ORBIT_RAD = 3 * Math.PI / 180;
 const KEY_ZOOM_FACTOR = 1.5;
-// Frames further apart than this are not one interaction: the governor is not told about them.
-const GOVERNOR_GAP_MS = 250;
+// Frames further apart than this are not one interaction (a tab hidden mid-drag): the governor is
+// not told about them. A run's end already resets the clock (frame()), so this only has to be well
+// above the slowest real frame: a software-rendered device takes 250 ms and more per frame, and it
+// is the device the governor exists for (at 250 ms it heard nothing and never lowered the budget).
+const GOVERNOR_GAP_MS = 1000;
 // JSON layers drawn as named markers, and the order their files load in
 // after the web (DATA-DESIGN A7, U6).
 const MARKER_LAYERS = ['landmarks', 'structures', 'clusters'];

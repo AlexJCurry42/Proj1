@@ -3241,6 +3241,19 @@ await test('universe/tiers: the governor shrinks the budget on slow frames and g
   const h = createGovernor('tablet');
   for (let i = 0, s = 0; s < 1500; i++, s += 10) h.sample(i % 20 === 0 ? 60 : 10, s);
   assert.equal(h.scale(), 1);
+  // A device too slow for five frames a second (software rendering: 250-600 ms frames) is
+  // still judged, on its last few frames, and lowered once per judging window: over 2.2 s,
+  // 250 ms frames close two windows (at 1000 and 2000 ms), the slower ones only one (a window
+  // reopens at the step and needs a full second, and three frames, before it is judged again).
+  for (const [frameMs, steps] of [[250, 2], [400, 1], [600, 1], [900, 1]]) {
+    const v = createGovernor('tablet');
+    for (let s = 0; s < 2200; s += frameMs) v.sample(frameMs, s);
+    near(v.scale(), GOVERNOR.shrink ** steps, 1e-12, `${frameMs} ms frames`);
+  }
+  // ... and one slow frame among fast ones is still no slow 90th percentile there.
+  const w = createGovernor('tablet');
+  for (const [ms, s] of [[10, 0], [10, 400], [300, 1100], [10, 1110]]) w.sample(ms, s);
+  assert.equal(w.scale(), 1);
   assert.equal(createGovernor('desktop').budget({ moving: false }).points, Infinity);
   assert.throws(() => createGovernor('watch'), /unknown tier/);
 });

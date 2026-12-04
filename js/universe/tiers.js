@@ -86,7 +86,7 @@ export function lowerTier(tier) {
  * grows it back, never above the tier's own figure nor below the floor.
  */
 export const GOVERNOR = Object.freeze({
-  slowFrameMs: 22, slowWindowMs: 1000, shrink: 0.75,
+  slowFrameMs: 22, slowWindowMs: 1000, shrink: 0.75, minSamples: 3,
   fastFrameMs: 12, fastWindowMs: 3000, grow: 1.15,
   floorPoints: 300000
 });
@@ -143,8 +143,12 @@ export function createGovernor(tier) {
       if (since === -Infinity) since = nowMs;
       samples.push({ t: nowMs, ms: frameMs });
       samples = samples.filter((s) => s.t > nowMs - G.fastWindowMs);
-      const last = samples.filter((s) => s.t > nowMs - G.slowWindowMs).map((s) => s.ms).sort((x, y) => x - y);
-      if (nowMs - since >= G.slowWindowMs && last.length >= 5 && last[Math.floor(0.9 * (last.length - 1))] > G.slowFrameMs) {
+      // A device at 4 frames a second is the one that most needs a smaller budget: when the
+      // last second holds too few frames to judge, its last few frames are judged instead.
+      let last = samples.filter((s) => s.t > nowMs - G.slowWindowMs);
+      if (last.length < G.minSamples) last = samples.slice(-G.minSamples);
+      const ms = last.map((s) => s.ms).sort((x, y) => x - y);
+      if (nowMs - since >= G.slowWindowMs && ms.length >= G.minSamples && ms[Math.floor(0.9 * (ms.length - 1))] > G.slowFrameMs) {
         scale = Math.max(G.floorPoints / b.pointsMoving, scale * G.shrink);
         samples = []; since = nowMs;
       } else if (nowMs - since >= G.fastWindowMs && samples.every((s) => s.ms < G.fastFrameMs) && scale < 1) {

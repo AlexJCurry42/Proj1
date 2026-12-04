@@ -3735,20 +3735,33 @@ await scenario('universe map: the governor lowers the point budget under forced 
   const { ctx, page, debug, until } = await mapLab(device);
   await until((x) => x.layers.web_real?.drawn > 0 && x.workers === 0, 'the web must load');
   const tier0 = (await debug()).tier;
+  // GOVERNOR_THROTTLE=6 (off by default; Chromium only, through CDP) slows the CPU during the slow
+  // frames, the way a software-rendered device draws them (220-290 ms each): the governor must hear those too.
+  const throttle = Number(process.env.GOVERNOR_THROTTLE) || 0;
+  let cdp = null;
+  if (throttle > 1 && ENGINE === 'chromium') {
+    cdp = await ctx.newCDPSession(page);
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
+    console.log(`      CPU throttled ${throttle}x for the slow frames`);
+  } else if (throttle > 1) console.log(`      GOVERNOR_THROTTLE ignored on ${ENGINE} (Chromium only)`);
   // 30 ms frames while the view turns, for two seconds: the 90th percentile is over 22 ms, so the budget shrinks.
-  await page.evaluate(async () => {
+  const frames = await page.evaluate(async () => {
     window.__map.setFrameDelay(30);
     const start = performance.now();
+    let n = 0;
     while (performance.now() - start < 2200) {
       const v = window.__map.universeDebug().view;
       window.__map.universeSetView({ yaw: v.yaw + 0.01 });
       await new Promise((r) => requestAnimationFrame(r));
+      n++;
     }
     window.__map.setFrameDelay(0);
+    return n;
   });
+  if (cdp) { await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 }); await cdp.detach(); }
   const slow = await debug();
   assert(slow.budget.scale < 1, `slow frames must lower the budget: ${JSON.stringify(slow.budget)}`);
-  console.log(`      governor after 2.2 s of 30 ms frames: ${JSON.stringify(slow.budget)}`);
+  console.log(`      governor after 2.2 s of 30 ms frames (${frames} frames): ${JSON.stringify(slow.budget)}`);
   // A lost context while the map is open: rebuilt one tier down, and the data comes back.
   await page.evaluate(() => document.getElementById('cosmos-canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext());
   const lower = await until((x) => x.contextsLost === 1 && x.state === 'on' && x.layers.web_real?.drawn > 0, 'the map must come back one tier lower');
