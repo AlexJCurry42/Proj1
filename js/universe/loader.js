@@ -42,6 +42,7 @@ export function createFetchLoader() {
       }
       if (job.format === 'upc1') return (await import('./upc.js')).parseUPC(buffer);
       if (job.format === 'json') return JSON.parse(new TextDecoder().decode(buffer));
+      if (job.format === 'sbf1') return (await import('./sbf.js')).parseSBF(buffer);
       throw new Error(`${job.id}: format ${job.format} is not drawn yet`);
     }
   };

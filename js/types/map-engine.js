@@ -201,6 +201,8 @@
  * @property {(date: Date) => {sunM: Vec3, markers: import('../universe/markers.js').Marker[]}} setTime
  *           Put the Solar System at `date` (the app clock); returns the Sun's position, for the
  *           frame state's heliocentre, and the bodies' markers.
+ * @property {(file: import('../universe/sbf.js').SbfFile) => void} addSmallBodies
+ *           The small bodies' orbits; setTime moves them to the clock.
  * @property {() => void} dispose
  */
 

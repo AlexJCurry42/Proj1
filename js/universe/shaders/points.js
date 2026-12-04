@@ -118,6 +118,26 @@ vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
 `
 });
 
+/**
+ * Small bodies (smallbodies.bin): positions computed from measured orbits,
+ * one faint dot each, tinted by orbit class. Illustrative tints, not
+ * colours: grey for the main belt, Hildas and Jupiter's trojans, amber for
+ * near-Earth objects, blue-grey beyond Jupiter (Centaurs and the Kuiper
+ * belt), white for the named showcase bodies.
+ */
+export const SMALL_BODY_APPEARANCE = Object.freeze({
+  attributes: Object.freeze(['sbf_class']),
+  glsl: `
+vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
+  int c = int(value.x + 0.5);
+  return c == 1 ? vec3(1.0, 0.72, 0.42)
+    : c == 8 ? vec3(1.0)
+    : c >= 4 ? vec3(0.62, 0.72, 0.95)
+    : vec3(0.72, 0.7, 0.66);
+}
+`
+});
+
 /** A galaxy with no measured luminosity is drawn as if this faint (an ultra-faint dwarf). */
 export const GALAXY_UNMEASURED_ABS_MAG = -6;
 /**

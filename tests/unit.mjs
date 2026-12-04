@@ -2577,6 +2577,30 @@ await test('universe/solarsystem: bodies at the clock, orbit guides closed and t
   assert.ok(m.every((x) => x.radiusM > 0));
 });
 
+await test('universe/smallbodies: Kepler motion at the clock, on the lattice; spacecraft extended in a straight line', async () => {
+  const SB = await import('../js/universe/smallbodies.js');
+  const { AU_M } = U.units;
+  // One body on a circular orbit of 4 AU in the ecliptic, at the ascending node at the epoch (all angles 0).
+  const epoch = 2461200.5;
+  const sbf = { header: { epoch_tdb_jd: epoch }, count: 1, a: Float32Array.of(4), e: Uint16Array.of(0), inc: Uint16Array.of(0),
+    node: Uint16Array.of(0), peri: Uint16Array.of(0), M: Uint16Array.of(0), H: Uint8Array.of(100), cls: Uint8Array.of(0) };
+  const at = (jd) => new Date((jd - 2440587.5) * 86400000 - 69.184 * 1000);   // TT -> UTC in 2026
+  const r = (jd) => [...SB.smallBodyPoints(sbf, at(jd)).points.slice(0, 3)].map((q) => q * SB.SMALL_BODY_STEP_M / AU_M);
+  const p0 = r(epoch);
+  assert.ok(Math.abs(p0[0] - 4) < 1e-4 && Math.abs(p0[1]) < 1e-4 && Math.abs(p0[2]) < 1e-4, `at the epoch, on +X: ${p0}`);
+  // A quarter period later (P = 4^1.5 years of 365.25689 days ... n = 0.9856076686 / 8 deg/day): 90 degrees on, in the ecliptic.
+  const quarter = 90 / (0.9856076686 / 8);
+  const p1 = r(epoch + quarter), eps = 84381.448 / 3600 * Math.PI / 180;
+  assert.ok(Math.abs(p1[0]) < 1e-3 && Math.abs(p1[1] - 4 * Math.cos(eps)) < 1e-3 && Math.abs(p1[2] - 4 * Math.sin(eps)) < 1e-3,
+    `a quarter turn on, rotated from the ecliptic to the equator: ${p1}`);
+  // A very eccentric orbit converges too (e = 0.999).
+  sbf.e[0] = 65470; sbf.M[0] = 10;
+  assert.ok(r(epoch).every(Number.isFinite), 'Kepler converges at e near 1');
+  // Spacecraft: position + velocity x days, heliocentric.
+  const craft = SB.spacecraftMarkers({ epoch_tdb_jd: epoch, items: [{ id: 'spacecraft:v1', name: 'Voyager 1', xyz_au: [100, 0, 0], vxyz_au_per_day: [0.01, 0, 0] }] }, at(epoch + 100));
+  assert.ok(Math.abs(craft[0].posM[0] / AU_M - 101) < 1e-6 && craft[0].origin === 'heliocentre' && craft[0].parentId === 'body:sun');
+});
+
 await test('universe/markers: H2 gives way to the body, H3 collapses the child into its parent, the brighter galaxy keeps its name', async () => {
   const M = await import('../js/universe/markers.js');
   const at = (logD, focus = [0, 0, 0]) => U.camera.frameState({ focus, logD, yaw: 0.4, pitch: 0.3 }, PHONE_VIEW);

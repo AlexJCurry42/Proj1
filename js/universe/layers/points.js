@@ -76,7 +76,7 @@ function packAttributes(names, attrs, scales, count) {
  *        rule H7: a sphere (world metres) another layer draws better, left empty; null: none
  * @param {(fs:FrameState) => Record<string, number>} [options.uniforms]
  *        values for the float uniforms the appearance declares, per frame (built from handover.js rules)
- * @returns {Layer & {addPoints:(set: PointSet) => void, setRealOnly:(on: boolean) => void}}
+ * @returns {Layer & {addPoints:(set: PointSet) => void, setRealOnly:(on: boolean) => void, clear: () => void}}
  */
 export function createPointLayer({ id, fade = () => 1, light = 1, appearance = WEB_APPEARANCE, hole = () => null, uniforms = () => ({}) }) {
   const attributeCount = appearance.attributes.length;
@@ -129,6 +129,13 @@ export function createPointLayer({ id, fade = () => 1, light = 1, appearance = W
 
     /** "Real data only": while on, simulated points are not drawn at all. */
     setRealOnly(on) { realOnly = !!on; },
+
+    /** Give back every set held (for points the engine recomputes, such as small bodies at a new clock time). */
+    clear() {
+      for (const st of sets) for (const o of [st.buffer, st.vao, st.attributes?.buffer]) renderer.free(o);
+      sets.length = 0;
+      prepared = null;
+    },
 
     prepare(fs) {
       const alpha = fade(fs);

@@ -37,7 +37,7 @@ import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
 import { createRenderer } from './gl.js';
 import { createCamera, project, sizePx, metresPerPx, VIEWS } from './camera.js';
-import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS } from './scene.js';
+import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, fixedGovernor } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
 import { META_URL, readMeta, planFiles, createLoadSession, WEB_FILL } from './data.js';
@@ -214,7 +214,7 @@ async function startData() {
   }
   if (renderer !== mine) return;   // the session ended while meta.json was in flight
   try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
-  const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...MARKER_LAYERS];
+  const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...SCENE_OTHER_LAYERS, ...MARKER_LAYERS];
   const wanted = new Set(order);
   const { jobs } = planFiles(meta, { metaUrl, tier: DATA_TIER, layerOrder: order });
   load = createLoadSession({ jobs: jobs.filter((j) => wanted.has(j.layer)), loader: createFetchLoader() });
@@ -224,6 +224,10 @@ async function startData() {
         attrs: data.attrs, attrScales: data.header.attr_scales || null });
     } else if (job.format === 'json') {
       marks.set(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
+      if (job.layer === SPACECRAFT) updateSun();
+    } else if (job.format === 'sbf1') {
+      scene.addSmallBodies(data);
+      updateSun();
     }
     invalidate();
   });

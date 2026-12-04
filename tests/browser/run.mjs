@@ -3350,7 +3350,7 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   await ctx.close();
 });
 
-await scenario('universe map: the Solar System at the app clock: true-size bodies lit by the real Sun, orbit guides, markers that give way', async () => {
+await scenario('universe map: the Solar System at the app clock: true-size bodies lit by the real Sun, orbit guides, small bodies, spacecraft, markers that give way', async () => {
   const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 }, beforeGoto: routeUniverseFixture });
   await cosmosOn(page);
   const shots = process.env.UNIVERSE_SHOTS;
@@ -3376,8 +3376,15 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
     .filter((m) => m.style.display !== 'none' && Number(m.style.opacity || 1) > 0.5).map((m) => m.textContent));
   const sum = (img, x, y) => { const k = (y * img.w + x) * img.ch; return img.data[k] + img.data[k + 1] + img.data[k + 2]; };
 
+  // The small bodies and spacecraft files arrive with the rest of the fixture.
+  for (let i = 0; i < 120; i++) {
+    const dd = await universeDebug(page);
+    if (dd.data?.layers?.smallbodies?.state === 'ready' && dd.data?.layers?.spacecraft?.state === 'ready') break;
+    await page.waitForTimeout(250);
+  }
   // 1. The Solar System's scale (the ladder's rung, 10^12.85 m), focus the Sun: the Sun shines, planets are named, orbits frame them.
   let d = await settle({ focus: bodies.sun, logD: 12.85, yaw: 0.6, pitch: 0.5 });
+  assert(d.layers.smallbodies.drawn > 2000, `the fixture's small bodies are drawn at the clock: ${JSON.stringify(d.layers.smallbodies)}`);
   assert(d.layers.bodies.drawn === 11, `the Sun, eight planets, Pluto and the Moon are drawn: ${JSON.stringify(d.layers.bodies)}`);
   const sunP = await onPage(bodies.sun);
   const around = await read({ x: Math.round(sunP.x) - 4, y: Math.round(sunP.y) - 4, width: 8, height: 8 });
@@ -3427,12 +3434,18 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   // 3. Earth and the Moon (10^9.05 m, the ladder's Moon distance, focus Earth): the Moon is marked; Earth is
   // about 6 px across, so its own marker is still there (H2 hands it over between 10^9.06 and 10^8.76 m on a phone).
   d = await settle({ focus: [0, 0, 0], logD: 9.05, yaw: 0.6, pitch: 0.3 });
+  assert(d.layers.smallbodies.drawn === 0, `the belts do not paint over the Earth and Moon (rule H4): ${JSON.stringify(d.layers.smallbodies)}`);
   const em = await markerNames();
   assert(em.some((x) => x.includes('Moon')) && em.some((x) => x === 'Earth'), `at 10^9 m the Moon and Earth are marked: ${em}`);
   await shot('earth-moon');
   d = await settle({ focus: [0, 0, 0], logD: 8.6, yaw: 0.6, pitch: 0.3 });
   const close = await markerNames();
   assert(!close.some((x) => x === 'Earth'), `closer in, the globe is large enough to see and its marker has given way: ${close}`);
+  // Voyager 1, about 170 AU out: marked where its published state, extended to the clock, puts it.
+  d = await settle({ focus: bodies.sun, logD: 13.9, yaw: 0.6, pitch: 0.5 });
+  const outer = await markerNames();
+  assert(outer.some((x) => x.includes('Voyager 1')), `Voyager 1 is marked at the scale of the heliosphere: ${outer}`);
+  await shot('outer-solar-system');
   // 4. Far out (10^15 m), the planets have collapsed into the Sun (H3): no planet names, the Sun's own only.
   d = await settle({ focus: bodies.sun, logD: 15, yaw: 0.6, pitch: 0.5 });
   const far = await markerNames();

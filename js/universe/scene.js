@@ -9,7 +9,8 @@ import { createPointLayer } from './layers/points.js';
 import { regionFade, censusWeight } from './handover.js';
 import { WEB_REAL, WEB_FILL } from './data.js';
 import { KPC_M } from './units.js';
-import { STAR_APPEARANCE, BRIGHT_STAR_APPEARANCE, GALAXY_APPEARANCE } from './shaders/points.js';
+import { STAR_APPEARANCE, BRIGHT_STAR_APPEARANCE, GALAXY_APPEARANCE, SMALL_BODY_APPEARANCE } from './shaders/points.js';
+import { smallBodyPoints, spacecraftMarkers, SMALL_BODY_STEP_M } from './smallbodies.js';
 import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
 import { markersFromEnvelope } from './markers.js';
 import { createBodiesLayer } from './layers/bodies.js';
@@ -67,8 +68,20 @@ const STARS_FADE = { anchorM: [0, 0, 0], fromLog: 19.3, toLog: 20.1, fadeOut: tr
 
 /** The data layers this scene draws points for, in the order they load: file jobs for any other point layer are not fetched. */
 export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL, STARS_NEAR, STARS_BRIGHT]);
+export const SMALLBODIES = 'smallbodies', SPACECRAFT = 'spacecraft';
 /** JSON layers the scene itself turns into drawing (the rest are markers only). */
-export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED]);
+export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED, SPACECRAFT]);
+/** Other files the scene draws (SBF1 small bodies). */
+export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES]);
+// Rule H4 for the belts of small bodies, anchored on the Sun wherever the
+// clock puts it: they fade in as the eye leaves the inner planets (from
+// 10^11.4 to 10^11.9 m from the Sun, so the Earth and Moon views are not
+// painted over) and out beyond the Kuiper belt (10^14.5 to 10^15.5 m), where
+// the Solar System becomes a point.
+const BELTS_IN = { anchorM: [0, 0, 0], origin: /** @type {const} */ ('heliocentre'), fromLog: 11.4, toLog: 11.9 };
+const BELTS_OUT = { anchorM: [0, 0, 0], origin: /** @type {const} */ ('heliocentre'), fromLog: 14.5, toLog: 15.5, fadeOut: true };
+/** Light per small body: faint dots, many of them. */
+const SMALL_BODY_LIGHT = 0.35;
 
 /**
  * Build the layers of one map session on a renderer.
@@ -99,6 +112,13 @@ export function createScene(renderer) {
   });
   /** @type {{orbitsAu: Record<string, Float64Array>, atMs: number} | null} */
   let orbitsCache = null;
+  const beltsIn = regionFade(BELTS_IN), beltsOut = regionFade(BELTS_OUT);
+  const smallBodies = createPointLayer({ id: SMALLBODIES, appearance: SMALL_BODY_APPEARANCE, light: SMALL_BODY_LIGHT,
+    fade: (fs) => beltsIn(fs) * beltsOut(fs) });
+  layers.add(smallBodies);
+  /** @type {import('./sbf.js').SbfFile | null} */ let sbf = null;
+  /** @type {any} */ let spacecraft = null;
+  /** @type {number | null} */ let bodiesAtMs = null;
   for (const id of [WEB_REAL, WEB_FILL]) layers.add(createPointLayer({ id, fade: webFade, light: WEB_LIGHT, hole: webHole }));
   layers.add(createPointLayer({ id: STARS_NEAR, appearance: STAR_APPEARANCE, fade: regionFade(STARS_FADE) }));
   // The naked-eye stars beyond the bubble (a stand-in, JOURNEY.md 6): a
@@ -114,7 +134,20 @@ export function createScene(renderer) {
       const ss = solarSystemAt(date, orbitsCache);
       orbitsCache = { orbitsAu: ss.orbitsAu, atMs: ss.orbitsAtMs };
       bodies.setState(ss);
-      return { sunM: ss.positionsM.sun, markers: ss.markers };
+      // Small bodies follow the clock (two-body motion). They are recomputed only when it moved.
+      if (sbf && bodiesAtMs !== date.getTime()) {
+        bodiesAtMs = date.getTime();
+        const { points, cls } = smallBodyPoints(sbf, date);
+        smallBodies.clear();
+        smallBodies.addPoints({ points, simulated: false, lattice: { origin: 'heliocentre', centreM: [0, 0, 0], stepM: SMALL_BODY_STEP_M },
+          attrs: { sbf_class: cls }, attrScales: { sbf_class: { min: 0, max: 255, max_bin: 255 } } });
+      }
+      const craft = spacecraft ? spacecraftMarkers(spacecraft, date) : [];
+      return { sunM: ss.positionsM.sun, markers: [...ss.markers, ...craft] };
+    },
+    addSmallBodies(file) {
+      sbf = file;
+      bodiesAtMs = null;
     },
     addJson(layer, envelope) {
       if (layer === LOCALVOLUME) {
@@ -124,6 +157,7 @@ export function createScene(renderer) {
         return lv.markers;
       }
       if (layer === STARS_NAMED) return markersFromEnvelope('stars_named', envelope);
+      if (layer === SPACECRAFT) { spacecraft = envelope; return []; }   // placed by setTime, at the clock
       return null;
     },
     dispose: () => layers.dispose()

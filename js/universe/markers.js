@@ -48,9 +48,9 @@ const radec = (raDeg, decDeg, r) => {
 };
 
 /** Lower rank wins a collision. @type {Record<string, number>} */
-const RANK = { earth: 0, sun: 0, planet: 1, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
+const RANK = { earth: 0, sun: 0, planet: 1, spacecraft: 2, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
 /** @type {Record<string, string>} */
-const COLOUR = { earth: '#64d2ff', sun: '#ffe08a', planet: '#e8dcc4', galaxy: '#ffd60a', localvolume: '#fadca8', stars_named: '#fff4d6', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
+const COLOUR = { earth: '#64d2ff', sun: '#ffe08a', planet: '#e8dcc4', spacecraft: '#9ad7c0', galaxy: '#ffd60a', localvolume: '#fadca8', stars_named: '#fff4d6', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
 
 /**
  * Marker records from a JSON layer's envelope (U6: `unit`, `origin`, and

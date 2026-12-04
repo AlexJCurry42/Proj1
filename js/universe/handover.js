@@ -65,19 +65,22 @@ export const MIN_FADE_DECADES = 0.5;
  * web appears as the camera leaves the Galaxy wherever it is looking.
  *
  * @param {object} rule
- * @param {readonly number[]} rule.anchorM   the region's anchor, world metres
+ * @param {readonly number[]} rule.anchorM   the region's anchor, world metres (relative to `origin` if given)
+ * @param {'geocentre'|'heliocentre'|'SSB'} [rule.origin]  a moving origin the anchor is relative to
+ *        (the Sun's belts are anchored on the Sun wherever the clock puts it)
  * @param {number} rule.fromLog     log10 metres where the fade starts
  * @param {number} rule.toLog       log10 metres where it ends
  * @param {boolean} [rule.fadeOut]  true for a layer that DISAPPEARS with distance
  * @returns {(fs:import('../types/map-engine.js').FrameState) => number} opacity 0..1
  */
-export function regionFade({ anchorM, fromLog, toLog, fadeOut = false }) {
+export function regionFade({ anchorM, fromLog, toLog, fadeOut = false, origin }) {
   if (!(toLog - fromLog >= MIN_FADE_DECADES)) {
     throw new RangeError(`regionFade: ${fromLog}..${toLog} is narrower than ${MIN_FADE_DECADES} decade (rule H6)`);
   }
   const anchor = [...anchorM];
   return (fs) => {
-    const away = Math.hypot(fs.eye[0] - anchor[0], fs.eye[1] - anchor[1], fs.eye[2] - anchor[2]);
+    const o = origin ? fs.origins[origin] : [0, 0, 0];
+    const away = Math.hypot(fs.eye[0] - anchor[0] - o[0], fs.eye[1] - anchor[1] - o[1], fs.eye[2] - anchor[2] - o[2]);
     const a = smoothstep(fromLog, toLog, Math.log10(away + fs.d));
     return fadeOut ? 1 - a : a;
   };

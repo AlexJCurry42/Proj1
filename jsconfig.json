@@ -74,6 +74,8 @@
     "js/universe/localgroup.js",
     "js/universe/bodies.js",
     "js/universe/solarsystem.js",
+    "js/universe/smallbodies.js",
+    "js/universe/sbf.js",
     "js/universe/layers/bodies.js",
     "js/universe/shaders/bodies.js",
     "js/motion.js",
