@@ -84,6 +84,7 @@ const SHELL = [
   'js/net.js',
   'js/cameraowner.js',
   'js/navstate.js',
+  'js/commands.js',
   'js/objnames.js',
   'js/descriptions.js',
   'js/desidata.js',

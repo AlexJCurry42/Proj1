@@ -345,6 +345,30 @@ await test('camera-owner arbiter: mutual exclusion + eviction chain', async () =
   releaseView('play');
 });
 
+await test('camera-owner arbiter: manual input ends only an owner that yields to it, and the evictor is told why', async () => {
+  const { acquireView, releaseView, viewOwner, manualInput } = await import('../js/cameraowner.js');
+  const why = [];
+  acquireView('flight', (r) => why.push(['flight', r]), { yields: ['pan', 'zoom'] });
+  manualInput('zoom');
+  assert.equal(viewOwner(), null, 'a flight yields to a pinch or the wheel');
+  acquireView('gyro', (r) => why.push(['gyro', r]), { yields: ['pan'] });
+  manualInput('zoom');
+  assert.equal(viewOwner(), 'gyro', 'zooming while the phone steers keeps tracking');
+  manualInput('pan');
+  assert.equal(viewOwner(), null, 'a drag ends gyro tracking');
+  acquireView('play', (r) => why.push(['play', r]));
+  manualInput('pan');
+  assert.equal(viewOwner(), 'play', 'panning during playback is allowed: it keeps playing');
+  acquireView('flight', (r) => why.push(['flight', r]), { yields: ['pan', 'zoom'] });
+  assert.deepEqual(why, [['flight', 'manual'], ['gyro', 'manual'], ['play', 'evicted']]);
+  acquireView('flight', () => why.push('refreshed'), { yields: [] });
+  manualInput('pan');
+  assert.equal(viewOwner(), 'flight', 're-acquiring refreshes what the owner yields to');
+  releaseView('flight');
+  manualInput('pan');
+  assert.equal(viewOwner(), null, 'manual input with nobody holding the view does nothing');
+});
+
 await test('object names: one canonical spelling across every lookup', async () => {
   const { normalizeName, matchKeysFor } = await import('../js/objnames.js');
   // Designations collapse to one form no matter how they arrive.
@@ -3379,6 +3403,374 @@ await test('navigation state: a history entry comes back checked; a foreign or m
   assert.equal(cleanDetail({ name: 'x', ra: NaN, dec: 1 }), null, 'a record needs a position');
   assert.equal(cleanDetail({ name: 'x', ra: 1, dec: 200 }), null);
   assert.equal(cleanDetail('M31'), null);
+});
+
+// ---------------------------------------------------- commands (2.2) ---
+// js/commands.js: one dispatcher, a checked union of commands, results that
+// say applied / superseded / unsupported / failed in words. Driven here with
+// a fake sky and fake ports; the real ones are the browser suite's.
+
+/** A fake sky, a fake rail and view controller, and a flight that lands when told. */
+function navRig({ ready = true } = {}) {
+  const sky = { ra: 266.4, dec: -29, fov: 60, mode: 'globe', band: 'P/2MASS/color' };
+  const calls = [];
+  const aladin = {
+    getRaDec: () => [sky.ra, sky.dec], getFov: () => [sky.fov, sky.fov],
+    gotoRaDec: (ra, dec) => { calls.push(['goto', ra, dec]); sky.ra = ra; sky.dec = dec; },
+    setFoV: (f) => { calls.push(['fov', f]); sky.fov = f; }
+  };
+  const session = {
+    aladin,
+    spectrum: {
+      nearestSurveyId: () => sky.band, getValue: () => 0,
+      valueForSurveyId: (id) => (id === 'P/Gaia/color' ? 400 : 500),
+      setValue: (v, o) => { calls.push(['rail', v, o]); sky.band = v === 400 ? 'P/Gaia/color' : sky.band; },
+      fadeToSurvey: (id, ms) => { calls.push(['fade', id, ms]); sky.band = id; }
+    },
+    view: { viewMode: () => sky.mode, setViewMode: (m, o) => { calls.push(['mode', m, o]); sky.mode = m; }, updateHash() {}, applyFovLimits() {} },
+    onZoom() {}, onPosition() {}
+  };
+  const flights = [];
+  let pushes = 0, notes = 0, state = ready ? 'ready' : 'starting';
+  const waiting = [];
+  let shown = null;
+  const deps = {
+    sky: () => (state === 'ready' ? session : null),
+    skyState: () => state,
+    whenSky: (fn) => waiting.push(fn),
+    push: () => { pushes++; },
+    notify: () => { notes++; },
+    setTime: (d) => calls.push(['time', d && d.toISOString()]),
+    selection: () => shown,
+    state: () => ({
+      schemaVersion: 1, scene: 'sky', timeUtc: null,
+      sky: { raDeg: sky.ra, decDeg: sky.dec, fovDeg: sky.fov, projection: sky.mode === 'inside' ? 'STG' : 'SIN' },
+      surveyId: sky.band, selection: shown ? { id: null, name: shown.name, raDeg: shown.ra, decDeg: shown.dec } : null
+    }),
+    fly: (al, ra, dec, fov, { signal }) => new Promise((resolve) => {
+      const f = { ra, dec, fov, land: () => { al.gotoRaDec(ra, dec); al.setFoV(fov); resolve(true); }, steer: () => resolve(false) };
+      flights.push(f);
+      signal.addEventListener('abort', () => resolve(false), { once: true });
+    })
+  };
+  const ports = {
+    showObject: (r) => { calls.push(['show', r.name]); shown = r; },
+    showObjectLoading: () => calls.push(['loading']),
+    closeObject: () => { calls.push(['close']); shown = null; },
+    objectShown: () => !!shown
+  };
+  return {
+    sky, calls, flights, deps, ports, session,
+    pushes: () => pushes, notes: () => notes,
+    becomeReady: () => { state = 'ready'; for (const fn of waiting.splice(0)) fn(session); },
+    becomeUnavailable: () => { state = 'unavailable'; waiting.length = 0; }
+  };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const readable = (r) => assert.ok(typeof r.reason === 'string' && r.reason.length > 8 && r.reason.length < 200 &&
+  !/undefined|null|NaN|\[object|Error:|HTTP \d/.test(r.reason) && /^[A-Z]/.test(r.reason), `a reason a person can read: ${JSON.stringify(r.reason)}`);
+
+await test('commands: every payload is checked before anything runs, and a refusal says why', async () => {
+  const { createDispatcher, PLAY_MAX } = await import('../js/commands.js');
+  const rig = navRig();
+  const d = createDispatcher(rig.deps);
+  d.installPorts({ ...rig.ports, resolveSearch: async () => assert.fail('must not run'), setPlayback: () => assert.fail('must not run'),
+    flyTour: async () => assert.fail('must not run'), sceneAvailable: () => true, enterScene: async () => assert.fail('must not run'),
+    lookupObject: async () => assert.fail('must not run') });
+  const stop = { name: 'M31', caption: 'x', raDeg: 10, decDeg: 41, fovDeg: 3, surveyId: null };
+  const bad = [
+    {}, null, 'sky.goto', { type: 'sky.goto' }, { type: 'sky.goto', payload: { raDeg: 10 } },
+    { type: 'sky.goto', payload: { raDeg: NaN, decDeg: 0 } }, { type: 'sky.goto', payload: { raDeg: 1e400, decDeg: 0 } },
+    { type: 'sky.goto', payload: { raDeg: 10, decDeg: 91 } }, { type: 'sky.goto', payload: { raDeg: 10, decDeg: 0, fovDeg: 0 } },
+    { type: 'sky.goto', payload: { raDeg: 10, decDeg: 0, fovDeg: 1000 } }, { type: 'sky.goto', payload: { raDeg: '10', decDeg: 0 } },
+    { type: 'sky.goto', payload: { raDeg: 10, decDeg: 0, animate: 'yes' } },
+    { type: 'sky.goto', payload: { raDeg: 10, decDeg: 0 }, source: 'hacker' },
+    { type: 'sky.setProjection', payload: { projection: 'TAN' } },
+    { type: 'survey.select', payload: { surveyId: 'P/NVSS' } }, { type: 'survey.select', payload: { surveyId: 'P/Gaia/color', fadeMs: -1 } },
+    { type: 'survey.select', payload: { surveyId: 'P/Gaia/color', fadeMs: 1e9 } },
+    { type: 'time.set', payload: { timeUtc: 'tomorrow' } }, { type: 'time.set', payload: { timeUtc: 1234 } }, { type: 'time.set', payload: {} },
+    { type: 'time.play', payload: { speed: -1 } }, { type: 'time.play', payload: { speed: PLAY_MAX * 2 } }, { type: 'time.play', payload: { speed: Infinity } },
+    { type: 'search.run', payload: { query: '' } }, { type: 'search.run', payload: { query: '   ' } }, { type: 'search.run', payload: { query: 'x'.repeat(201) } },
+    { type: 'search.run', payload: { query: 42 } },
+    { type: 'object.select', payload: { record: { name: 'x', ra: NaN, dec: 0 } } }, { type: 'object.select', payload: {} },
+    { type: 'object.select', payload: { record: { name: 'x', ra: 1, dec: 2 }, fovDeg: -3 } },
+    { type: 'object.lookup', payload: { raDeg: 10, decDeg: -100 } }, { type: 'object.lookup', payload: { raDeg: 10, decDeg: 0, radiusDeg: 5 } },
+    { type: 'scene.enter', payload: { scene: 'mars' } },
+    { type: 'tour.fly', payload: { destination: { ...stop, fovDeg: 0 } } }, { type: 'tour.fly', payload: { destination: { ...stop, name: '' } } },
+    { type: 'tour.fly', payload: { destination: { ...stop, surveyId: 'P/NVSS' } } }, { type: 'tour.fly', payload: {} },
+    { type: 'view.apply', payload: { scene: 'mars' } }, { type: 'view.apply', payload: { sky: { raDeg: 1, decDeg: 100 } } },
+    { type: 'view.apply', payload: { surveyId: 'P/NVSS' } }, { type: 'view.apply', payload: { selection: { name: 'x', ra: 'a', dec: 0 } } }
+  ];
+  for (const c of bad) {
+    const r = await d.dispatch(/** @type {any} */ (c));
+    assert.equal(r.status, 'failed', `${JSON.stringify(c)?.slice(0, 120)} must be refused, got ${r.status}`);
+    readable(r);
+  }
+  const unknown = await d.dispatch(/** @type {any} */ ({ type: 'universe.delete', payload: {} }));
+  assert.equal(unknown.status, 'unsupported');
+  readable(unknown);
+  assert.deepEqual(rig.calls, [], 'nothing ran');
+  assert.equal(rig.pushes(), 0);
+  assert.equal(rig.flights.length, 0);
+});
+
+await test('commands: sky.goto flies under the arbiter: applied, superseded by a newer one or by the hand, refused in 3-D', async () => {
+  const { createDispatcher } = await import('../js/commands.js');
+  const { acquireView, releaseView, viewOwner, manualInput } = await import('../js/cameraowner.js');
+  const rig = navRig();
+  const d = createDispatcher(rig.deps);
+  const a = d.dispatch({ type: 'sky.goto', payload: { raDeg: 370, decDeg: 41, fovDeg: 3 } });
+  assert.equal(viewOwner(), 'flight', 'a flight holds the view');
+  assert.equal(rig.pushes(), 1, 'a deliberate navigation opens a history entry');
+  assert.equal(rig.flights[0].ra, 10, 'RA arrives wrapped');
+  const b = d.dispatch({ type: 'sky.goto', payload: { raDeg: 83.8, decDeg: -5.4, fovDeg: 2 } });
+  assert.equal((await a).status, 'superseded', 'a newer navigation supersedes the older one');
+  readable(await a);
+  rig.flights[1].land();
+  assert.equal((await b).status, 'applied');
+  assert.equal(viewOwner(), null, 'the view is released on landing');
+  assert.deepEqual([rig.sky.ra, rig.sky.dec, rig.sky.fov], [83.8, -5.4, 2]);
+  // The hand wins: manual input cancels the flight.
+  const c = d.dispatch({ type: 'sky.goto', payload: { raDeg: 1, decDeg: 2 } });
+  assert.equal(rig.flights[2].fov, 2, 'without a field of view, the current one is kept');
+  manualInput('pan');
+  const rc = await c;
+  assert.equal(rc.status, 'superseded');
+  assert.match(rc.reason, /moved the view yourself/);
+  assert.equal(viewOwner(), null);
+  // Zoom input cancels a flight too.
+  const z = d.dispatch({ type: 'sky.goto', payload: { raDeg: 1, decDeg: 2 } });
+  manualInput('zoom');
+  assert.equal((await z).status, 'superseded');
+  // Gyro tracking taking over evicts the flight, and a flight evicts it.
+  let gyroStopped = 0;
+  const g = d.dispatch({ type: 'sky.goto', payload: { raDeg: 1, decDeg: 2 } });
+  acquireView('gyro', () => gyroStopped++, { yields: ['pan'] });
+  assert.equal((await g).status, 'superseded');
+  assert.equal(viewOwner(), 'gyro');
+  const h = d.dispatch({ type: 'sky.goto', payload: { raDeg: 5, decDeg: 6 } });
+  assert.equal(gyroStopped, 1, 'a flight stops gyro tracking: two loops never drive the sky');
+  rig.flights.at(-1).steer();
+  const rh = await h;
+  assert.equal(rh.status, 'superseded', 'a flight something else steered away from');
+  readable(rh);
+  // From a link, Back or Forward: no new history entry.
+  const before = rig.pushes();
+  const u = d.dispatch({ type: 'sky.goto', payload: { raDeg: 5, decDeg: 6 }, source: 'url' });
+  rig.flights.at(-1).land();
+  assert.equal((await u).status, 'applied');
+  assert.equal(rig.pushes(), before, 'restoring a view never adds history');
+  // In 3-D the sky is not there to move.
+  acquireView('cosmos', () => {});
+  const r3 = await d.dispatch({ type: 'sky.goto', payload: { raDeg: 5, decDeg: 6 } });
+  assert.equal(r3.status, 'unsupported');
+  readable(r3);
+  releaseView('cosmos');
+  assert.equal(viewOwner(), null);
+  // No sky yet: the newest target waits for it; no sky ever: unsupported.
+  const late = navRig({ ready: false });
+  const dl = createDispatcher(late.deps);
+  const w1 = dl.dispatch({ type: 'sky.goto', payload: { raDeg: 1, decDeg: 1 } });
+  const w2 = dl.dispatch({ type: 'sky.goto', payload: { raDeg: 2, decDeg: 2 } });
+  assert.equal((await w1).status, 'superseded', 'only the newest target waits for the sky');
+  late.becomeReady();
+  await tick();
+  assert.equal(late.flights.length, 1);
+  assert.equal(late.flights[0].ra, 2);
+  late.flights[0].land();
+  assert.equal((await w2).status, 'applied');
+  late.becomeUnavailable();
+  const none = await dl.dispatch({ type: 'sky.goto', payload: { raDeg: 1, decDeg: 1 } });
+  assert.equal(none.status, 'unsupported');
+  readable(none);
+  assert.equal(viewOwner(), null);
+});
+
+await test('commands: a slow selection never lands after the user moved on (search, tap lookup, select, close)', async () => {
+  const { createDispatcher } = await import('../js/commands.js');
+  const rig = navRig();
+  const d = createDispatcher(rig.deps);
+  /** @type {((v: any) => void)[]} */
+  const slow = [];
+  let network = 0;
+  d.installPorts({
+    ...rig.ports,
+    resolveSearch: (q, { onNetwork }) => new Promise((resolve) => { onNetwork?.(); slow.push(resolve); }),
+    lookupObject: () => new Promise((resolve) => slow.push(resolve))
+  });
+  // Search for A (slow), then select B: A's answer arrives and changes nothing.
+  const a = d.dispatch({ type: 'search.run', payload: { query: 'HD 1' } }, { onNetwork: () => network++ });
+  assert.equal(network, 1, 'the caller hears when a search goes to the network');
+  const b = await d.dispatch({ type: 'object.select', payload: { record: { name: 'B', ra: 50, dec: 5 }, fovDeg: 0.8 } });
+  assert.equal(b.status, 'applied');
+  slow[0]({ ok: true, hit: { kind: 'resolved', raDeg: 10, decDeg: 10, fovDeg: 0.6, record: { name: 'A', ra: 10, dec: 10 }, label: 'A', name: 'A' } });
+  const ra = await a;
+  assert.equal(ra.status, 'superseded');
+  readable(ra);
+  assert.deepEqual(rig.calls.filter((c) => c[0] === 'show').map((c) => c[1]), ['B'], 'the panel shows B only');
+  assert.deepEqual(rig.flights.map((f) => f.ra), [50], 'the view never flies to A');
+  // A tap's lookup, then the panel is closed: the late answer does not reopen it.
+  const t = d.dispatch({ type: 'object.lookup', payload: { raDeg: 20, decDeg: 20 } });
+  assert.deepEqual(rig.calls.at(-1), ['loading'], 'the panel says it is loading at once');
+  await d.dispatch({ type: 'object.close' });
+  slow[1]({ ok: true, record: { name: 'Tapped', ra: 20, dec: 20 } });
+  assert.equal((await t).status, 'superseded');
+  assert.ok(!rig.calls.some((c) => c[0] === 'show' && c[1] === 'Tapped'), 'a closed panel stays closed');
+  // A lookup that is still current shows its record; one that fails closes the panel and says why.
+  const t2 = d.dispatch({ type: 'object.lookup', payload: { raDeg: 20, decDeg: 20, radiusDeg: 5 / 3600 } });
+  slow[2]({ ok: true, record: { name: 'Star', ra: 20, dec: 20 } });
+  assert.equal((await t2).status, 'applied');
+  assert.deepEqual(rig.calls.at(-1), ['show', 'Star']);
+  const t3 = d.dispatch({ type: 'object.lookup', payload: { raDeg: 20, decDeg: 20 } });
+  slow[3]({ ok: false, reason: 'No details are available for that object right now.' });
+  const r3 = await t3;
+  assert.equal(r3.status, 'failed');
+  assert.equal(r3.reason, 'No details are available for that object right now.');
+  assert.deepEqual(rig.calls.at(-1), ['close']);
+  // Two searches: only the second one's answer counts.
+  const s1 = d.dispatch({ type: 'search.run', payload: { query: 'first' } });
+  const s2 = d.dispatch({ type: 'search.run', payload: { query: 'second' } });
+  slow[5]({ ok: false, code: 'not-found', reason: 'No results found for "second".' });
+  slow[4]({ ok: true, hit: { kind: 'resolved', raDeg: 1, decDeg: 1, fovDeg: 0.6, record: null, label: 'first', name: 'first' } });
+  assert.equal((await s1).status, 'superseded');
+  const r2 = await s2;
+  assert.deepEqual([r2.status, r2.code, r2.reason], ['failed', 'not-found', 'No results found for "second".']);
+  assert.equal(rig.flights.length, 1, 'neither search moved the view');
+  const { viewOwner, releaseView } = await import('../js/cameraowner.js');
+  releaseView('flight');
+  assert.equal(viewOwner(), null);
+});
+
+await test('commands: a search flies and opens the panel through the same commands, and fails in words', async () => {
+  const { createDispatcher } = await import('../js/commands.js');
+  const { releaseView } = await import('../js/cameraowner.js');
+  const rig = navRig();
+  const d = createDispatcher(rig.deps);
+  const answers = {
+    '10.5 41.2': { ok: true, hit: { kind: 'coordinates', raDeg: 10.5, decDeg: 41.2, fovDeg: 0.6, record: null, label: '10.5000, 41.2000', name: null } },
+    m31: { ok: true, hit: { kind: 'local', raDeg: 10.68, decDeg: 41.27, fovDeg: 3, record: { name: 'Andromeda Galaxy', typeLabel: 'Galaxy', ra: 10.68, dec: 41.27 }, label: 'Andromeda Galaxy', name: 'Andromeda Galaxy' } },
+    zz: { ok: false, code: 'offline', reason: "Search can't reach the name service — you appear to be offline. Try a suggestion or coordinates." },
+    broken: { ok: true, hit: { kind: 'resolved', raDeg: NaN, decDeg: 0, fovDeg: 0.6, record: null, label: 'x', name: 'x' } }
+  };
+  d.installPorts({ ...rig.ports, resolveSearch: async (q) => answers[q] });
+  const c = await d.dispatch({ type: 'search.run', payload: { query: '10.5 41.2' } });
+  assert.equal(c.status, 'applied');
+  assert.equal(c.value.kind, 'coordinates');
+  assert.deepEqual([rig.flights[0].ra, rig.flights[0].dec, rig.flights[0].fov], [10.5, 41.2, 0.6]);
+  assert.ok(!rig.calls.some((x) => x[0] === 'show'), 'coordinates open no panel');
+  assert.equal(rig.pushes(), 1, 'a search is a deliberate navigation');
+  const l = await d.dispatch({ type: 'search.run', payload: { query: 'm31' } });
+  assert.equal(l.status, 'applied');
+  assert.deepEqual(rig.calls.filter((x) => x[0] === 'show'), [['show', 'Andromeda Galaxy']]);
+  assert.equal(rig.flights[1].fov, 3);
+  const o = await d.dispatch({ type: 'search.run', payload: { query: 'zz' } });
+  assert.deepEqual([o.status, o.code], ['failed', 'offline']);
+  readable(o);
+  const x = await d.dispatch({ type: 'search.run', payload: { query: 'broken' } });
+  assert.equal(x.status, 'failed');
+  readable(x);
+  const throwing = createDispatcher(rig.deps);
+  throwing.installPorts({ resolveSearch: async () => { throw new Error('HTTP 500 from somewhere'); } });
+  const t = await throwing.dispatch({ type: 'search.run', payload: { query: 'q' } });
+  assert.equal(t.status, 'failed');
+  readable(t);
+  const noPorts = await createDispatcher(rig.deps).dispatch({ type: 'search.run', payload: { query: 'q' } });
+  assert.equal(noPorts.status, 'unsupported', 'a command whose module is not there');
+  readable(noPorts);
+  for (const f of rig.flights) f.land();
+  releaseView('flight');
+});
+
+await test('commands: time, band, projection, tours and scenes each go through their one function', async () => {
+  const { createDispatcher, PLAY_MAX } = await import('../js/commands.js');
+  const { viewOwner, releaseView } = await import('../js/cameraowner.js');
+  const rig = navRig();
+  const d = createDispatcher(rig.deps);
+  const played = [], toured = [], entered = [];
+  /** @type {((ok: boolean) => void)[]} */
+  const loads = [];
+  d.installPorts({
+    ...rig.ports,
+    setPlayback: (s) => played.push(s),
+    flyTour: (stop, signal) => new Promise((resolve) => { toured.push(stop); signal.addEventListener('abort', () => resolve(false)); loads.push(resolve); }),
+    sceneAvailable: (s) => s !== 'universe-map',
+    enterScene: (s) => new Promise((resolve) => { entered.push(s); loads.push(resolve); })
+  });
+  assert.equal((await d.dispatch({ type: 'time.set', payload: { timeUtc: '2031-05-04T03:02:01.000Z' } })).status, 'applied');
+  assert.equal((await d.dispatch({ type: 'time.set', payload: { timeUtc: '+010000-01-01T00:00:00.000Z' } })).status, 'applied', 'any instant the clock can hold');
+  assert.equal((await d.dispatch({ type: 'time.set', payload: { timeUtc: null } })).status, 'applied');
+  assert.deepEqual(rig.calls.filter((c) => c[0] === 'time'), [['time', '2031-05-04T03:02:01.000Z'], ['time', '+010000-01-01T00:00:00.000Z'], ['time', null]]);
+  for (const s of [3600, 0, 0.5, PLAY_MAX * (1 + 1e-12)]) assert.equal((await d.dispatch({ type: 'time.play', payload: { speed: s } })).status, 'applied');
+  assert.deepEqual(played, [3600, 0, 0, PLAY_MAX], 'below 1x stops; the top of the slider is exactly the maximum');
+  assert.equal((await d.dispatch({ type: 'survey.select', payload: { surveyId: 'P/Gaia/color' } })).status, 'applied');
+  assert.equal((await d.dispatch({ type: 'survey.select', payload: { surveyId: 'P/DSS2/color', fadeMs: 900 } })).status, 'applied');
+  assert.deepEqual(rig.calls.filter((c) => c[0] === 'rail' || c[0] === 'fade'), [['rail', 400, { settle: true }], ['fade', 'P/DSS2/color', 900]]);
+  await d.dispatch({ type: 'sky.setProjection', payload: { projection: 'STG' } });
+  await d.dispatch({ type: 'sky.setProjection', payload: { projection: 'SIN' }, source: 'url' });
+  assert.deepEqual(rig.calls.filter((c) => c[0] === 'mode'), [['mode', 'inside', { announce: true }], ['mode', 'globe', { announce: false }]],
+    'a restored projection is not announced');
+  // A tour flight holds the view, adds history, and is superseded by the next press.
+  const stop = { name: 'Orion Nebula', caption: 'A stellar nursery.', raDeg: 83.82, decDeg: -5.39, fovDeg: 1.2, surveyId: 'P/DSS2/color' };
+  const p0 = rig.pushes();
+  const t1 = d.dispatch({ type: 'tour.fly', payload: { destination: stop }, source: 'tour' });
+  assert.equal(viewOwner(), 'flight');
+  const t2 = d.dispatch({ type: 'tour.fly', payload: { destination: { ...stop, name: 'Pleiades' } }, source: 'tour' });
+  assert.equal((await t1).status, 'superseded');
+  loads.at(-1)(true);
+  assert.equal((await t2).status, 'applied');
+  assert.equal(viewOwner(), null);
+  assert.deepEqual(toured.map((t) => t.name), ['Orion Nebula', 'Pleiades']);
+  assert.equal(rig.pushes(), p0 + 2);
+  // Scenes: entering adds history and is superseded by leaving before it loaded.
+  const e1 = d.dispatch({ type: 'scene.enter', payload: { scene: 'cosmic-web' } });
+  const e2 = d.dispatch({ type: 'scene.enter', payload: { scene: 'sky' } });
+  loads.at(-2)(true); loads.at(-1)(true);
+  assert.equal((await e1).status, 'superseded');
+  assert.equal((await e2).status, 'applied');
+  assert.deepEqual(entered, ['cosmic-web', 'sky']);
+  assert.equal(rig.pushes(), p0 + 3, 'entering a scene adds history; leaving does not');
+  const um = await d.dispatch({ type: 'scene.enter', payload: { scene: 'universe-map' } });
+  assert.equal(um.status, 'unsupported');
+  readable(um);
+  const e3 = d.dispatch({ type: 'scene.enter', payload: { scene: 'cosmic-web' } });
+  loads.at(-1)(false);
+  const r3 = await e3;
+  assert.equal(r3.status, 'failed', 'a scene that could not open');
+  readable(r3);
+  assert.ok(rig.notes() > 0, 'changes are announced for the address');
+  releaseView('flight');
+});
+
+await test('commands: view.apply restores scene, band, projection, selection and view through the same commands, skipping what already matches', async () => {
+  const { createDispatcher } = await import('../js/commands.js');
+  const { releaseView } = await import('../js/cameraowner.js');
+  const rig = navRig();
+  const d = createDispatcher(rig.deps);
+  d.installPorts({ ...rig.ports, sceneAvailable: () => true, enterScene: async () => true });
+  const p0 = rig.pushes();
+  const r = d.dispatch({ type: 'view.apply', payload: {
+    scene: 'sky', sky: { raDeg: 10.68, decDeg: 41.27, fovDeg: 3 }, projection: 'STG', surveyId: 'P/Gaia/color',
+    selection: { name: 'Andromeda Galaxy', ra: 10.68, dec: 41.27 }
+  }, source: 'url' });
+  await tick();
+  rig.flights.at(-1).land();
+  assert.equal((await r).status, 'applied');
+  assert.deepEqual(rig.calls.map((c) => c[0]), ['mode', 'rail', 'show', 'goto', 'fov']);
+  assert.equal(rig.pushes(), p0, 'Back and Forward add no history');
+  // The same target again: nothing to do, nothing done.
+  rig.calls.length = 0;
+  const again = await d.dispatch({ type: 'view.apply', payload: {
+    scene: 'sky', sky: { raDeg: 10.68, decDeg: 41.27, fovDeg: 3 }, projection: 'STG', surveyId: 'P/Gaia/color',
+    selection: { name: 'Andromeda Galaxy', ra: 10.68, dec: 41.27 }
+  }, source: 'url' });
+  assert.equal(again.status, 'applied');
+  assert.deepEqual(rig.calls, [], 'already there');
+  // An entry with no selection closes the panel; one without a selection field leaves it.
+  await d.dispatch({ type: 'view.apply', payload: { surveyId: 'P/Gaia/color' }, source: 'url' });
+  assert.deepEqual(rig.calls, []);
+  await d.dispatch({ type: 'view.apply', payload: { selection: null }, source: 'url' });
+  assert.deepEqual(rig.calls, [['close']]);
+  releaseView('flight');
 });
 
 // ------------------------------------------------------------- summary ---

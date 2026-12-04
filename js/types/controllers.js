@@ -12,11 +12,13 @@
 //   camera, navigation  Camera, Navigator, AttachInput: js/types/map-engine.js
 
 /**
- * One owner of the view at a time: acquiring it evicts whoever held it.
+ * One owner of the view at a time: acquiring it evicts whoever held it, and
+ * manual input evicts an owner that yields to it.
  * @typedef {Object} ViewOwnership
- * @property {(name: string, onEvict?: () => void) => void} acquireView
+ * @property {(name: string, onEvict?: (reason: 'evicted' | 'manual') => void, opts?: {yields?: readonly ('pan' | 'zoom')[]}) => void} acquireView
  *           The previous owner's onEvict runs first; acquiring for the current owner only refreshes its evictor.
  * @property {(name: string) => void} releaseView  only if `name` holds it
+ * @property {(kind: 'pan' | 'zoom') => void} manualInput  the person moved the view by hand
  * @property {() => string | null} viewOwner
  */
 
