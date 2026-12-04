@@ -22,7 +22,7 @@ against that specification before the journey resumes.
 | Andromeda's model (decision 42); the round glow is its stopgap | Model not started; stopgap glow built |
 | The Moon's position (decision 22) | Built: ELP-2000/82 as truncated by Meeus (ch. 47) on TT, IAU 1976 precession to J2000 (js/planets.js). Horizons run 47286279753, 1900-2100: worst 24.8 km in 2000-2050 (was 1,794 km), 65.7 km in 1900-1950; direction within 0.6′ |
 | 4. Solar System (bodies, orbits, small bodies, spacecraft) | Built (fixture-proven): true-size lit spheres at the app clock (radii checked against Horizons, run 47287480640), orbit guides, the Sun as an H8 star, small bodies by Kepler at the clock, spacecraft markers, H2/H3 markers. The builders now write the shared formats; clean runs: smallbodies 47287806311 (85,945 bodies), spacecraft 47287810030 (8 items) |
-| 5. Earth and Moon globes from real imagery | Not started (next: licence and source file verified on a runner first) |
+| 5. Earth and Moon globes from real imagery | Built: Earth turned by GMST at the app clock (the sky view's own sidereal time), the Moon with longitude 0 toward Earth (libration not modelled, said in the legend); pictures sampled per fragment by longitude and latitude. Imagery: NASA's hosts are unreachable from the runner (run 47289515600), so the public-domain NASA originals come from Wikimedia Commons, licence, credit and sha1 read in probe run 47291944568: Earth, Blue Marble land surface (8192 x 4096, sha1 2038d723...) scaled to 2048 x 1024, 260,208 bytes; Moon, SVS CGI Moon Kit LROC colour (27360 x 13680, sha1 ad0cce66...) scaled to 1024 x 512, 97,742 bytes. Clean runs 47292152088, 47292406430 (the latter logs the pictures). Not yet published |
 | 6. Lift-off and landing | Not started; needs js/app.js and js/viewstate.js (other owners) |
 | 7. Ladder, flights (Navigator), "Dive to Earth" | Not started |
 
@@ -211,8 +211,8 @@ Fade ranges are camera distances (log10 m) unless "eye from X" (H4).
 | Feeds | File / source | State |
 |---|---|---|
 | Sky | existing HiPS surveys | exists |
-| Earth texture | `earth_color` image (contract layer exists) from NASA Blue Marble Next Generation, public domain | **new data**: builder not started (solsys note). Fallback now: assets/earth_land.png (Natural Earth land mask, public domain) as a two-tone globe |
-| Moon texture | NASA LRO LROC WAC colour mosaic (NASA SVS CGI Moon Kit), public domain | **new data** and a contract addition: a `moon_color` image layer in tools/universe/contract.py and FORMATS.md 4 |
+| Earth texture | `earth_color` image from NASA Blue Marble (2002) via Wikimedia Commons, public domain | built: tools/universe/builders/globes.py, 2048 x 1024, 260,208 bytes; the fixture keeps the Natural Earth land mask (128 x 64) |
+| Moon texture | NASA LRO LROC WAC colour (NASA SVS CGI Moon Kit) via Wikimedia Commons, public domain | built: `moon_color` image layer (contract.py, FORMATS.md 4), 1024 x 512, 97,742 bytes |
 | Sun, Moon, planets | js/planets.js at the app clock | exists; measured errors: Moon up to 1,794 km (1.03 Moon radii), Jupiter 0.93 million km, Saturn 3.05 million km (run 47071972608) |
 | Body radii, Moon orientation | solsys_facts.json | **new data**: the file was cut to defined constants; radii (IAU WGCCRE 2015, Archinal et al. 2018) must be re-verified on a runner. Until then only Earth (units.js) and the Moon need a radius; the planets are markers only |
 | Orbits | sampled from js/planets.js over one period, int32 lattice 1e-5 AU about the Sun | engine-computed |

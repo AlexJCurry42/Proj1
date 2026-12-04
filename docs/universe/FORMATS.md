@@ -122,10 +122,13 @@ File entry: `id, path (= id + extension), format (upc1|sbf1|json|image), layer, 
 count, unit, origin, simulated, bytes, sha256, license, credit_ids` plus `decoded_sha256` (UPC1)
 or `width, height, media_type` (image). `tier` is an integer for UPC1 files and null otherwise
 (demo stage). Files are ordered by layer, then tier, then id. Layers and their unit/origin are fixed in
-tools/universe/contract.py: earth_color, smallbodies, spacecraft, stars_near, stars_bright, stars_named,
+tools/universe/contract.py: earth_color, moon_color, smallbodies, spacecraft, stars_near, stars_bright, stars_named,
 milkyway_model, milkyway_stars, milkyway_sim (simulated), andromeda_stars, andromeda_sim (simulated),
 localvolume, web_real, web_fill (simulated), clusters, structures, landmarks. Region-tiered layers
 add `healpix_order` and `region` to their entries (section 2a).
+The image layers (earth_color, moon_color) are equirectangular JPEG or PNG, 2:1, centred on
+longitude 0, top row north; the Moon's longitude 0 is the mean sub-Earth point (built by
+tools/universe/builders/globes.py, which names them in `images` of its manifest fragment).
 Apply the equal-fraction rule only to web_real and web_fill; every web_fill tier boundary is
 also a web_real tier boundary.
 

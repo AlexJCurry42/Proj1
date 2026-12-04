@@ -3693,6 +3693,9 @@ await scenario('universe map: Earth is a globe with its picture, turned by the a
   // The same place at its midnight is on the night side.
   const night = await lookDown('2026-06-21T11:00:00Z', 0, -160);
   assert(night[0] + night[1] + night[2] < 0.25 * (pacific[0] + pacific[1] + pacific[2]), `the mid-Pacific at its midnight is dark: ${night}`);
+  // What the pictures are, in plain words, while Earth and the Moon are in view.
+  assert(await page.evaluate(() => [...document.querySelectorAll('#cosmos-legend p')].some((p) => !p.hidden && /cloud-free/.test(p.textContent) && /rocking/.test(p.textContent))),
+    'the legend says Earth\'s picture is cloud-free and the Moon\'s rocking is not shown');
   if (shots) {
     await page.evaluate(async () => {
       const { setAppTime } = await import('./js/clock.js');

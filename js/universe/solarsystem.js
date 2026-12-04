@@ -26,7 +26,9 @@ import { BODIES } from './bodies.js';
  */
 export const SOLAR_SYSTEM_ACCURACY = 'Sun, planets and Moon: true sizes, placed for the time shown. Their positions are computed: '
   + 'the Moon to within 70 km, the planets to within about 2 million km (Jupiter) and 8 million km (Saturn) between 1900 and 2100, '
-  + 'measured against NASA JPL\'s Horizons. The planets\' colours are only tints; their surfaces are not drawn.';
+  + 'measured against NASA JPL\'s Horizons. Earth and the Moon wear real pictures: Earth a cloud-free composite of '
+  + 'satellite pictures, turned with the clock so its day and night are the real ones; the Moon from the Lunar Reconnaissance '
+  + 'Orbiter, its near side to Earth, without the slight rocking the real Moon shows. The other planets\' colours are only tints.';
 
 /** The Sun's name anchors the Solar System's scene, then gives way to Earth's (log10 m: where the belts have faded, rule H4). */
 export const SUN_NAME_MAX_LOG_D = 15.5;
