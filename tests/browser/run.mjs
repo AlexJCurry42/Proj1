@@ -4526,9 +4526,13 @@ await scenario('service worker: offline start, and a slow network falls back to 
     await mark('after the session');
     SRV.down = true;
     const routed = ctx.__skyRouted;
+    SRV.log = [];
+    const tOff = Date.now();
     await page.reload();
     await page.waitForFunction(() => window.__aladin, null, { timeout: 60000 })
       .catch(() => offlineBootFailed(page, 'offline start failed: '));
+    regTrail.push(`offline reload asked: ${SRV.log.filter((r) => r.p === '/' || r.p === '/sw.js' || r.q.startsWith('?v=')).map((r) => `${r.t - tOff} ${r.p}${r.q}`).join(', ')}`);
+    regTrail.push(`console: ${page.__console.filter((l) => /servic|worker|regist|sw\.js/i.test(l)).slice(-6).join(' / ')}`);
     assert(await page.evaluate(() => !!navigator.serviceWorker.controller && !!document.getElementById('spectrum-rail')),
       'offline start: the page must be the installed app, under the worker');
     await mark('offline, booted');
