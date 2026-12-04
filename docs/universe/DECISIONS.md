@@ -129,6 +129,52 @@ document's recommendation differs from a decision here, this file wins.
     browser engines before the live branch moves, the checks that run on the
     live branch afterwards read to the end, and a live-site check after each
     deployment.
+### Rulings on the specification's conflicts (4 December 2026)
+
+Each settles the ledger item named (docs/ROADMAP-IMPLEMENTATION.md, O1 to
+O12). The specification is docs/MASTER-SPEC.md, committed unchanged at the
+owner's choice.
+
+30. **O1, reduced motion: animations stay always on.** Decision 9 stands;
+    the OS reduce-motion setting is not consulted and no three-way
+    preference is added. The specification's motion criteria (4.2, 4.4
+    third criterion, the "reduced motion" line of the definition of done)
+    are recorded as deliberately not met.
+31. **O2, the simulated fill: kept, on by default.** The map opens with the
+    labelled fill showing; "real data only" is the switch. It stays visibly
+    different, flagged in the data and explained in the legend.
+32. **O4, sound effects: off by default.** One switch turns them on and the
+    choice is remembered; a person who already has a saved preference keeps
+    it.
+33. **O4, the Easter-egg track: kept untouched, licence unresolved.** The
+    licence audit lists it as an open item that blocks any commercial use.
+34. **O6, the edge of the observable universe: the sphere stays at its true
+    distance, reworded** as the calculated limit of what light has had time
+    to reach us (a model), not a wall and not the edge of the data.
+35. **O7, units: light-years by default, with a setting** for parsecs and
+    scientific notation. This replaces "no parsecs on screen".
+36. **O8, data loading: a light overview first, the rest on demand,** up to
+    the full data where the device can hold it, within the specification's
+    memory and frame-rate budgets. Every device can still reach everything.
+    This replaces decision 15 ("full data on every device" up front).
+37. **O9, one 3-D engine: the Map of the universe replaces the cosmic web,**
+    which is removed when the map is released to everyone.
+38. **O10, the Milky Way: the detailed model is brought back** (un-deferred),
+    with its one million real stars and the rest simulated and labelled, as
+    in decision 23. The Andromeda model and its stars stay deferred
+    (decision 24) until the owner says otherwise.
+39. **O11, backend and accounts: the README's promise stays absolute** ("no
+    accounts, no backend, no tracking, ever"). The specification's optional
+    online assistant, telemetry and paid tiers are dropped from the plan;
+    PP-08 is limited to its deterministic, offline command assistant, and
+    PP-10 to what needs no account, payment or analytics.
+40. **O12, sky and map: continuous travel with an explicit dissolve at the
+    hand-over, and a small always-visible label** saying whether the view is
+    observed sky or the 3-D map.
+41. **O5, the release gate's two repository settings** (Pages source and
+    branch protection) remain the owner's to change; until then the project
+    manager applies decision 29.
+
 22. **Approved to go ahead:** tone mapping; the 6dFGS, 2MRS and Milliquas
     surveys; the fingers-of-God correction in the data build; fixing the
     Moon's position; offline caching and background decoding of the map
