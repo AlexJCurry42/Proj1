@@ -58,8 +58,54 @@ SEARCHES = {
 METADATA_KEYS = ("LicenseShortName", "UsageTerms", "License", "Copyrighted", "Credit", "Artist", "ImageDescription",
                  "DateTimeOriginal")
 
-# The chosen files, pinned after a probe was read (filled in from a probe run's report).
-CHOSEN: dict[str, dict] = {}
+# The chosen files, pinned after a probe was read (run 47291944568, 2026-12-04;
+# NASA's guidelines read in run 47289515600). Both centred on longitude 0.
+LICENSE = ("U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'; NASA's media guidelines: texture maps 'generally are not subject to copyright in the United States'")
+CHOSEN: dict[str, dict] = {
+    "earth_color": {
+        # Blue Marble: Land Surface, Shallow Water, and Shaded Topography (NASA Visible Earth, 2002),
+        # the east and west halves joined on Commons; 8192 x 4096, 6,121,672 bytes.
+        "title": "File:Whole world - land and oceans.jpg",
+        "sha1": "2038d723d825d9cc7612d34d42704ad5bcf9219c",
+        "max_source_bytes": 8_000_000,
+        "commons_licence": "Public domain",
+        "width": 2048,
+        "max_bytes": 900_000,
+        "license": LICENSE,
+        "credit_id": "nasa_blue_marble",
+        "credit": {
+            "short": "NASA Visible Earth (Blue Marble)",
+            "text": "Earth: NASA Earth Observatory / Goddard Space Flight Center, Blue Marble: Land Surface, "
+                    "Shallow Water, and Shaded Topography (2002), via Wikimedia Commons.",
+            "url": "https://commons.wikimedia.org/wiki/File:Whole_world_-_land_and_oceans.jpg",
+            "license": LICENSE,
+        },
+        "accuracy": "A cloud-free composite of satellite pictures, released in 2002, about 20 km a pixel; "
+                    "the globe turns with the app clock.",
+    },
+    "moon_color": {
+        # CGI Moon Kit colour map (NASA SVS 4720, Ernie Wright, Noah Petro), from LROC WAC;
+        # 27360 x 13680, 518,090,428 bytes as a TIFF.
+        "title": "File:CGI Moon Kit - Lroc color poles.tif",
+        "sha1": "ad0cce66767381af5f09eca917da7a8dd9e42ab3",
+        "max_source_bytes": 600_000_000,
+        "commons_licence": "Public domain",
+        "width": 1024,
+        "max_bytes": 300_000,
+        "license": LICENSE,
+        "credit_id": "nasa_svs_moon_kit",
+        "credit": {
+            "short": "NASA SVS CGI Moon Kit (LRO)",
+            "text": "Moon: NASA's Scientific Visualization Studio (Ernie Wright, Noah Petro), CGI Moon Kit, "
+                    "colour from the Lunar Reconnaissance Orbiter Camera (NASA/GSFC/Arizona State University), "
+                    "via Wikimedia Commons.",
+            "url": "https://svs.gsfc.nasa.gov/4720/",
+            "license": LICENSE,
+        },
+        "accuracy": "A colour map from the Lunar Reconnaissance Orbiter, about 11 km a pixel; the near side faces "
+                    "Earth, without the slight rocking (libration) the real Moon shows.",
+    },
+}
 
 
 def image_size(data: bytes) -> tuple[int, int, str]:
@@ -127,15 +173,17 @@ def probe(log) -> int:
     return 0
 
 
-def scaled_jpeg(data: bytes, width: int) -> bytes:
-    """The original scaled to `width` x `width`/2 (Lanczos, sRGB as stored), baseline JPEG at quality 85."""
+def scaled_jpeg(data: bytes, width: int) -> tuple[bytes, int, int]:
+    """The original (JPEG or TIFF) scaled to `width` x `width`/2 (Lanczos, colours as stored), as a baseline
+    JPEG at quality 85, with the original's width and height."""
     from PIL import Image  # noqa: PLC0415  (only the build needs Pillow)
-    Image.MAX_IMAGE_PIXELS = 400_000_000   # the Earth original is 24,000 x 12,000: a known file, pinned by sha1
+    Image.MAX_IMAGE_PIXELS = 400_000_000   # the Moon original is 27,360 x 13,680: a known file, pinned by sha1
     with Image.open(io.BytesIO(data)) as im:
-        small = im.convert("RGB").resize((width, width // 2), Image.Resampling.LANCZOS)
+        w0, h0 = im.size
+        small = im.convert("RGB").resize((width, width // 2), Image.Resampling.LANCZOS, reducing_gap=3.0)
     out = io.BytesIO()
     small.save(out, "JPEG", quality=85, optimize=True)
-    return out.getvalue()
+    return out.getvalue(), w0, h0
 
 
 def build(report: Report) -> int:
@@ -151,9 +199,8 @@ def build(report: Report) -> int:
         data = net.fetch(ii["url"], timeout=600.0, retries=3, max_bytes=c["max_source_bytes"])
         sha1 = hashlib.sha1(data).hexdigest()
         report.check(f"{layer}: the pinned original", sha1 == c["sha1"], f"sha1 {sha1}, {len(data):,} bytes")
-        w0, h0, _ = image_size(data)
+        jpeg, w0, h0 = scaled_jpeg(data, c["width"])
         report.check(f"{layer}: equirectangular, 2:1", w0 == 2 * h0, f"{w0} x {h0}")
-        jpeg = scaled_jpeg(data, c["width"])
         w, h, media = image_size(jpeg)
         report.check(f"{layer}: a modest size", len(jpeg) <= c["max_bytes"], f"{len(jpeg):,} bytes, {w} x {h}")
         name = f"{layer}_{w}.jpg"
