@@ -8,7 +8,7 @@
 
 import { SHELL_VERSION } from './version.js';
 import { closeLightbox } from './lightbox.js';
-import { closeDetailPanel } from './detailpanel.js';
+import { dispatch } from './commands.js';
 
 /**
  * An element index.html always has (the same lookup, typed as present).
@@ -49,7 +49,7 @@ export function initKeyboard() {
       // precedence chain now (below About, above the detail panel).
       const timePanel = document.getElementById('time-panel');
       if (timePanel && !timePanel.hidden) { timePanel.hidden = true; return; }
-      if (!detailPanel().hidden) closeDetailPanel();
+      if (!detailPanel().hidden) void dispatch({ type: 'object.close' });
       return;
     }
     if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;

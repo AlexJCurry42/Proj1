@@ -1,11 +1,12 @@
 // Project Planetarium — a tap on the sky: the object's own record, or a
-// SIMBAD lookup around the tapped position. (Split out of js/app.js
-// unchanged.)
+// SIMBAD lookup around the tapped position. Each tap is a command
+// (js/commands.js: object.select, object.lookup, object.close), so a slow
+// lookup that a newer tap, search or close overtook changes nothing.
 
 import { showToast } from './toast.js';
-import { renderDetailPanel, showDetailLoading, closeDetailPanel, currentDetailEpoch } from './detailpanel.js';
 import { fetchSimbadNear, humanObjectType } from './simbad.js';
 import { tappedSourceRecord } from './tappedsource.js';
+import { dispatch, installPorts } from './commands.js';
 
 // A tapped catalogue source is matched to SIMBAD within this radius (5"):
 // generous for Gaia's 2016 epoch against SIMBAD's J2000 positions for all
@@ -22,19 +23,49 @@ const NO_SIMBAD_MATCH = 'no SIMBAD object within 5″ of this position';
 const SIMBAD_NOT_CHECKED = 'SIMBAD could not be checked for a match just now';
 const TAP_NO_DETAILS_MSG = 'No details are available for that object right now.';
 
+/**
+ * The object.lookup command's work: SIMBAD around a position. Whatever goes
+ * wrong (nothing in SIMBAD there, SIMBAD unreachable or refusing the query,
+ * the device offline), a tapped source's own catalogue record is the honest
+ * answer, not an error; without one, the one sentence.
+ * @param {{ raDeg: number, decDeg: number, radiusDeg?: number, fallback?: import('./detailpanel.js').DetailObject }} where
+ * @returns {Promise<import('./types/navigation.js').LookupOutcome>}
+ */
+async function lookupNear({ raDeg, decDeg, radiusDeg, fallback }) {
+  try {
+    const rec = await fetchSimbadNear(raDeg, decDeg, radiusDeg);
+    const typeLabel = await humanObjectType(rec.otype);
+    return { ok: true, record: {
+      name: rec.name,
+      typeLabel,
+      ra: rec.ra,
+      dec: rec.dec,
+      mag: rec.mag,
+      spType: rec.spType,
+      // What the parallax supports: a distance, or why there is none (js/parallax.js).
+      distanceText: rec.distance.text,
+      // The lookup names the mirror that actually answered.
+      source: rec.source || 'SIMBAD (CDS Strasbourg), via SIMBAD TAP cone search'
+    } };
+  } catch (err) {
+    if (fallback) {
+      const noMatch = /** @type {{noMatch?: boolean} | null} */ (err)?.noMatch;
+      return { ok: true, record: { ...fallback, source: `${fallback.source}; ${noMatch ? NO_SIMBAD_MATCH : SIMBAD_NOT_CHECKED}` } };
+    }
+    console.warn('Object lookup failed:', err);
+    return { ok: false, reason: TAP_NO_DETAILS_MSG };
+  }
+}
+
 /** @param {import('./types/sky-engine.js').SkyEngine} aladin */
 export function initSkyTap(aladin) {
-  // ----------------------------------------------------- Object detail UX ---
-  // Tap sequence token: two quick taps launch two SIMBAD lookups, and on a
-  // slow connection the FIRST can resolve last — without the token it would
-  // overwrite the newer panel (or reopen one the user already dismissed).
-  let tapSeq = 0;
+  installPorts({ lookupObject: lookupNear });
   aladin.on('objectClicked', async (object) => {
-    tapSeq++; // every tap supersedes any lookup still in flight
-    if (!object) { closeDetailPanel(); return; }
+    // Every tap supersedes any lookup still in flight (the selection lane).
+    if (!object) { void dispatch({ type: 'object.close' }); return; }
     const data = object.data || {};
     if (data._detail) {
-      renderDetailPanel(data._detail);
+      void dispatch({ type: 'object.select', payload: { record: data._detail } });
       return;
     }
     // Anything without pre-built detail is a raw hit on the progressive
@@ -42,50 +73,29 @@ export function initSkyTap(aladin) {
     // resolved on demand via SIMBAD TAP. Different catalogue sources expose
     // their position under different keys, so try the common ones and
     // validate before querying.
-    const token = tapSeq;
-    showDetailLoading();
-    // Two staleness guards: the tap token (a newer TAP), and the shared
-    // panel epoch (a newer render from ANY writer — search, suggestion —
-    // or a dismissal; epoch captured after our own loading render).
-    const epoch = currentDetailEpoch();
-    const stale = () => token !== tapSeq || epoch !== currentDetailEpoch();
     const own = tappedSourceRecord(object);
-    try {
-      /** @param {unknown[]} v */
-      const num = (...v) => v.filter((x) => x != null && x !== '').map(Number).find(Number.isFinite);
-      const ra = num(object.ra, data.ra, data.RA, data.RAJ2000, data.RA_ICRS);
-      const dec = num(object.dec, data.dec, data.DE, data.DEJ2000, data.DE_ICRS);
-      // A catalogue source carries a precise position: only an object
-      // within a few arcseconds of it is the same thing. (The 72" default,
-      // for a bare tap, would name whatever SIMBAD object lies nearest —
-      // at M31's centre an unrelated X-ray source for any faint star.)
-      const rec = await fetchSimbadNear(ra, dec, own ? PRECISE_TAP_RADIUS_DEG : undefined);
-      const typeLabel = await humanObjectType(rec.otype);
-      if (stale()) return;
-      renderDetailPanel({
-        name: rec.name,
-        typeLabel,
-        ra: rec.ra,
-        dec: rec.dec,
-        mag: rec.mag,
-        spType: rec.spType,
-        // What the parallax supports: a distance, or why there is none (js/parallax.js).
-        distanceText: rec.distance.text,
-        // The lookup names the mirror that actually answered.
-        source: rec.source || 'SIMBAD (CDS Strasbourg), via SIMBAD TAP cone search'
-      });
-    } catch (err) {
-      if (stale()) return;
-      // Whatever went wrong (nothing in SIMBAD at that position, SIMBAD
-      // unreachable or refusing the query, the device offline), the tapped
-      // source's own catalogue record is the honest answer, not an error.
+    /** @param {unknown[]} v */
+    const num = (...v) => v.filter((x) => x != null && x !== '').map(Number).find(Number.isFinite);
+    const ra = num(object.ra, data.ra, data.RA, data.RAJ2000, data.RA_ICRS);
+    const dec = num(object.dec, data.dec, data.DE, data.DEJ2000, data.DE_ICRS);
+    if (ra === undefined || dec === undefined || Math.abs(dec) > 90) {
+      // No usable position to ask SIMBAD about.
       if (own) {
-        renderDetailPanel({ ...own, source: `${own.source}; ${/** @type {{noMatch?: boolean} | null} */ (err)?.noMatch ? NO_SIMBAD_MATCH : SIMBAD_NOT_CHECKED}` });
+        void dispatch({ type: 'object.select', payload: { record: { ...own, source: `${own.source}; ${SIMBAD_NOT_CHECKED}` } } });
         return;
       }
-      console.warn('Object lookup failed:', err);
       showToast(TAP_NO_DETAILS_MSG, 'error');
-      closeDetailPanel();
+      void dispatch({ type: 'object.close' });
+      return;
     }
+    // A catalogue source carries a precise position: only an object within
+    // a few arcseconds of it is the same thing. (The 72" default, for a bare
+    // tap, would name whatever SIMBAD object lies nearest — at M31's centre
+    // an unrelated X-ray source for any faint star.)
+    const r = await dispatch({ type: 'object.lookup', payload: {
+      raDeg: ra, decDeg: dec,
+      ...(own ? { radiusDeg: PRECISE_TAP_RADIUS_DEG, fallback: own } : {})
+    } });
+    if (r.status === 'failed' && r.reason) showToast(r.reason, 'error');
   });
 }

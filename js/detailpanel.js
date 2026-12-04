@@ -1,5 +1,10 @@
-// Project Planetarium — the object detail panel: one panel, three async
-// writers kept in order by a shared epoch. (Split out of js/ui.js unchanged.)
+// Project Planetarium — the object detail panel. Every writer (search, a
+// picked suggestion, a tap, the ISS, Back and Forward) and every close goes
+// through the dispatcher (js/commands.js: object.select, object.lookup,
+// object.close), whose selection lane keeps them in order: a slow answer
+// never overwrites a newer panel or reopens a closed one. This module draws
+// the panel for it, and holds the record it shows (the selection in the view
+// state, js/navstate.js).
 
 import { SIMBAD_PAGE_URL } from './services.js';
 import { constellationAt } from './constellation.js';
@@ -11,14 +16,17 @@ import { cachedObserver } from './observer.js';
 import { appNow } from './clock.js';
 import { toSexagesimalRA, toSexagesimalDec } from './coordformat.js';
 import { makeSheetDraggable } from './gestures.js';
+import { dispatch, installPorts } from './commands.js';
+import { provideSelectionSource } from './navstate.js';
 
 // index.html always has the panel and its content element.
 const detailPanel = () => /** @type {HTMLElement} */ (document.getElementById('detail-panel'));
 const detailContent = () => /** @type {HTMLElement} */ (document.getElementById('detail-content'));
 
 /**
- * What the panel shows for one object. Writers: the sky tap (js/app.js),
- * search (js/searchui.js), the ISS (js/iss.js).
+ * What the panel shows for one object. Writers, all through the dispatcher:
+ * the sky tap (js/skytap.js), search (js/searchui.js), the ISS (js/iss.js),
+ * Back and Forward (js/commands.js view.apply).
  * @typedef {Object} DetailObject
  * @property {string} [name]
  * @property {string[]} [aliases]
@@ -36,16 +44,12 @@ const detailContent = () => /** @type {HTMLElement} */ (document.getElementById(
  * @property {import('./render3d.js').RenderEntry} [render]
  */
 
-// The detail panel has THREE async writers (sky tap, search submit,
-// suggestion pick) — each guards against itself, but only a SHARED epoch
-// can stop a slow writer from overwriting a newer one's panel (or
-// reopening a dismissed one). Every render/close bumps it; every async
-// writer captures it before awaiting and re-checks before rendering.
-let detailEpoch = 0;
-export const currentDetailEpoch = () => detailEpoch;
+// The record on screen, or null while the panel is closed or loading.
+/** @type {DetailObject | null} */
+let shown = null;
 
-export function closeDetailPanel() {
-  detailEpoch++;
+function closeDetailPanel() {
+  shown = null;
   if (!detailPanel().hidden) panelClose();
   // If the keyboard was inside the panel (✕ or Escape), hand it back to the
   // sky container instead of letting it drop to <body> — the panel's opener
@@ -57,18 +61,20 @@ export function closeDetailPanel() {
   detailContent().innerHTML = '';
 }
 
-export function showDetailLoading() {
-  detailEpoch++;
+function showDetailLoading() {
+  shown = null;
   detailPanel().hidden = false;
   detailContent().innerHTML = `<p id="detail-loading">Loading object details…</p>`;
 }
 
 /**
- * Render the object detail panel.
+ * Render the object detail panel. The app selects through the dispatcher
+ * (object.select), never by calling this; it stays exported only for the
+ * browser suite's "center ID" scenario, which draws a panel directly.
  * @param {DetailObject} obj
  */
 export function renderDetailPanel(obj) {
-  detailEpoch++;
+  shown = obj;
   const wasHidden = detailPanel().hidden;
   detailPanel().hidden = false;
   if (wasHidden) panelOpen();
@@ -154,8 +160,17 @@ function escapeHtml(str) {
   return escapeDiv.innerHTML;
 }
 
+/** The panel's part of the dispatcher, and its close controls (chrome: runs with or without a sky). */
 export function initDetailPanelClose() {
-  /** @type {HTMLElement} */ (document.getElementById('detail-close')).addEventListener('click', closeDetailPanel);
+  installPorts({
+    showObject: renderDetailPanel,
+    showObjectLoading: showDetailLoading,
+    closeObject: closeDetailPanel,
+    objectShown: () => !detailPanel().hidden
+  });
+  provideSelectionSource(() => shown);
+  const close = () => { void dispatch({ type: 'object.close' }); };
+  /** @type {HTMLElement} */ (document.getElementById('detail-close')).addEventListener('click', close);
   const panel = detailPanel();
-  makeSheetDraggable(panel, panel, closeDetailPanel);
+  makeSheetDraggable(panel, panel, close);
 }

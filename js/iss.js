@@ -19,7 +19,7 @@ import { altAzToRaDec, R2D } from './astro.js';
 import { appNow, timeOffsetMs } from './clock.js';
 import { fetchText } from './net.js';
 import { showToast } from './toast.js';
-import { renderDetailPanel } from './detailpanel.js';
+import { dispatch } from './commands.js';
 import { getOverlay, haloText } from './overlay.js';
 
 /** The ISS entry from the TLE snapshot. Scans by NAME rather than assuming
@@ -179,7 +179,7 @@ export async function initIssLayer(aladin, observer) {
     if (Math.hypot(hit.x - (e.clientX - r.left), hit.y - (e.clientY - r.top)) > 16) return;
     e.stopPropagation();
     e.preventDefault();
-    renderDetailPanel({
+    void dispatch({ type: 'object.select', payload: { record: {
       name: 'International Space Station',
       typeLabel: 'Crewed space station, low Earth orbit',
       ra: pos.ra, dec: pos.dec,
@@ -192,7 +192,7 @@ export async function initIssLayer(aladin, observer) {
       ],
       approxNote: 'Pass times are above-horizon windows for your location; to actually SEE a pass the sky must be dark while the station is still sunlit. Computed on-device with SGP4 from CelesTrak orbital elements.',
       source: 'CelesTrak GP element sets (daily snapshot); SGP4 via satellite.js'
-    });
+    } } });
   };
   wrap.addEventListener('click', onTap, true);
 

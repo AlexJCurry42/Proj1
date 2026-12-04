@@ -1,14 +1,15 @@
 // Project Planetarium — the search box UX: recents dropdown, instant
 // suggestions from the curated catalogs, keyboard navigation, and the
-// submit → resolve → detail-panel flow. Resolution itself lives in
-// js/search.js; the suggestion index in js/suggest.js.
+// submit → resolve → detail-panel flow. A submit is a search.run command and
+// a picked suggestion an object.select (js/commands.js), which fly the view
+// and fill the detail panel, and drop a slow answer once something newer
+// came first. Resolution itself lives in js/search.js; the suggestion index
+// in js/suggest.js.
 
-import { runSearch, supersedeSearch, getHistory, addToHistory, flyTo, parseCoordinates } from './search.js';
-import { querySuggestions, suggestionCoords, findLocalMatch } from './suggest.js';
-import { renderDetailPanel, currentDetailEpoch } from './detailpanel.js';
-import { humanObjectType } from './simbad.js';
-import { serviceCredit } from './services.js';
-import { skySession, skyState, whenSky } from './skysession.js';
+import { getHistory, addToHistory, resolveQuery } from './search.js';
+import { querySuggestions, suggestionCoords } from './suggest.js';
+import { showToast } from './toast.js';
+import { dispatch, installPorts } from './commands.js';
 
 function debounce(fn, ms) {
   let t = null;
@@ -17,27 +18,12 @@ function debounce(fn, ms) {
 
 // Search is chrome, not a part of the sky: js/app.js starts it before the
 // sky engine, and it works whether or not the sky ever arrives (the
-// low-capability mode, js/limitedmode.js). The view is moved through the sky
-// session (js/skysession.js): at once when the sky is ready, once it is
-// ready when it is still starting (only the newest target), never when it
-// is unavailable.
-let pendingFlight = null;
-function flyWhenSky(ra, dec, fov) {
-  const s = skySession();
-  if (s) { flyTo(s.aladin, ra, dec, fov); return; }
-  if (skyState() === 'unavailable') return;
-  const first = !pendingFlight;
-  pendingFlight = { ra, dec, fov };
-  if (first) {
-    whenSky((sky) => {
-      const f = pendingFlight;
-      pendingFlight = null;
-      if (f) flyTo(sky.aladin, f.ra, f.dec, f.fov);
-    });
-  }
-}
+// low-capability mode, js/limitedmode.js). The dispatcher moves the view:
+// at once when the sky is ready, once it is ready while it is still
+// starting (only the newest target), never when it is unavailable.
 
 export function initSearchUI() {
+  installPorts({ resolveSearch: resolveQuery });
   const searchForm = document.getElementById('search-form');
   const searchInput = document.getElementById('search-input');
   const historyList = document.getElementById('search-history');
@@ -49,11 +35,6 @@ export function initSearchUI() {
   searchForm.addEventListener('submit', (e) => e.preventDefault());
   let currentSuggs = [];
   let activeIdx = -1;
-  // Submit token: runSearch already refuses to fly for a superseded search,
-  // but the panel render after it awaits one more lookup — guard it too so
-  // a slow older submit can't overwrite the newer search's panel. Picking a
-  // suggestion supersedes a pending submit the same way.
-  let submitSeq = 0;
 
   // The visible "Searching…" state (aria-busy on the form for assistive
   // tech). It means exactly "a network search that is still the current one
@@ -155,12 +136,13 @@ export function initSearchUI() {
   function pickSuggestion(s) {
     const c = suggestionCoords(s);
     if (!c) return;
-    supersedeSearch(); // a slow pending submit must not fly us away later
-    submitSeq++;       // …nor render its panel: it is no longer current
+    // A selection supersedes a pending submit (the dispatcher's selection
+    // lane): its slow answer will neither fly the view nor fill the panel.
     setBusy(false);
-    flyWhenSky(c.ra, c.dec, s.fov ?? 0.8);
+    void dispatch({ type: 'object.select', payload: {
+      record: { name: s.name, typeLabel: s.typeLabel, ra: c.ra, dec: c.dec }, fovDeg: s.fov ?? 0.8
+    }, source: 'manual' });
     addToHistory({ query: s.name, ra: c.ra, dec: c.dec, label: s.name });
-    renderDetailPanel({ name: s.name, typeLabel: s.typeLabel, ra: c.ra, dec: c.dec });
     suggList.hidden = true;
     historyList.hidden = true;
     syncExpanded();
@@ -210,41 +192,32 @@ export function initSearchUI() {
     // An empty box searches for nothing, so it supersedes nothing: a search
     // still in flight stays the current one (and stays "Searching…").
     if (!query.trim()) { searchInput.blur(); return; }
-    const token = ++submitSeq;
     setBusy(false); // a search still in flight is no longer the current one
     suggList.hidden = true;
     syncExpanded();
-    const epoch = currentDetailEpoch();
-    // A name the app already knows ("Andromeda", "Ring Nebula", "M31")
-    // resolves locally — instantly, and even while the name service is down.
-    const coords = parseCoordinates(query);
-    if (!coords) {
-      const local = await findLocalMatch(query);
-      if (token !== submitSeq) return;
-      if (local && suggestionCoords(local)) { pickSuggestion(local); return; }
-    }
-    setBusy(!coords); // coordinates need no network
-    let result;
-    try {
-      result = await runSearch((ra, dec) => flyWhenSky(ra, dec, 0.6), query);
-    } finally {
-      if (token === submitSeq) setBusy(false);
+    // Coordinates, then a name the app already knows ("Andromeda", "M31":
+    // instant, even while the name service is down), then the name service,
+    // which alone shows "Searching…". The command flies the view and opens
+    // the detail card; a newer search, pick or tap supersedes it.
+    const r = await dispatch({ type: 'search.run', payload: { query } }, { onNetwork: () => setBusy(true) });
+    // A superseded search says nothing and leaves the state to whatever
+    // superseded it.
+    if (r.status === 'superseded') return;
+    setBusy(false);
+    if (r.status === 'applied') {
+      const hit = r.value;
+      const q = hit.kind === 'local' ? hit.name : query.trim();
+      addToHistory({ query: q, ra: hit.raDeg, dec: hit.decDeg, label: hit.label });
+      if (hit.kind === 'local') {
+        searchInput.value = hit.name;
+        historyList.hidden = true;
+        syncExpanded();
+      }
+    } else if (r.reason) {
+      // Exactly one message, in plain words.
+      showToast(r.reason, 'error', r.code === 'not-found' || r.code === 'offline' ? undefined : 8000);
     }
     renderHistory();
     searchInput.blur();
-    // A resolved named object opens its detail card (with media if famous).
-    if (result && result.name) {
-      const typeLabel = result.otype ? await humanObjectType(result.otype) : 'Astronomical object';
-      if (token !== submitSeq || epoch !== currentDetailEpoch()) return;
-      renderDetailPanel({
-        name: result.name,
-        aliases: result.aliases,
-        typeLabel,
-        ra: result.ra,
-        dec: result.dec,
-        // The shared credit helper, naming the mirror that answered.
-        source: `${serviceCredit('sesame', result.mirror)}, searching SIMBAD, NED and VizieR`
-      });
-    }
   });
 }

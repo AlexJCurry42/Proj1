@@ -11,6 +11,7 @@
 // lazy import, so this file joins when js/universe/mode.js does.)
 
 import { readPref, writePref } from './prefs.js';
+import { dispatch } from './commands.js';
 
 /**
  * What the address asks of the development switch: `universe=1` or
@@ -72,12 +73,9 @@ function addWorldSwitch() {
     b.setAttribute('role', 'radio');
     b.setAttribute('aria-checked', String(!map));
     b.textContent = text;
-    b.addEventListener('click', async () => {
-      try {
-        await openUniverseMap(map);
-      } catch (err) {
-        console.error('universe map:', err);
-      }
+    // Through the scene.enter command (js/commands.js), like the dock's switch.
+    b.addEventListener('click', () => {
+      void dispatch({ type: 'scene.enter', payload: { scene: map ? 'universe-map' : 'sky' }, source: 'manual' });
     });
     return b;
   };
@@ -103,6 +101,7 @@ export function initUniverseEntry(dockSwitch) {
   document.addEventListener('universe:state', (e) => dockSwitch.setChecked(/** @type {CustomEvent<{state: string}>} */ (e).detail.state === 'on'));
   addWorldSwitch();
   if (universeAsked() === '1') {
-    openUniverseMap(true).catch((err) => console.error('universe map:', err));
+    // Asked for by the address: no new history entry.
+    void dispatch({ type: 'scene.enter', payload: { scene: 'universe-map' }, source: 'url' });
   }
 }

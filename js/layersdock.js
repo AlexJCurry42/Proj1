@@ -23,6 +23,8 @@ import { initGridLayer } from './grid.js';
 import { geoPermissionState } from './loccard.js';
 import { setSfxEnabled } from './sound.js';
 import { universeMapEnabled, openUniverseMap, initUniverseEntry } from './mapentry.js';
+import { dispatch, installPorts } from './commands.js';
+import { noteViewStateChanged } from './navstate.js';
 
 /**
  * Build the whole dock. `fadeCatalog(cat, visible)` is the marker
@@ -396,21 +398,38 @@ export function initLayersDock(aladin, { onZoom, onPosition, fadeCatalog }) {
   // persist:false on purpose: a takeover view must never auto-start a session.
   // Behind the map's development switch (js/mapentry.js), the switch
   // opens the map of the universe instead.
+  // Either way, entering and leaving is the scene.enter command
+  // (js/commands.js), so Back leaves the 3-D view; this is its port.
   const universeMap = universeMapEnabled();
+  /** The 3-D scene this version offers. */
+  const scene3d = universeMap ? 'universe-map' : 'cosmic-web';
   const cosmosToggle = addToggle(catalogList, {
     label: universeMap ? 'Map of the universe' : 'Cosmic web 3-D', color: '#5e5ce6', checked: false, persist: false,
     onToggle: async (v) => {
       cosmosToggle.setLoading(true);
       try {
-        const ok = universeMap
-          ? await openUniverseMap(v)
-          : await (await import('./cosmos3d.js')).setCosmicWeb(v, { onExit: () => cosmosToggle.setChecked(false) });
-        if (v && !ok) cosmosToggle.setChecked(false);
-      } catch (err) {
-        cosmosToggle.setChecked(false);
+        const r = await dispatch({ type: 'scene.enter', payload: { scene: v ? scene3d : 'sky' }, source: 'manual' });
+        if (v && (r.status === 'failed' || r.status === 'unsupported')) cosmosToggle.setChecked(false);
       } finally {
         cosmosToggle.setLoading(false);
       }
+    }
+  });
+  let sceneCalls = 0;
+  installPorts({
+    sceneAvailable: (s) => s === scene3d,
+    enterScene: async (s) => {
+      const v = s !== 'sky';
+      const mine = ++sceneCalls;
+      const ok = universeMap
+        ? await openUniverseMap(v)
+        : await (await import('./cosmos3d.js')).setCosmicWeb(v, { onExit: () => { cosmosToggle.setChecked(false); noteViewStateChanged(); } });
+      // Back and Forward come here without a press on the switch: keep it in
+      // step (the map's own 'universe:state' event does that for the map),
+      // but only for the newest call: an entry that a later "off" overtook
+      // while its download hung must not switch it back on.
+      if (!universeMap && mine === sceneCalls) cosmosToggle.setChecked(v && ok);
+      return ok;
     }
   });
   // With the map's switch on: this switch follows the map (also left from

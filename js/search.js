@@ -1,9 +1,12 @@
-// Project Planetarium — search box: Sesame name resolution (through its
-// mirrors, js/services.js) + coordinate parsing.
+// Project Planetarium — search: coordinate parsing, the app's own names
+// (js/suggest.js), and Sesame name resolution through its mirrors
+// (js/services.js). resolveQuery is the search.run command's port
+// (js/commands.js): it finds a place and never moves the view itself.
 
-import { showToast } from './toast.js';
 import { fetchFromMirrors } from './net.js';
-import { motionOK } from './motion.js';
+import { findLocalMatch, suggestionCoords } from './suggest.js';
+import { humanObjectType } from './simbad.js';
+import { serviceCredit } from './services.js';
 
 /** Parse a Sesame XML answer, or throw: a mirror's maintenance page (HTML,
  *  or XML of another shape) is not an answer and must fail over. */
@@ -20,14 +23,11 @@ function parseSesameXml(text) {
 export const SEARCH_UNREACHABLE_MSG = "Search can't reach the name service right now. Try a suggestion or coordinates.";
 export const searchNotFoundMsg = (q) => `No results found for "${q}".`;
 
+export const SEARCH_OFFLINE_MSG = "Search can't reach the name service — you appear to be offline. Try a suggestion or coordinates.";
+export const SEARCH_REJECTED_MSG = "The name service couldn't handle that search. Try a suggestion or coordinates.";
+
 const sesameCache = new Map(); // name (lowercased) -> resolved result
 let searchHistory = []; // in-memory only, most-recent-first, max 10
-let searchSeq = 0; // monotonic: identifies the newest runSearch call
-
-/** Invalidate any in-flight name resolution: a newer intent (e.g. picking
- *  a suggestion) must stop a slow Sesame answer from flying the view away
- *  from it and polluting the history. */
-export function supersedeSearch() { searchSeq++; }
 
 /**
  * Parse "13 29 52 +47 11 43" (sexagesimal RA h m s, Dec d m s) or
@@ -119,53 +119,45 @@ export function getHistory() {
   return searchHistory;
 }
 
-/** Fly the Aladin view to a target, respecting the animations switch. */
-let fovTimer = null; // a newer flight must cancel the older one's pending
-                     // FoV landing, or the stale timer snaps the view back
-export function flyTo(aladin, ra, dec, fovDeg = 0.6) {
-  clearTimeout(fovTimer);
-  if (!motionOK() || typeof aladin.animateToRaDec !== 'function') {
-    aladin.gotoRaDec(ra, dec);
-    aladin.setFoV(fovDeg);
-  } else {
-    aladin.animateToRaDec(ra, dec, 1.2);
-    fovTimer = setTimeout(() => aladin.setFoV(fovDeg), 1200);
-  }
-}
-
-/** Run a full search: try coordinates first, then fall back to name resolution.
- *  `fly(ra, dec)` moves the view there; the search itself needs no sky (the
- *  low-capability mode searches too, and js/searchui.js decides whether a
- *  flight can happen). */
-export async function runSearch(fly, rawQuery) {
+/**
+ * Find what a query names: coordinates first, then a name the app already
+ * knows (instant, and even while the name service is down), then Sesame.
+ * `onNetwork` is called when it goes to the network (the "Searching…"
+ * state). Never throws and never moves the view: the search.run command
+ * (js/commands.js) decides what happens with the answer, and drops it if
+ * the person has moved on. Failures come back as one plain sentence.
+ * @param {string} rawQuery @param {{ onNetwork?: () => void }} [hooks]
+ * @returns {Promise<import('./types/navigation.js').SearchOutcome>}
+ */
+export async function resolveQuery(rawQuery, { onNetwork } = {}) {
   const query = rawQuery.trim();
-  if (!query) return;
-  // A newer search supersedes any resolution still in flight — a slow
-  // Sesame answer must not fly the view away from the search that beat it.
-  const token = ++searchSeq;
-
   const coords = parseCoordinates(query);
   if (coords) {
-    fly(coords.ra, coords.dec);
-    addToHistory({ query, ra: coords.ra, dec: coords.dec, label: `${coords.ra.toFixed(4)}, ${coords.dec.toFixed(4)}` });
-    return { ra: coords.ra, dec: coords.dec };
+    return { ok: true, hit: { kind: 'coordinates', raDeg: coords.ra, decDeg: coords.dec, fovDeg: 0.6, record: null,
+      label: `${coords.ra.toFixed(4)}, ${coords.dec.toFixed(4)}`, name: null } };
   }
-
+  const local = await findLocalMatch(query);
+  const at = local && suggestionCoords(local);
+  if (at) {
+    return { ok: true, hit: { kind: 'local', raDeg: at.ra, decDeg: at.dec, fovDeg: local.fov ?? 0.8,
+      record: { name: local.name, typeLabel: local.typeLabel, ra: at.ra, dec: at.dec }, label: local.name, name: local.name } };
+  }
+  onNetwork?.();
+  let result;
   try {
-    const result = await resolveName(query);
-    if (token !== searchSeq) return null;
-    fly(result.ra, result.dec);
-    addToHistory({ query, ra: result.ra, dec: result.dec, label: result.name });
-    return result;
+    result = await resolveName(query);
   } catch (err) {
-    if (token !== searchSeq) return null;
-    // Exactly ONE message, and never a raw error string. (The engine's
-    // aladin.gotoObject used to run as a fallback here: it calls the same
-    // Sesame service, so it could only fail again — with a second toast.)
-    if (err.notFound) showToast(searchNotFoundMsg(query), 'error');
-    else if (err.kind === 'offline') showToast("Search can't reach the name service — you appear to be offline. Try a suggestion or coordinates.", 'error');
-    else if (err.kind === 'rejected') showToast("The name service couldn't handle that search. Try a suggestion or coordinates.", 'error', 8000);
-    else showToast(SEARCH_UNREACHABLE_MSG, 'error', 8000);
-    return null;
+    // Exactly ONE message, and never a raw error string.
+    if (err.notFound) return { ok: false, code: 'not-found', reason: searchNotFoundMsg(query) };
+    if (err.kind === 'offline') return { ok: false, code: 'offline', reason: SEARCH_OFFLINE_MSG };
+    if (err.kind === 'rejected') return { ok: false, code: 'rejected', reason: SEARCH_REJECTED_MSG };
+    return { ok: false, code: 'unreachable', reason: SEARCH_UNREACHABLE_MSG };
   }
+  let typeLabel = 'Astronomical object';
+  if (result.otype) { try { typeLabel = await humanObjectType(result.otype); } catch (err) { typeLabel = result.otype; } }
+  // A resolved named object opens its detail card (with media if famous),
+  // crediting the mirror that answered.
+  return { ok: true, hit: { kind: 'resolved', raDeg: result.ra, decDeg: result.dec, fovDeg: 0.6, label: result.name, name: result.name,
+    record: { name: result.name, aliases: result.aliases, typeLabel, ra: result.ra, dec: result.dec,
+      source: `${serviceCredit('sesame', result.mirror)}, searching SIMBAD, NED and VizieR` } } };
 }

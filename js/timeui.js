@@ -1,7 +1,9 @@
 // Project Planetarium — the time scrubber's UI: the clock button, the glass
 // popover (date-time picker, play controls, "Back to now"), and the amber
 // time-shifted chip. All state lives in js/clock.js; every time-dependent
-// layer subscribes there, so this file only drives the shared clock.
+// layer subscribes there. This file changes the clock only through the
+// dispatcher (js/commands.js: time.set, time.play), and does playback's
+// part of it (the camera's ownership and the sounds) as its port.
 //
 // Play: time-lapse the whole sky. One press runs the app clock at the
 // selected speed — from exactly real time (watch the true sky turn) up to
@@ -9,10 +11,11 @@
 // creep along the ecliptic — with the same chip marking the shift, and
 // "Back to now" as the one-tap exit.
 
-import { appNow, setAppTime, isTimeShifted, onTimeChange, setPlaySpeed, playSpeed } from './clock.js';
+import { appNow, isTimeShifted, onTimeChange, setPlaySpeed, playSpeed } from './clock.js';
 import { playStart, playStop } from './sound.js';
 import { acquireView, releaseView } from './cameraowner.js';
 import { facts } from './testhooks.js';
+import { dispatch, installPorts } from './commands.js';
 
 export function initTimeControl() {
   const btn = document.getElementById('time-btn');
@@ -205,12 +208,16 @@ export function initTimeControl() {
     const dv = dateIn.value || toDateValue(appNow());
     const tv = timeIn.value || toTimeValue(appNow());
     const d = new Date(`${dv}T${tv}`);
-    if (!Number.isNaN(d.getTime())) setAppTime(d); // also stops playback
+    if (Number.isNaN(d.getTime())) return;
+    // Also stops playback. (A date the clock cannot hold is refused by the command.)
+    let timeUtc;
+    try { timeUtc = d.toISOString(); } catch (err) { return; }
+    void dispatch({ type: 'time.set', payload: { timeUtc } });
   };
   dateIn.addEventListener('change', applyInputs);
   timeIn.addEventListener('change', applyInputs);
   nowBtn.addEventListener('click', () => {
-    setAppTime(null); // stops playback and returns to real time
+    void dispatch({ type: 'time.set', payload: { timeUtc: null } }); // stops playback and returns to real time
     panel.hidden = true;
   });
   // Escape is handled centrally in js/ui.js initKeyboard (single precedence
@@ -222,20 +229,23 @@ export function initTimeControl() {
   // evicting Sky Now gyro or the cosmic-web mode if either held it (the
   // planetarium loop and a gyro loop must never both drive gotoRaDec).
   function stopPlayback() { setPlaySpeed(0); playStop(); releaseView('play'); }
+  /** The time.play command's work: 0 stops; a running playback retunes. @param {number} speed */
+  function setPlayback(speed) {
+    if (speed === 0) { if (playSpeed() !== 0) stopPlayback(); return; }
+    if (playSpeed() !== 0) { setPlaySpeed(speed); return; }
+    acquireView('play', stopPlayback);
+    setPlaySpeed(speed);
+    playStart();
+  }
+  installPorts({ setPlayback });
   playBtn?.addEventListener('click', () => {
-    if (playSpeed() === 0) {
-      selectedMult = multFromSlider();
-      acquireView('play', stopPlayback);
-      setPlaySpeed(selectedMult);
-      playStart();
-    } else {
-      stopPlayback();
-    }
+    if (playSpeed() === 0) selectedMult = multFromSlider();
+    void dispatch({ type: 'time.play', payload: { speed: playSpeed() === 0 ? selectedMult : 0 } });
   });
   // Seamless: dragging the slider retunes a running playback continuously.
   speedSlider?.addEventListener('input', () => {
     selectedMult = multFromSlider();
-    if (playSpeed() !== 0) setPlaySpeed(selectedMult);
+    if (playSpeed() !== 0) void dispatch({ type: 'time.play', payload: { speed: selectedMult } });
     syncEgg(); // ∞ reached (or left) mid-playback arms or retires the egg
   });
   // While playing, the pickers mirror the moving clock (unless being edited).
