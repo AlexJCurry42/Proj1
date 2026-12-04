@@ -21,6 +21,10 @@ FRAME_ECLIPTIC = 'ecliptic-J2000'
 ID_RE = re.compile(r'[a-z0-9][a-z0-9_]*')         # layer ids, credit ids, attribute names
 BUILD_RE = re.compile(r'u-[0-9]{8}-[0-9a-f]{7}')  # u-YYYYMMDD-<7 hex of the input hash>
 FILE_RE = re.compile(r'[a-z][a-z0-9_]*\.(upc|bin|json|jpg|png)')
+# A published file's path under universe/: the build that first wrote it, then
+# its name. The header's `build` names that folder, so unchanged data keeps
+# its URL (and its bytes) from one publish to the next.
+STAMPED_PATH_RE = re.compile(r'(u-[0-9]{8}-[0-9a-f]{7})/([a-z][a-z0-9_]*\.(?:upc|bin|json|jpg|png))')
 
 # The fraction boundaries of DATA-DESIGN A6. Tier k holds u in [F[k], F[k+1]).
 TIER_FRACTIONS = (0.0, 0.05, 0.10, 0.20, 0.40, 1.00)

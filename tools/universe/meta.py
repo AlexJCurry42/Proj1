@@ -5,10 +5,15 @@ it: which files exist, how big they are, their hashes, the cosmology, the
 constants, the distance table. It never hard-codes a data file name.
 
     universe/meta.json
-    universe/<build>/<files...>          <build> = "u-YYYYMMDD-hhhhhhh"
+    universe/<stamp>/<file>              <stamp> = "u-YYYYMMDD-hhhhhhh"
 
-A build directory is immutable: a new build gets a new directory, so every
-large file has a URL that never changes meaning and may be cached for ever.
+A file lives in the folder of the build that first wrote it (its header's
+`build`), and a later build that leaves it unchanged names that same path:
+a URL's bytes never change and may be cached for ever, and a publish adds
+only the files that changed. meta.json ("base": "", each file's "path"
+"<stamp>/<name>", with bytes and sha256) is the only fixed path and names
+every file of the current build. (An older meta.json has "base": "<build>/"
+and bare names; readers still accept it.)
 
     build = build_id('20270115', {'code': code_digest(), 'sources': ...})
     ... builders write their files into root/<build>/ ...
@@ -27,7 +32,7 @@ from pathlib import Path
 from . import MAX_FILE_BYTES, cosmo, frames, jsonlayer, sbf, upc
 from ._container import (FormatError, canonical_json, is_int, is_number, need_bool, need_choice,
                          need_int, need_number, need_str, only_keys)
-from .contract import BUILD_RE, FILE_RE, FORMAT_BY_EXTENSION, GALAXY_LAYERS, ID_RE, LAYERS, ORIGINS, UNITS
+from .contract import BUILD_RE, FILE_RE, FORMAT_BY_EXTENSION, STAMPED_PATH_RE, GALAXY_LAYERS, ID_RE, LAYERS, ORIGINS, UNITS
 from .healpix import npix
 
 FORMAT = 1
@@ -165,6 +170,18 @@ def describe_file(path, image_info=None) -> tuple:
     return entry, h['build'], obj
 
 
+def stamped_files(root) -> list:
+    """Every file in root/<stamp>/ folders (folders named like a build id), sorted."""
+    root = Path(root)
+    return sorted(p for d in sorted(root.iterdir()) if d.is_dir() and BUILD_RE.fullmatch(d.name)
+                  for p in d.iterdir() if p.is_file())
+
+
+def location(meta: dict, entry: dict) -> str:
+    """Where a files entry lives, relative to meta.json."""
+    return meta['base'] + entry['path']
+
+
 def _file_order(entry):
     return (list(LAYERS).index(entry['layer']) if entry['layer'] in LAYERS else len(LAYERS),
             entry['tier'] or 0, entry['id'])
@@ -174,7 +191,7 @@ def _file_order(entry):
 
 def build_meta(root, build: str, *, credits: dict, accuracy: dict, nr: dict, scale_anchors: list,
                images: dict = None, fixture: bool = False) -> dict:
-    """Assemble meta.json for the files in root/<build>/ and check it.
+    """Assemble meta.json for the files in every root/<stamp>/ and check it.
 
     credits        {credit id: {'short', 'text', 'url', 'license'}}
     accuracy       {layer: public sentence about that layer's accuracy}
@@ -185,16 +202,17 @@ def build_meta(root, build: str, *, credits: dict, accuracy: dict, nr: dict, sca
     """
     root = Path(root)
     need_str(build, 'build', BUILD_RE)
-    directory = root / build
-    if not directory.is_dir():
-        raise FormatError(f'{directory} is not a directory')
     entries = []
-    for path in sorted(directory.iterdir()):
+    for path in stamped_files(root):
         entry, file_build, _ = describe_file(path, (images or {}).get(path.name))
-        if file_build is not None and file_build != build:
-            raise FormatError(f'{path.name} was written for build {file_build}, not {build}')
+        stamp = path.parent.name
+        if file_build is not None and file_build != stamp:
+            raise FormatError(f'{stamp}/{path.name} was written for build {file_build}, not {stamp}')
+        entry['path'] = f'{stamp}/{path.name}'
         entries.append(entry)
-    meta = {'format': FORMAT, 'build': build, 'base': build + '/'}
+    if not entries:
+        raise FormatError(f'{root} holds no <build>/ folder with files')
+    meta = {'format': FORMAT, 'build': build, 'base': ''}
     if fixture:
         meta['fixture'] = True
     meta.update({
@@ -263,8 +281,11 @@ def _check_file(e, i):
     only_keys(e, FILE_KEYS + FILE_KEYS_BY_FORMAT[fmt] + (REGION_KEYS if by_region else ()), (), what)
     what = f'files[{i}] ({e["id"]})'
     need_str(e['id'], f'{what}.id', ID_RE)
-    need_str(e['path'], f'{what}.path', FILE_RE)
-    if e['path'].rsplit('.', 1)[0] != e['id'] or FORMAT_BY_EXTENSION[e['path'].rsplit('.', 1)[1]] != fmt:
+    need_str(e['path'], f'{what}.path')
+    if not (FILE_RE.fullmatch(e['path']) or STAMPED_PATH_RE.fullmatch(e['path'])):
+        raise FormatError(f'{what}.path must be "<build>/<name>" (or a bare name under a legacy base)')
+    name = e['path'].rsplit('/', 1)[-1]
+    if name.rsplit('.', 1)[0] != e['id'] or FORMAT_BY_EXTENSION[name.rsplit('.', 1)[1]] != fmt:
         raise FormatError(f'{what}: path must be the id plus the extension of its format')
     if e['layer'] not in LAYERS:
         raise FormatError(f'{what}: unknown layer {e["layer"]!r}')
@@ -369,8 +390,10 @@ def check_meta(meta: dict) -> None:
     if meta['format'] != FORMAT or not is_int(meta['format']):
         raise FormatError(f'format must be {FORMAT}, got {meta["format"]!r}')
     need_str(meta['build'], 'build', BUILD_RE)
-    if meta['base'] != meta['build'] + '/':
-        raise FormatError(f'base must be "{meta["build"]}/" (relative to meta.json), got {meta["base"]!r}')
+    # base "": each path is "<stamp>/<name>". The legacy form, base "<build>/"
+    # with bare names, is still read (the build published before stamps).
+    if meta['base'] not in ('', meta['build'] + '/'):
+        raise FormatError(f'base must be "" (relative to meta.json), got {meta["base"]!r}')
     if 'fixture' in meta and meta['fixture'] is not True:
         raise FormatError('fixture, when present, must be true')
 
@@ -387,6 +410,8 @@ def check_meta(meta: dict) -> None:
         raise FormatError('files must be a non-empty list')
     for i, e in enumerate(files):
         _check_file(e, i)
+        if bool(STAMPED_PATH_RE.fullmatch(e['path'])) != (meta['base'] == ''):
+            raise FormatError(f'files[{i}].path {e["path"]!r} does not fit base {meta["base"]!r}')
     ids = [e['id'] for e in files]
     if len(set(ids)) != len(ids):
         raise FormatError('file ids repeat')

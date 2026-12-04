@@ -80,7 +80,7 @@ function checkFile(f, seen) {
   if (typeof f?.id !== 'string' || !f.id) fail('a files entry has no id');
   if (seen.has(f.id)) fail(`duplicate file id ${f.id}`);
   seen.add(f.id);
-  // A path is joined to `base` and fetched: it must stay inside the build's directory.
+  // A path is joined to `base` and fetched: it must stay inside universe/.
   if (typeof f.path !== 'string' || !/^[\w.-]+(\/[\w.-]+)*$/.test(f.path) || f.path.split('/').includes('..')) fail(`${where}: bad path`);
   if (typeof f.layer !== 'string' || !f.layer) fail(`${where}: no layer`);
   if (!Number.isInteger(f.bytes) || f.bytes <= 0) fail(`${where}: bytes must be a positive integer`);
@@ -116,10 +116,12 @@ function checkFile(f, seen) {
 export function readMeta(json) {
   if (json?.format !== META_FORMAT) fail(`format ${json?.format}, this engine reads ${META_FORMAT}`);
   if (typeof json.build !== 'string' || !json.build) fail('no build id');
-  // Files are cached as immutable under their URL, so every build has a
-  // directory of its own, named for the build, beside meta.json.
-  if (typeof json.base !== 'string' || !/^[\w.-]+\/$/.test(json.base) || json.base !== `${json.build}/`) {
-    fail(`base must be "<build>/", got ${JSON.stringify(json.base)}`);
+  // Files are cached as immutable under their URL: each lives in the folder
+  // of the build that first wrote it, and a later build that leaves it
+  // unchanged names the same path. base is "" (paths "<stamp>/<name>"), or
+  // "<build>/" in a meta.json written before stamps.
+  if (json.base !== '' && json.base !== `${json.build}/`) {
+    fail(`base must be "" or "<build>/", got ${JSON.stringify(json.base)}`);
   }
   const k = json.constants || fail('no constants');
   agree(k.c_kms * M_PER_KM, C_M_PER_S, 'constants.c_kms');

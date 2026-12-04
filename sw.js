@@ -27,13 +27,15 @@
 //    DATA_CACHE: the cached copy at once, a fresh one fetched behind it for
 //    next time.
 //  · the map of the universe's data (universe/, DATA-DESIGN A2): files under
-//    a build's own directory, universe/<build>/…, never change under their
-//    URL, so they are CACHE-FIRST in UNIVERSE_CACHE and never revalidated:
-//    a second visit and a new shell version download none of them again.
-//    universe/meta.json, which names the current build, is the network's
-//    when it answers within NAV_TIMEOUT_MS, else the cached copy (offline,
-//    or a connection that hangs), stored afresh whenever it does answer. When a file of a new build
-//    is stored, every entry of another build is deleted (ENGINE-DESIGN 8.4).
+//    universe/<stamp>/… never change under their URL (a file keeps its path
+//    while its data is unchanged), so they are CACHE-FIRST in UNIVERSE_CACHE
+//    and never revalidated: a second visit, a new shell version and a new
+//    build that left them alone download none of them again.
+//    universe/meta.json, which names every file of the current build, is the
+//    network's when it answers within NAV_TIMEOUT_MS, else the cached copy
+//    (offline, or a connection that hangs), stored afresh whenever it does
+//    answer; then every stored file it no longer names is deleted, and only
+//    those (ENGINE-DESIGN 8.4).
 // Everything else goes to the network untouched: other pages, media and
 // Range requests, URLs with a query string, files that are neither shell
 // nor data.
@@ -222,8 +224,8 @@ const DATA_PATH = new URL('data/', APP).pathname;
 const isRuntimeData = (url) => url.pathname.startsWith(DATA_PATH) && !SHELL_PATHS.has(url.pathname);
 const UNIVERSE_PATH = new URL('universe/', APP).pathname;
 const UNIVERSE_META = new URL('universe/meta.json', APP).pathname;
-// universe/<build>/<file>: a build directory is named like u-20261204-414e5a1.
-const universeBuildOf = (pathname) => (pathname.startsWith(UNIVERSE_PATH) ? /^([\w.-]+)\//.exec(pathname.slice(UNIVERSE_PATH.length))?.[1] || null : null);
+// universe/<stamp>/<file>: a folder is named like u-20261204-414e5a1.
+const isUniverseFile = (pathname) => pathname.startsWith(UNIVERSE_PATH) && /^[\w.-]+\//.test(pathname.slice(UNIVERSE_PATH.length));
 
 // Cache keys are pathnames throughout: no query string, no fragment, and no
 // request headers for a stored `Vary` to be compared with.
@@ -375,37 +377,44 @@ async function largeData(e, url) {
 }
 
 // ---- the map's data ----
-// A build's file: the stored copy, or the network's, stored whole. Storing a
-// file of a build drops every file of any other build: a new meta.json moved
-// the map on, and old builds never accumulate.
+// A data file: the stored copy, or the network's, stored whole.
 async function universeFile(e, url) {
   const copy = await cached(UNIVERSE_CACHE, url.pathname);
   if (copy) return copy;
   const res = await fetch(url.pathname);
-  if (complete(res)) {
-    e.waitUntil((async () => {
-      if (!await keep(UNIVERSE_CACHE, url.pathname, res.clone())) return;
-      const build = universeBuildOf(url.pathname);
-      try {
-        const cache = await caches.open(UNIVERSE_CACHE);
-        for (const req of await cache.keys()) {
-          const other = universeBuildOf(new URL(req.url).pathname);
-          if (other && other !== build) await cache.delete(req);
-        }
-      } catch (err) { /* tidied next time */ }
-    })());
-  }
+  if (complete(res)) e.waitUntil(keep(UNIVERSE_CACHE, url.pathname, res.clone()));
   return res;
+}
+
+// After a fresh meta.json is stored: delete every stored data file it no
+// longer names (meta.base + file.path, relative to it). Files a new build
+// left unchanged keep their path, so they stay; old ones never accumulate.
+// A meta.json that does not parse deletes nothing.
+async function forgetUnnamed(res) {
+  try {
+    const meta = await res.json();
+    if (typeof meta?.base !== 'string' || !Array.isArray(meta.files)) return;
+    const named = new Set(meta.files.map((f) => new URL(meta.base + f.path, new URL(UNIVERSE_META, APP)).pathname));
+    const cache = await caches.open(UNIVERSE_CACHE);
+    for (const req of await cache.keys()) {
+      const p = new URL(req.url).pathname;
+      if (isUniverseFile(p) && !named.has(p)) await cache.delete(req);
+    }
+  } catch (err) { /* tidied next time */ }
 }
 
 // meta.json: the network's answer if it comes within NAV_TIMEOUT_MS (it names
 // the current build), else the stored copy, as the start page does: a
 // connection that hangs must not hold the map. The network's answer is
-// stored whenever it arrives, for next time; with no stored copy the page
-// waits for the network, as it would without a worker.
+// stored whenever it arrives, for next time, and the files it no longer
+// names are then forgotten; with no stored copy the page waits for the
+// network, as it would without a worker.
 async function universeMeta(e, url) {
   const network = fetch(url.pathname, { cache: 'no-cache' }).then((res) => {
-    if (complete(res)) e.waitUntil(keep(UNIVERSE_CACHE, url.pathname, res.clone()));
+    if (complete(res)) {
+      const tidy = res.clone();
+      e.waitUntil(keep(UNIVERSE_CACHE, url.pathname, res.clone()).then((kept) => kept && forgetUnnamed(tidy)));
+    }
     return res;
   }, () => null);
   e.waitUntil(network);
@@ -429,7 +438,7 @@ function route(req, url) {
   if (SHELL_PATHS.has(url.pathname)) return shellFile;
   if (LARGE_PATHS.has(url.pathname)) return largeData;
   if (url.pathname === UNIVERSE_META) return universeMeta;
-  if (universeBuildOf(url.pathname)) return universeFile;
+  if (isUniverseFile(url.pathname)) return universeFile;
   if (isRuntimeData(url)) return runtimeData;
   return null;
 }

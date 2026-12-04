@@ -102,7 +102,7 @@ RC3_M31_ROW = "NGC 224"
 def m31_lvdb() -> dict:
     """M31's entry in the published localvolume.json (what the map draws as Andromeda)."""
     meta = json.loads((REPO / "universe" / "meta.json").read_text(encoding="utf-8"))
-    doc = json.loads((REPO / "universe" / meta["base"] / "localvolume.json").read_text(encoding="utf-8"))
+    doc = json.loads((REPO / "universe" / (meta["base"] + next(e["path"] for e in meta["files"] if e["id"] == "localvolume"))).read_text(encoding="utf-8"))
     item = next(i for i in doc["items"] if i.get("id") == "lvdb:m_031")
     return {"ra": float(item["ra"]), "dec": float(item["dec"]), "dist_pc": float(item["dist_kpc"]) * 1000.0,
             "dist_ref": item.get("dist_ref"), "ref": item.get("ref"), "build": meta["build"]}

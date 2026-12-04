@@ -15,7 +15,8 @@ Where this file and DATA-DESIGN.md Part A differ, this file wins.
   binary header (`lattice`, `attrs[i]`, `attr_scales.<name>`, SBF1 `classes[i]`, `named[i]`) have
   exactly their defined fields. JSON layer envelopes and items may carry extra fields.
 - Provenance fields in every header and envelope: `simulated`, `source`, `license`,
-  `credit_ids` (U4, non-empty list of distinct ids), `build` (`u-YYYYMMDD-hhhhhhh`).
+  `credit_ids` (U4, non-empty list of distinct ids), `build` (`u-YYYYMMDD-hhhhhhh`): the build
+  that first wrote the file, which is also the folder it is published in (section 4).
 
 ## 2. UPC1 point files
 ```
@@ -111,14 +112,20 @@ belt, 1 NEO, 2 Jupiter trojan, 3 Hilda, 4 Centaur, 5 classical KBO, 6 resonant T
   periodic), while node, peri and M use 360/65536 so their codes wrap (U7).
 
 ## 4. meta.json (universe/meta.json, the only fixed path)
-Top level: `format (1), build, base ("<build>/", relative to meta.json's URL, U5), fixture?
+Top level: `format (1), build, base ("", relative to meta.json's URL, U5), fixture?
 (true only for the test fixture), cosmology, constants, frames {icrs_to_galactic,
 icrs_to_supergalactic, icrs_to_ecliptic} (rows = target axes in ICRS), distance_table {z,
 dc_Mpc, lookback_Gyr, age_Gyr} (600 rows: z = 0, then log-spaced 1e-4..1100), nr {web_real?,
 web_fill?: [[r_lo, r_hi, points per Mpc^3 at f = 1]]}, scale_anchors [{id, label, r, unit}]
 (ascending), cls {kinds, environments, sources}, files, credits {id: {short, text, url|null,
 license}}, accuracy {layer: sentence}`.
-File entry: `id, path (= id + extension), format (upc1|sbf1|json|image), layer, tier, fraction,
+Paths: a file lives at universe/<stamp>/<name>, <stamp> being the build that first wrote it; a
+later build that leaves the file unchanged names the same path, so a URL's bytes never change
+and a publish adds only changed files and deletes only those meta.json no longer names
+(tools/universe/publish.py). `build` is the id of the whole set (from its content). A meta.json
+written before stamps has base "<build>/" and bare names; readers still accept it.
+File entry: `id, path ("<stamp>/" + id + extension, where <stamp> is the file's header `build`),
+format (upc1|sbf1|json|image), layer, tier, fraction,
 count, unit, origin, simulated, bytes, sha256, license, credit_ids` plus `decoded_sha256` (UPC1)
 or `width, height, media_type` (image). `tier` is an integer for UPC1 files and null otherwise
 (demo stage). Files are ordered by layer, then tier, then id. Layers and their unit/origin are fixed in

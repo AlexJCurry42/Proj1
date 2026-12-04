@@ -4,7 +4,10 @@
 
 ROOT/BUILD/ holds the files builder scripts wrote (they were run with
 UNIVERSE_OUT=ROOT/BUILD and UNIVERSE_BUILD=BUILD, so every header names
-BUILD). Builders hand meta.json their parts in fragment files named
+BUILD); other ROOT/<stamp>/ folders hold files carried over unchanged from
+the build that first wrote them (gather puts them there). BUILD is the id
+meta.json gets; every file's path is "<stamp>/<name>". Builders hand
+meta.json their parts in fragment files named
 `manifest-<name>.json` or `<name>.manifest.json`:
 
     {"credits": {id: {"short", "text", "url", "license"?}},
@@ -73,10 +76,10 @@ def _is_layer_file(path: Path) -> bool:
     return True
 
 
-def measured_nr(directory: Path, layer: str):
+def measured_nr(root: Path, layer: str):
     """[[r_lo, r_hi, points per Mpc^3 at f = 1], ...] from a layer's files."""
     radii, fraction = [], 0.0
-    for path in sorted(directory.glob(f'{layer}_t*.upc')):
+    for path in [p for p in meta.stamped_files(root) if p.match(f'{layer}_t*.upc')]:
         f = upc.read_upc(path)
         radii.append(np.linalg.norm(f.positions(), axis=1))
         fraction += f.header['fraction'][1] - f.header['fraction'][0]
@@ -92,11 +95,10 @@ def measured_nr(directory: Path, layer: str):
 
 def assemble(root, build: str, *, complete=False, forbid_fixture=False) -> dict:
     root = Path(root)
-    directory = root / build
     extras = root / 'extras'
     parts = {'credits': {}, 'accuracy': {}, 'nr': {}, 'images': {}, 'scale_anchors': []}
-    for path in sorted(directory.iterdir()):
-        if path.is_dir() or not _is_layer_file(path):
+    for path in meta.stamped_files(root):
+        if not _is_layer_file(path):
             if _is_fragment(path):
                 frag = json.loads(path.read_text(encoding='utf-8'))
                 for key in ('credits', 'accuracy', 'nr', 'images'):
@@ -105,9 +107,12 @@ def assemble(root, build: str, *, complete=False, forbid_fixture=False) -> dict:
             extras.mkdir(exist_ok=True)
             shutil.move(str(path), extras / path.name)
             print(f'  set aside (not published): {path.name}')
+    for d in root.iterdir():                     # a folder left empty (every file carried over) is no build's
+        if d.is_dir() and d.name != 'extras' and not any(d.iterdir()):
+            d.rmdir()
 
     # Licence of a credit a builder did not state: the licence of the files citing it.
-    entries = [meta.describe_file(p, parts['images'].get(p.name))[0] for p in sorted(directory.iterdir())]
+    entries = [meta.describe_file(p, parts['images'].get(p.name))[0] for p in meta.stamped_files(root)]
     used = {cid for e in entries for cid in e['credit_ids']}
     credits = {}
     for cid in sorted(used):
@@ -119,7 +124,7 @@ def assemble(root, build: str, *, complete=False, forbid_fixture=False) -> dict:
     layers = {e['layer'] for e in entries}
     for layer in ('web_real', 'web_fill'):
         if layer in layers and layer not in parts['nr']:
-            parts['nr'][layer] = measured_nr(directory, layer)
+            parts['nr'][layer] = measured_nr(root, layer)
     anchors = parts['scale_anchors'] or default_anchors()
     anchors = sorted(anchors, key=lambda a: a['r'] * meta.UNIT_KM[a['unit']])
     m = meta.build_meta(root, build, credits=credits, accuracy={k: v for k, v in parts['accuracy'].items() if k in layers},

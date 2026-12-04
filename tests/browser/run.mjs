@@ -5161,7 +5161,7 @@ async function offlineBand(page, ctx, what, routedBefore) {
   }
 }
 
-await scenario('service worker: the map\'s build files are cached by build: a second visit and a new shell version fetch none again; a new build evicts the old', async () => {
+await scenario('service worker: the map\'s data files are cached by path: a second visit and a new shell version fetch none again; a new meta.json evicts only the files it no longer names', async () => {
   const { ctx, page } = await swSession();
   SRV.universeFixture = true;
   const fixtureMeta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
@@ -5173,7 +5173,7 @@ await scenario('service worker: the map\'s build files are cached by build: a se
     for (const u of ['/universe/meta.json', ...l]) { const r = await fetch(u, u.endsWith('meta.json') ? { cache: 'no-cache' } : {}); out.push([u, r.status, (await r.arrayBuffer()).byteLength]); }
     return out;
   }, list);
-  const buildHits = () => Object.entries(SRV.hits).filter(([p]) => p.startsWith(`/universe/${base}`)).reduce((n, [, h]) => n + h, 0);
+  const buildHits = () => Object.entries(SRV.hits).filter(([p]) => files.includes(p)).reduce((n, [, h]) => n + h, 0);
   const first = await fetchAll(files);
   assert(first.every(([, st]) => st === 200), `the build must load: ${JSON.stringify(first)}`);
   await page.waitForTimeout(500);
@@ -5204,15 +5204,24 @@ await scenario('service worker: the map\'s build files are cached by build: a se
   const offline = await fetchAll(files);
   assert(offline.every(([, st]) => st === 200), `offline, the map's data must come from the cache: ${JSON.stringify(offline)}`);
   SRV.down = false;
-  // A new build: its first file stored drops the old build's files.
-  const next = 'u-29991231-0000000/';
-  SRV.body[`/universe/${next}web_real_t0.upc`] = await readFile(path.join(ROOT, 'tests/fixtures/universe', base, 'web_real_t0.upc'));
-  SRV.body['/universe/meta.json'] = JSON.stringify({ ...fixtureMeta, build: next.slice(0, -1), base: next });
-  await page.evaluate((u) => fetch(u).then((r) => r.arrayBuffer()), `/universe/${next}web_real_t0.upc`);
+  // A new build that changed one file: it has a new path; the files it left
+  // unchanged keep theirs and stay cached; only the replaced one is evicted.
+  const next = 'u-29991231-0000000';
+  const t0 = fixtureMeta.files.find((f) => f.id === 'web_real_t0');
+  const oldT0 = `/universe/${base}${t0.path}`;
+  const newT0 = `/universe/${next}/web_real_t0.upc`;
+  SRV.body[newT0] = await readFile(path.join(ROOT, 'tests/fixtures/universe', base + t0.path));
+  SRV.body['/universe/meta.json'] = JSON.stringify({ ...fixtureMeta, build: next, base: '',
+    files: fixtureMeta.files.map((f) => ({ ...f, path: f === t0 ? `${next}/web_real_t0.upc` : base + f.path })) });
+  await page.evaluate(async (u) => {
+    await fetch('/universe/meta.json', { cache: 'no-cache' }).then((r) => r.arrayBuffer());
+    await fetch(u).then((r) => r.arrayBuffer());
+  }, newT0);
   await page.waitForTimeout(800);
   c = await swCaches(page);
   const kept = c['dsa-universe'] || [];
-  assert(kept.includes(`/universe/${next}web_real_t0.upc`) && !kept.some((p) => p.startsWith(`/universe/${base}`)), `a new build must evict the old one: ${JSON.stringify(kept)}`);
+  assert(kept.includes(newT0) && !kept.includes(oldT0), `the replaced file must give way to its new path: ${JSON.stringify(kept)}`);
+  assert(files.filter((f) => f !== oldT0).every((f) => kept.includes(f)), `files the new build still names must stay cached: ${JSON.stringify(kept)}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

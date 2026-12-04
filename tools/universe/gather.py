@@ -20,16 +20,18 @@ looked up first in the place the files came from, then in the others from
 the highest precedence down. A file whose credit no place gives stops the
 build: nothing is published without its credit, and no credit is made up.
 
-Naming: every chosen file is restamped to ONE new build id,
-u-<UTC date>-<7 hex of a hash over every chosen file's content with its
-build field blanked>, so a different build always gets a different directory
-(and different URLs); a file carried over from an earlier build records that
-build in a `reused_from` header field. Restamping rewrites only the header's
-`build` (and `reused_from`): the points, records and items are byte-for-byte
-those that were checked when they were written, and every restamped file is
-decoded again here. OUT ends up with OUT/<build>/ (layer files and one
-fragment, manifest-gathered.json, for assemble) and OUT/extras/ (this run's
-builder side files: logs, reports; never published).
+Naming: the build gets ONE new id, u-<UTC date>-<7 hex of a hash over every
+chosen file's content with its build field blanked>. A file that already
+names a real build (written for it, and published or kept under it) keeps
+its bytes and its folder, OUT/<that build>/<name>, so its URL does not change.
+A file this run wrote (provisional id) that equals, build field aside, a
+same-named file some source already holds under a real build is that file:
+its bytes and folder are reused. Only the rest are stamped with the new id
+and go to OUT/<build>/. Stamping rewrites only the header's `build`: the
+points, records and items are byte-for-byte those that were checked when
+they were written, and every stamped file is decoded again here. OUT also
+gets the fragment OUT/<build>/manifest-gathered.json, for assemble, and
+OUT/extras/ (this run's builder side files: logs, reports; never published).
 """
 
 import argparse
@@ -54,22 +56,20 @@ MAGIC = {'upc1': upc.MAGIC, 'sbf1': sbf.MAGIC}
 # ------------------------------------------------------------ restamp ------
 
 def restamp(data: bytes, fmt: str, build: str) -> bytes:
-    """`data` with its header (or JSON envelope) naming `build`. A file first
-    written for another real build gets reused_from = that build."""
+    """`data` with its header (or JSON envelope) naming `build` (the
+    `reused_from` field of older builds dropped)."""
     if fmt in MAGIC:
         header, body = unpack_header(data, MAGIC[fmt])
-        old = header['build']
         header['build'] = build
-        _note_reuse(header, old, build)
+        header.pop('reused_from', None)
         out = pack_header(MAGIC[fmt], header) + data[body:]
         (upc.decode if fmt == 'upc1' else sbf.decode)(out)      # still a valid file
         return out
     if fmt == 'json':
         doc = jsonlayer.loads(data)
-        old = doc['build']
         items = doc.pop('items')
         doc['build'] = build
-        _note_reuse(doc, old, build)
+        doc.pop('reused_from', None)
         doc['items'] = items                                    # items stay last
         out = jsonlayer.dumps(doc)
         jsonlayer.loads(out)
@@ -84,13 +84,6 @@ def _image_info(entry: dict):
     if entry['format'] != 'image':
         return None
     return {k: entry[k] for k in ('layer', 'license', 'credit_ids')}
-
-
-def _note_reuse(header: dict, old: str, new: str) -> None:
-    if new == PROVISIONAL_BUILD:            # the blanked form the build id hashes
-        header.pop('reused_from', None)
-    elif old not in (PROVISIONAL_BUILD, new):
-        header['reused_from'] = old
 
 
 # ------------------------------------------------------------ sources ------
@@ -152,11 +145,11 @@ def published_source(universe_dir) -> Source | None:
     if not (universe_dir / meta.META_NAME).is_file():
         return None
     m = json.loads((universe_dir / meta.META_NAME).read_text(encoding='utf-8'))
-    s = Source(f'published {m["build"]}', 0, universe_dir / m['base'],
+    s = Source(f'published {m["build"]}', 0, universe_dir,
                credits=dict(m.get('credits') or {}), accuracy=dict(m.get('accuracy') or {}),
                nr=dict(m.get('nr') or {}))
     for e in m['files']:
-        s.layers.setdefault(e['layer'], []).append((s.directory / e['path'], e['format'], _image_info(e)))
+        s.layers.setdefault(e['layer'], []).append((universe_dir / (m['base'] + e['path']), e['format'], _image_info(e)))
     return s
 
 
@@ -208,9 +201,40 @@ def _lookup(key: str, what: str, own: Source, sources: list):
     return None, None
 
 
+def _blank_sha(data: bytes, fmt: str) -> str:
+    """The content hash with the build field blanked: what a file is, wherever it was stamped."""
+    return hashlib.sha256(restamp(data, fmt, PROVISIONAL_BUILD)).hexdigest()
+
+
+def _stamp_of(path: Path, file_build):
+    """The real build a file already belongs to (its folder), or None for a run's provisional file."""
+    if file_build is None:                      # an image: its folder says
+        file_build = path.parent.name if BUILD_RE.fullmatch(path.parent.name) else None
+    return None if file_build in (None, PROVISIONAL_BUILD) else file_build
+
+
+def _published_twin(name: str, data: bytes, fmt: str, sources: list):
+    """(bytes, stamp) of a same-named file some source holds under a real
+    build whose content equals `data` build field aside, else None."""
+    want = None
+    for s in sources:
+        for files in s.layers.values():
+            for path, f, info in files:
+                if path.name != name or f != fmt:
+                    continue
+                twin = path.read_bytes()
+                stamp = _stamp_of(path, meta.describe_file(path, info)[1])
+                if stamp is None:
+                    continue
+                want = want or _blank_sha(data, fmt)
+                if _blank_sha(twin, fmt) == want:
+                    return twin, stamp
+    return None
+
+
 def gather(out, sources: list, *, date: str = None) -> str:
-    """Write OUT/<build>/ from `sources` (Source objects, any order). Returns
-    the build id."""
+    """Write OUT/<stamp>/<name> for every chosen file from `sources` (Source
+    objects, any order). Returns the new build id."""
     out = Path(out)
     if out.exists() and any(out.iterdir()):
         raise FormatError(f'{out} is not empty')
@@ -230,8 +254,8 @@ def gather(out, sources: list, *, date: str = None) -> str:
             if path.name in files:
                 raise FormatError(f'{path.name} is given twice by {s.name}')
             data = path.read_bytes()
-            entry, _, _ = meta.describe_file(path, info)
-            files[path.name] = (data, fmt)
+            entry, file_build, _ = meta.describe_file(path, info)
+            files[path.name] = (data, fmt, _stamp_of(path, file_build))
             if info:
                 images[path.name] = info
             for cid in entry['credit_ids']:
@@ -252,16 +276,22 @@ def gather(out, sources: list, *, date: str = None) -> str:
 
     blank = hashlib.sha256()
     for name in sorted(files):
-        data, fmt = files[name]
-        blank.update(f'{name}\0{hashlib.sha256(restamp(data, fmt, PROVISIONAL_BUILD)).hexdigest()}\n'.encode())
+        data, fmt, _ = files[name]
+        blank.update(f'{name}\0{_blank_sha(data, fmt)}\n'.encode())
     date = date or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
     build = f'u-{date}-{blank.hexdigest()[:7]}'
     assert BUILD_RE.fullmatch(build)
 
+    new = 0
+    for name, (data, fmt, stamp) in sorted(files.items()):
+        if stamp is None:                       # written by a run: the same file under a real build is that file
+            twin = _published_twin(name, data, fmt, sources)
+            data, stamp = twin or (restamp(data, fmt, build), build)
+            new += twin is None
+        (out / stamp).mkdir(parents=True, exist_ok=True)
+        (out / stamp / name).write_bytes(data)
     directory = out / build
-    directory.mkdir(parents=True)
-    for name, (data, fmt) in sorted(files.items()):
-        (directory / name).write_bytes(restamp(data, fmt, build))
+    directory.mkdir(parents=True, exist_ok=True)
     (directory / 'manifest-gathered.json').write_text(json.dumps(
         {'credits': credits, 'accuracy': accuracy, 'nr': nr, 'images': images,
          'provenance': {layer: s.name for layer, s in chosen.items()}}, indent=1, ensure_ascii=False))
@@ -270,7 +300,7 @@ def gather(out, sources: list, *, date: str = None) -> str:
         (out / 'extras').mkdir()
         for path in fresh[0].side_files:
             shutil.copy(path, out / 'extras' / path.name)
-    print(f'build {build}: {len(files)} files')
+    print(f'build {build}: {len(files)} files, {new} of them new (the rest keep their earlier path)')
     return build
 
 
