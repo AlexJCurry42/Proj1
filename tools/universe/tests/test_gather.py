@@ -204,7 +204,10 @@ class Landmarks(unittest.TestCase):
             self.skipTest('no published build in this checkout')
         meta = json.loads(published.read_text())
         with tempfile.TemporaryDirectory() as tmp:
-            shutil.copy(published.parent / meta['base'] / 'clusters.json', Path(tmp) / 'clusters.json')
+            # a build that reuses files lists each with its own path; older ones sit under 'base'
+            listed = [f['path'] for f in meta.get('files', []) if f.get('path', '').endswith('clusters.json')]
+            source = published.parent / (listed[0] if listed else Path(meta['base']) / 'clusters.json')
+            shutil.copy(source, Path(tmp) / 'clusters.json')
 
             def refuse(self, url):
                 self.refused = 'HTTP Error 429: Too Many Requests'
