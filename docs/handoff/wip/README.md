@@ -25,3 +25,8 @@ Resume each with a fresh engineer.
   judges the last 3 frames when a second holds fewer; its unit test "universe/tiers: the governor shrinks the
   budget…" FAILS and is undiagnosed (guess: the 900 ms case). Next: fix that, then prove on Chromium normal
   and throttled x3, WebKit, SHARD=2/3, lint, types. This is why "universe map: the governor…" fails on CI.
+  UPDATE (second engineer, by hand, not run): the governor logic in the patch is right; the new unit case is
+  wrong. With 250 ms frames over 2.2 s two judging windows close, so the budget steps down twice (0.5625), but
+  the test expects 0.75. Next: fix that expectation in tests/unit.mjs (or assert one step per closed window),
+  add an off-by-default `GOVERNOR_THROTTLE=6` switch (CDP CPU throttling) to the governor scenario, then prove:
+  Chromium throttled x3 and normal, WebKit, SHARD=2/3 on Chromium, lint, types.

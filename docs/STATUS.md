@@ -6,7 +6,9 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 - v124 is live (site serves v124). Released on the owner's instruction with ONE known failure on that commit:
   Chromium "universe map: the governor…" (a product fault in the map, behind `?universe=1`; see wip/README).
   Everything else on `8c217a5` is green on both engines (run 47337983583, attempt 2).
-- Live check dispatched after the release; result not yet read. Live-branch Checks run 47340166562 not yet read.
+- Live check run 47341338513 FAILED on the runner (WebKit page crashed; "worker controls the page: false").
+  Probed the real site from the workspace: worker controls on both engines, cache dsa-shell-v124, no 4xx.
+  Second live check 47343610143: not yet read. Live Checks run 47340166562: only the governor shard failed.
 - Branch protection on live is NOT on (this commit would not satisfy it). Pages source is still "branch".
 
 ## Paused, saved as patches in `docs/handoff/wip/` (README there has each next step)
