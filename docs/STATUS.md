@@ -1,40 +1,42 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Live: **v124** (`8c217a5`).
+Updated: 4 December 2026, evening. Development: `claude/universe-map-v119` (**v131**). Live: **v124** (`8c217a5`).
 
 ## Now
-- Live is v124 (`8c217a5`), with the known governor fault behind `?universe=1`. Second live check 47343610143
-  PASSED on both engines (the first failure was the runner).
-- v125 candidate `8525100` (governor fix only): "All checks passed" is GREEN (run 47346606376, both engines).
-  Needs the owner's word to push live; then protection (NOT on yet). Development is v130 (+ hand-over, belt, idle loop, ladder, 400 ms sky/map dissolve).
-
-## In hand
-- Scale ladder merged (seven rungs, flights in camera.js; pictures sent to the owner). Open: legend hides the
-  ladder at <=580 px until put away; legend and readout overlap at 320x640. CI: WebKit "rail: a CDS outage" failed
-  once on `9c4bccb` (suspected runner); watch.
-- Not yet items: 8-bit exposure at logD 22.75/24.67 measures 0.003-0.025 vs 40; viewer's own idle loop
-  (aladin.js, 40-80 lines as a third patch, medium-high risk); resize/rotation redraw has no browser test.
+- Live v124 still has the governor fault behind `?universe=1`. Second live check 47343610143 passed, both engines.
+- v125 candidate `8525100` (v124 + governor fix + star-data check): "All checks passed" GREEN (run 47346606376).
+  Needs the owner's word to push live; then the live check; then branch protection (NOT on yet).
+- Development v131 adds: view hand-over ("Observed sky from Earth"), asteroid belt, idle loop D7, seven-rung
+  scale ladder, 400 ms sky/map dissolve, 8-bit exposure fix. Each proven locally on Chromium and WebKit.
+- CI on development is NOT reliably green: WebKit sky scenarios fail one at a time on the runners:
+  "rail: a CDS outage" (DESI LS never announced) on `9c4bccb` and `e224172`; "flight: continuous arc" (survey
+  settled on 2MASS) and "navigation: Back and Forward" (M31 landed timed out) on `b63d6b1`. `8434d06` and
+  `be72053` were green. Renderer-crash retries in the same shards. v131 tip not yet read. NEXT: one engineer.
 
 ## Data builds on the runners
-- Star data: check now reads the archive's `parallax_over_error` (strictly > 10, merged `4e2a09c`); full
-  galaxy.py run dispatched on universe-dev.yml (keep_output) on 4 Dec; not yet read; then publish.
-- Web + fill run 47340057382 FAILED the fill's clumpiness gate at 400-550 Mpc (0.815, needs 0.85); web fine
-  (8 files, 89.5 MB). Fixed in `b63d6b1` (cross-fade of two independent layers lost variance); rebuild
-  dispatched 4 Dec (publish=false), not yet read; it now prints the phone first-open size. Then publish.
+- Web + fill run 47354886068 PASSED every gate (clumpiness 400-550 Mpc 0.940): build `u-20261204-6fb9294`,
+  20 files, 138.5 MB; web 8 files 89.5 MB; phone first open 12.17 MB in 11 files (web tier 0: 5.78 MB, of
+  which fill 4.68 MB). Publish run (publish=true) dispatched at hand-over: read it, then pictures for the owner.
+- Star data run 47345887322: Milky Way part passed its checks with the archive's `parallax_over_error`
+  (1488 s); then Andromeda's PHAT fetch from datalab.noirlab.edu timed out 3 times (server; respected).
+  NEXT: re-dispatch universe-dev.yml script=tools/universe/builders/galaxy.py keep_output=true; then publish.
 
-## Next items, in order (one or two engineers at a time)
-1. v125 (governor) green -> owner's word -> live -> turn on the required check "All checks passed".
-2. Star-data check fix, re-run, publish. Read the web+fill build; publish.
-3. 8-bit exposure (engineer running); tap -> fly -> card (decision 17); the 2.5 s lift-off flight, over-pull and
-   pinch-to-land (need View fovDeg, eye to 10 m, js/viewstate.js, js/app.js, a skylink module); "Dive to Earth".
-4. Map interaction; public switch-on (needs way home, real stars, scale ladder); spec phases 2 to 8.
-
-## Done today (merged)
-- Governor (v125), star-data check, view hand-over, asteroid belt, fill cross-fade, idle loop D7, scale ladder.
+## Next items, in order (one or two engineers at a time; briefs as in this chat)
+1. Owner's word -> live = `8525100` -> live check -> required check "All checks passed" on live.
+2. WebKit CI flakes above (tests/browser/run.mjs sky scenarios; runner starvation or product?).
+3. Read the publish run; re-run galaxy.py; publish stars (also stars_near, stars_bright, localvolume, globes).
+4. Tap an object -> fly -> card with "see it in the sky" (decision 17); "Dive to Earth" / "Land".
+5. Full lift-off flight (2.5 s from 100 m, over-pull, pinch to land): needs View fovDeg, eye to 10 m,
+   js/viewstate.js, js/app.js, a skylink module. Region streaming for the galaxy models (JOURNEY.md line 43).
+6. Small: legend hides the ladder at <=580 px; legend/readout overlap at 320x640; map chrome does not fade in
+   the dissolve; WebKit half-float metering reads ~10% low; resize/rotation redraw has no browser test;
+   viewer's own idle loop (aladin.js third patch, medium-high risk); fill L3/L4 fade keeps the variance loss.
+7. Public switch-on (needs way home, real stars, ladder: ladder done); spec phases 2 to 8.
 
 ## Waiting on the owner
-- Delete branch `data-refresh/47274451659-1` (approved; the session's access cannot delete branches).
-- Pages source = GitHub Actions; steer the map's look (pictures sent 4 Dec); iPhone checks; `main`: keep or delete.
+- Word to push live (v125). Looks: belt, ladder, dissolve pictures sent 4 Dec (all on development only).
+- Delete branch `data-refresh/47274451659-1`; Pages source = GitHub Actions; steer the map's look (pictures of
+  4 Dec); iPhone checks; `main`: keep or delete.
 
 ## Backlog
 - 35 extra items: `docs/handoff/ADDITIONAL-ITEMS.txt` (29, 6, 20 done). Private iPhone preview proposal.
