@@ -1,0 +1,157 @@
+Project Planetarium: items from the chat history that
+the main prompt did not list
+Companion to planetarium-next-chat-prompt.md . Made on 4 December 2026 by re-
+reading all 87 of the owner's messages in the previous chat and the project manager's own
+earlier lists ("what is left", "everything deferred", the 20-question huddle, the first review
+round), and keeping only what the main prompt does not already cover.
+
+Each item carries a status:
+
+   Open = I checked and it is not built.
+   Check first = it was promised or reported at some point, and I did not re-verify it in the
+   code for this export. Confirm before building.
+   Ask the owner = my reading of something he said that was never settled.
+
+Paste this after the main prompt, or tell the new chat: "Also take in this list; fold each item
+into the right section of the backlog."
+
+
+
+
+1. Things the owner asked for that are only partly delivered
+ 1. Earth "as high resolution as possible." (18 Nov: "create a model of Earth as high
+   resolution as possible", as the reference point that grounds people.) Today the map's
+   Earth is a 2048 x 1024 picture (260 KB) scaled down from an 8192 x 4096 NASA
+   original. Open: a sharper picture loaded on demand when the eye is close (the original
+   is already pinned by checksum in the build), and the same treatment for the Moon (1024
+   x 512 today, original 27360 x 13680). Clouds, night lights and an atmosphere rim were
+   never discussed: ask the owner.
+ 2. The Gaia survey: the image is in, the catalogue is not. (3 Dec: "add the new Gaia
+   spacecraft observation data as another survey.") Gaia's DR4 all-sky picture is a stop on
+   the rail. Not done: the DR4 star catalogue itself; a fallback when you switch to the Gaia
+   stop from another band (the DR3 fallback only works if the app starts on Gaia); the
+   zoom limit on that stop was the manager's estimate, never measured. The map's star
+   layers still use Gaia DR3: ask the owner whether they should move to DR4.
+ 3. "The past left by the Big Bang in which galaxies cluster." (3 Dec, the map brief.)
+   Never pinned down. Two readings, neither built: the afterglow of the Big Bang as a
+   picture on the edge sphere (deferred; in the main prompt), and the preferred clustering
+   scale left by the early universe (baryon acoustic oscillations, about 490 million light-
+   years) shown as a labelled ring or ruler. Ask the owner which he meant.
+ 4. "It needs to be traversable." Drag, zoom and arrow keys work. Open: glide and
+   momentum after a drag, panning sideways (moving the focus, not only orbiting),
+   double-tap to zoom, and a first-person "fly through" was never discussed.
+ 5. "Display the furthest-reaching galaxy clusters." 7,271 clusters and 16 landmarks are
+   in. Open: label placement that scales to thousands of names (only the Earth and Moon
+   collision case was fixed); each card saying how well established the object is; eight
+   record objects left out as unverified (including Earendel and one record quasar) to be
+   checked against sources and added; the eROSITA cluster catalogue by another route
+   (its server refused the files).
+ 6. Seamless switching between wavelengths, never a black screen. (Aug: "one of the
+   things that is the most important.") Delivered at the time and covered by tests for slow
+   bands. Check first that it still holds after the navigation rewrite, on Safari's engine,
+   since both sit on the same code path.
+ 7. User-experience review "based on user feedback; it's far too disorienting." (18
+   Nov.) An Earth reference point and a guided tour came out of it; one automated UX
+   review ran on 3 Dec. Open: no test with real people has ever been done (the
+   specification asks for five first-time testers; that row is in the main prompt, the owner's
+   original request is why it matters).
+
+
+2. Map content that was listed as "data not built" and dropped
+out of the main prompt
+ 8. Outlines of walls and voids: Sloan Great Wall, Boötes void, Laniakea, as labelled
+   shapes. Open.
+ 9. Filament and void emphasis: the tags exist in the published data; nothing draws them.
+   Open.
+10. Named stars: names on the brightest stars in the nearby and naked-eye layers. Open.
+11. Planets with real surfaces and rings. The planets are plain lit spheres. The owner
+   asked for accurate models of Earth, the Moon and major nearby galaxies; the planets
+   (Saturn's rings, Jupiter's bands, Mars) were never asked about. Ask the owner.
+12. Other Local Group galaxies as more than round glows (Triangulum, the Magellanic
+   Clouds): shape and colour, even without star data. Open; the main prompt only covers
+   the Milky Way and Andromeda.
+13. Solar System reference facts (sizes, distances, day lengths for cards): removed until
+   each is checked against a source. Open.
+14. Full sampling on capable devices: desktop showing every measured galaxy with "Real
+    data only" (the budget exists; raising the fraction on toggle is unbuilt), and the fill
+    beyond its two lightest levels.
+15. A faint "not yet surveyed" outline as a simpler companion to the simulated fill, so the
+    survey wedges are explained even with the fill switched off. The owner chose "fill first";
+    the outline was never revisited. Ask the owner.
+16. Decade-by-decade precision proof across every scale from Earth's surface to the
+    edge; only a quick check exists. Open.
+
+
+3. Sky-app follow-ups from the v118 review that were never
+closed out
+17. Three small sky fixes: a base layer that arrives late; the "still showing" message during
+    a total outage; partial surveys with no data in view. Check first.
+18. Arrow keys panning the sky from anywhere on the page (they work when the sky has
+    focus). Check first.
+19. CSS and code clean-up and two corrections in the architecture document. Check
+    first.
+20. Failover when switching bands: only the starting band falls back to another server. A
+    band chosen from the rail has no fallback if its server is down. Check first (reported
+    open on 3 Dec).
+21. Honest "offline" messages for the two layers that had no working source anywhere:
+    AGN and quasars, and the Gaia star-catalogue dots (the Gaia switch showed as on with
+    no stars and no message). Check first.
+22. The independent review round before the map is switched on for everyone.
+    Approved by the owner on 3 Dec (item 19 of the huddle) and never run for the map.
+    Open.
+23. Scientific facts shown in cards and legends re-checked against sources before
+    public release (the honesty rule exists; no sweep of what is already on screen has been
+    done). Open.
+
+
+4. Repository and tooling housekeeping
+24. main is far behind. It sits at the very first merge ( a07973c ); the live branch is
+    claude/deep-sky-atlas-81s2ak at v123. Decide with the owner: update main , or delete
+    it so nobody mistakes it for the product.
+25. Leftover branches: data-refresh/47274451659-1 (a refresh branch that was not
+    cleaned up after promotion) and an open Dependabot branch for GitHub Actions
+   updates. Review and merge or close.
+26. Scratch scripts that proved useful and live nowhere: the map screenshot and probe
+   scripts, the perf and WebGL probes from the audit, the renderer's before/after picture
+   scripts. Decide which become tools/ .
+27. A health-check failure (run 47044131410) was listed and never read.
+28. The CI queue design: one run per branch, and a newer push replaces the queued run,
+   so with several engineers runs were cancelled before starting and new code went a day
+   without ever running on Safari's engine. Options: a per-commit queue for the browser
+   jobs only, or engineers verifying on a local Safari engine before pushing.
+29. Preinstall Safari's engine. The new chat's container starts without it. Save a setup
+   script on the cloud environment that runs the two install commands, so every session
+   has it.
+30. Start new chats in the "Proj1 (live site + sky tiles)" environment. It already allows
+   the live site and the sky-tile servers, which the Default environment does not; the old
+   chat could not be moved onto it. Add the two Playwright download hosts there too. With
+   it, the manager can load the real live site and real sky tiles directly instead of through
+   GitHub.
+31. The usage analysis. The owner exported this chat's usage to have another model
+   analyse it. When he brings back recommendations, fold them into how the project is run.
+
+
+5. Decisions the owner was asked about indirectly and never
+answered
+32. Does a flight stopping time-lapse playback and gyro tracking suit him? (In the main
+   prompt as B14; repeated here because it has been raised twice with no answer.)
+33. His must-have list for the map's public switch-on. (Main prompt E; same reason.)
+34. A cheaper model for routine work: offered on 4 Dec, not answered.
+35. The two repository settings for the release gate: raised several times since 3 Dec, not
+   done.
+
+
+
+
+What I checked and found already done (so the new chat does
+not redo it)
+   Outside the sky sphere is pure black (0,0,0), with a test.
+   DESI Legacy Surveys is back on the rail; SPHEREx and unWISE were added when the
+   weakest stops were replaced.
+SIMBAD lookups fall back to the Harvard copy; name search goes straight to it.
+Location is rounded to about 11 km and the privacy wording was corrected.
+The daily health check separates an upstream outage from a fault in our code; the
+monthly data refresh keeps going when one download fails.
+GitHub Actions are pinned to exact versions.
+The dark-matter toggle was removed on the owner's instruction and is not coming back.
+

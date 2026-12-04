@@ -34,3 +34,5 @@ Then: fill rebuilt; history clean-up; sky to map travel; map interaction; public
 ## Backlog (owner requests not marked "now")
 - After v124: pictures of the map's look for the owner; propose the private iPhone preview (with the Pages clicks).
 - Zenith-share latitude warning (once).
+- 35 extra items from the old chat's history: `docs/handoff/ADDITIONAL-ITEMS.txt` (owner's upload, 4 Dec). Already
+  settled: 30, 32, 33, 34. Candidates for "now": 29 (setup script installing Safari's engine), 6 and 20 (check first).
