@@ -6,11 +6,11 @@ Updated: 4 December 2026, 13:15 UTC. Development: `claude/universe-map-v119`. Li
 - Live is v124 (`8c217a5`), with the known governor fault behind `?universe=1`. Second live check 47343610143
   PASSED on both engines (the first failure was the runner).
 - v125 candidate `8525100` (governor fix only): "All checks passed" is GREEN (run 47346606376, both engines).
-  Needs the owner's word to push live; then protection. Development is v126 (adds the view hand-over).
+  Needs the owner's word to push live; then protection. Development is v127 (view hand-over, asteroid belt).
 - Branch protection on live is NOT on. Pages source is still "branch".
 
 ## Paused, saved as patches in `docs/handoff/wip/` (README there has each next step)
-- asteroid belt (engineer running) · idle loop (D7).
+- idle loop (D7). Seen, not yet an item: in 8-bit mode exposure at logD 22.75/24.67 measures 0.003-0.025 vs 40.
 
 ## Data builds on the runners
 - Star data: check now reads the archive's `parallax_over_error` (strictly > 10, merged `4e2a09c`); full
