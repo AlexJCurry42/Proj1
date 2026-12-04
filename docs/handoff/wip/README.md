@@ -18,3 +18,10 @@ Resume each with a fresh engineer.
   horizon.js 14); now 2. New scenario "sky: idle asks for no animation frames of its own". Not done: run it
   (its last edit, `ourFramesRest`, is untested) on both engines; rerun 'flight|time|gyro|watchdog|bloom|marker|boot';
   lint, types; check whether the viewer's own loop (22 to 37 frames a second) can render on demand.
+- `governor.patch` (on 8c217a5): a PRODUCT fault in the map (behind `?universe=1`), shipped in v124 knowingly.
+  The governor never hears a frame of 250 ms or more (mode.js drops gaps >= GOVERNOR_GAP_MS; tiers.js
+  `createGovernor` needs 5 frames in the last second), so on the slowest devices the point budget is never
+  lowered. Reproduced with CPU throttling 6 (frames 220 to 290 ms). The patch raises the gap to 1000 ms and
+  judges the last 3 frames when a second holds fewer; its unit test "universe/tiers: the governor shrinks the
+  budget…" FAILS and is undiagnosed (guess: the 900 ms case). Next: fix that, then prove on Chromium normal
+  and throttled x3, WebKit, SHARD=2/3, lint, types. This is why "universe map: the governor…" fails on CI.

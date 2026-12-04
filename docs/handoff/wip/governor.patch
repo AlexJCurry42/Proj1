@@ -1,0 +1,68 @@
+diff --git a/js/universe/mode.js b/js/universe/mode.js
+index c1bbb25..361a877 100644
+--- a/js/universe/mode.js
++++ b/js/universe/mode.js
+@@ -65,8 +65,11 @@ const SKY_ONLY = '[data-sky-only]';
+ // over: one press turns the view 3 degrees or zooms by half again.
+ const KEY_ORBIT_RAD = 3 * Math.PI / 180;
+ const KEY_ZOOM_FACTOR = 1.5;
+-// Frames further apart than this are not one interaction: the governor is not told about them.
+-const GOVERNOR_GAP_MS = 250;
++// Frames further apart than this are not one interaction (a tab hidden mid-drag): the governor is
++// not told about them. A run's end already resets the clock (frame()), so this only has to be well
++// above the slowest real frame: a software-rendered device takes 250 ms and more per frame, and it
++// is the device the governor exists for (at 250 ms it heard nothing and never lowered the budget).
++const GOVERNOR_GAP_MS = 1000;
+ // JSON layers drawn as named markers, and the order their files load in
+ // after the web (DATA-DESIGN A7, U6).
+ const MARKER_LAYERS = ['landmarks', 'structures', 'clusters'];
+diff --git a/js/universe/tiers.js b/js/universe/tiers.js
+index 8885bb2..83f08c9 100644
+--- a/js/universe/tiers.js
++++ b/js/universe/tiers.js
+@@ -86,7 +86,7 @@ export function lowerTier(tier) {
+  * grows it back, never above the tier's own figure nor below the floor.
+  */
+ export const GOVERNOR = Object.freeze({
+-  slowFrameMs: 22, slowWindowMs: 1000, shrink: 0.75,
++  slowFrameMs: 22, slowWindowMs: 1000, shrink: 0.75, minSamples: 3,
+   fastFrameMs: 12, fastWindowMs: 3000, grow: 1.15,
+   floorPoints: 300000
+ });
+@@ -143,8 +143,12 @@ export function createGovernor(tier) {
+       if (since === -Infinity) since = nowMs;
+       samples.push({ t: nowMs, ms: frameMs });
+       samples = samples.filter((s) => s.t > nowMs - G.fastWindowMs);
+-      const last = samples.filter((s) => s.t > nowMs - G.slowWindowMs).map((s) => s.ms).sort((x, y) => x - y);
+-      if (nowMs - since >= G.slowWindowMs && last.length >= 5 && last[Math.floor(0.9 * (last.length - 1))] > G.slowFrameMs) {
++      // A device at 4 frames a second is the one that most needs a smaller budget: when the
++      // last second holds too few frames to judge, its last few frames are judged instead.
++      let last = samples.filter((s) => s.t > nowMs - G.slowWindowMs);
++      if (last.length < G.minSamples) last = samples.slice(-G.minSamples);
++      const ms = last.map((s) => s.ms).sort((x, y) => x - y);
++      if (nowMs - since >= G.slowWindowMs && ms.length >= G.minSamples && ms[Math.floor(0.9 * (ms.length - 1))] > G.slowFrameMs) {
+         scale = Math.max(G.floorPoints / b.pointsMoving, scale * G.shrink);
+         samples = []; since = nowMs;
+       } else if (nowMs - since >= G.fastWindowMs && samples.every((s) => s.ms < G.fastFrameMs) && scale < 1) {
+diff --git a/tests/unit.mjs b/tests/unit.mjs
+index 0fc45cc..1e573b9 100644
+--- a/tests/unit.mjs
++++ b/tests/unit.mjs
+@@ -3241,6 +3241,17 @@ await test('universe/tiers: the governor shrinks the budget on slow frames and g
+   const h = createGovernor('tablet');
+   for (let i = 0, s = 0; s < 1500; i++, s += 10) h.sample(i % 20 === 0 ? 60 : 10, s);
+   assert.equal(h.scale(), 1);
++  // A device too slow for five frames a second (software rendering: 250-600 ms frames) is
++  // still judged, on its last few frames, and lowered once per judging window.
++  for (const frameMs of [250, 400, 600, 900]) {
++    const v = createGovernor('tablet');
++    for (let s = 0; s < 2200; s += frameMs) v.sample(frameMs, s);
++    near(v.scale(), 0.75, 1e-12, `${frameMs} ms frames`);
++  }
++  // ... and one slow frame among fast ones is still no slow 90th percentile there.
++  const w = createGovernor('tablet');
++  for (const [ms, s] of [[10, 0], [10, 400], [300, 1100], [10, 1110]]) w.sample(ms, s);
++  assert.equal(w.scale(), 1);
+   assert.equal(createGovernor('desktop').budget({ moving: false }).points, Infinity);
+   assert.throws(() => createGovernor('watch'), /unknown tier/);
+ });
