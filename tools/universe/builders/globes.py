@@ -26,6 +26,7 @@ hands them to gather with their licence and credit.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -186,7 +187,17 @@ def scaled_jpeg(data: bytes, width: int) -> tuple[bytes, int, int]:
     return out.getvalue(), w0, h0
 
 
-def build(report: Report) -> int:
+def log_base64(name: str, data: bytes, log=print) -> None:
+    """The file in the run's log, base64 between markers: a development sandbox that cannot download a
+    run's artifacts reads the pictures from the log (the log is public to the repository already)."""
+    text = base64.b64encode(data).decode("ascii")
+    log(f"BEGIN-BASE64 {name} {len(data)}")
+    for i in range(0, len(text), 76):
+        log(text[i:i + 76])
+    log(f"END-BASE64 {name}")
+
+
+def build(report: Report, *, log_images: bool = False) -> int:
     if not CHOSEN:
         raise SystemExit("no file chosen yet: run --probe, read the licences, and pin the files in CHOSEN")
     out = adapter.out_dir()
@@ -212,6 +223,8 @@ def build(report: Report) -> int:
                       "media_type": media, "source": ii["descriptionurl"], "source_sha1": sha1,
                       "source_size": f"{w0} x {h0}, {len(data)} bytes"})
         report.stage(f"wrote {name}", f"{len(jpeg):,} bytes, {w} x {h}, from {w0} x {h0}")
+        if log_images:
+            log_base64(name, jpeg)
     report.gate()
     adapter.write_manifest_fragment(out, "globes", files=files, credits=credits, accuracy=accuracy,
                                     notes={"images": "named in this fragment so gather takes them"})
@@ -225,10 +238,11 @@ def build(report: Report) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--probe", action="store_true", help="ask Commons about the candidates, and report")
+    parser.add_argument("--log-images", action="store_true", help="also print each picture base64 in the log")
     args = parser.parse_args(argv)
     if args.probe:
         return probe(print)
-    return build(Report("globes"))
+    return build(Report("globes"), log_images=args.log_images)
 
 
 if __name__ == "__main__":
