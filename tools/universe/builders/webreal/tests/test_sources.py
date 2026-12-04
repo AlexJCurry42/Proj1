@@ -49,3 +49,12 @@ def test_milliquas_types():
                                 ['QR', 'AX', 'R', 'BRX', 'K', 'N2'], [1.2, 0.1, 0.9, 0.3, 0.5, 0.05])
     assert [i.split('|')[0] for i in cols['id']] == ['a', 'b', 'e', 'f']
     assert cols['kind'].tolist() == [3, 0, 3, 0]
+
+
+def test_masked_votable_columns():
+    """HEASARC integer columns with blanks (run 47244690258 failed on them)."""
+    from astropy.table import MaskedColumn
+    q = MaskedColumn([4, 3, 0], mask=[False, False, True], dtype=np.int32)
+    values = src_6dfgs._filled(q)
+    assert values.dtype == np.float64 and np.isnan(values[2]) and values[0] == 4
+    assert src_6dfgs._filled(MaskedColumn(['a', 'b'], mask=[False, True])).tolist() == ['a', '']

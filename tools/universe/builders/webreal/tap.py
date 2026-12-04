@@ -78,7 +78,7 @@ def query_votable_by_ra(url: str, columns: str, table: str, ra_step_deg: float,
     parts = [query_votable(url, f'SELECT {columns} FROM {table} WHERE ra >= {lo:.4f} AND ra < {hi:.4f}'
                                 f'{extra}', timeout=timeout)
              for lo, hi in zip(edges[:-1], edges[1:])]
-    result = vstack([p for p in parts if len(p)])
+    result = vstack([p for p in parts if len(p)], metadata_conflicts='silent')
     count = query_votable(url, f'SELECT COUNT(*) AS n FROM {table}'
                                f'{" WHERE " + where if where else ""}', timeout=timeout)
     expected = int(count['n'][0])

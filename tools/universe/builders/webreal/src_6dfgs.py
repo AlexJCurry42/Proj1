@@ -46,10 +46,13 @@ def select(name, ra, dec, cz, cz_err, quality) -> dict[str, np.ndarray]:
 
 
 def _filled(column) -> np.ndarray:
-    """A masked VOTable column with blanks as NaN (or '' for text)."""
-    if hasattr(column, 'filled'):
-        return column.filled('' if column.dtype.kind in 'US' else np.nan)
-    return np.asarray(column)
+    """A (possibly masked) VOTable column: blanks as '' for text, NaN for numbers
+    (integer columns become float64, since an integer cannot hold NaN)."""
+    if column.dtype.kind in 'USO':
+        return np.asarray(column.filled('') if hasattr(column, 'filled') else column).astype(str)
+    values = np.array(np.ma.getdata(column), dtype=np.float64)
+    values[np.ma.getmaskarray(column)] = np.nan
+    return values
 
 
 def _read() -> tuple[Catalog, dict]:
