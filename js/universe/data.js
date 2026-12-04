@@ -45,6 +45,11 @@ export const KIND_RED_GALAXY = 1, KIND_QUASAR = 3;
 /** The measured web and the simulated fill that completes it: the pair the equal-fraction rule binds. */
 export const WEB_REAL = 'web_real', WEB_FILL = 'web_fill';
 const WEB_CHAIN = 'web';
+/**
+ * The layers whose every point is simulated (FORMATS.md 2, 2a): the fill
+ * and the galaxy models' simulated populations. No other layer may say so.
+ */
+export const SIMULATED_LAYERS = Object.freeze([WEB_FILL, 'milkyway_sim', 'andromeda_sim']);
 
 // Files this small carry labels and records, not points: they load first so
 // names are on screen before the megabytes behind them.
@@ -84,9 +89,12 @@ function checkFile(f, seen) {
   if (!FORMATS.includes(f.format)) fail(`${where}: unknown format ${JSON.stringify(f.format)}`);
   // tier null: the layer's one and only file (a JSON layer, an image).
   if (f.tier !== null && (!Number.isInteger(f.tier) || f.tier < 0)) fail(`${where}: tier must be an integer, 0 or more, or null`);
-  // A file is identified by (layer, tier): there are no part files.
-  if (seen.has(`${f.layer}\n${f.tier}`)) fail(`${where}: a second file for tier ${f.tier} of ${f.layer}`);
-  seen.add(`${f.layer}\n${f.tier}`);
+  // A file is identified by (layer, tier, region): region is the HEALPix
+  // sky pixel of a region-tiered layer (FORMATS.md 2a), null elsewhere.
+  if (f.region != null && (!Number.isInteger(f.region) || f.region < 0 || !Number.isInteger(f.healpix_order))) fail(`${where}: bad region`);
+  const key = `${f.layer}\n${f.tier}\n${f.region ?? ''}`;
+  if (seen.has(key)) fail(`${where}: a second file for tier ${f.tier} of ${f.layer}${f.region != null ? `, region ${f.region}` : ''}`);
+  seen.add(key);
   // A numeric fraction says the tier is a uniform sample; null says its
   // tiers are by priority (stars) or that it is not sampled at all.
   if (f.fraction != null) {
@@ -94,8 +102,8 @@ function checkFile(f, seen) {
     if (!(lo >= 0 && hi > lo && hi <= 1)) fail(`${where}: fraction must be [lo, hi) within 0..1, or null`);
   }
   if (f.unit != null) unitMetres(f.unit);
-  // The simulated fill is a layer of its own, never mixed into a measured one.
-  if (f.simulated !== (f.layer === WEB_FILL)) fail(`${where}: simulated flag and layer disagree`);
+  // A simulated population is a layer of its own, never mixed into a measured one.
+  if (f.simulated !== SIMULATED_LAYERS.includes(f.layer)) fail(`${where}: simulated flag and layer disagree`);
 }
 
 /**
@@ -195,6 +203,9 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
   const byLayer = new Map();
   for (const f of meta.files) {
     if (realOnly && f.simulated) continue;
+    // Region files (tier 1 and up of the galaxy models): which to load depends
+    // on where the eye is, the renderer stream's loading work; tier 0 is all-sky.
+    if (f.region != null) continue;
     const list = byLayer.get(f.layer) || [];
     byLayer.set(f.layer, list);
     list.push(f);

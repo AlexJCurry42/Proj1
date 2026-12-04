@@ -18,13 +18,27 @@ against that specification before the journey resumes.
 | 2. Nearby stars (stars_near) | Built: STAR_APPEARANCE, bubble fade (H4). Full data run clean (47218120465), not yet published when work stopped |
 | 2b. Naked-eye stand-in (stars_bright) | Built: builder, contract layer, BRIGHT_STAR_APPEARANCE. Full data run clean (47245653685), not yet published |
 | localvolume with the RC3 fill | Built: Andromeda's M_V and size from RC3. Full data run clean (47244519301), not yet published |
-| 3. Milky Way: the model (decision 38) or, as a stopgap only, the schematic | Not started |
-| Andromeda's model (decision 42); the round glow is its stopgap | Model not started; stopgap glow built |
+| 3. Milky Way: the model (decision 38) or, as a stopgap only, the schematic | Drawing layer built against the contract (js/universe/galaxymodel.js, shaders/galaxymodel.js), proven on the galaxy fixture only: real stars in the stars' style (H1 to H9), simulated ones grey-violet with their magnitude's light times 0.4, removed by real data only, each with a legend line; fades in by eye from home 10^19.0 to 10^19.8 m as the bubble hands over, out at the census (H9). Tier 0 only; regions are the renderer stream's loading work. The schematic stopgap was skipped (allowed above once the model was close): until real data is published the Milky Way's scale shows its marker only |
+| Andromeda's model (decision 42); the round glow is its stopgap | Drawing layer built as for the Milky Way, colour through a ramp per `colour_system`, header checked (depth "modelled", band, colour system); legend line "how far each lies in front of or behind the disc is modelled", card line `andromedaDepthLine(depth_pc)` (no card exists yet). The round glow is a layer of its own: it stays until andromeda_stars loads, then is only the census light, cross-fading with the model (H9) |
 | The Moon's position (decision 22) | Built: ELP-2000/82 as truncated by Meeus (ch. 47) on TT, IAU 1976 precession to J2000 (js/planets.js). Horizons run 47286279753, 1900-2100: worst 24.8 km in 2000-2050 (was 1,794 km), 65.7 km in 1900-1950; direction within 0.6′ |
 | 4. Solar System (bodies, orbits, small bodies, spacecraft) | Built (fixture-proven): true-size lit spheres at the app clock (radii checked against Horizons, run 47287480640), orbit guides, the Sun as an H8 star, small bodies by Kepler at the clock, spacecraft markers, H2/H3 markers. The builders now write the shared formats; clean runs: smallbodies 47287806311 (85,945 bodies), spacecraft 47287810030 (8 items) |
 | 5. Earth and Moon globes from real imagery | Built: Earth turned by GMST at the app clock (the sky view's own sidereal time), the Moon with longitude 0 toward Earth (libration not modelled, said in the legend); pictures sampled per fragment by longitude and latitude. Imagery: NASA's hosts are unreachable from the runner (run 47289515600), so the public-domain NASA originals come from Wikimedia Commons, licence, credit and sha1 read in probe run 47291944568: Earth, Blue Marble land surface (8192 x 4096, sha1 2038d723...) scaled to 2048 x 1024, 260,208 bytes; Moon, SVS CGI Moon Kit LROC colour (27360 x 13680, sha1 ad0cce66...) scaled to 1024 x 512, 97,742 bytes. Clean runs 47292152088, 47292406430 (the latter logs the pictures). Not yet published |
 | 6. Lift-off and landing | Not started; needs js/app.js and js/viewstate.js (other owners) |
 | 7. Ladder, flights (Navigator), "Dive to Earth" | Not started |
+
+**For the renderer stream (galaxy models).** Small edits made in its files so tier 0 draws, for its review:
+data.js accepts the format's simulated layers (`SIMULATED_LAYERS`) and names a file by (layer, tier,
+region), and `planFiles` leaves region files out; upc.js assigns cls source 10 `phat`; shaders/points.js
+gains the appearance flag `simulatedBrightness` (a model's simulated star keeps its magnitude's light in
+the simulated colour; the web's fill is unchanged); loader.js decodes `image` jobs. What the models need
+from the file plan next: (1) region files of tier 1 and up chosen by the eye: the HEALPix NESTED pixels
+(meta.json `healpix_order`, `region`; direction from the SSB, ICRS) within the view and near the eye,
+nearest first, for milkyway_* (order 1) while the eye is inside the Galaxy or near it, and andromeda_*
+(order 6) while the eye is within about 100 kpc of M31; (2) the layer takes any number of files per tier
+(`addPointFile` already does), so they can arrive in any order, and be dropped again when the eye leaves;
+(3) a step that loads a real region and its simulated twin together, as the web and its fill do, so a
+region never shows a model's stars before the real ones. Nothing in the accumulation buffer is needed:
+the models are ordinary photometric point layers.
 
 ### Continuation (decision 43 lifts the pause for Earth, the Solar System, the Milky Way and Andromeda)
 

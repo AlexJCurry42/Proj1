@@ -24,11 +24,9 @@ import { BODIES } from './bodies.js';
  * tools/universe/builders/solsys_ephemeris_check.py, run 47286279753
  * (Moon 65.7 km, Jupiter 1,862,316 km, Saturn 8,004,921 km).
  */
-export const SOLAR_SYSTEM_ACCURACY = 'Sun, planets and Moon: true sizes, placed for the time shown. Their positions are computed: '
-  + 'the Moon to within 70 km, the planets to within about 2 million km (Jupiter) and 8 million km (Saturn) between 1900 and 2100, '
-  + 'measured against NASA JPL\'s Horizons. Earth and the Moon wear real pictures: Earth a cloud-free composite of '
-  + 'satellite pictures, turned with the clock so its day and night are the real ones; the Moon from the Lunar Reconnaissance '
-  + 'Orbiter, its near side to Earth, without the slight rocking the real Moon shows. The other planets\' colours are only tints.';
+export const SOLAR_SYSTEM_ACCURACY = 'Sun, planets and Moon at true size, where they are at the time shown: the Moon to within '
+  + '70 km, the planets to within 8 million km (Saturn, the worst; 1900-2100, checked against NASA JPL). Earth (cloud-free) and the '
+  + 'Moon (without its slight rocking) are real pictures; the other planets are tinted.';
 
 /** The Sun's name anchors the Solar System's scene, then gives way to Earth's (log10 m: where the belts have faded, rule H4). */
 export const SUN_NAME_MAX_LOG_D = 15.5;

@@ -76,6 +76,9 @@ const MARKER_LAYERS = ['landmarks', 'structures', 'clusters'];
 let active = false;
 // Chrome: built once, tiny, kept.
 let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null, solarNote = null;
+let webNote = null, galaxyNote = null;
+/** The fill has loaded; "Real data only" is on (then nothing simulated is drawn or explained). */
+let fillReady = false, realOnly = false;
 // The GPU session: built per visit, released after the grace period.
 let canvas = null, renderer = null, scene = null, governor = null, input = null, marks = null, load = null;
 let cosmology = null;             // from meta.json's distance_table, once loaded
@@ -135,11 +138,13 @@ function buildChrome() {
     el('strong', { textContent: 'Map of the universe' }),
     el('p', { textContent: 'Earth is at the centre and every distance is to scale; up is the north celestial pole.' }),
     // D6 and the owner's decision 34: what is measured, what is modelled.
-    el('p', { className: 'cosmos-key', textContent: 'Each galaxy or quasar of the web is a real one: its direction and redshift are measured, and its distance is computed from the redshift with the Planck 2018 cosmology. The glowing sphere, 46 billion light-years away, is the calculated limit of what light has had time to reach us: a model, not a wall and not the edge of the data. Just inside it, the afterglow of the Big Bang.' }),
+    webNote = el('p', { className: 'cosmos-key', textContent: 'Each galaxy or quasar of the web is a real one: its direction and redshift are measured, and its distance is computed from the redshift with the Planck 2018 cosmology. The glowing sphere, 46 billion light-years away, is the calculated limit of what light has had time to reach us: a model, not a wall and not the edge of the data. Just inside it, the afterglow of the Big Bang.' }),
     simulatedNote = el('p', { className: 'cosmos-key', hidden: true,
       textContent: 'Grey-violet points are simulated: what the standard cosmological model predicts where no survey has looked. Not real galaxies.' }),
     // Shown while the Solar System is in view: what its positions are worth.
     solarNote = el('p', { className: 'cosmos-key', hidden: true, textContent: SOLAR_SYSTEM_ACCURACY }),
+    // Shown while a galaxy model is loaded and in view: what is real, what is modelled, what is simulated.
+    galaxyNote = el('p', { className: 'cosmos-key', hidden: true }),
     dataNote = el('p', { className: 'cosmos-hint', hidden: true }),
     el('p', { className: 'cosmos-credit', textContent: 'In development. Drag to turn, pinch or scroll to zoom; arrow keys and + and − work too.' }),
     close);
@@ -184,6 +189,7 @@ function startSession() {
   try {
     renderer = createRenderer(c);
     scene = createScene(renderer);
+    scene.setRealOnly(realOnly);
   } catch (err) {
     c.remove();
     renderer = scene = null;
@@ -223,8 +229,11 @@ async function startData() {
   load = createLoadSession({ jobs: jobs.filter((j) => wanted.has(j.layer)), loader: createFetchLoader() });
   load.on('file', ({ job, data }) => {
     if (job.format === 'upc1') {
-      scene.layers.get(job.layer)?.addPoints({ points: data.points, lattice: latticeOf(data.header), simulated: job.simulated,
-        attrs: data.attrs, attrScales: data.header.attr_scales || null });
+      try {
+        scene.addPointFile(job, data);
+      } catch (err) {
+        setDataNote(`Some data could not be drawn (${job.layer}).`);
+      }
     } else if (job.format === 'json') {
       marks.set(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
       if (job.layer === SPACECRAFT) updateSun();
@@ -238,7 +247,10 @@ async function startData() {
   });
   load.on('layer', ({ layer, state }) => {
     // The fill is explained wherever it is drawn: never mistaken for measured galaxies.
-    if (layer === WEB_FILL) simulatedNote.hidden = state !== 'ready';
+    if (layer === WEB_FILL) {
+      fillReady = state === 'ready';
+      simulatedNote.hidden = !fillReady || realOnly;
+    }
   });
   load.on('done', ({ failed }) => setDataNote(failed.length ? `Some data could not be loaded (${failed.map((j) => j.layer).join(', ')}).` : ''));
   load.start();
@@ -255,6 +267,7 @@ function dropSession() {
   canvas?.remove();
   canvas = renderer = scene = governor = lastFs = input = marks = load = null;
   simulatedNote.hidden = true;
+  fillReady = false;
   setDataNote('');
 }
 
@@ -320,10 +333,23 @@ function frame() {
     stats.frames++;
     dirty = plan.animating;
     stats.markers = marks.update(lastFs);
-    solarNote.hidden = !scene.solarSystemInView(lastFs);
+    updateNotes(lastFs);
     showReadout(lastFs);
   }
   if (dirty) raf = requestAnimationFrame(frame);
+}
+
+// The legend says what is in view: the Solar System's accuracy while it is
+// part of the view (the web's paragraph steps aside meanwhile, so the open
+// legend leaves most of a phone screen to the map), the galaxy models' lines
+// while they are loaded and in view.
+function updateNotes(fs) {
+  const solar = scene.solarSystemInView(fs);
+  solarNote.hidden = !solar;
+  webNote.hidden = solar;
+  const lines = scene.galaxyLegend(fs);
+  galaxyNote.textContent = lines.join(' ');
+  galaxyNote.hidden = !lines.length;
 }
 
 // The readout (ENGINE-DESIGN 4.2): where the focus is, how long its light
@@ -604,6 +630,18 @@ export function universeProject(posM) {
   if (!p) return null;
   const rect = canvas.getBoundingClientRect();
   return { x: rect.left + p.x, y: rect.top + p.y, w: p.w };
+}
+
+/**
+ * "Real data only" (the interface stream's switch, when it lands): simulated
+ * points are not drawn at all. The test suite's lever until then.
+ * @param {boolean} on
+ */
+export function universeSetRealOnly(on) {
+  realOnly = !!on;
+  scene?.setRealOnly(realOnly);
+  if (simulatedNote) simulatedNote.hidden = !fillReady || realOnly;
+  invalidate();
 }
 
 /** Shorten (or restore) the release grace period: the test suite's lever. */

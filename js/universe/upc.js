@@ -57,7 +57,7 @@ export const CLS_KINDS = Object.freeze(['galaxy', 'red_galaxy', 'blue_galaxy', '
   'star_cluster', 'model_particle', null]);
 export const CLS_ENVIRONMENTS = Object.freeze(['void', 'wall', 'filament', 'node']);
 export const CLS_SOURCES = Object.freeze(['desi_dr1', 'sdss_dr17', '6dfgs', '2mrs', 'milliquas',
-  '2dfgrs', 'gaia_dr3', 'hipparcos', 'lvdb', 'model', null, null, null, null, null, 'simulated']);
+  '2dfgrs', 'gaia_dr3', 'hipparcos', 'lvdb', 'model', 'phat', null, null, null, null, 'simulated']);
 export const CLS_SOURCE_SIMULATED = 15;
 
 /** @param {number} c */

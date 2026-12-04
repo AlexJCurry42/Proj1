@@ -88,6 +88,8 @@
  * @property {number} [width]        image only
  * @property {number} [height]       image only
  * @property {string} [media_type]   image only
+ * @property {number} [healpix_order]  region-tiered layers (FORMATS.md 2a)
+ * @property {number|null} [region]    the HEALPix NESTED pixel of a region file; null in tier 0
  */
 
 /**

@@ -107,6 +107,8 @@ const SHELL = [
   'js/universe/layers/points.js',
   'js/universe/loader.js',
   'js/universe/localgroup.js',
+  'js/universe/galaxymodel.js',
+  'js/universe/shaders/galaxymodel.js',
   'js/universe/markers.js',
   'js/universe/mode.js',
   'js/universe/sbf.js',

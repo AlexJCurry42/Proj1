@@ -2998,6 +2998,94 @@ await test('universe/data: the fixture build reads, plans and decodes the way th
   }
 });
 
+await test('universe/data: the galaxy fixture reads; the map plans tier 0 of each galaxy model (regions come later); every file decodes and passes the guard', async () => {
+  const { readMeta, planFiles, verifyDecoded } = U.data;
+  const { parseUPC } = await import('../js/universe/upc.js');
+  const dir = new URL('../tests/fixtures/universe-galaxy/', import.meta.url);
+  const meta = readMeta(JSON.parse(readFileSync(new URL('meta.json', dir), 'utf8')));
+  const metaUrl = new URL('meta.json', dir).href;
+  for (const tier of ['phone', 'desktop']) {
+    const ids = planFiles(meta, { metaUrl, tier }).jobs.map((j) => j.id);
+    for (const id of ['milkyway_stars_t0', 'milkyway_sim_t0', 'andromeda_stars_t0', 'andromeda_sim_t0']) assert.ok(ids.includes(id), `${tier}: ${id}`);
+    assert.ok(!ids.some((id) => /_r\d+$/.test(id)), `${tier}: no region file is planned yet: ${ids.filter((id) => /_r\d+$/.test(id))}`);
+  }
+  const realOnly = planFiles(meta, { metaUrl, tier: 'phone', realOnly: true }).jobs.map((j) => j.id);
+  assert.ok(realOnly.includes('andromeda_stars_t0') && !realOnly.includes('andromeda_sim_t0') && !realOnly.includes('milkyway_sim_t0'), 'Real data only leaves the simulated models out');
+  for (const job of planFiles(meta, { metaUrl, tier: 'phone' }).jobs.filter((j) => j.format === 'upc1')) {
+    const decoded = parseUPC(readFileSync(new URL(job.url)).buffer.slice(0));
+    verifyDecoded(job, decoded);
+  }
+  // A simulated layer is one the format names; any other layer claiming to be simulated is refused.
+  const bad = JSON.parse(readFileSync(new URL('meta.json', dir), 'utf8'));
+  bad.files.find((f) => f.id === 'andromeda_stars_t0').simulated = true;
+  assert.throws(() => readMeta(bad), /simulated flag and layer disagree/);
+  // (layer, tier, region) names one file.
+  const dup = JSON.parse(readFileSync(new URL('meta.json', dir), 'utf8'));
+  dup.files.push({ ...dup.files.find((f) => f.id === 'milkyway_stars_t1_r00'), id: 'copy' });
+  assert.throws(() => readMeta(dup), /a second file/);
+});
+
+await test('universe/galaxymodel: the models hand over with the bubble and the census, Andromeda\'s glow retires to the census, a card says the depth is modelled', async () => {
+  const G = await import('../js/universe/galaxymodel.js');
+  const { censusWeight } = U.handover;
+  const fsAt = (logD) => ({ d: 10 ** logD, eye: [0, 0, 0], origins: { SSB: [0, 0, 0], heliocentre: [0, 0, 0], geocentre: [0, 0, 0] } });
+  // From Earth and inside the bubble no model star is drawn; beyond it the model is whole; at the census it has gone.
+  assert.equal(G.milkyWayFade(fsAt(7)), 0);
+  assert.equal(G.milkyWayFade(fsAt(18.9)), 0);
+  assert.equal(G.milkyWayFade(fsAt(20)), 1);
+  assert.equal(G.milkyWayFade(fsAt(24.2)), 0);
+  // The model's fade-in starts before the bubble's fade-out ends (no empty gap), and is whole once the bubble is gone (H4).
+  assert.ok(G.MILKY_WAY_FADE.fromLog < 20.1 && G.MILKY_WAY_FADE.toLog <= 20.1);
+  // Andromeda's glow and model cross-fade: together they are always one Andromeda.
+  for (const logD of [18, 21, 23.6, 23.75, 23.9, 25]) {
+    const d = 10 ** logD;
+    assert.ok(Math.abs(G.andromedaGlowWeight(d, true) + G.andromedaFade(fsAt(logD)) - 1) < 1e-12, `logD ${logD}`);
+    assert.equal(G.andromedaGlowWeight(d, false), 1, 'without its real stars the glow stays (stopgap)');
+    assert.equal(G.andromedaGlowWeight(d, true), censusWeight(d));
+  }
+  // The drawing's assumptions are checked on the header.
+  const head = { unit: 'pc', origin: 'SSB', depth: 'modelled', band: 'hst_acs_f814w_vega', colour_system: 'hst_acs_f475w_minus_f814w_vega' };
+  assert.equal(G.headerProblem('andromeda_stars', head), null);
+  assert.match(G.headerProblem('andromeda_stars', { ...head, depth: 'measured' }), /modelled/);
+  assert.match(G.headerProblem('andromeda_sim', { ...head, colour_system: 'johnson_b_minus_v' }), /colour ramp/);
+  assert.match(G.headerProblem('milkyway_stars', { unit: 'Mpc', origin: 'SSB' }), /pc about the SSB/);
+  assert.equal(G.headerProblem('milkyway_stars', { unit: 'pc', origin: 'SSB' }), null);
+  // A card's depth line: modelled, in light-years, with the side.
+  assert.match(G.andromedaDepthLine(1000), /about 3,262 light-years behind .*modelled depth, not a measured one/);
+  assert.match(G.andromedaDepthLine(-500), /in front of/);
+  assert.match(G.andromedaDepthLine(3), /modelled, not measured/);
+  // The legend names what is loaded and in view, simulated lines only while simulated stars may be drawn.
+  const all = new Set(G.GALAXY_MODEL_LAYERS);
+  assert.deepEqual(G.galaxyLegendLines(fsAt(7), all, false), [], 'nothing from Earth');
+  const out = G.galaxyLegendLines(fsAt(21), all, false);
+  assert.equal(out.length, 4);
+  assert.ok(out.some((l) => /how far each lies in front of or behind the disc is modelled/.test(l)));
+  assert.equal(G.galaxyLegendLines(fsAt(21), all, true).filter((l) => /simulated/i.test(l)).length, 0);
+});
+
+await test('universe/localgroup: a galaxy drawn by its own model can be set apart from the Local Volume\'s glows', async () => {
+  const { localVolumePoints } = await import('../js/universe/localgroup.js');
+  const env = JSON.parse(readFileSync(new URL('../tests/fixtures/universe-galaxy/u-20261204-f1c0e31/localvolume.json', import.meta.url), 'utf8'));
+  const whole = localVolumePoints(env);
+  const split = localVolumePoints(env, { apart: ['lvdb:m31', 'lvdb:m_031'] });
+  assert.equal(split.apart.points.length, 4, 'Andromeda alone');
+  assert.equal(split.set.points.length + split.apart.points.length, whole.set.points.length);
+  assert.equal(split.markers.length, whole.markers.length, 'its name stays');
+  assert.deepEqual([...split.apart.points.slice(0, 3)], [...whole.set.points].slice(4 * env.items.filter((it) => it.id !== 'curated:milky_way' && Array.isArray(it.xyz_Mpc)).findIndex((it) => it.id === 'lvdb:m31'), 4 * env.items.filter((it) => it.id !== 'curated:milky_way' && Array.isArray(it.xyz_Mpc)).findIndex((it) => it.id === 'lvdb:m31') + 3));
+});
+
+await test('universe/shaders: a model\'s simulated stars keep their magnitude\'s light in the simulated colour; the web\'s simulated points do not change', async () => {
+  const { pointsVertex, WEB_APPEARANCE } = U.points;
+  const { MILKY_WAY_APPEARANCE, ANDROMEDA_APPEARANCE } = await import('../js/universe/shaders/galaxymodel.js');
+  assert.match(pointsVertex(WEB_APPEARANCE), /simulated \? vec3\(0\.5804, 0\.5647, 0\.7216\) \* 0\.40 : pointLight\(/);
+  for (const a of [MILKY_WAY_APPEARANCE, ANDROMEDA_APPEARANCE]) {
+    const src = pointsVertex(a);
+    assert.match(src, /simulated \? vec3\(0\.5804, 0\.5647, 0\.7216\) \* 0\.40 \* lightLevel\(pointLight\(aPoint\.w, value, measured, eyeSpace\)\) : pointLight\(/);
+  }
+  assert.deepEqual(ANDROMEDA_APPEARANCE.attributes, ['abs_mag', 'colour']);
+  assert.deepEqual(MILKY_WAY_APPEARANCE.attributes, ['abs_g', 'bp_rp']);
+});
+
 await test('universe/shaders: every program is built from the shared chunk; attributes extend a point, never its position', () => {
   const { pointsVertex, WEB_APPEARANCE, POINT_COLOURS, MAX_POINT_ATTRIBUTES } = U.points;
   const web = pointsVertex();

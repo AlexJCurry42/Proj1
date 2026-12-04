@@ -3364,16 +3364,18 @@ await scenario('universe map: a point layer\'s dot carries the light its size sa
 // way the live site serves a real build from universe/.
 // Only the data folder at the site root: a glob such as '**/universe/**'
 // would also swallow the engine's own modules under js/universe/.
-const routeUniverseFixture = (ctx) => ctx.route((url) => url.pathname.startsWith('/universe/'), async (route) => {
+const routeUniverseFixtureAt = (dir) => (ctx) => ctx.route((url) => url.pathname.startsWith('/universe/'), async (route) => {
   const rel = new URL(route.request().url()).pathname.slice('/universe/'.length);
   try {
     // UNIVERSE_DATA_DIR serves another build in place of the fixture (an engineer looking at real data); never set in CI.
-    const body = await readFile(path.join(process.env.UNIVERSE_DATA_DIR || path.join(ROOT, 'tests/fixtures/universe'), rel));
+    const body = await readFile(path.join(process.env.UNIVERSE_DATA_DIR || path.join(ROOT, dir), rel));
     await route.fulfill({ body, contentType: rel.endsWith('.json') ? 'application/json' : 'application/octet-stream' });
   } catch (err) {
     await route.fulfill({ status: 404, body: 'not found' });
   }
 });
+// The galaxy models' fixture (tests/fixtures/universe-galaxy: the whole fixture plus their four layers).
+const routeUniverseFixture = routeUniverseFixtureAt('tests/fixtures/universe');
 
 await scenario('universe map: ?universe=1 opens the map on the whole universe, draws the web from meta.json, and returns to the sky', async () => {
   // Without the switch nothing changes: the old row, and not one byte of js/universe/ fetched.
@@ -3495,7 +3497,9 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   const projectOnPage = (posM) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), posM);
 
   d = await settle({ focus: m31, logD: 22.75, yaw: 0.9, pitch: 0.35 });
-  assert(d.layers.localvolume.drawn === 5, `every fixture galaxy is drawn: ${JSON.stringify(d.layers.localvolume)}`);
+  // Andromeda's glow is a layer of its own (its model may replace it; galaxymodel.js): this fixture has no model.
+  assert(d.layers.localvolume.drawn + d.layers.andromeda_glow.drawn === 5 && d.layers.andromeda_glow.drawn === 1,
+    `every fixture galaxy is drawn: ${JSON.stringify([d.layers.localvolume, d.layers.andromeda_glow])}`);
   const lmc = await projectOnPage([0.0027, 0.0169, -0.0465].map((x) => x * MPC_M));
   const m31p = await projectOnPage(m31);
   assert(m31p && Math.abs(m31p.x - 195) < 2 && Math.abs(m31p.y - 422) < 2, `Andromeda is at the centre: ${JSON.stringify(m31p)}`);
@@ -3530,7 +3534,7 @@ await scenario('universe map: the Local Group and the nearby stars are drawn fro
   assert(siriusLight > 200, `Sirius shines at its place: ${siriusLight} at ${JSON.stringify(siriusP)}`);
   const starNames = await markerNames();
   assert(starNames.some((n) => /Sirius/.test(n)) && starNames.some((n) => /Earth/.test(n)), `named stars and Earth are marked: ${starNames}`);
-  assert(d.layers.localvolume.drawn === 5 && /light-years/.test(d.readout), `the galaxies stay in the scene (faint, far away): ${d.readout}`);
+  assert(d.layers.localvolume.drawn + d.layers.andromeda_glow.drawn === 5 && /light-years/.test(d.readout), `the galaxies stay in the scene (faint, far away): ${d.readout}`);
   await shot('nearby-stars');
 
   // From outside the bubble (10^18.8 m) the stars are a cloud; by 10^20.3 m they have handed over (rule H4).
@@ -3549,6 +3553,8 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   const shots = process.env.UNIVERSE_SHOTS;
   const shot = async (name) => { if (shots) { await mkdir(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, `${name}.png`) }); } };
   await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+  // A fixed instant: the views below are framed for where the bodies are then (the Moon moves 13 degrees a day).
+  await page.evaluate(async () => (await import('./js/clock.js')).setAppTime(new Date('2026-12-04T07:00:00Z')));
   const read = async (clip) => {
     const r = await page.evaluate(async (c) => (await import('./js/universe/mode.js')).universeReadPixels(c), clip || null);
     return { w: r.w, h: r.h, ch: r.ch, data: Buffer.from(r.data, 'base64') };
@@ -3705,6 +3711,111 @@ await scenario('universe map: Earth is a globe with its picture, turned by the a
     await page.waitForTimeout(500);
     await mkdir(shots, { recursive: true });
     await page.screenshot({ path: path.join(shots, 'earth-globe.png') });
+  }
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: the Milky Way and Andromeda models: real stars as stars, simulated ones labelled and removed by real data only, Andromeda\'s glow retired', async () => {
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 },
+    beforeGoto: routeUniverseFixtureAt('tests/fixtures/universe-galaxy') });
+  await cosmosOn(page);
+  const shots = process.env.UNIVERSE_SHOTS;
+  const models = ['milkyway_stars', 'milkyway_sim', 'andromeda_stars', 'andromeda_sim'];
+  let d;
+  for (let i = 0; i < 120; i++) {
+    d = await universeDebug(page);
+    if (models.every((l) => d.data?.layers?.[l]?.state === 'ready') && d.data?.layers?.localvolume?.state === 'ready') break;
+    await page.waitForTimeout(250);
+  }
+  for (const l of models) assert(d.data.layers[l]?.state === 'ready', `${l} loads: ${JSON.stringify(d.data.layers)}`);
+  assert(!Object.keys(d.data.layers).some((l) => /_r\d/.test(l)), 'tier 0 only');
+  // Views: a focus and the direction from it to the eye (world ICRS, geocentric metres).
+  const view = (v) => page.evaluate(async (v) => {
+    const m = await import('./js/universe/mode.js');
+    const { PC_M } = await import('./js/universe/units.js');
+    const unit = (p) => { const r = Math.hypot(...p); return p.map((x) => x / r); };
+    const radec = (ra, dec, r) => { const a = ra * Math.PI / 180, b = dec * Math.PI / 180; return [r * Math.cos(b) * Math.cos(a), r * Math.cos(b) * Math.sin(a), r * Math.sin(b)]; };
+    const gc = radec(266.405, -28.936, 8200 * PC_M), m31 = radec(10.6847, 41.2687, 761e3 * PC_M);
+    const ngp = [-0.8676661375597, -0.198076337273, 0.4559838136873];
+    let focus, dir;
+    if (v.name === 'mw-face') { focus = gc; dir = ngp; }
+    if (v.name === 'mw-centre') { focus = gc; dir = unit(gc.map((x) => -x)); }
+    if (v.name === 'm31-earth') { focus = m31; dir = unit(m31.map((x) => -x)); }
+    if (v.name === 'm31-face') {
+      // Andromeda's disc normal: inclined 77 deg to our line of sight about the major axis (position angle 38 deg).
+      const u = unit(m31.map((x) => -x)), a = 10.6847 * Math.PI / 180, b = 41.2687 * Math.PI / 180;
+      const north = [-Math.sin(b) * Math.cos(a), -Math.sin(b) * Math.sin(a), Math.cos(b)], east = [-Math.sin(a), Math.cos(a), 0];
+      const pa = 38 * Math.PI / 180, i = 77 * Math.PI / 180;
+      const minor = north.map((n, k) => -Math.sin(pa) * n + Math.cos(pa) * east[k]);
+      focus = m31; dir = unit(u.map((x, k) => Math.cos(i) * x + Math.sin(i) * minor[k]));
+    }
+    m.universeSetView({ focus, logD: v.logD, yaw: Math.atan2(dir[1], dir[0]), pitch: Math.asin(dir[2]) });
+    const px = m.universeReadPixels(null);
+    const bytes = Uint8Array.from(atob(px.data), (c) => c.charCodeAt(0));
+    const sum = [0, 0, 0];
+    for (let k = 0; k < bytes.length; k += 4) for (let c = 0; c < 3; c++) sum[c] += Math.max(0, bytes[k + c] - 6);
+    const layers = m.universeDebug().layers;
+    // The legend follows the render loop's next frame.
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const legend = [...document.querySelectorAll('#cosmos-legend p')].filter((p) => !p.hidden).map((p) => p.textContent).join(' | ');
+    return { sum, legend, layers };
+  }, v);
+  const total = (r) => r.sum[0] + r.sum[1] + r.sum[2];
+  const realOnly = (on) => page.evaluate(async (on) => (await import('./js/universe/mode.js')).universeSetRealOnly(on), on);
+  // From outside the Galaxy: real and simulated stars both drawn; the legend says which is which.
+  const face = await view({ name: 'mw-face', logD: Math.log10(5e4 * 3.0857e16) });
+  assert(face.layers.milkyway_sim.drawn > 0 && face.layers.milkyway_stars.drawn > 0, `both Milky Way layers draw: ${JSON.stringify(face.layers)}`);
+  assert(total(face) > 2000, `the Galaxy from outside has light: ${face.sum}`);
+  assert(/real stars where Gaia measured/.test(face.legend) && /Grey-violet stars in the Milky Way are simulated/.test(face.legend), `legend: ${face.legend}`);
+  // Real data only: the simulated stars and their legend line go; the real stars stay.
+  await realOnly(true);
+  const real = await view({ name: 'mw-face', logD: Math.log10(5e4 * 3.0857e16) });
+  assert(real.layers.milkyway_sim.drawn === 0 && real.layers.milkyway_stars.drawn > 0, `real data only: ${JSON.stringify(real.layers)}`);
+  assert(total(real) < total(face) && total(real) > 0, `less light without the simulated stars: ${real.sum} vs ${face.sum}`);
+  assert(!/simulated/.test(real.legend), `no simulated line with real data only: ${real.legend}`);
+  await realOnly(false);
+  // Andromeda close: the model, its depth-is-modelled line, and the round glow retired.
+  const m31 = await view({ name: 'm31-earth', logD: Math.log10(6e4 * 3.0857e16) });
+  assert(m31.layers.andromeda_stars.drawn > 0 && m31.layers.andromeda_sim.drawn > 0, `Andromeda's layers draw: ${JSON.stringify(m31.layers)}`);
+  assert(m31.layers.andromeda_glow.drawn === 0, 'the round glow retired once the real stars loaded');
+  assert(total(m31) > 500, `Andromeda has light: ${m31.sum}`);
+  assert(/how far each lies in front of or behind the disc is modelled/.test(m31.legend), `legend: ${m31.legend}`);
+  // At the census the glow is Andromeda again, one galaxy of the web, and the model has gone.
+  const census = await view({ name: 'm31-earth', logD: 24.2 });
+  assert(census.layers.andromeda_glow.drawn === 1 && census.layers.andromeda_stars.drawn === 0, `census: ${JSON.stringify(census.layers)}`);
+  // From Earth no model star is drawn into the sky, and the legend names none.
+  const home = await page.evaluate(async () => {
+    const m = await import('./js/universe/mode.js');
+    m.universeSetView({ focus: [0, 0, 0], logD: 7.3 });
+    m.universeReadPixels({ x: 0, y: 0, width: 4, height: 4 });
+    const layers = m.universeDebug().layers;
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return { layers, legend: [...document.querySelectorAll('#cosmos-legend p')].filter((p) => !p.hidden).map((p) => p.textContent).join(' | ') };
+  });
+  assert(home.layers.milkyway_stars.drawn === 0 && home.layers.milkyway_sim.drawn === 0, `no Milky Way model from Earth: ${JSON.stringify(home.layers)}`);
+  assert(!/Gaia|Andromeda:/.test(home.legend), `no galaxy line from Earth: ${home.legend}`);
+  // The open legend leaves most of a phone screen to the map while the Solar System is in view.
+  const legendH = await page.evaluate(async () => {
+    const m = await import('./js/universe/mode.js');
+    m.universeSetView({ focus: [0, 0, 0], logD: 11.5 });
+    m.universeReadPixels({ x: 0, y: 0, width: 4, height: 4 });
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const btn = document.getElementById('cosmos-info');
+    if (document.getElementById('cosmos-legend').style.display !== 'block') btn.click();
+    await new Promise((r) => setTimeout(r, 100));
+    return document.getElementById('cosmos-legend').getBoundingClientRect().height;
+  });
+  assert(legendH > 0 && legendH < 0.45 * 844, `the legend in the Solar System is ${legendH} px tall on an 844 px screen`);
+  if (shots) {
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await mkdir(shots, { recursive: true });
+    for (const [name, logD] of [['mw-face', Math.log10(5.5e4 * 3.0857e16)], ['mw-centre', Math.log10(9.5e3 * 3.0857e16)],
+      ['m31-face', Math.log10(7e4 * 3.0857e16)], ['m31-earth', Math.log10(7e4 * 3.0857e16)]]) {
+      await view({ name, logD });
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: path.join(shots, `galaxy-${name}.png`) });
+    }
   }
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();

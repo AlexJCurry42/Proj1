@@ -207,6 +207,13 @@
  *           True while the Solar System is part of the view (the eye within the belts' fade, rule H4).
  * @property {(file: import('../universe/sbf.js').SbfFile) => void} addSmallBodies
  *           The small bodies' orbits; setTime moves them to the clock.
+ * @property {(job: import('./providers.js').FileJob, data: any) => boolean} addPointFile
+ *           A decoded UPC1 file (parseUPC's result) for its point layer; false for a layer the scene
+ *           does not draw. Throws when a galaxy model's header says what the drawing cannot honour.
+ * @property {(on: boolean) => void} setRealOnly
+ *           "Real data only": simulated points are not drawn.
+ * @property {(fs: FrameState) => string[]} galaxyLegend
+ *           The legend's lines for the galaxy models loaded and in view.
  * @property {() => void} dispose
  */
 

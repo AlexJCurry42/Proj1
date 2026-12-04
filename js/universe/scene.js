@@ -17,6 +17,10 @@ import { createBodiesLayer } from './layers/bodies.js';
 import { solarSystemAt } from './solarsystem.js';
 import { SUN_ABS_MAG } from './bodies.js';
 import { CLS_SOURCE_SHIFT } from './data.js';
+import { latticeOf } from './layer.js';
+import { GALAXY_MODEL_LAYERS, MILKY_WAY_LAYERS, ANDROMEDA_STARS, ANDROMEDA_GLOW_IDS, milkyWayFade, andromedaFade,
+  andromedaGlowWeight, headerProblem, galaxyLegendLines } from './galaxymodel.js';
+import { MILKY_WAY_APPEARANCE, ANDROMEDA_APPEARANCE } from './shaders/galaxymodel.js';
 
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
 /** @typedef {import('../types/map-engine.js').Scene} Scene */
@@ -67,7 +71,7 @@ export const STARS_NEAR = 'stars_near', STARS_BRIGHT = 'stars_bright', STARS_NAM
 const STARS_FADE = { anchorM: [0, 0, 0], fromLog: 19.3, toLog: 20.1, fadeOut: true };
 
 /** The data layers this scene draws points for, in the order they load: file jobs for any other point layer are not fetched. */
-export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL, STARS_NEAR, STARS_BRIGHT]);
+export const POINT_LAYERS = Object.freeze([WEB_REAL, WEB_FILL, STARS_NEAR, STARS_BRIGHT, ...GALAXY_MODEL_LAYERS]);
 export const SMALLBODIES = 'smallbodies', SPACECRAFT = 'spacecraft';
 /** JSON layers the scene itself turns into drawing (the rest are markers only). */
 export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED, SPACECRAFT]);
@@ -130,8 +134,39 @@ export function createScene(renderer) {
   const localVolume = createPointLayer({ id: LOCALVOLUME, appearance: GALAXY_APPEARANCE,
     uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: WEB_LIGHT * webFade(fs) }) });
   layers.add(localVolume);
+  // Andromeda's round glow, apart from the others: the stopgap until its real
+  // stars load, then only its census light (H9), cross-fading with the model.
+  /** @type {Set<string>} */ const modelsLoaded = new Set();
+  const andromedaGlow = createPointLayer({ id: 'andromeda_glow', appearance: GALAXY_APPEARANCE,
+    fade: (fs) => andromedaGlowWeight(fs.d, modelsLoaded.has(ANDROMEDA_STARS)),
+    uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: WEB_LIGHT * webFade(fs) }) });
+  layers.add(andromedaGlow);
+  // The galaxy models (galaxymodel.js): stars as stars (H1 to H9), the simulated ones in the simulated style.
+  for (const id of GALAXY_MODEL_LAYERS) {
+    const milkyWay = MILKY_WAY_LAYERS.includes(id);
+    layers.add(createPointLayer({ id, appearance: milkyWay ? MILKY_WAY_APPEARANCE : ANDROMEDA_APPEARANCE,
+      fade: milkyWay ? milkyWayFade : andromedaFade }));
+  }
+  let realOnly = false;
   return {
     layers,
+    addPointFile(job, data) {
+      if (GALAXY_MODEL_LAYERS.includes(job.layer)) {
+        const problem = headerProblem(job.layer, data.header);
+        if (problem) throw new Error(problem);
+      }
+      const layer = /** @type {any} */ (layers.get(job.layer));
+      if (!layer?.addPoints) return false;
+      layer.addPoints({ points: data.points, lattice: latticeOf(data.header), simulated: job.simulated,
+        attrs: data.attrs, attrScales: data.header.attr_scales || null });
+      if (GALAXY_MODEL_LAYERS.includes(job.layer)) modelsLoaded.add(job.layer);
+      return true;
+    },
+    setRealOnly(on) {
+      realOnly = !!on;
+      for (const id of POINT_LAYERS) /** @type {any} */ (layers.get(id))?.setRealOnly?.(realOnly);
+    },
+    galaxyLegend: (fs) => galaxyLegendLines(fs, modelsLoaded, realOnly),
     setTime(date) {
       const ss = solarSystemAt(date, orbitsCache);
       orbitsCache = { orbitsAu: ss.orbitsAu, atMs: ss.orbitsAtMs };
@@ -160,8 +195,9 @@ export function createScene(renderer) {
     },
     addJson(layer, envelope) {
       if (layer === LOCALVOLUME) {
-        const lv = localVolumePoints(envelope);
+        const lv = localVolumePoints(envelope, { apart: ANDROMEDA_GLOW_IDS });
         localVolume.addPoints(lv.set);
+        if (lv.apart.points.length) andromedaGlow.addPoints(lv.apart);
         localHole = lv.hole;
         return lv.markers;
       }

@@ -59,6 +59,11 @@ export const MAX_POINT_ATTRIBUTES = 4;
  *           true size (rule H1), never smaller than a point, and gWidenMag holds how many
  *           magnitudes fainter each sprite pixel is than if all the light were in a point: so a
  *           resolved glow keeps its surface brightness, whatever its distance.
+ * @property {boolean} [simulatedBrightness]
+ *           true for a model's simulated stars (the galaxy models): a simulated point keeps the
+ *           simulated colour, and carries SIMULATED_LIGHT times the brightness (lightLevel) its own
+ *           magnitude gives, so the model dims with distance as real stars do. Its colour is never
+ *           the appearance's. False (the web's fill): one fixed light, as before.
  */
 
 /** The galaxy web: colour by type (owner decision: never by distance), one unit of light each. */
@@ -187,6 +192,7 @@ uniform float uLight;     // light per point, after the layer's fades
 uniform vec4 uHole;       // rule H7: centre (eye space) and radius (units of d) left empty; radius 0: none
 out vec3 vLight;
 float gWidenMag = 0.0;    // rule H8 for a resolved glow: 5 log10(sprite / point)
+${appearance.simulatedBrightness ? 'float lightLevel(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }' : ''}
 ${appearance.radius || ''}
 ${appearance.glsl}
 void main() {
@@ -202,7 +208,7 @@ void main() {
   px = clamp(2.0 * rPx, uPointPx, uMaxPointPx);
   gWidenMag = 5.0 * log2(px / uPointPx) * ${Math.LOG10E / Math.LOG2E};` : ''}
   bool simulated = ((aPoint.w >> ${CLS_SOURCE_SHIFT}) & ${CLS_SOURCE_MASK}) == ${SOURCE_SIMULATED};
-  vec3 light = simulated ? ${rgb(POINT_COLOURS.simulated)} * ${SIMULATED_LIGHT.toFixed(2)} : pointLight(aPoint.w, value, measured, eyeSpace);
+  vec3 light = simulated ? ${rgb(POINT_COLOURS.simulated)} * ${SIMULATED_LIGHT.toFixed(2)}${appearance.simulatedBrightness ? ' * lightLevel(pointLight(aPoint.w, value, measured, eyeSpace))' : ''} : pointLight(aPoint.w, value, measured, eyeSpace);
   float kept = uHole.w > 0.0 && safeLength(eyeSpace - uHole.xyz) < uHole.w ? 0.0 : 1.0;
   ${appearance.photometric ? `// Rule H8: a bright source is a larger dot; a resolved glow keeps its true size (H1) when that is larger.
   px = max(px, uPointPx * apparentSizeScale(max(light.r, max(light.g, light.b))));` : ''}

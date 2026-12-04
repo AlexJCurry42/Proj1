@@ -72,6 +72,8 @@
     "js/universe/scene.js",
     "js/universe/markers.js",
     "js/universe/localgroup.js",
+    "js/universe/galaxymodel.js",
+    "js/universe/shaders/galaxymodel.js",
     "js/universe/bodies.js",
     "js/universe/solarsystem.js",
     "js/universe/smallbodies.js",

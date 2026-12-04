@@ -76,10 +76,13 @@ export function absoluteMagnitude(item) {
 /**
  * The Local Volume as a point set, markers and the sphere it covers.
  * @param {any} envelope  the JSON layer (FORMATS.md 5; items with xyz_<unit>, MV, rhalf_arcmin, dist_kpc, kind)
- * @returns {{set: PointSet, markers: Marker[],
+ * @param {{apart?: readonly string[]}} [options]
+ *        `apart`: ids whose glow goes in a set of its own (`apart`), for a galaxy whose model may
+ *        replace its glow (Andromeda, galaxymodel.js); their names stay with the others'.
+ * @returns {{set: PointSet, apart: PointSet, markers: Marker[],
  *            hole: {origin: 'SSB'|'heliocentre'|'geocentre', radiusM: number} | null, count: number}}
  */
-export function localVolumePoints(envelope) {
+export function localVolumePoints(envelope, { apart = [] } = {}) {
   const m = unitMetres(envelope.unit);
   const key = `xyz_${envelope.unit}`;
   const origin = /** @type {'SSB'|'heliocentre'|'geocentre'} */ (envelope.origin);
@@ -110,13 +113,22 @@ export function localVolumePoints(envelope) {
   // The sphere the builder states it covers (outer_radius_Mpc). A build
   // that does not state one masks nothing: the web is never cut on a guess.
   const outer = Number(envelope.outer_radius_Mpc);
-  return {
-    set: {
-      points, simulated: false,
+  /** @param {(i: number) => boolean} keep @returns {PointSet} */
+  const subset = (keep) => {
+    const idx = items.map((_, i) => i).filter(keep);
+    const p = new Int32Array(idx.length * 4);
+    idx.forEach((i, k) => p.set(points.subarray(i * 4, i * 4 + 4), k * 4));
+    return {
+      points: p, simulated: false,
       lattice: { origin, centreM: [0, 0, 0], stepM: LOCALVOLUME_STEP_M },
-      attrs: { abs_mag: absMag, log_glow_radius_pc: logRadius },
+      attrs: { abs_mag: Uint8Array.from(idx, (i) => absMag[i]), log_glow_radius_pc: Uint8Array.from(idx, (i) => logRadius[i]) },
       attrScales: LOCALVOLUME_ATTR_SCALES
-    },
+    };
+  };
+  const isApart = (/** @type {number} */ i) => apart.includes(items[i].id);
+  return {
+    set: subset((i) => !isApart(i)),
+    apart: subset(isApart),
     markers,
     hole: outer > 0 ? { origin, radiusM: outer * MPC_M } : null,
     count: n
