@@ -118,7 +118,8 @@ export function andromedaDepthLine(depthPc) {
 /** The legend's line for each galaxy, real and simulated (shown while its model is loaded and in view). */
 export const GALAXY_LEGEND = Object.freeze({
   [MILKYWAY_STARS]: 'Milky Way: real stars where Gaia measured their distances.',
-  [MILKYWAY_SIM]: 'Grey-violet stars in the Milky Way are simulated from a model of the Galaxy, where no star is measured. Not real stars.',
+  [MILKYWAY_SIM]: 'Grey-violet stars in the Milky Way are simulated from a model of the Galaxy, where no star is measured; '
+    + 'their spiral arms, bar and dust lanes are illustrative, not measured. Not real stars.',
   [ANDROMEDA_STARS]: 'Andromeda: real stars at their measured places on the sky; how far each lies in front of or behind the disc is modelled.',
   [ANDROMEDA_SIM]: 'Grey-violet stars in Andromeda are simulated from a model of it. Not real stars.'
 });
@@ -140,4 +141,154 @@ export function galaxyLegendLines(fs, loaded, realOnly) {
   // Andromeda is named in the legend only once the eye has left the bubble: from Earth its stars are below the eye's limit (H8).
   add(ANDROMEDA_LAYERS, fs.d > 10 ** MILKY_WAY_FADE.fromLog ? andromedaFade(fs) : 0);
   return lines;
+}
+
+// ---- The Milky Way's simulated disc as a spiral (ILLUSTRATIVE) ----------------
+//
+// The simulated stars (milkyway_sim) are drawn from McMillan 2017's discs and
+// bulge, which are axisymmetric: galaxy_params.py leaves the bar's orientation
+// and the spiral arms out because their numbers could not be checked against a
+// source. So that the disc reads as a spiral galaxy, the drawing shares each
+// SIMULATED star's light along an illustrative pattern: brighter on four
+// logarithmic arms and a central bar, darker between the arms and along a dust
+// lane on each arm's inner edge. The pattern moves no star and adds none; its
+// mean weight over the model's thin disc is 1 (SPIRAL_NORM), so the model's
+// total light is kept and only shared out. Every number in SPIRAL is a display
+// choice, not a measurement: a picture of what a barred spiral looks like,
+// laid on our Galaxy's model, flagged in the legend, and gone with "Real data
+// only" (it touches simulated stars only; a measured star keeps its light).
+
+/**
+ * The Galactocentric frame the simulated stars were placed in (galaxy_params
+ * ASTROPY_FRAME, astropy 8.0.3 "v4.0"): the centre in ICRS pc from the SSB and
+ * the frame's x (from the Sun's side towards the centre), y (towards l = 90 deg)
+ * and z (north) axes in ICRS, printed from galaxy_params.galactocentric_to_icrs.
+ */
+export const GALACTOCENTRIC = Object.freeze({
+  centrePc: Object.freeze([-445.6863, -7094.0568, -3929.7081]),
+  x: Object.freeze([-0.0570958203, -0.8739415856, -0.4826656941]),
+  y: Object.freeze([0.4941107627, -0.4448286178, 0.7469819643]),
+  z: Object.freeze([-0.8675221158, -0.1958407662, 0.4572217983])
+});
+
+/** The illustrative pattern (display choices, see above). Lengths in pc, angles in degrees. */
+export const SPIRAL = Object.freeze({
+  // The bar's long axis against the Sun-centre line, its near end at positive Galactic longitude.
+  barAngleDeg: 27, barHalfLengthPc: 3400, barHalfWidthPc: 700,
+  // Four trailing logarithmic arms: two strong ones from the bar's ends, two weaker between them.
+  pitchDeg: 14, armStartPc: 3600, armEndPc: 19000,
+  arms: Object.freeze([Object.freeze([0, 1]), Object.freeze([180, 1]), Object.freeze([90, 0.6]), Object.freeze([270, 0.6])]),
+  armHalfWidthPc: 420, interArm: 0.08, armGain: 3,
+  // A dust lane on each arm's inner (concave) edge.
+  dustOffsetPc: 330, dustHalfWidthPc: 140, dustDepth: 0.8,
+  // The bulge's core keeps its light; the pattern thins out above the plane.
+  coreRadiusPc: 700, coreLight: 0.05, barFloor: 0.03, barGain: 1.4, heightPc: 700,
+  // How much brighter the simulated disc is drawn than its magnitudes give, so that it reads beside the
+  // measured stars near the Sun (a display gain on simulated light only, like SIMULATED_LIGHT itself).
+  displayGain: 8
+});
+
+const TAU = 2 * Math.PI;
+/** @param {number} a */
+const wrapPi = (a) => a - TAU * Math.floor((a + Math.PI) / TAU);
+/** @param {number} e0 @param {number} e1 @param {number} x */
+const smoothstep = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+/** The bar's near end, as a Galactocentric azimuth (x from the Sun's side towards the centre). */
+export const BAR_PHI = Math.PI - SPIRAL.barAngleDeg * Math.PI / 180;
+const TAN_PITCH = Math.tan(SPIRAL.pitchDeg * Math.PI / 180), SIN_PITCH = Math.sin(SPIRAL.pitchDeg * Math.PI / 180);
+
+/**
+ * The pattern's weight before normalisation at Galactocentric (x, y, z) pc.
+ * Mirrored in GLSL by shaders/galaxymodel.js SPIRAL_GLSL; keep the two in step.
+ * @param {number} x @param {number} y @param {number} z
+ */
+function rawWeight(x, y, z) {
+  const S = SPIRAL, r = Math.max(Math.hypot(x, y), 1), phi = Math.atan2(y, x);
+  const wind = Math.log(r / S.armStartPc) / TAN_PITCH;
+  let arms = 0, dust = 1;
+  for (const [deg, strength] of S.arms) {
+    const s = r * SIN_PITCH * wrapPi(phi - BAR_PHI - deg * Math.PI / 180 - wind);   // across the arm, + inwards
+    arms += strength * Math.exp(-0.5 * (s / S.armHalfWidthPc) ** 2);
+    dust *= 1 - S.dustDepth * strength * Math.exp(-0.5 * ((s - S.dustOffsetPc) / S.dustHalfWidthPc) ** 2);
+  }
+  const ring = smoothstep(0.8 * S.armStartPc, 1.1 * S.armStartPc, r);
+  const inDisc = ring * (1 - smoothstep(S.armEndPc * 0.85, S.armEndPc * 1.15, r));
+  const disc = (1 + inDisc * (S.interArm + S.armGain * arms - 1)) * (1 + inDisc * (dust - 1));
+  const u = x * Math.cos(BAR_PHI) + y * Math.sin(BAR_PHI), v = -x * Math.sin(BAR_PHI) + y * Math.cos(BAR_PHI);
+  const bar = Math.max(S.barFloor + S.barGain * Math.exp(-0.5 * ((u / S.barHalfLengthPc) ** 4 + (v / S.barHalfWidthPc) ** 2)),
+    S.coreLight * Math.exp(-0.5 * (r / S.coreRadiusPc) ** 2));
+  const w = (1 - ring) * bar + ring * disc;
+  return 1 + (w - 1) * Math.exp(-Math.abs(z) / S.heightPc);
+}
+
+/**
+ * The mean of the pattern over an exponential disc of scale length rdPc in the plane (midpoint rule).
+ * @param {number} rdPc @param {number} [norm]
+ */
+export function spiralMeanOverDisc(rdPc, norm = 1) {
+  let sum = 0, mass = 0;
+  for (let i = 0; i < 250; i++) {
+    const r = (i + 0.5) * 25000 / 250, m = r * Math.exp(-r / rdPc);
+    for (let j = 0; j < 360; j++) {
+      const a = (j + 0.5) * TAU / 360;
+      sum += m * rawWeight(r * Math.cos(a), r * Math.sin(a), 0);
+      mass += m;
+    }
+  }
+  return norm * sum / mass;
+}
+
+/** The normalisation: the pattern's mean over the model's thin disc (McMillan 2017's Rd, 2.5 kpc) is 1. */
+export const SPIRAL_NORM = 1 / spiralMeanOverDisc(2500);
+
+/**
+ * The weight a simulated Milky Way star's light is drawn with, at Galactocentric (x, y, z) pc.
+ * @param {number} x @param {number} y @param {number} z
+ */
+export const spiralWeight = (x, y, z) => SPIRAL_NORM * rawWeight(x, y, z);
+
+/** ICRS pc from the SSB to Galactocentric pc. @param {readonly number[]} p */
+export function icrsToGalactocentric(p) {
+  const d = p.map((v, k) => v - GALACTOCENTRIC.centrePc[k]);
+  const dot = (/** @type {readonly number[]} */ a) => a[0] * d[0] + a[1] * d[1] + a[2] * d[2];
+  return [dot(GALACTOCENTRIC.x), dot(GALACTOCENTRIC.y), dot(GALACTOCENTRIC.z)];
+}
+
+/** Galactocentric pc to ICRS pc from the SSB. @param {readonly number[]} g */
+export const galactocentricToIcrs = (g) => [0, 1, 2].map((k) => GALACTOCENTRIC.centrePc[k]
+  + g[0] * GALACTOCENTRIC.x[k] + g[1] * GALACTOCENTRIC.y[k] + g[2] * GALACTOCENTRIC.z[k]);
+
+/**
+ * Points on the strong arms' ridges and midway between arms (Galactocentric pc,
+ * in the plane) at the given radii: where the drawn light should be high and low.
+ * @param {readonly number[]} radii
+ */
+export function spiralSamples(radii) {
+  /** @type {number[][]} */
+  const arm = [], gap = [];
+  for (const r of radii) {
+    const wind = Math.log(r / SPIRAL.armStartPc) / TAN_PITCH;
+    for (const [deg, strength] of SPIRAL.arms) {
+      if (strength < 1) continue;
+      const phi = BAR_PHI + deg * Math.PI / 180 + wind;
+      // The ridge, just outside its dust lane; the gap, 45 degrees on from it, between two arms.
+      const ridge = phi - 0.5 * SPIRAL.armHalfWidthPc / (r * SIN_PITCH);
+      arm.push([r * Math.cos(ridge), r * Math.sin(ridge), 0]);
+      gap.push([r * Math.cos(phi + Math.PI / 4), r * Math.sin(phi + Math.PI / 4), 0]);
+    }
+  }
+  return { arm, gap };
+}
+
+/** Metres in a parsec (units.js PC_M; repeated so this module stays free of imports beyond handover.js). */
+const PC_IN_M = 3.0856775814913673e16;
+
+/**
+ * The uniforms the Milky Way's appearance reads (the point layer's `uniforms`):
+ * the Galactic centre seen from the eye, in units of d.
+ * @param {FrameState} fs
+ */
+export function milkyWayUniforms(fs) {
+  const ssb = fs.origins.SSB, c = GALACTOCENTRIC.centrePc.map((v) => v * PC_IN_M);
+  return { uGalCx: (ssb[0] + c[0] - fs.eye[0]) / fs.d, uGalCy: (ssb[1] + c[1] - fs.eye[1]) / fs.d, uGalCz: (ssb[2] + c[2] - fs.eye[2]) / fs.d };
 }

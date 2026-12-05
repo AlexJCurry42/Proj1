@@ -7362,7 +7362,99 @@ await scenario('universe map: Saturn\'s globe: bands by latitude, a bluer north 
   assert(pairs >= 1, 'a pair of globe points under the rings\' shadow was in view');
   assert(m.page.__errors.length === 0, `page errors: ${m.page.__errors.join('; ')}`);
   await m.ctx.close();
+});
 
+await scenario('universe map: the Milky Way rung reads as a spiral: the simulated disc\'s light lies on illustrative arms and a bar, flagged in the legend, and gone with real data only', async () => {
+  // On the published build in the repository (universe/): the fixture's few thousand simulated stars are too
+  // faint at this distance to carry a pattern. MILKYWAY_SHOTS=<dir> also writes pictures (desktop and phone,
+  // deviceScaleFactor 2) of the Milky Way and Local Group rungs, named with MILKYWAY_SHOT_TAG.
+  const shots = process.env.MILKYWAY_SHOTS, tag = process.env.MILKYWAY_SHOT_TAG || 'shot';
+  const devices = shots ? [['desktop', { width: 1280, height: 800 }], ['phone', { width: 390, height: 844 }]] : [['phone', { width: 390, height: 844 }]];
+  for (const [device, viewport] of devices) {
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport, deviceScaleFactor: shots ? 2 : 1,
+      beforeGoto: routeUniverseFixtureAt('universe') });
+    try {
+      await cosmosOn(page);
+      let d;
+      for (let i = 0; i < 120; i++) {
+        d = await universeDebug(page);
+        if (['milkyway_stars', 'milkyway_sim'].every((l) => d.data?.layers?.[l]?.state === 'ready') && !d.workers) break;
+        await page.waitForTimeout(250);
+      }
+      await page.evaluate(() => document.querySelector('#universe-ladder [data-rung="milky-way"]').click());
+      for (let i = 0; i < 480; i++) {
+        d = await universeDebug(page);
+        if (!d.ladder.flying && Math.abs(d.view.logD - 20.9) < 0.01 && !d.data.waiting && !d.workers) break;
+        await page.waitForTimeout(250);
+      }
+      assert(!d.ladder.flying && Math.abs(d.view.logD - 20.9) < 0.01, `${device}: on the Milky Way rung: ${JSON.stringify(d.view)}`);
+      // A frame's cost there: the median of 5 frames drawn and read back (readPixels waits for the GPU).
+      const frame = await page.evaluate(async () => {
+        const m = await import('./js/universe/mode.js');
+        const t = [];
+        for (let i = 0; i < 6; i++) { const t0 = performance.now(); m.universeReadPixels({ x: 0, y: 0, width: 2, height: 2 }); t.push(performance.now() - t0); }
+        t.shift(); t.sort((a, b) => a - b);
+        const L = m.universeDebug().layers;
+        return { ms: t[2], drawn: L.milkyway_stars.drawn + L.milkyway_sim.drawn, resident: L.milkyway_stars.resident + L.milkyway_sim.resident };
+      });
+      console.log(`      ${device}: a frame at the Milky Way rung, ${frame.ms.toFixed(1)} ms (median of 5); ${frame.drawn} of ${frame.resident} Milky Way points drawn`);
+      if (shots) {
+        await mkdir(shots, { recursive: true });
+        await page.waitForTimeout(600);
+        await page.screenshot({ path: path.join(shots, `milkyway-${tag}-${device}.png`) });
+      }
+      // The light drawn on the strong arms' ridges and midway between arms, in 10 px boxes, and the legend.
+      const read = () => page.evaluate(async () => {
+        const m = await import('./js/universe/mode.js');
+        const G = await import('./js/universe/galaxymodel.js');
+        const { PC_M } = await import('./js/universe/units.js');
+        const img = m.universeReadPixels(null), px = atob(img.data), scale = img.w / innerWidth;
+        const s = G.spiralSamples([5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000, 13000]);
+        const box = (g) => {
+          const p = m.universeProject(G.galactocentricToIcrs(g).map((v) => v * PC_M));
+          if (!p || p.x < 6 || p.y < 6 || p.x > innerWidth - 6 || p.y > innerHeight - 6) return null;
+          let n = 0, c = 0;
+          for (let j = Math.round((p.y - 5) * scale); j < Math.round((p.y + 5) * scale); j++) {
+            for (let i = Math.round((p.x - 5) * scale); i < Math.round((p.x + 5) * scale); i++, c++) {
+              const k = 4 * (j * img.w + i);
+              n += px.charCodeAt(k) + px.charCodeAt(k + 1) + px.charCodeAt(k + 2);
+            }
+          }
+          return n / c;
+        };
+        const mean = (pts) => { const v = pts.map(box).filter((x) => x != null); return { light: v.reduce((a, x) => a + x, 0) / Math.max(1, v.length), n: v.length }; };
+        const arm = mean(s.arm), gap = mean(s.gap);
+        const layers = m.universeDebug().layers;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const legend = [...document.querySelectorAll('#cosmos-legend p')].filter((p) => !p.hidden).map((p) => p.textContent).join(' | ');
+        return { arm, gap, sim: layers.milkyway_sim.drawn, real: layers.milkyway_stars.drawn, legend };
+      });
+      const on = await read();
+      console.log(`      ${device}: light on the arms ${on.arm.light.toFixed(1)} (${on.arm.n} boxes), between them ${on.gap.light.toFixed(1)} (${on.gap.n} boxes)`);
+      assert(on.arm.n >= 8 && on.gap.n >= 8, `${device}: the arms are on screen: ${JSON.stringify(on)}`);
+      assert(on.sim > 0 && on.real > 0, `${device}: both Milky Way layers draw: ${JSON.stringify(on)}`);
+      assert(on.arm.light > 2 * on.gap.light, `${device}: the arms carry over twice the light between them: ${JSON.stringify(on)}`);
+      assert(/spiral arms, bar and dust lanes are illustrative, not measured/.test(on.legend), `${device}: the legend flags the pattern: ${on.legend}`);
+      await page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));
+      const off = await read();
+      console.log(`      ${device}: real data only: on the arms ${off.arm.light.toFixed(1)}, between them ${off.gap.light.toFixed(1)}`);
+      assert(off.sim === 0 && off.real > 0, `${device}: real data only draws no simulated star: ${JSON.stringify(off)}`);
+      assert(off.arm.light < 0.5 * on.arm.light, `${device}: the arms go with the simulated stars: ${off.arm.light} vs ${on.arm.light}`);
+      assert(!/simulated|illustrative/.test(off.legend), `${device}: no simulated line with real data only: ${off.legend}`);
+      await page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(false));
+      if (shots) {
+        await page.evaluate(() => document.querySelector('#universe-ladder [data-rung="local-group"]').click());
+        for (let i = 0; i < 480; i++) {
+          d = await universeDebug(page);
+          if (!d.ladder.flying && d.ladder.current === 'local-group' && !d.data.waiting && !d.workers) break;
+          await page.waitForTimeout(250);
+        }
+        await page.waitForTimeout(600);
+        await page.screenshot({ path: path.join(shots, `milkyway-${tag}-localgroup-${device}.png`) });
+      }
+      assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    } finally { await ctx.close(); }
+  }
 });
 
 // ---------------------------------------------------------------- done ---

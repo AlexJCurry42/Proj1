@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v142**). Live: **v139** (`52651ad`).
+Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v143**). Live: **v139** (`52651ad`).
 
 ## Now
 - Live is v139 (`52651ad`), pushed 5 Dec on the owner's word, green on that commit (47465071347). LIVE CHECK
@@ -19,7 +19,7 @@ Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v1
   within a per-device budget (phone 0.5M, tablet 1.2M, desktop 3M points); first open unchanged. Pictures sent.
   Still reads as a bulge plus stars near the Sun, not a spiral: the simulated disc is dim (0.4 light factor).
 - OWNER'S VERDICTS (5 Dec): Saturn's globe must look like the Cassini north-pole views (bands, ribbon, blue
-  hexagon, soft limb); MOONS for every planet; Milky Way spiral (engineer running at hand-over time?);
+  hexagon, soft limb); MOONS for every planet; Milky Way spiral: v143 merged, pictures sent, verdict not yet given;
   arcsecond positions in the BACKLOG.
 - Engineers cannot commit (permission check); owner's standing word: the manager reviews, commits, says so.
   Engineer worktrees start on an OLD commit: every brief begins with a checkout of origin/claude/universe-map-v119.
@@ -27,7 +27,9 @@ Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v1
 ## Next items, in order (owner's choice; two engineers at a time)
 1. Rings: route layer `saturn_rings` to setProfile (scene.js), contract.py layer, real Cassini profile on a
    runner; check users of radiusKm now that globes are drawn flattened (equatorial radius is the unit).
-2. Milky Way: simulated disc as a spiral (arms, bar, dust; flagged simulated). Pictures to the owner.
+2. Milky Way spiral MERGED (v143): drawn, no rebuild: simulated stars' light shared along illustrative arms,
+   bar, dust (flagged; gone with Real data only); display gain 8 on simulated light (owner's call). Open:
+   phone 0.5M budget and real-GPU frame time unchecked; brighter blob at the Local Group rung.
 3. Bodies item 4 (tile stream + GPU cache), then 5 (first sharp Earth/Moon in the app), then 14, 7-13.
 4. MOONS (owner 5 Dec): large round moons with global maps, gaps filled and flagged, orbits at the app clock.
 5. v140 governor null guard (mode.js; NOT reproduced locally, confirm on CI WebKit). Lift-off flight; sky ->

@@ -400,7 +400,8 @@ export function objectCard(marker, info, { posM, cosmology = undefined, accuracy
   } else if (kind === 'spacecraft') {
     statusLine = 'Measured: tracked by radio from Earth.';
   } else if (kind === 'galaxy') {
-    statusLine = 'Measured: the direction and distance of its centre. Its shape on this map is drawn from a model.';
+    statusLine = 'Measured: the direction and distance of its centre. Its shape on this map is drawn from a model; '
+      + 'the spiral arms, bar and dust lanes of its simulated stars are illustrative, not measured.';
     layer = '';
   } else if (kind === 'localvolume') {
     statusLine = 'Measured: its distance comes from its own stars, not from its redshift.';

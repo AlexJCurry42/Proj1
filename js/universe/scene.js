@@ -22,7 +22,7 @@ import { SUN_ABS_MAG } from './bodies.js';
 import { CLS_SOURCE_SHIFT } from './data.js';
 import { latticeOf } from './layer.js';
 import { GALAXY_MODEL_LAYERS, MILKY_WAY_LAYERS, ANDROMEDA_STARS, ANDROMEDA_GLOW_IDS, milkyWayFade, andromedaFade,
-  andromedaGlowWeight, headerProblem, galaxyLegendLines } from './galaxymodel.js';
+  andromedaGlowWeight, headerProblem, galaxyLegendLines, milkyWayUniforms } from './galaxymodel.js';
 import { MILKY_WAY_APPEARANCE, ANDROMEDA_APPEARANCE } from './shaders/galaxymodel.js';
 
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
@@ -139,7 +139,7 @@ export function createScene(renderer) {
   for (const id of GALAXY_MODEL_LAYERS) {
     const milkyWay = MILKY_WAY_LAYERS.includes(id);
     layers.add(createPointLayer({ id, appearance: milkyWay ? MILKY_WAY_APPEARANCE : ANDROMEDA_APPEARANCE,
-      fade: milkyWay ? milkyWayFade : andromedaFade }));
+      fade: milkyWay ? milkyWayFade : andromedaFade, ...(milkyWay ? { uniforms: milkyWayUniforms } : {}) }));
   }
   let realOnly = false;
   return {

@@ -5669,6 +5669,49 @@ await test('Saturn\'s globe: Minnaert limb darkening and a soft terminator, plan
   assert.ok(L.SATURN_MAP_APPROACH_PX > 0);
 });
 
+await test('universe/galaxymodel: the simulated Milky Way\'s light lies on an illustrative barred spiral: frame, normalisation, arm and bar contrast, simulated stars only, flagged', async () => {
+  const G = await import('../js/universe/galaxymodel.js');
+  const { MILKY_WAY_APPEARANCE } = await import('../js/universe/shaders/galaxymodel.js');
+  const { GALACTIC_CENTRE_DIR, GALACTIC_NORTH_DIR, objectCard } = await import('../js/universe/scale.js');
+  const { SOURCE_SIMULATED } = await import('../js/universe/data.js');
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const deg = (a, b) => Math.acos(Math.min(1, dot(a, b) / Math.hypot(...a) / Math.hypot(...b))) * 180 / Math.PI;
+  // The frame: orthonormal; the centre 8.122 kpc away towards the map's Galactic centre; z near the north Galactic pole.
+  const { x, y, z, centrePc } = G.GALACTOCENTRIC;
+  for (const [a, b] of [[x, y], [y, z], [z, x]]) assert.ok(Math.abs(dot(a, b)) < 1e-8);
+  for (const a of [x, y, z]) assert.ok(Math.abs(Math.hypot(...a) - 1) < 1e-8);
+  assert.ok(Math.abs(Math.hypot(...centrePc) - 8122) < 0.01 && deg(centrePc, GALACTIC_CENTRE_DIR) < 0.01 && deg(x, GALACTIC_CENTRE_DIR) < 0.2);
+  assert.ok(deg(z, GALACTIC_NORTH_DIR) < 0.3, `z ${deg(z, GALACTIC_NORTH_DIR)} deg from the pole`);
+  const sun = G.icrsToGalactocentric([0, 0, 0]);
+  assert.ok(Math.abs(sun[0] + 8122) < 0.1 && Math.abs(sun[1]) < 0.01 && Math.abs(sun[2] - 20.8) < 0.01, `the Sun ${sun}`);
+  const p = [1234, -5678, 910];
+  G.galactocentricToIcrs(G.icrsToGalactocentric(p)).forEach((v, k) => assert.ok(Math.abs(v - p[k]) < 1e-6));
+  // Light is shared out, not added: the mean over the model's thin disc is 1.
+  assert.ok(Math.abs(G.spiralMeanOverDisc(2500, G.SPIRAL_NORM) - 1) < 1e-9);
+  // Arms against the gaps between them, at every radius sampled; trailing arms (azimuth grows outwards: the Galaxy turns to -phi).
+  const radii = [5000, 7000, 9000, 11000, 13000];
+  const s = G.spiralSamples(radii);
+  s.arm.forEach((a, i) => assert.ok(G.spiralWeight(...a) > 3 * G.spiralWeight(...s.gap[i]), `arm ${a} vs gap ${s.gap[i]}`));
+  const unwrapped = s.arm.filter((_, i) => i % 2 === 0).map(([ax, ay]) => Math.atan2(ay, ax));
+  for (let i = 1; i < unwrapped.length; i++) assert.ok(((unwrapped[i] - unwrapped[i - 1] + 4 * Math.PI) % (2 * Math.PI)) < Math.PI, 'trailing');
+  // A dust lane on each strong arm's inner edge: darker there than on the ridge, and darker than the arm's outer flank.
+  const r = 8000, phi = G.BAR_PHI + Math.log(r / G.SPIRAL.armStartPc) / Math.tan(G.SPIRAL.pitchDeg * Math.PI / 180);
+  const at = (sPc) => { const a = phi + sPc / (r * Math.sin(G.SPIRAL.pitchDeg * Math.PI / 180)); return G.spiralWeight(r * Math.cos(a), r * Math.sin(a), 0); };
+  assert.ok(at(G.SPIRAL.dustOffsetPc) < 0.5 * at(0) && at(G.SPIRAL.dustOffsetPc) < 0.5 * at(-G.SPIRAL.dustOffsetPc));
+  // The bar: brighter along its axis than across it; the pattern fades above the plane.
+  const along = G.spiralWeight(2000 * Math.cos(G.BAR_PHI), 2000 * Math.sin(G.BAR_PHI), 0);
+  const across = G.spiralWeight(-2000 * Math.sin(G.BAR_PHI), 2000 * Math.cos(G.BAR_PHI), 0);
+  assert.ok(along > 5 * across, `bar ${along} vs ${across}`);
+  assert.ok(Math.abs(G.spiralWeight(...s.gap[0].slice(0, 2), 20000) / G.SPIRAL_NORM - 1) < 0.01);
+  // The shader shares SIMULATED stars' light only; a measured star returns its own light before the pattern.
+  assert.match(MILKY_WAY_APPEARANCE.glsl, new RegExp(`!= ${SOURCE_SIMULATED}\\) return light;`));
+  assert.equal((MILKY_WAY_APPEARANCE.glsl.match(/vec3 pointLight\(/g) || []).length, 1);
+  // Flagged: the legend and the Milky Way's card call the pattern illustrative.
+  assert.match(G.GALAXY_LEGEND[G.MILKYWAY_SIM], /simulated .*spiral arms, bar and dust lanes are illustrative, not measured\. Not real stars\./);
+  const card = objectCard({ id: 'galaxy:milky-way', name: 'Milky Way', kind: 'galaxy', origin: 'SSB', posM: [0, 0, 0] }, null, { posM: [2.5e20, 0, 0] });
+  assert.match(card.statusLine, /spiral arms, bar and dust lanes of its simulated stars are illustrative, not measured/);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
