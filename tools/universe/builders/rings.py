@@ -14,15 +14,27 @@ hosts):
      edge), each texel the mean transmission exp(-tau) of the samples inside it (a box filter, so no
      narrow feature is lost or aliased), depths above the measurement's threshold held at the
      threshold and counted;
-  4. writes out/rings/saturn_rings_profile.png (RING_PROFILE_FORMAT: one row of RGBA8, rgb a colour by
-     region that is ILLUSTRATIVE (an occultation measures no colour: C ring and Cassini Division grey, B
-     and A tan, the same as rings.js's built-in profile) and a = 1 - exp(-tau)),
-     out/rings/saturn_rings_preview.png (tau against radius, the rings.js boundaries marked) and
-     out/rings/saturn_rings_profile.json (source, product id, sha256 of what was fetched, statistics, and
-     the meta.json "images" entry to publish it with: layer rings.js RINGS_PROFILE_LAYER, whose layer
-     checks the format, range and `simulated: false` before it replaces the built-in profile).
+  4. writes, into the run's output folder (UNIVERSE_OUT, else out/), saturn_rings_profile.png
+     (RING_PROFILE_FORMAT: one row of RGBA8, rgb a colour by region that is ILLUSTRATIVE (an occultation
+     measures no colour: C ring and Cassini Division grey, B and A tan, the same as rings.js's built-in
+     profile) and a = 1 - exp(-tau)), saturn_rings_preview.png (tau against radius, the rings.js boundaries
+     marked, the profile as drawn under it) and rings-report.json (source, product id, sha256 of the table,
+     statistics, verdicts, the label's fields);
+  5. PUBLISHES it like sundisc.py's sun_disc picture: when the table's sha256 is the one pinned in PRODUCT or
+     given with --sha256 (read from an earlier run's log), it also writes the manifest fragment
+     manifest-rings.json naming saturn_rings_profile.png in `images` as layer `saturn_rings` (rings.js
+     RINGS_PROFILE_LAYER) with its licence, credit and `profile` {format, inner_km, outer_km,
+     colour_illustrative} (contract.IMAGE_EXTRA_KEYS; FORMATS.md 4), so universe-build.yml gathers it into
+     universe/meta.json `files`; the app (scene.js) loads it once Saturn is approached and hands it to
+     rings.js setProfile and the bodies layer's setRingProfile (the shadow on the globe). Without a matching
+     sha256 nothing is published (the picture stays a side file of the run).
 
-Nothing is published and meta.json is not touched.
+The log carries what a person needs without the artifact: the label's relevant lines (data set, producer,
+times, notes: the credit's wording is read from them), the product id, the table's sha256, the statistics,
+each verification verdict, and the preview between BEGIN-BASE64 / END-BASE64 lines. A product that is not
+where it is expected (HTTP 404 or the like) stops the run with "PRODUCT NOT FOUND" after listing its parent
+folder (and, if that is missing too, the folder above): two requests at most, a pause between them. A server
+that refuses (403, 429, 503) is never asked again: exit status 3.
 
 DEFAULT PRODUCT, TO VERIFY ON THE RUNNER: Cassini RSS occultation, Rev 7 egress, X band, DSN station 43
 (2005 May 3), 1 km resolution, volume CORS_8001 ("Cassini Radio Science ring occultation profiles",
@@ -31,9 +43,11 @@ a high ring opening; X band saturates in the core of the B ring (the threshold c
 path below follows the volume's documented layout; it has not been fetched from here. If it moves, pass
 --url (the .LBL beside it is derived by changing the extension).
 
-  python tools/universe/builders/rings.py                         # the default product (network)
+  python tools/universe/builders/rings.py --probe                 # the label and the folder (network, small)
+  python tools/universe/builders/rings.py                         # the default product: checked, NOT published
+  python tools/universe/builders/rings.py --sha256 <hex>          # the same, published (the hex from a log)
   python tools/universe/builders/rings.py --url <...TAU_01KM.TAB>  # another product
-  python tools/universe/builders/rings.py --from-file x.TAB --label x.LBL
+  python tools/universe/builders/rings.py --from-file x.TAB --label x.LBL   # offline, never published
   python tools/universe/builders/rings.py --check-boundaries      # rings.js's radii against NSSDC
   python tools/universe/builders/rings.py --check-uranus          # rings.js's Uranian ring radii against NSSDC
 
@@ -56,13 +70,17 @@ that refuses (HTTP 403, 429, 503) is respected: no retry, exit status 3.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import html
+import io
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -88,6 +106,34 @@ REGION_COLOURS = (
 )
 LAYER = "saturn_rings"   # rings.js RINGS_PROFILE_LAYER
 REFUSED = frozenset({403, 429, 503})
+FRAGMENT = "manifest-rings.json"
+REPORT = "rings-report.json"
+PROFILE_PNG = "saturn_rings_profile.png"
+PREVIEW_PNG = "saturn_rings_preview.png"
+PREVIEW_MAX_BYTES = 150_000
+LIST_PAUSE_S = 2.0
+
+# The product, pinned once a runner's log has been read. sha256 None: TO VERIFY ON A RUNNER (the build is then
+# checked but not published unless --sha256 gives the value read from an earlier run's log).
+PRODUCT: dict = {
+    "url": DEFAULT_URL,
+    "sha256": None,
+    # PDS data are NASA's: the wording bodyrelief.py pinned for PDS data (read on a runner, run 47514557317):
+    # NASA's media usage guidelines say NASA content "generally are not subject to copyright in the United
+    # States" and that NASA should be acknowledged; the PDS asks to be cited as publisher.
+    "license": "Not subject to copyright in the United States (NASA media usage guidelines); credit NASA",
+    "credit_id": "nasa_pds_rings_cassini_rss",
+}
+# Label keywords whose values name the data set and the people behind it; the credit is built from them (any the
+# label lacks is TO VERIFY, said so in the log).
+LABEL_NAMES = ("DATA_SET_ID", "DATA_SET_NAME", "PRODUCT_ID", "PRODUCT_NAME", "PRODUCER_FULL_NAME", "PRODUCER_ID",
+               "PRODUCER_INSTITUTION_NAME", "PRODUCT_CREATION_TIME", "START_TIME", "STOP_TIME", "SPACECRAFT_NAME",
+               "INSTRUMENT_NAME", "INSTRUMENT_HOST_NAME", "TARGET_NAME", "OBSERVATION_ID")
+AUTHOR_KEYS = ("PRODUCER_FULL_NAME", "AUTHOR_FULL_NAME", "CITATION_DESC")
+# Label lines printed besides its header: the wording of a credit, citation or note, resolution, threshold, times.
+LABEL_WORDS = re.compile(r"DATA_SET|PRODUCER|AUTHOR|CITATION|REFERENCE|PUBLICATION|NOTE|ACKNOWLEDG|CREDIT|"
+                         r"RESOLUTION|THRESHOLD|START_TIME|STOP_TIME|BAND|STATION|REVOLUTION|OCCULTATION|"
+                         r"PRODUCT_ID|INSTITUTION|SOURCE_PRODUCT|COPYRIGHT|LICEN", re.I)
 
 
 class Refused(RuntimeError):
@@ -119,6 +165,14 @@ def read_boundaries(js_text: str) -> dict[str, float]:
     return {k: float(v) for k, v in re.findall(r"(\w+):\s*([0-9.]+)", m.group(1))}
 
 
+def read_profile_format(js_text: str) -> str:
+    """rings.js RING_PROFILE_FORMAT: the string the app's acceptProfileMeta compares."""
+    m = re.search(r"RING_PROFILE_FORMAT\s*=\s*'([^']+)'", js_text)
+    if not m:
+        raise ProfileError("RING_PROFILE_FORMAT not found in rings.js")
+    return m.group(1)
+
+
 def profile_range(b: dict[str, float]) -> tuple[float, float]:
     """rings.js RING_INNER_KM, RING_OUTER_KM."""
     return b["dInner"], b["fInner"] + b["fWidth"]
@@ -137,6 +191,31 @@ def parse_label(text: str) -> list[dict[str, str]]:
     return columns
 
 
+def label_fields(text: str) -> dict[str, str]:
+    """The label's top-level KEY = VALUE pairs (before its first OBJECT), a quoted value over several lines joined."""
+    head = re.split(r"^\s*OBJECT\s*=", text, maxsplit=1, flags=re.M)[0]
+    out = {}
+    for m in re.finditer(r'^\s*([A-Z0-9_:^]+)\s*=\s*("(?:[^"]*)"|[^\r\n]*)', head, re.M):
+        out[m.group(1).lstrip("^")] = re.sub(r"\s+", " ", m.group(2).strip().strip('"')).strip()
+    return out
+
+
+def label_lines(text: str, limit: int = 160) -> list[str]:
+    """What the log shows of a label: every line of its header (before the first OBJECT), then the lines anywhere that
+    name a data set, producer, citation, note, resolution, threshold or time, then each column's NAME."""
+    lines = text.splitlines()
+    first_object = next((i for i, x in enumerate(lines) if re.match(r"\s*OBJECT\s*=", x)), len(lines))
+    out = [f"  {x.rstrip()[:200]}" for x in lines[:first_object] if x.strip()]
+    out += [f"  {i + 1:5d}: {x.strip()[:200]}" for i, x in enumerate(lines[first_object:], first_object)
+            if LABEL_WORDS.search(x) and not re.match(r"\s*NAME\s*=", x)]
+    try:
+        out += [f"  column {c.get('COLUMN_NUMBER', '?')}: {c.get('NAME', '?')} ({c.get('UNIT', 'no unit')})"
+                for c in parse_label(text)]
+    except ProfileError as err:
+        out.append(f"  {err}")
+    return out[:limit] + ([f"  ... {len(out) - limit} more lines"] if len(out) > limit else [])
+
+
 def find_column(columns: list[dict[str, str]], pattern: str, required: bool = True) -> int | None:
     """0-based index of the first column whose NAME matches `pattern` (case-insensitive)."""
     for i, c in enumerate(columns):
@@ -149,13 +228,28 @@ def find_column(columns: list[dict[str, str]], pattern: str, required: bool = Tr
 
 def parse_table(text: str, label: str, radius_col: str = r"RING_RADIUS|RADIUS",
                 tau_col: str = r"NORMAL.*OPTICAL.*DEPTH(?!.*THRESH)", threshold_col: str = r"THRESHOLD"):
-    """Radius (km), normal optical depth and threshold (or None) from an ASCII table and its label."""
+    """Radius (km), normal optical depth and threshold (or None) from an ASCII table and its label, sorted by radius
+    (an ingress profile runs inward). Only those columns are read as numbers (a time or a quoted text in another
+    column does not matter); a table with commas is split on them, else on white space."""
     columns = parse_label(label)
     ir, it = find_column(columns, radius_col), find_column(columns, tau_col)
     ih = find_column(columns, threshold_col, required=False)
-    rows = [re.split(r"[,\s]+", line.strip()) for line in text.splitlines() if line.strip()]
-    data = np.array([[float(x) for x in row] for row in rows], dtype=np.float64)
-    return data[:, ir], data[:, it], (data[:, ih] if ih is not None else None)
+    want = [ir, it] + ([ih] if ih is not None else [])
+    rows = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        cells = [c.strip() for c in line.split(",")] if "," in line else line.split()
+        try:
+            rows.append([float(cells[k]) for k in want])
+        except (IndexError, ValueError) as err:
+            raise ProfileError(f"row {len(rows) + 1} cannot be read ({err}): {line[:120]!r}") from None
+    if not rows:
+        raise ProfileError("the table is empty")
+    data = np.array(rows, dtype=np.float64)
+    order = np.argsort(data[:, 0], kind="stable")
+    data = data[order]
+    return data[:, 0], data[:, 1], (data[:, 2] if ih is not None else None)
 
 
 # ---- verification and resampling ----
@@ -167,8 +261,9 @@ def _median(r: np.ndarray, tau: np.ndarray, lo: float, hi: float) -> float:
     return float(np.median(tau[sel]))
 
 
-def verify(r: np.ndarray, tau: np.ndarray, b: dict[str, float]) -> dict[str, float]:
-    """The profile's structure against rings.js's boundaries. Raises ProfileError; returns the statistics."""
+def verdicts(r: np.ndarray, tau: np.ndarray, b: dict[str, float]) -> tuple[dict[str, float], list[tuple[bool, str]]]:
+    """The profile's structure against rings.js's boundaries: (the region medians, [(passed, what)]). Raises
+    ProfileError when it cannot be judged at all (too few samples, not increasing, not covering the main rings)."""
     if r.size < 1000 or not np.all(np.diff(r) > 0):
         raise ProfileError("radius is not increasing, or too few samples")
     if r[0] > b["cInner"] or r[-1] < b["aOuter"]:
@@ -181,9 +276,18 @@ def verify(r: np.ndarray, tau: np.ndarray, b: dict[str, float]) -> dict[str, flo
         "A": _median(r, tau, *inset(b["aInner"], b["enckeInner"] - 200)),
         "Encke": float(np.min(tau[np.abs(r - (b["enckeInner"] + b["enckeWidth"] / 2)) < b["enckeWidth"] / 4])),
     }
-    checks = [(s["B"] > 1.0, "the B ring is opaque"), (s["C"] < 0.5, "the C ring is thin"),
-              (s["Cassini"] < 0.5, "the Cassini Division is thin"), (0.2 < s["A"] < 2.0, "the A ring is in between"),
-              (s["Encke"] < 0.1, "the Encke gap is empty at its centre"), (s["B"] > 2 * s["Cassini"], "B over Cassini")]
+    checks = [(s["B"] > 1.0, f"the B ring is opaque (median tau {s['B']:.3f} > 1)"),
+              (s["C"] < 0.5, f"the C ring is thin (median tau {s['C']:.3f} < 0.5)"),
+              (s["Cassini"] < 0.5, f"the Cassini Division is thin (median tau {s['Cassini']:.3f} < 0.5)"),
+              (0.2 < s["A"] < 2.0, f"the A ring is in between (median tau {s['A']:.3f} in 0.2..2)"),
+              (s["Encke"] < 0.1, f"the Encke gap is empty at its centre (least tau {s['Encke']:.3f} < 0.1)"),
+              (s["B"] > 2 * s["Cassini"], "the B ring is over twice the Cassini Division")]
+    return s, checks
+
+
+def verify(r: np.ndarray, tau: np.ndarray, b: dict[str, float]) -> dict[str, float]:
+    """The profile's structure against rings.js's boundaries. Raises ProfileError; returns the statistics."""
+    s, checks = verdicts(r, tau, b)
     failed = [what for ok, what in checks if not ok]
     if failed:
         raise ProfileError(f"structure not where rings.js puts it: {failed}; medians {s}")
@@ -228,8 +332,10 @@ def texels(mean_trans: np.ndarray, colours: np.ndarray | None = None) -> np.ndar
     return out
 
 
-def preview(mean_trans: np.ndarray, b: dict[str, float], inner: float, outer: float, height: int = 320) -> np.ndarray:
-    """tau (0 to 5, up) against radius, one column per 4 texels; rings.js boundaries in red."""
+def preview(mean_trans: np.ndarray, b: dict[str, float], inner: float, outer: float, height: int = 320,
+            tex: np.ndarray | None = None) -> np.ndarray:
+    """tau (0 to 5, up) against radius, one column per 4 texels; rings.js boundaries in red; with `tex` (the profile
+    as written) a 40 px band under it: the profile as drawn, colour times opacity over black."""
     w = mean_trans.size // 4
     tau = -np.log(np.clip(np.nan_to_num(mean_trans[: w * 4], nan=1.0).reshape(w, 4).mean(axis=1), 1e-3, 1.0))
     img = np.full((height, w, 3), 12, dtype=np.uint8)
@@ -240,35 +346,238 @@ def preview(mean_trans: np.ndarray, b: dict[str, float], inner: float, outer: fl
         x = int((v - inner) / (outer - inner) * w)
         if 0 <= x < w:
             img[:, x] = (220, 40, 40)
-    return img
+    if tex is None:
+        return img
+    t = tex[0, : w * 4].astype(np.float64).reshape(w, 4, 4).mean(axis=1)
+    band = np.clip(np.round(t[:, :3] * (t[:, 3:4] / 255.0)), 0, 255).astype(np.uint8)
+    return np.concatenate([img, np.full((4, w, 3), 60, np.uint8), np.repeat(band[None], 40, axis=0)], axis=0)
+
+
+def png_bytes(rgb_or_rgba: np.ndarray) -> bytes:
+    from PIL import Image  # noqa: PLC0415
+    buf = io.BytesIO()
+    Image.fromarray(rgb_or_rgba).save(buf, "PNG", optimize=True)
+    return buf.getvalue()
 
 
 def write_png(path: Path, rgb_or_rgba: np.ndarray) -> None:
-    from PIL import Image
-    Image.fromarray(rgb_or_rgba).save(path, optimize=True)
+    path.write_bytes(png_bytes(rgb_or_rgba))
 
 
-def build(table: bytes, label: bytes, source: dict, out: Path, js_text: str) -> dict:
+def log_base64(name: str, data: bytes, log=print) -> None:
+    """A file in the run's log, base64 between markers (globes.log_base64's form): the sandbox, which cannot download a
+    run's artifacts, reads the picture from the log."""
+    text = base64.b64encode(data).decode("ascii")
+    log(f"BEGIN-BASE64 {name} {len(data)}")
+    for i in range(0, len(text), 76):
+        log(text[i:i + 76])
+    log(f"END-BASE64 {name}")
+
+
+def authors(fields: dict[str, str]) -> str | None:
+    """The people the label names for the product (PRODUCER_FULL_NAME, AUTHOR_FULL_NAME, CITATION_DESC), or None."""
+    found = [fields[k] for k in AUTHOR_KEYS if fields.get(k) and fields[k].upper() not in ("N/A", "UNK", "NULL")]
+    return "; ".join(dict.fromkeys(found)) or None
+
+
+def credit_of(fields: dict[str, str], product_id: str, url: str | None) -> dict:
+    """The credit, built from the label's own words: the product, its data set, the people it names; the PDS node as
+    publisher. Nothing the label does not say is added."""
+    data_set = fields.get("DATA_SET_NAME") or fields.get("DATA_SET_ID")
+    who = authors(fields)
+    text = (f"Saturn's rings, normal optical depth: Cassini Radio Science ring occultation profile {product_id}"
+            + (f", data set {data_set}" if data_set else "") + (f", by {who}" if who else "")
+            + ". Publisher: NASA Planetary Data System, Ring-Moon Systems Node.")
+    return {"short": "NASA/JPL Cassini RSS (PDS Ring-Moon Systems Node)", "text": text,
+            "url": url.rsplit("/", 1)[0] + "/" if url else None}
+
+
+def accuracy(fields: dict[str, str], product_id: str, inner: float, outer: float, saturated: int) -> str:
+    when = fields.get("START_TIME") or fields.get("PRODUCT_CREATION_TIME") or "the date in the product label"
+    held = (" Where the radio signal was too weak to measure (parts of the B ring), the depth is held at the"
+            " measurement's threshold, so it is a lower bound there.") if saturated else ""
+    return (f"Saturn's rings' normal optical depth along one radius, from one Cassini radio occultation ({product_id},"
+            f" {when[:10]}), averaged into {WIDTH} steps of {(outer - inner) / WIDTH:.1f} km and drawn the same at"
+            " every longitude (eccentric ringlets, wakes and spokes are not drawn). Where the profile has no"
+            " samples, nothing is drawn." + held + " The colour is illustrative: an occultation measures none.")
+
+
+def build(table: bytes, label: bytes, source: dict, out: Path, js_text: str, *, publish: dict | None = None,
+          log=print) -> dict:
+    """Read, verify, resample and write the profile (and the preview and report); with `publish` ({license, credit_id,
+    credit, accuracy}) also the manifest fragment FRAGMENT that makes it the published layer `saturn_rings`. Logs the
+    verdicts; raises ProfileError when one fails (nothing written then)."""
     b = read_boundaries(js_text)
+    fmt = read_profile_format(js_text)
     inner, outer = profile_range(b)
     r, tau, threshold = parse_table(table.decode("ascii", "replace"), label.decode("ascii", "replace"))
+    log(f"samples: {r.size}, radius {r[0]:.3f} to {r[-1]:.3f} km, median step {float(np.median(np.diff(r))):.4f} km,"
+        f" tau {float(np.nanmin(tau)):.3f} to {float(np.nanmax(tau)):.3f}"
+        + (f", threshold {float(np.nanmin(threshold)):.3f} to {float(np.nanmax(threshold)):.3f}" if threshold is not None
+           else ", no threshold column"))
+    stats, checks = verdicts(r, tau, b)
+    for ok, what in checks:
+        log(f"  [{'PASS' if ok else 'FAIL'}] {what}")
     stats = verify(r, tau, b)
     mean, saturated, empty = resample(r, tau, threshold, inner, outer)
+    tex = texels(mean, region_colours(b, inner, outer, WIDTH))
     out.mkdir(parents=True, exist_ok=True)
-    write_png(out / "saturn_rings_profile.png", texels(mean, region_colours(b, inner, outer, WIDTH)))
-    write_png(out / "saturn_rings_preview.png", preview(mean, b, inner, outer))
+    profile_png = png_bytes(tex)
+    (out / PROFILE_PNG).write_bytes(profile_png)
+    write_png(out / PREVIEW_PNG, preview(mean, b, inner, outer, tex=tex))
+    profile = {"format": fmt, "inner_km": inner, "outer_km": outer, "colour_illustrative": True}
     meta = {
-        "format": "one row, RGBA8, linear colour + (1 - exp(-normal optical depth)), D inner edge to F outer edge",
-        "width": WIDTH, "inner_km": inner, "outer_km": outer, "simulated": False,
+        "format": fmt, "width": WIDTH, "inner_km": inner, "outer_km": outer, "simulated": False,
         "colour_illustrative": True, "source": source, "table_sha256": hashlib.sha256(table).hexdigest(),
-        "samples": int(r.size), "saturated_samples": saturated, "texels_without_data": empty, "medians": stats,
+        "label_sha256": hashlib.sha256(label).hexdigest(), "samples": int(r.size), "saturated_samples": saturated,
+        "texels_without_data": empty, "medians": stats, "verdicts": [{"passed": ok, "what": w} for ok, w in checks],
+        "profile_png": {"path": PROFILE_PNG, "bytes": len(profile_png), "sha256": hashlib.sha256(profile_png).hexdigest()},
+        "published": bool(publish),
     }
-    # The meta.json "images" entry (the publisher adds license and credit ids): what the app's layer checks.
-    meta["meta_image_entry"] = {"saturn_rings_profile.png": {
-        "layer": LAYER, "format": meta["format"], "width": WIDTH, "inner_km": inner, "outer_km": outer,
-        "simulated": False, "colour_illustrative": True}}
-    (out / "saturn_rings_profile.json").write_text(json.dumps(meta, indent=2) + "\n")
+    # What the fragment's `images` entry carries, and so the meta.json entry (contract.IMAGE_EXTRA_KEYS saturn_rings).
+    meta["image_entry"] = {"layer": LAYER, "profile": profile}
+    if publish:
+        cid = publish["credit_id"]
+        acc = publish["accuracy"](meta) if callable(publish["accuracy"]) else publish["accuracy"]
+        frag = {"credits": {cid: {**publish["credit"], "license": publish["license"]}},
+                "accuracy": {LAYER: acc},
+                "images": {PROFILE_PNG: {"layer": LAYER, "license": publish["license"], "credit_ids": [cid],
+                                         "profile": profile}},
+                "files": [{**meta["profile_png"], "source": source, "table_sha256": meta["table_sha256"]}]}
+        (out / FRAGMENT).write_text(json.dumps(frag, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        meta["image_entry"] = frag["images"][PROFILE_PNG]
+    (out / REPORT).write_text(json.dumps(meta, indent=2) + "\n")
     return meta
+
+
+# ---- the synthetic product (tests and the app's fixture; NOT Cassini data) ----
+
+SYNTHETIC_NOTE = "MADE-UP TEST PROFILE, NOT CASSINI DATA (tools/universe/builders/rings.py synthetic_product)"
+# Its features the app's test looks for: an opaque band in the C ring and an empty gap in the B ring, neither of
+# which the real rings (or rings.js's illustrative profile) have there.
+SYNTHETIC_BAND_KM = (80000.0, 82000.0)
+SYNTHETIC_GAP_KM = (104000.0, 106000.0)
+
+
+def synthetic_tau(r: np.ndarray, b: dict[str, float]) -> np.ndarray:
+    """MADE UP: round depths per region of rings.js's boundaries (D 0.02, C 0.1, B 3, Cassini 0.1, A 0.5, F 0.5, the
+    Encke and Keeler gaps empty) plus SYNTHETIC_BAND_KM at tau 3 and SYNTHETIC_GAP_KM empty."""
+    tau = np.zeros_like(r)
+    for lo, hi, t in (("dInner", "dOuter", 0.02), ("cInner", "cOuter", 0.1), ("bInner", "bOuter", 3.0),
+                      ("cassiniInner", "cassiniOuter", 0.1), ("aInner", "aOuter", 0.5)):
+        tau[(r >= b[lo]) & (r < b[hi])] = t
+    tau[(r >= b["fInner"]) & (r < b["fInner"] + b["fWidth"])] = 0.5
+    for g in ("encke", "keeler"):
+        tau[(r >= b[f"{g}Inner"]) & (r < b[f"{g}Inner"] + b[f"{g}Width"])] = 0.0
+    tau[(r >= SYNTHETIC_BAND_KM[0]) & (r < SYNTHETIC_BAND_KM[1])] = 3.0
+    tau[(r >= SYNTHETIC_GAP_KM[0]) & (r < SYNTHETIC_GAP_KM[1])] = 0.0
+    return tau
+
+
+def synthetic_product(b: dict[str, float], step: float = 4.0, threshold: float = 5.0) -> tuple[bytes, bytes]:
+    """A MADE-UP (table, PDS3 label) pair in the layout this builder reads, over rings.js's whole range; its label says
+    it is not Cassini data."""
+    inner, outer = profile_range(b)
+    r = np.arange(inner + step / 2, outer, step)
+    tau = synthetic_tau(r, b)
+    table = "".join(f"{x:10.3f}, {0.0:7.3f}, {t:8.4f}, {threshold:6.3f}\r\n" for x, t in zip(r, tau)).encode("ascii")
+    label = (f'PDS_VERSION_ID = PDS3\r\nPRODUCT_ID = "SYNTHETIC_RINGS_TEST"\r\nDATA_SET_ID = "{SYNTHETIC_NOTE}"\r\n'
+             'PRODUCER_FULL_NAME = "NOBODY: A MADE-UP TEST PRODUCT"\r\nSTART_TIME = 2000-01-01T00:00:00\r\n'
+             f'^TABLE = "SYNTHETIC_RINGS_TEST.TAB"\r\nOBJECT = TABLE\r\n  ROWS = {r.size}\r\n'
+             + "".join(f"  OBJECT = COLUMN\r\n    NAME = {n}\r\n    COLUMN_NUMBER = {i}\r\n    UNIT = {u}\r\n"
+                       "  END_OBJECT = COLUMN\r\n"
+                       for i, (n, u) in enumerate((("RING_RADIUS", "KM"), ("RING_LONGITUDE", "DEG"),
+                                                   ("NORMAL_OPTICAL_DEPTH", "N/A"),
+                                                   ("NORMAL_OPTICAL_DEPTH_THRESHOLD", "N/A")), 1))
+             + "END_OBJECT = TABLE\r\nEND\r\n").encode("ascii")
+    return table, label
+
+
+def build_fixture(out: Path, js_text: str | None = None, log=print) -> dict:
+    """The app's test fixture (tests/fixtures/universe-rings): the synthetic product built and published like a real
+    one, its credit and licence saying it is made up."""
+    js_text = js_text or RINGS_JS.read_text()
+    table, label = synthetic_product(read_boundaries(js_text))
+    publish = {"license": "Test data (made up; not for publication)", "credit_id": "rings_fixture",
+               "credit": {"short": "Rings fixture", "text": SYNTHETIC_NOTE, "url": None},
+               "accuracy": f"{SYNTHETIC_NOTE}: round optical depths per region, with an opaque band in the C ring and an"
+                           " empty gap in the B ring that the real rings do not have. The colour is illustrative."}
+    meta = build(table, label, {"file": "synthetic", "note": SYNTHETIC_NOTE}, out, js_text, publish=publish, log=log)
+    (out / REPORT).unlink()          # its content (sha of a generated table) adds nothing to the fixture
+    (out / PREVIEW_PNG).unlink()
+    return meta
+
+
+# ---- the folder a product sits in ----
+
+def listing(page: str, base: str) -> list[str]:
+    """Each link of a directory page with the text after it on its line (an Apache-style listing prints the date and
+    size there), as absolute URLs; parent and sort links left out."""
+    out = []
+    for m in re.finditer(r'<a\s[^>]*href="([^"?#]+)"[^>]*>.*?</a>([^<\n]*)', page, re.I | re.S):
+        href = m.group(1)
+        if href.startswith(("/", "..")) and not href.startswith(urllib.parse.urlparse(base).path):
+            continue
+        out.append(f"{urllib.parse.urljoin(base, href)}  {html.unescape(m.group(2)).strip()[:80]}".rstrip())
+    return out
+
+
+def list_parents(url: str, log=print, sleep=time.sleep, limit: int = 200) -> None:
+    """The folder `url` is in, listed; if that is missing too, the folder above it. At most two requests, a pause
+    between them; a refusal stops it (Refused raised)."""
+    folder = url.rsplit("/", 1)[0] + "/"
+    for _ in range(2):
+        sleep(LIST_PAUSE_S)
+        try:
+            page = fetch(folder, timeout=60.0).decode("utf-8", "replace")
+        except urllib.error.HTTPError as err:
+            log(f"  [HTTP {err.code}] {folder}")
+            folder = folder.rstrip("/").rsplit("/", 1)[0] + "/"
+            continue
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            log(f"  [no answer] {folder}: {err}")
+            return
+        found = listing(page, folder)
+        log(f"  [HTTP 200] {folder}: {len(found)} links" + (f" (the first {limit})" if len(found) > limit else ""))
+        for line in found[:limit]:
+            log(f"    {line}")
+        return
+
+
+def fetch_product(url: str, log=print, sleep=time.sleep) -> tuple[bytes, bytes, str]:
+    """(table, label, label URL). The label first (small); a product not there stops with ProductMissing after the
+    folder above it is listed."""
+    label_url = re.sub(r"\.TAB$", ".LBL", url, flags=re.I)
+    try:
+        label = fetch(label_url)
+        table = fetch(url)
+    except urllib.error.HTTPError as err:
+        log(f"PRODUCT NOT FOUND: HTTP {err.code} for {err.url or url}")
+        log("what the folder above it holds (the right path can be read here; pass it with --url):")
+        list_parents(err.url or url, log, sleep)
+        raise ProductMissing(f"HTTP {err.code} for {err.url or url}") from None
+    return table, label, label_url
+
+
+class ProductMissing(RuntimeError):
+    """The product is not at its URL (its folder was listed in the log)."""
+
+
+def probe(url: str, log=print, sleep=time.sleep) -> int:
+    """The label (its relevant lines, the columns) and the folder the product sits in; the table is not fetched."""
+    label_url = re.sub(r"\.TAB$", ".LBL", url, flags=re.I)
+    log(f"== rings probe: {label_url}")
+    try:
+        label = fetch(label_url, timeout=60.0)
+    except urllib.error.HTTPError as err:
+        log(f"  [HTTP {err.code}] label {label_url}")
+    else:
+        log(f"  [HTTP 200] label: {len(label):,} bytes, sha256 {hashlib.sha256(label).hexdigest()}")
+        for line in label_lines(label.decode("ascii", "replace")):
+            log(line)
+    log("the folder:")
+    list_parents(url, log, sleep)
+    return 0
 
 
 # ---- boundaries against NSSDC ----
@@ -351,18 +660,74 @@ def check_uranus(page: str, radii: dict[str, float]) -> list[str]:
     return [f"{name} = {r:g} km" for name, r in radii.items() if r not in on_page]
 
 
-def main(argv: list[str] | None = None) -> int:
+def run_product(args, js_text: str, log=print, sleep=time.sleep) -> int:
+    """The network build: fetch, show the label, verify, write; publish when the table's sha256 is the expected one."""
+    url = args.url
+    log(f"== saturn_rings: {url}")
+    table, label, label_url = fetch_product(url, log, sleep)
+    label_text = label.decode("ascii", "replace")
+    fields = label_fields(label_text)
+    product_id = fields.get("PRODUCT_ID") or Path(urllib.parse.urlparse(url).path).stem
+    got = hashlib.sha256(table).hexdigest()
+    log(f"product id: {product_id}")
+    log(f"table: {len(table):,} bytes, sha256 {got}")
+    log(f"label: {len(label):,} bytes, sha256 {hashlib.sha256(label).hexdigest()}, {label_url}")
+    log("the label (header, and lines naming the data set, producer, citation, notes, times):")
+    for line in label_lines(label_text):
+        log(line)
+    want = args.sha256 or (PRODUCT["sha256"] if url == PRODUCT["url"] else None)
+    if want and want.lower() != got:
+        log(f"SHA256 MISMATCH: expected {want}, got {got}: not published")
+        return 1
+    b = read_boundaries(js_text)
+    inner, outer = profile_range(b)
+    who = authors(fields)
+    credit = credit_of(fields, product_id, url)
+    log(f"credit (from the label): {credit['text']}")
+    if not who:
+        log("CREDIT TO VERIFY: the label names no producer or author (PRODUCER_FULL_NAME, AUTHOR_FULL_NAME, "
+            "CITATION_DESC); the credit names the data set and the PDS node only")
+    log(f"licence: {PRODUCT['license']} (PDS data, NASA terms as bodyrelief.py pinned them; TO VERIFY for this node)")
+    source = {"url": url, "label_url": label_url, "product_id": product_id, "host": "PDS Ring-Moon Systems Node",
+              "sha256": got, "label": {k: fields[k] for k in LABEL_NAMES if k in fields}}
+    publish = None
+    if want:
+        publish = {"license": PRODUCT["license"], "credit_id": PRODUCT["credit_id"], "credit": credit,
+                   "accuracy": lambda m: accuracy(fields, product_id, inner, outer, m["saturated_samples"])}
+    meta = build(table, label, source, args.out, js_text, publish=publish, log=log)
+    log("statistics: " + json.dumps({k: meta[k] for k in ("samples", "saturated_samples", "texels_without_data",
+                                                          "medians")}))
+    log(f"written: {args.out / PROFILE_PNG} ({meta['profile_png']['bytes']:,} bytes, sha256 "
+        f"{meta['profile_png']['sha256']}), {args.out / PREVIEW_PNG}, {args.out / REPORT}")
+    pic = (args.out / PREVIEW_PNG).read_bytes()
+    if len(pic) <= PREVIEW_MAX_BYTES:
+        log_base64(PREVIEW_PNG, pic, log)
+    else:
+        log(f"preview {len(pic):,} bytes: over {PREVIEW_MAX_BYTES:,}, not printed")
+    if publish:
+        log(f"PUBLISHABLE: {args.out / FRAGMENT} names {PROFILE_PNG} as layer {LAYER} (sha256 {got} as expected)")
+    else:
+        log(f"NOT PUBLISHED: no sha256 pinned for this table; to publish, run again with --sha256 {got}")
+    return 0
+
+
+def main(argv: list[str] | None = None, sleep=time.sleep) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--check-uranus", action="store_true",
                    help="compare rings.js's Uranian ring radii with the NSSDC Uranian Rings Fact Sheet (prints the page)")
     p.add_argument("--uranus-url", default=URANUS_URL)
-    p.add_argument("--url", default=DEFAULT_URL, help="the optical-depth table (.TAB); its .LBL is beside it")
-    p.add_argument("--from-file", type=Path, help="a local table instead of --url")
+    p.add_argument("--url", default=PRODUCT["url"], help="the optical-depth table (.TAB); its .LBL is beside it")
+    p.add_argument("--sha256", default=None, help="the table's sha256, read from an earlier run's log: publish if it matches")
+    p.add_argument("--probe", action="store_true", help="the label and the product's folder only (small; network)")
+    p.add_argument("--from-file", type=Path, help="a local table instead of --url (never published)")
     p.add_argument("--label", type=Path, help="with --from-file: its PDS3 label")
+    p.add_argument("--fixture", type=Path, help="write the app's MADE-UP test fixture into this folder (no network)")
     p.add_argument("--check-boundaries", action="store_true", help="compare rings.js's radii with the NSSDC fact sheet")
     p.add_argument("--nssdc-url", default=NSSDC_URL)
-    p.add_argument("--out", type=Path, default=Path(os.environ.get("UNIVERSE_OUT") or "out") / "rings")
+    p.add_argument("--out", type=Path, default=Path(os.environ.get("UNIVERSE_OUT") or "out"))
     args = p.parse_args(argv)
+    if args.sha256 and not re.fullmatch(r"[0-9a-fA-F]{64}", args.sha256):
+        p.error("--sha256 wants 64 hex digits")
     js_text = RINGS_JS.read_text()
     try:
         if args.check_uranus:
@@ -395,25 +760,29 @@ def main(argv: list[str] | None = None) -> int:
             print("boundaries:", "FAILED" if missing else f"all {n_edges} edges found on {args.nssdc_url}",
                   f"; {len(no_width)} widths to verify" if no_width else "; all widths found")
             return 1 if missing else 0
+        if args.fixture:
+            meta = build_fixture(args.fixture, js_text)
+            print(json.dumps({k: meta[k] for k in ("samples", "texels_without_data", "medians")}))
+            return 0
+        if args.probe:
+            return probe(args.url, sleep=sleep)
         if args.from_file:
             if not args.label:
                 p.error("--from-file needs --label")
-            table, label, source = args.from_file.read_bytes(), args.label.read_bytes(), {"file": args.from_file.name}
-        else:
-            label_url = re.sub(r"\.TAB$", ".LBL", args.url, flags=re.I)
-            label = fetch(label_url)
-            table = fetch(args.url)
-            source = {"url": args.url, "label_url": label_url, "product_id": Path(args.url).stem,
-                      "host": "PDS Ring-Moon Systems Node"}
-        meta = build(table, label, source, args.out, js_text)
+            table, label = args.from_file.read_bytes(), args.label.read_bytes()
+            meta = build(table, label, {"file": args.from_file.name}, args.out, js_text)
+            print(json.dumps({k: meta[k] for k in ("samples", "saturated_samples", "texels_without_data", "medians")}))
+            return 0
+        return run_product(args, js_text, sleep=sleep)
     except Refused as err:
         print(f"REFUSED: {err}", file=sys.stderr)
         return 3
+    except ProductMissing as err:
+        print(f"PRODUCT NOT FOUND: {err}; the folder listing is above", file=sys.stderr)
+        return 2
     except ProfileError as err:
         print(f"PROFILE REJECTED: {err}", file=sys.stderr)
         return 1
-    print(json.dumps({k: meta[k] for k in ("samples", "saturated_samples", "texels_without_data", "medians")}))
-    return 0
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ import { smallBodyPoints, spacecraftMarkers, smallBodyLightAt, SMALL_BODY_STEP_M
 import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
 import { markersFromEnvelope } from './markers.js';
 import { createBodiesLayer } from './layers/bodies.js';
-import { createRingsLayer } from './layers/rings.js';
+import { createRingsLayer, RINGS_PROFILE_LAYER, RINGS_PROFILE_APPROACH_PX, ringProfileMeta } from './layers/rings.js';
 import { SATURN_MAP_APPROACH_PX } from './layers/bodies.js';
 import { SUN_DISC_LAYER, SUN_DISC_APPROACH_PX, parseSunDisc } from './sun.js';
 import { solarSystemAt } from './solarsystem.js';
@@ -64,8 +64,10 @@ export const SMALLBODIES = 'smallbodies', SPACECRAFT = 'spacecraft';
 export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED, SPACECRAFT]);
 /** The bodies' pictures: image layer -> body id (equirectangular maps, centred on longitude 0). */
 const PICTURE_LAYERS = Object.freeze({ earth_color: 'earth', moon_color: 'moon', saturn_color: 'saturn' });
-/** Pictures fetched only once their body is approached (approachOpen): not part of the first open. */
-export const SCENE_APPROACH_LAYERS = Object.freeze(['saturn_color', SUN_DISC_LAYER]);
+/** Pictures fetched only once their body is approached (approachOpen): not part of the first open. Saturn's rings'
+ * measured profile (rings.js RINGS_PROFILE_LAYER) is one of them: until it loads, or when meta.json has none, the
+ * rings keep their illustrative profile. */
+export const SCENE_APPROACH_LAYERS = Object.freeze(['saturn_color', SUN_DISC_LAYER, RINGS_PROFILE_LAYER]);
 /** Other files the scene draws (SBF1 small bodies, the globes' pictures loaded with the map). */
 export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES, ...Object.keys(PICTURE_LAYERS).filter((l) => !SCENE_APPROACH_LAYERS.includes(l))]);
 // Rule H4 for the belts of small bodies, anchored on the Sun wherever the
@@ -173,11 +175,13 @@ export function createScene(renderer) {
       for (const id of POINT_LAYERS) /** @type {any} */ (layers.get(id))?.setRealOnly?.(realOnly);
       bodies.setRealOnly(realOnly);
       milkyWayGlow.setRealOnly(realOnly);
+      rings.setRealOnly(realOnly);
     },
     setTiles: (list) => bodies.setTileSources(list),
     setGovernorScale: (scale) => { bodies.setGovernorScale(scale); milkyWayGlow.setGovernorScale(scale); },
     approachOpen: (layer) => (layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX) ||
-      (layer === SUN_DISC_LAYER && bodies.apparentPx('sun') >= SUN_DISC_APPROACH_PX),
+      (layer === SUN_DISC_LAYER && bodies.apparentPx('sun') >= SUN_DISC_APPROACH_PX) ||
+      (layer === RINGS_PROFILE_LAYER && bodies.apparentPx('saturn') >= RINGS_PROFILE_APPROACH_PX),
     cardNotes(markerId) {
       const surface = bodies.cardNote(markerId === 'home:earth' ? 'earth' : markerId.replace(/^body:/, ''));   // a tiled globe's map
       if (markerId !== 'body:saturn') return surface ? [surface] : [];
@@ -207,6 +211,13 @@ export function createScene(renderer) {
         const disc = parseSunDisc(info?.file, info?.credits);
         if (disc) bodies.setSunDisc(image, disc);
         return !!disc;
+      }
+      // Saturn's rings' measured profile: drawn only when its entry says it is one (rings.js ringProfileMeta); the
+      // rings and their shadow on the globe take the same picture.
+      if (layer === RINGS_PROFILE_LAYER) {
+        if (!rings.setProfile(image, ringProfileMeta(info?.file))) return false;
+        bodies.setRingProfile(image);
+        return true;
       }
       const body = /** @type {Record<string, string>} */ (PICTURE_LAYERS)[layer];
       if (!body) return false;

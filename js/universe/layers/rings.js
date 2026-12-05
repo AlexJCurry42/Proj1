@@ -33,9 +33,18 @@
 // colours (ILLUSTRATIVE_PROFILE, ringletModulation) are NOT measured: they
 // only make each region read as itself, at the resolution of a photograph.
 // The real radial profile, a Cassini occultation from the PDS Ring-Moon
-// Systems Node, is made by tools/universe/builders/rings.py
-// (RING_PROFILE_FORMAT, its json says so in RINGS_PROFILE_LAYER's meta entry)
-// and replaces this one through setProfile() once it is published.
+// Systems Node, is made by tools/universe/builders/rings.py and published as
+// the image layer RINGS_PROFILE_LAYER (its meta.json entry's `profile` says
+// RING_PROFILE_FORMAT and the range: ringProfileMeta). The scene fetches it
+// once Saturn is approached (RINGS_PROFILE_APPROACH_PX; never at first open)
+// and hands it to setProfile() here and to the bodies layer's
+// setRingProfile() (the shadow on the globe), so both draw the same profile;
+// the card then says RINGS_CARD_NOTE_MEASURED (its colour stays illustrative).
+// No layer, or an entry that does not match: this illustrative one stays.
+//
+// "REAL DATA ONLY" (setRealOnly): the simulated close-up detail below is not
+// drawn and the card says so; the profile drawn stays (the measured one is
+// real; the illustrative one, flagged on the card, until it is published).
 //
 // HOW BRIGHT (shaders/rings.js): Chandrasekhar's single scattering in a
 // layer of particles, each a Lambert sphere (ringPhase: no free parameter),
@@ -103,6 +112,8 @@ export const RINGS_CARD_NOTE = 'Rings: shape and position real; brightness profi
 export const RINGS_CARD_NOTE_MEASURED = 'Rings: shape, position and optical depth real (Cassini occultation); colour illustrative.';
 /** The detail near the camera, whatever the profile. */
 export const RINGS_DETAIL_NOTE = 'Close up, the fine ringlets and particle clumps are simulated.';
+/** The same under "Real data only", where that detail is not drawn. */
+export const RINGS_DETAIL_NOTE_REAL_ONLY = 'The simulated close-up ringlets and particle clumps are left out (Real data only).';
 
 /** What Uranus's card says of its rings. */
 export const URANUS_RINGS_CARD_NOTE = 'Rings: the nine main rings drawn as circles at their published radii and mean widths ' +
@@ -111,6 +122,8 @@ export const URANUS_RINGS_CARD_NOTE = 'Rings: the nine main rings drawn as circl
 
 /** The meta.json image layer of rings.py's profile (the scene hands it to setProfile). */
 export const RINGS_PROFILE_LAYER = 'saturn_rings';
+/** The profile is fetched once Saturn's radius on screen reaches this (CSS px; the rings then span about 20 px): first open does not grow. */
+export const RINGS_PROFILE_APPROACH_PX = 8;
 
 /** The ring boundaries and named gaps, km from Saturn's centre (sources in the header). */
 export const RING_BOUNDARIES_KM = Object.freeze({
@@ -532,6 +545,18 @@ export function acceptProfileMeta(meta) {
 }
 
 /**
+ * What acceptProfileMeta reads, from RINGS_PROFILE_LAYER's meta.json files entry (FORMATS.md 4: an image of one row
+ * whose `profile` gives the format, the range in km and that the colour is illustrative), or null when the entry is
+ * not such a profile.
+ * @param {any} entry
+ */
+export function ringProfileMeta(entry) {
+  const p = entry?.profile;
+  if (!entry || entry.layer !== RINGS_PROFILE_LAYER || entry.height !== 1 || !p || typeof p !== 'object' || p.colour_illustrative !== true) return null;
+  return { format: p.format, inner_km: p.inner_km, outer_km: p.outer_km, width: entry.width, simulated: entry.simulated };
+}
+
+/**
  * A profile texture (TEXTURE_2D, one row, mipmapped, clamped) from the
  * built-in texels or an image in RING_PROFILE_FORMAT. Also used by the bodies
  * layer for the rings' shadow on the globe.
@@ -572,7 +597,7 @@ export function profileTexture(renderer, source) {
 }
 
 /** @returns {Layer & {setState: (state: SolarSystemState) => void, setProfile: (image: TexImageSource, meta?: any) => boolean,
- *            illustrative: () => boolean, cardNote: () => string}} */
+ *            illustrative: () => boolean, cardNote: () => string, setRealOnly: (on: boolean) => void}} */
 export function createRingsLayer() {
   const sunRadiusM = /** @type {import('../bodies.js').Body} */ (bodyById('sun')).radiusKm * M_PER_KM;
   /** @type {Renderer} */ let renderer;
@@ -590,7 +615,7 @@ export function createRingsLayer() {
       detail: sys.detail, gain: sys.body === 'saturn' ? RING_GAIN : URANUS_RING_GAIN, vao: null, indexCount: 0, profile: null, profileBytes: 0 };
   });
   const saturn = systems[0];
-  let bytes = 0, drawn = 0, builtIn = true;
+  let bytes = 0, drawn = 0, builtIn = true, realOnly = false;
   /** @type {string[]} */ let drawnList = [];
   /** @type {SolarSystemState | null} */ let state = null;
   /** @type {FrameState | null} */ let prepared = null;
@@ -644,7 +669,10 @@ export function createRingsLayer() {
     illustrative: () => builtIn,
 
     /** Saturn's card line for its rings as drawn now (Uranus's: URANUS_RINGS_CARD_NOTE, on its own card). */
-    cardNote: () => `${builtIn ? RINGS_CARD_NOTE : RINGS_CARD_NOTE_MEASURED} ${RINGS_DETAIL_NOTE}`,
+    cardNote: () => `${builtIn ? RINGS_CARD_NOTE : RINGS_CARD_NOTE_MEASURED} ${realOnly ? RINGS_DETAIL_NOTE_REAL_ONLY : RINGS_DETAIL_NOTE}`,
+
+    /** "Real data only": the simulated close-up detail is not drawn (the profile stays; the card says which it is). */
+    setRealOnly(on) { realOnly = !!on; },
 
     /** The bodies' places, frames and the Sun's place at the app clock (solarsystem.js solarSystemAt). */
     setState(next) { state = next; },
@@ -686,7 +714,7 @@ export function createRingsLayer() {
         gl.uniform1f(u.uSunAngle, sunRadiusM / sunDist);
         gl.uniform1f(u.uGain, sys.gain);
         gl.uniform1f(u.uAKm, sys.aKm);
-        gl.uniform1f(u.uDetail, sys.detail);
+        gl.uniform1f(u.uDetail, realOnly ? 0 : sys.detail);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, sys.profile);
         gl.uniform1i(u.uProfile, 0);
@@ -709,6 +737,7 @@ export function createRingsLayer() {
       prepared = null;
     },
 
-    stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? systems.length : 0, drawn, systems: [...drawnList], bytes: allBytes() })
+    stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? systems.length : 0, drawn, systems: [...drawnList], bytes: allBytes(),
+      profile: builtIn ? 'illustrative' : 'measured', detail: realOnly ? 0 : 1 })
   };
 }

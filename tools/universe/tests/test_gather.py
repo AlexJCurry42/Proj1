@@ -236,5 +236,47 @@ class Landmarks(unittest.TestCase):
         self.assertEqual(doc['count'], 15)
 
 
+
+class RingsProfileIsPublished(unittest.TestCase):
+    """builders/rings.py's output (here its MADE-UP fixture, tests/fixtures/universe-rings, written by
+    `rings.py --fixture`) goes through gather, assemble and publish like sundisc.py's sun_disc picture: one image
+    entry, layer saturn_rings, with its `profile`, licence, credit and accuracy sentence in meta.json."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_the_profile_becomes_the_saturn_rings_layer(self):
+        universe = self.tmp / 'universe'
+        shutil.copytree(FIXTURE, universe)
+        fresh = self.tmp / 'fresh'
+        shutil.copytree(REPO / 'tests' / 'fixtures' / 'universe-rings', fresh)
+        frag = json.loads((fresh / 'manifest-rings.json').read_text())
+        out = self.tmp / 'out'
+        with redirect_stdout(StringIO()):
+            sources = [gather.published_source(universe), gather._scan(gather.Source('this run', 1, fresh), None)]
+            build = gather.gather(out, sources, date='20261205')
+            assemble.assemble(out, build)
+            publish.publish(out, universe)
+        validate.validate_build(universe)
+        m = json.loads((universe / 'meta.json').read_text())
+        [e] = [f for f in m['files'] if f['layer'] == 'saturn_rings']
+        png = (fresh / 'saturn_rings_profile.png').read_bytes()
+        self.assertEqual(e['path'], f'{build}/saturn_rings_profile.png')
+        self.assertEqual((e['format'], e['width'], e['height'], e['media_type'], e['simulated']),
+                         ('image', 4096, 1, 'image/png', False))
+        self.assertEqual(e['profile'], frag['images']['saturn_rings_profile.png']['profile'])
+        self.assertEqual(e['sha256'], hashlib.sha256(png).hexdigest())
+        self.assertEqual((universe / e['path']).read_bytes(), png)
+        self.assertEqual(e['credit_ids'], ['rings_fixture'])
+        self.assertIn('NOT CASSINI DATA', m['credits']['rings_fixture']['text'])
+        self.assertIn('NOT CASSINI DATA', m['accuracy']['saturn_rings'])
+        # The other layers came from the published build unchanged.
+        before = json.loads((FIXTURE / 'meta.json').read_text())
+        self.assertEqual({f['layer'] for f in m['files']} - {'saturn_rings'}, {f['layer'] for f in before['files']})
+
+
 if __name__ == '__main__':
     unittest.main()

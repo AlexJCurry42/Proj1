@@ -10081,6 +10081,253 @@ await scenario('universe map: real-data fixes: a browse-like Sun picture hands o
   } finally { await ctx.close(); }
 });
 
+// Saturn's rings from a published measured profile (layer saturn_rings: rings.py's PNG, here its MADE-UP fixture
+// tests/fixtures/universe-rings, written by `rings.py --fixture`: round depths per region, plus an OPAQUE BAND in the C
+// ring at 80,000-82,000 km and an EMPTY GAP in the B ring at 104,000-106,000 km that the real rings do not have; NOT
+// Cassini data). Listed in meta.json like the real one would be: nothing asks for it at first open; it loads once Saturn
+// is approached; then the rings drawn change to it (read across the ring at one ansa: the band opaque where the built-in
+// C ring is thin, the gap empty where the built-in B ring is opaque), and so does their shadow on the globe (points whose
+// ray toward the Sun crosses the gap are lit, the band's are dark); the card says the optical depth is real and the colour
+// illustrative, and under "Real data only" that the simulated close-up detail is left out. Without the layer the rings
+// are drawn as by the code at PREVIOUS_BUILD_REF (default HEAD, as the item 13 scenario: in a worktree with changes, the
+// build before them), the js/ files served from git. RINGS_SHOTS=<folder> writes the pictures.
+await scenario('universe map: Saturn\'s rings from the published saturn_rings profile (a MADE-UP fixture): not fetched at first open, loaded on approach, the rings and their shadow on the globe follow it, the card says so; without the layer the rings are as before', async () => {
+  const A = 60268e3, Q = 54364 / 60268, W = 900, H = 700, DATE = '2017-05-24T00:00:00Z';
+  const R = await import('../../js/universe/layers/rings.js');
+  const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const lumOf = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const png = await readFile(path.join(ROOT, 'tests/fixtures/universe-rings/saturn_rings_profile.png'));
+  const frag = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe-rings/manifest-rings.json'), 'utf8'));
+  const info = frag.images['saturn_rings_profile.png'];
+  const PIC = 'u-20261205-ringsfixture/saturn_rings_profile.png';
+  const shots = process.env.RINGS_SHOTS;
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    await mkdir(shots, { recursive: true });
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+    const out = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+    await (await import('node:fs/promises')).writeFile(path.join(shots, `rings-${name}-${ENGINE}.png`), out);
+  };
+  const px = (img, p, half = 0) => {
+    const s = [0, 0, 0];
+    let n = 0;
+    for (let j = -half; j <= half; j++) for (let i = -half; i <= half; i++) {
+      const q = ((Math.round(p.y) + j) * img.w + Math.round(p.x) + i) * 4;
+      for (let c = 0; c < 3; c++) s[c] += img.data[q + c];
+      n++;
+    }
+    return lumOf(s.map((x) => x / n));
+  };
+  const ref = process.env.PREVIOUS_BUILD_REF || 'HEAD';
+  const { execFileSync } = await import('node:child_process');
+  let gitOk = true;
+  try { execFileSync('git', ['cat-file', '-e', `${ref}:js/universe/scene.js`], { cwd: ROOT, stdio: 'ignore' }); } catch { gitOk = false; }
+  /** A page on the map: with the fixture layer in meta.json or not, the js/ from git or not; the rings' draw skippable (__hideRings). */
+  const open = async ({ withLayer, fromGit }) => {
+    /** @type {string[]} */ const requests = [];
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: W, height: H }, deviceScaleFactor: 1,
+      beforeGoto: async (c) => {
+        await routeUniverseFixture(c);
+        if (withLayer) {
+          const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+          meta.files.push({ id: 'saturn_rings_profile', path: PIC, format: 'image', layer: 'saturn_rings', tier: null, fraction: null, count: null,
+            unit: null, origin: 'geocentre', simulated: false, bytes: png.length, sha256: createHash('sha256').update(png).digest('hex'),
+            license: info.license, credit_ids: info.credit_ids, width: 4096, height: 1, media_type: 'image/png', profile: info.profile });
+          Object.assign(meta.credits, frag.credits);
+          Object.assign(meta.accuracy, frag.accuracy);
+          const metaBody = JSON.stringify(meta);
+          await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+          await c.route((url) => url.pathname.endsWith('/saturn_rings_profile.png'), (route) => route.fulfill({ body: png, contentType: 'image/png' }));
+        }
+        c.on('request', (r) => { if (new URL(r.url()).pathname.endsWith('/saturn_rings_profile.png')) requests.push(r.url()); });
+        if (fromGit) {
+          await c.route((url) => url.pathname.startsWith('/js/'), async (route) => {
+            const rel = new URL(route.request().url()).pathname.slice(1);
+            try { await route.fulfill({ body: execFileSync('git', ['show', `${ref}:${rel}`], { cwd: ROOT, maxBuffer: 64 << 20 }), contentType: 'text/javascript' }); }
+            catch { await route.fulfill({ status: 404, body: 'not found' }); }
+          });
+        }
+      } });
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(() => {
+      const proto = WebGL2RenderingContext.prototype, draw = proto.drawElements;
+      proto.drawElements = function (...args) {
+        if (/** @type {any} */ (window).__hideRings) {
+          const p = this.getParameter(this.CURRENT_PROGRAM);
+          if (p && this.getUniformLocation(p, 'uFlat')) return;
+        }
+        return draw.apply(this, args);
+      };
+    });
+    await page.evaluate(async (d) => (await import('./js/clock.js')).setAppTime(new Date(d)), DATE);
+    await page.waitForTimeout(1500);
+    const g = await page.evaluate(async (d) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(d));
+      return { pos: ss.positionsM, rot: ss.rotations };
+    }, DATE);
+    // The clock is set again with every view (it runs on in real time; Saturn turns 0.01 degrees a second).
+    const setView = async (focus, eyeDir, dist) => {
+      await page.evaluate(async (d) => (await import('./js/clock.js')).setAppTime(new Date(d)), DATE);
+      await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v),
+        { focus, logD: Math.log10(dist), yaw: Math.atan2(eyeDir[1], eyeDir[0]), pitch: Math.asin(Math.max(-1, Math.min(1, eyeDir[2]))) });
+      await page.waitForTimeout(250);
+    };
+    const read = async (hide = false) => {
+      const r = await page.evaluate(async (o) => {
+        /** @type {any} */ (window).__hideRings = o;
+        const img = (await import('./js/universe/mode.js')).universeReadPixels(null);
+        /** @type {any} */ (window).__hideRings = false;
+        return img;
+      }, hide);
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    return { ctx, page, requests, g, setView, read, project };
+  };
+
+  /** The views of one page: the lit face from above (a sweep across the ring at one ansa) and the globe from under the rings. */
+  const views = async (m, label) => {
+    const sat = m.g.pos.saturn, rot = m.g.rot.saturn;
+    const n = [rot[6], rot[7], rot[8]], s = unit(sub(m.g.pos.sun, sat)), sn = dot(s, n);
+    const e1p = unit(s.map((x, k) => x - sn * n[k])), e2 = cross(n, e1p), nLit = n.map((x) => x * Math.sign(sn));
+    const dir = (el, az) => { const a = el * Math.PI / 180, z = az * Math.PI / 180; return [0, 1, 2].map((k) => Math.cos(a) * (Math.cos(z) * e1p[k] + Math.sin(z) * e2[k]) + Math.sin(a) * nLit[k]); };
+    const ring = (rKm, deg) => { const t = deg * Math.PI / 180; return sat.map((x, k) => x + rKm * 1000 * (Math.cos(t) * e1p[k] + Math.sin(t) * e2[k])); };
+    await m.setView(sat, dir(30, 60), 7 * A);
+    // The profile (when listed) is asked for now that Saturn is approached; wait for it before reading.
+    if (label === 'fixture') {
+      for (let i = 0; i < 60 && (await universeDebug(m.page)).layers.rings?.profile !== 'measured'; i++) await m.page.waitForTimeout(250);
+      await m.setView(sat, dir(30, 60), 7 * A);
+    }
+    const lit = await m.read(), bare = await m.read(true);
+    await shoot(`${label}-whole`, lit);
+    // The sweep: the light the rings add at radius r, at the ansa 90 degrees from the eye's azimuth (sky behind it).
+    const sweep = [];
+    for (let rKm = 70000; rKm <= 139000; rKm += 250) {
+      const p = await m.project(ring(rKm, -30));
+      sweep.push({ rKm, add: px(lit, p) - px(bare, p), sky: px(bare, p) });
+    }
+    // The globe from under the rings: points whose ray toward the Sun crosses the ring plane at a given radius.
+    const sv = dir(-20, 40);
+    await m.setView(sat, sv, 3.6 * A);
+    const withR = await m.read(), noR = await m.read(true);
+    await shoot(`${label}-globe`, withR);
+    const toW = (v) => [0, 1, 2].map((i) => rot[i] * v[0] + rot[3 + i] * v[1] + rot[6 + i] * v[2]);
+    const eb = [0, 1, 2].map((i) => rot[3 * i] * sv[0] + rot[3 * i + 1] * sv[1] + rot[3 * i + 2] * sv[2]);
+    const sunB = [0, 1, 2].map((i) => rot[3 * i] * s[0] + rot[3 * i + 1] * s[1] + rot[3 * i + 2] * s[2]);
+    const step = -0.0002 * Math.sign(sunB[2]);
+    const globeAt = (rA, phiOff) => {
+      const phi = Math.atan2(eb[1], eb[0]) + phiOff;
+      for (let lat = step; Math.abs(lat) < 1.5; lat += step) {
+        const pt = [Math.cos(lat) * Math.cos(phi), Math.cos(lat) * Math.sin(phi), Q * Math.sin(lat)], t = -pt[2] / sunB[2];
+        if (Math.hypot(pt[0] + t * sunB[0], pt[1] + t * sunB[1]) >= rA) return pt;
+      }
+      return null;
+    };
+    const shadow = [];
+    for (const off of [-0.6, -0.4, -0.2, 0, 0.2]) {
+      const at = async (rKm) => {
+        const pt = globeAt(rKm / 60268, off);
+        if (!pt) return null;
+        const p = await m.project(sat.map((x, k) => x + A * toW(pt)[k]));
+        const a = px(withR, p, 1), b = px(noR, p, 1);
+        return Math.abs(a - b) > 2 ? null : { p, v: b };   // covered by the rings in front: not a reading of the shadow
+      };
+      const gap = await at(105000), band = await at(81000), cas = await at((117507 + 122340) / 2), b = await at(100000);
+      if (gap && band && cas && b && cas.v > 20) shadow.push({ off, gap: gap.v, band: band.v, cas: cas.v, b: b.v });
+    }
+    return { sweep, shadow, whole: lit, globe: withR };
+  };
+  const at = (sw, km) => sw.reduce((best, x) => (Math.abs(x.rKm - km) < Math.abs(best.rKm - km) ? x : best)).add;
+  const mean = (sw, lo, hi) => { const xs = sw.filter((x) => x.rKm >= lo && x.rKm <= hi).map((x) => x.add); return xs.reduce((a, b) => a + b, 0) / xs.length; };
+
+  // 1. Without the layer: today's rings (the illustrative profile), the same pixels as the previous build's.
+  const absentPage = await open({ withLayer: false, fromGit: false });
+  let absent;
+  try {
+    absent = await views(absentPage, 'absent');
+    const d = await universeDebug(absentPage.page);
+    assert(d.layers.rings?.profile === 'illustrative' && absentPage.requests.length === 0, `no layer: the illustrative profile: ${JSON.stringify(d.layers.rings)}`);
+    assert(absentPage.page.__errors.length === 0, `page errors: ${absentPage.page.__errors.join('; ')}`);
+  } finally { await absentPage.ctx.close(); }
+  if (gitOk) {
+    const prevPage = await open({ withLayer: false, fromGit: true });
+    try {
+      const prev = await views(prevPage, 'previous');
+      for (const [k, a, b] of [['whole', absent.whole, prev.whole], ['globe', absent.globe, prev.globe]]) {
+        let diff = 0, max = 0, over = 0;
+        for (let i = 0; i < a.data.length; i++) { const x = Math.abs(a.data[i] - b.data[i]); if (x) diff++; if (x > 2) over++; max = Math.max(max, x); }
+        console.log(`      no layer, ${k}: ${diff} bytes differ from ${ref}'s (largest ${max}; ${over} by more than 2)`);
+        // Two loads of one build differ by 1 here and there, and by a few levels at a handful of isolated points (the
+        // clock runs on between the reads: points in the sky move; Chromium, 5 Dec 2026: 12 bytes over 2, largest 6).
+        assert(over <= 60 && max <= 12, `without the layer the rings are drawn as before (${k}): ${diff} bytes differ, ${over} by more than 2, by up to ${max}`);
+      }
+    } finally { await prevPage.ctx.close(); }
+  } else console.log(`      no layer against the previous build: not checked (no git or no ${ref} here)`);
+
+  // 2. With the layer: not asked for at first open, loaded on approach, drawn by the rings and their shadow.
+  const m = await open({ withLayer: true, fromGit: false });
+  try {
+    assert(m.requests.length === 0, `first open asks for no ring profile: ${m.requests}`);
+    assert((await universeDebug(m.page)).layers.rings?.profile === 'illustrative', 'before the approach: the illustrative profile');
+    const fx = await views(m, 'fixture');
+    const d = await universeDebug(m.page);
+    console.log(`      fixture: ${m.requests.length} request(s) for the profile; rings ${JSON.stringify(d.layers.rings)}`);
+    assert(m.requests.length === 1 && d.layers.rings?.profile === 'measured', `the profile loads once Saturn is approached: ${m.requests.length} ${JSON.stringify(d.layers.rings)}`);
+    const row = (sw) => sw.filter((x, i) => i % 8 === 0).map((x) => `${(x.rKm / 1000).toFixed(0)}k:${x.add.toFixed(0)}`).join(' ');
+    console.log(`      across the ring, the light the rings add (before): ${row(absent.sweep)}`);
+    console.log(`      across the ring, the light the rings add (fixture): ${row(fx.sweep)}`);
+    const band = { before: at(absent.sweep, 81000), after: at(fx.sweep, 81000) }, gap = { before: at(absent.sweep, 105000), after: at(fx.sweep, 105000) };
+    const cRing = { before: mean(absent.sweep, 76000, 79000), after: mean(fx.sweep, 76000, 79000) };
+    console.log(`      the band at 81,000 km: ${band.before.toFixed(1)} before, ${band.after.toFixed(1)} with the fixture (the C ring beside it ${cRing.after.toFixed(1)}); the gap at 105,000 km: ${gap.before.toFixed(1)} before, ${gap.after.toFixed(1)} with the fixture`);
+    assert(fx.sweep.filter((x) => x.rKm >= 80000 && x.rKm <= 106000).every((x) => x.sky < 12), 'the sweep is read against the sky');
+    assert(band.after > band.before + 20 && band.after > 2.5 * cRing.after, `an opaque band where the fixture is opaque: ${band.after} against ${band.before} before and ${cRing.after} beside it`);
+    assert(gap.before > 30 && gap.after < 0.15 * gap.before && gap.after < 4, `a gap where the fixture has one: ${gap.after} against ${gap.before} before`);
+    // The shadow on the globe follows: under the gap lit like under the Cassini Division, under the band dark.
+    for (const [k, list] of [['before', absent.shadow], ['fixture', fx.shadow]]) {
+      console.log(`      ring shadow on the globe (${k}): ${list.map((x) => `off ${x.off}: gap ${x.gap.toFixed(0)}, band ${x.band.toFixed(0)}, B ${x.b.toFixed(0)}, Cassini ${x.cas.toFixed(0)}`).join('; ')}`);
+    }
+    assert(absent.shadow.length >= 1 && fx.shadow.length >= 1, 'globe points under the rings\' shadow were in view');
+    assert(absent.shadow.every((x) => x.gap < 0.6 * x.cas && x.band > 0.6 * x.cas), 'before: dark under the B ring (105,000 km), lit under the thin C ring (81,000 km)');
+    assert(fx.shadow.every((x) => x.gap > 0.8 * x.cas && x.band < 0.4 * x.cas && x.b < 0.6 * x.cas), 'with the fixture: lit under its gap, dark under its band, dark under its B ring');
+    // The same points of the globe, before and with the fixture.
+    const pairs = fx.shadow.map((x) => [x, absent.shadow.find((y) => y.off === x.off)]).filter(([, y]) => y);
+    assert(pairs.length >= 1 && pairs.every(([x, y]) => x.gap > 4 * y.gap && x.band < 0.25 * y.band && Math.abs(x.cas - y.cas) <= 3),
+      `the shadow follows the profile at the same points: ${JSON.stringify(pairs)}`);
+    // The card: the optical depth real, the colour illustrative; under "Real data only" the simulated detail left out.
+    await m.page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));
+    const d2 = await universeDebug(m.page);
+    assert(d2.layers.rings?.detail === 0 && d2.layers.rings?.profile === 'measured', `Real data only: no simulated detail, the measured profile stays: ${JSON.stringify(d2.layers.rings)}`);
+    // Saturn's name on the map at the Solar System's scale; a tap opens its card.
+    await m.page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetView({ focus: [0, 0, 0], logD: 12.6, yaw: 0.6, pitch: 0.3 }));
+    let mark = null;
+    for (let i = 0; i < 40 && !mark; i++) {
+      mark = (await universeDebug(m.page)).marks.find((k) => k.id === 'body:saturn') ?? null;
+      if (!mark) await m.page.waitForTimeout(250);
+    }
+    if (mark) {
+      const o = await m.page.evaluate(() => { const b = document.getElementById('cosmos-canvas').getBoundingClientRect(); return { x: b.left, y: b.top }; });
+      await m.page.mouse.click(mark.x + o.x + 2, mark.y + o.y);
+      let card = (await universeDebug(m.page)).card;
+      for (let i = 0; i < 20 && !card.open; i++) { await m.page.waitForTimeout(100); card = (await universeDebug(m.page)).card; }
+      console.log(`      Saturn's card: ${card.text.slice(card.text.indexOf('Rings:'), card.text.indexOf('Rings:') + 220)}`);
+      assert(card.open && card.id === 'body:saturn' && card.text.includes(R.RINGS_CARD_NOTE_MEASURED) && card.text.includes(R.RINGS_DETAIL_NOTE_REAL_ONLY),
+        `the card: the measured profile, the colour illustrative, the detail left out under Real data only: ${card.text}`);
+    } else {
+      throw new Error('Saturn\'s mark was not shown at the solar-system view: the card could not be opened');
+    }
+    assert(m.page.__errors.length === 0, `page errors: ${m.page.__errors.join('; ')}`);
+  } finally { await m.ctx.close(); }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

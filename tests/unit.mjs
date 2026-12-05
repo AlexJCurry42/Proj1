@@ -8206,6 +8206,63 @@ await test('clouds: their coarse levels (0-1) load right after the colour\'s coa
   assert.ok(/bindAir\(u, id, fs, at, aM, mc, d\);/.test(src));
 });
 
+// Saturn's rings from the measured profile, end to end: rings.py's fragment (here its MADE-UP fixture,
+// tests/fixtures/universe-rings, written by `rings.py --fixture`) gives the meta.json entry; ringProfileMeta reads it
+// and acceptProfileMeta takes it; the scene fetches it only on approach (not at first open), hands it to the rings
+// and to the globe's ring shadow; the card says which profile is drawn and what "Real data only" leaves out.
+await test('Saturn\'s rings: the published saturn_rings profile (rings.py fixture) is read from its meta.json entry, loaded only on approach, drawn by the rings and their shadow, and the card says so', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const S = await import('../js/universe/scene.js');
+  const frag = JSON.parse(readFileSync(new URL('./fixtures/universe-rings/manifest-rings.json', import.meta.url), 'utf8'));
+  const info = frag.images['saturn_rings_profile.png'];
+  assert.equal(info.layer, R.RINGS_PROFILE_LAYER);
+  // The meta.json entry assemble writes from it (meta.describe_file: width, height, media_type, simulated false).
+  const entry = { id: 'saturn_rings_profile', layer: 'saturn_rings', format: 'image', simulated: false, width: 4096, height: 1,
+    media_type: 'image/png', license: info.license, credit_ids: info.credit_ids, profile: info.profile };
+  const m = R.ringProfileMeta(entry);
+  assert.deepEqual(m, { format: R.RING_PROFILE_FORMAT, inner_km: R.RING_INNER_KM, outer_km: R.RING_OUTER_KM, width: 4096, simulated: false });
+  assert.ok(R.acceptProfileMeta(m), 'the fixture\'s entry is a profile the layer draws');
+  for (const bad of [{ height: 2 }, { layer: 'saturn_color' }, { profile: { ...info.profile, colour_illustrative: false } }, { profile: null }]) {
+    assert.equal(R.ringProfileMeta({ ...entry, ...bad }), null, JSON.stringify(bad));
+  }
+  for (const bad of [{ simulated: true }, { width: 64 }, { profile: { ...info.profile, inner_km: 70000 } }, { profile: { ...info.profile, format: 'x' } }]) {
+    assert.ok(!R.acceptProfileMeta(R.ringProfileMeta({ ...entry, ...bad })), JSON.stringify(bad));
+  }
+  assert.equal(R.ringProfileMeta(undefined), null);
+  // The fixture PNG: one row of 4096 RGBA texels (IHDR), as the format says.
+  const png = readFileSync(new URL('./fixtures/universe-rings/saturn_rings_profile.png', import.meta.url));
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25]], [4096, 1, 8, 6]);
+  // Not at first open: an approach layer, never among the layers loaded with the map (tools/universe/first_open.mjs).
+  assert.ok(S.SCENE_APPROACH_LAYERS.includes('saturn_rings') && !S.SCENE_OTHER_LAYERS.includes('saturn_rings'));
+  assert.ok(R.RINGS_PROFILE_APPROACH_PX > 1 && R.RINGS_PROFILE_APPROACH_PX < 40, 'before the Saturn map (40 px), after a dot');
+  // The layer: a null entry (none, or not a profile) leaves the illustrative one; the card follows; "Real data only"
+  // drops the simulated close-up detail and says so.
+  const uniforms = new Proxy({}, { get: (t, k) => k });
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? k : () => ({})) });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms }), vertexArray: () => ({}), buffer: () => ({}),
+    free: () => {}, texture: () => ({}), bindFrame: () => {}, bindLocal: () => {} });
+  const layer = R.createRingsLayer();
+  layer.init(renderer);
+  const img = /** @type {any} */ ({ width: 4096, height: 1 });
+  assert.equal(layer.setProfile(img, R.ringProfileMeta({ ...entry, height: 2 })), false);
+  assert.ok(layer.illustrative() && layer.cardNote().startsWith(R.RINGS_CARD_NOTE));
+  layer.setRealOnly(true);
+  assert.ok(layer.cardNote().includes(R.RINGS_DETAIL_NOTE_REAL_ONLY) && /illustrative/.test(layer.cardNote()), layer.cardNote());
+  layer.setRealOnly(false);
+  assert.equal(layer.setProfile(img, R.ringProfileMeta(entry)), true);
+  assert.equal(layer.cardNote(), `${R.RINGS_CARD_NOTE_MEASURED} ${R.RINGS_DETAIL_NOTE}`);
+  assert.ok(/optical depth real/.test(R.RINGS_CARD_NOTE_MEASURED) && /colour illustrative/.test(R.RINGS_CARD_NOTE_MEASURED));
+  assert.ok(/simulated/.test(R.RINGS_DETAIL_NOTE_REAL_ONLY) && /left out/.test(R.RINGS_DETAIL_NOTE_REAL_ONLY));
+  const src = (/** @type {string} */ f) => readFileSync(new URL(f, import.meta.url), 'utf8');
+  assert.ok(src('../js/universe/layers/rings.js').includes('gl.uniform1f(u.uDetail, realOnly ? 0 : sys.detail);'));
+  // The scene: one picture for both the rings and the globe's ring shadow, only with an entry the rings take; the
+  // approach test; "Real data only" reaches the rings. The loader keeps a PNG's alpha as data (not premultiplied).
+  const scene = src('../js/universe/scene.js');
+  assert.ok(/if \(layer === RINGS_PROFILE_LAYER\) \{\s*if \(!rings\.setProfile\(image, ringProfileMeta\(info\?\.file\)\)\) return false;\s*bodies\.setRingProfile\(image\);/.test(scene));
+  assert.ok(scene.includes("(layer === RINGS_PROFILE_LAYER && bodies.apparentPx('saturn') >= RINGS_PROFILE_APPROACH_PX)") && scene.includes('rings.setRealOnly(realOnly);'));
+  assert.ok(src('../js/universe/loader.js').includes("premultiplyAlpha: 'none'"));
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

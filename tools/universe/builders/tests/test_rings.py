@@ -77,14 +77,16 @@ def test_build_writes_profile_preview_and_json(tmp_path):
     # The D ring and F ring are outside this profile: no data, transparent, counted.
     assert tex(B["dInner"] + 1000)[3] == 0 and meta["texels_without_data"] > 0
     assert meta["colour_illustrative"] is True and meta["simulated"] is False
-    assert Image.open(tmp_path / "saturn_rings_preview.png").size[0] == rings.WIDTH // 4
+    assert Image.open(tmp_path / "saturn_rings_preview.png").size == (rings.WIDTH // 4, 320 + 44)
+    assert not (tmp_path / rings.FRAGMENT).exists() and meta["published"] is False
     # Colour by region (illustrative): the C ring and Cassini Division grey, the B ring tan.
     sat = lambda px: (int(px[:3].max()) - int(px[:3].min())) / int(px[:3].max())  # noqa: E731
     assert sat(tex((B["cInner"] + B["cOuter"]) / 2)) < 0.1 and sat(tex((B["cassiniInner"] + B["cassiniOuter"]) / 2)) < 0.1
     assert sat(tex((B["bInner"] + B["bOuter"]) / 2)) > 0.25
-    entry = meta["meta_image_entry"]["saturn_rings_profile.png"]
-    assert entry["layer"] == "saturn_rings" and entry["simulated"] is False and entry["format"] == meta["format"]
-    assert entry["inner_km"] == inner and entry["outer_km"] == outer and entry["width"] == rings.WIDTH
+    entry = meta["image_entry"]
+    assert entry["layer"] == "saturn_rings" and meta["simulated"] is False
+    assert entry["profile"] == {"format": rings.read_profile_format(rings.RINGS_JS.read_text()), "inner_km": inner,
+                                "outer_km": outer, "colour_illustrative": True}
 
 
 def test_texel_is_mean_transmission():
@@ -206,3 +208,168 @@ def test_check_uranus_prints_the_table_and_exit_codes(monkeypatch, capsys):
     monkeypatch.setattr(rings, "fetch", lambda url: page.replace("47,627", "47,630").encode())
     assert rings.main(["--check-uranus"]) == 1
     assert "NOT ON THE SOURCE PAGE: gamma = 47627 km" in capsys.readouterr().out
+
+
+# ---- the published layer (rings.py -> manifest-rings.json -> meta.json saturn_rings), all offline ----
+
+import base64  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+
+from tools.universe import contract, gather, meta as meta_mod  # noqa: E402
+from tools.universe._container import FormatError  # noqa: E402
+
+FIXTURE_DIR = rings.ROOT / "tests" / "fixtures" / "universe-rings"
+
+
+def labelled(product_id="RSS_TEST_TAU", extra=""):
+    return LABEL.replace("OBJECT = TABLE", f'PRODUCT_ID = "{product_id}"\nDATA_SET_ID = "TEST-DATA-SET"\n{extra}'
+                         "START_TIME = 2005-05-03T07:00:00\nOBJECT = TABLE", 1)
+
+
+class Server:
+    """A fake host: url -> (status, body); every request recorded."""
+
+    def __init__(self, pages):
+        self.pages, self.calls = pages, []
+
+    def urlopen(self, request, timeout):
+        url = request.full_url
+        self.calls.append(url)
+        status, body = self.pages.get(url, (404, b"not found"))
+        if status != 200:
+            raise urllib.error.HTTPError(url, status, "x", {}, io.BytesIO(body))
+        return io.BytesIO(body)
+
+
+def serve(monkeypatch, pages):
+    server = Server(pages)
+    monkeypatch.setattr(rings.urllib.request, "urlopen", server.urlopen)
+    return server
+
+
+URL = "https://pds-rings.example/volumes/V/data/Rev007/RSS_TEST_TAU.TAB"
+
+
+def test_the_contract_takes_a_ring_profile():
+    assert contract.LAYERS["saturn_rings"].format == "image" and not contract.LAYERS["saturn_rings"].simulated
+    assert contract.image_info_keys("saturn_rings") == ("layer", "license", "credit_ids", "profile")
+
+
+def test_unpublished_run_logs_everything_and_writes_no_fragment(tmp_path, monkeypatch, capsys):
+    table = synthetic_table()
+    server = serve(monkeypatch, {URL: (200, table), URL[:-4] + ".LBL": (200, labelled().encode())})
+    assert rings.main(["--url", URL, "--out", str(tmp_path)], sleep=lambda s: None) == 0
+    out = capsys.readouterr().out
+    sha = hashlib.sha256(table).hexdigest()
+    assert server.calls == [URL[:-4] + ".LBL", URL]
+    assert "product id: RSS_TEST_TAU" in out and f"sha256 {sha}" in out and "[PASS] the B ring is opaque" in out
+    assert "DATA_SET_ID" in out and "column 3: NORMAL_OPTICAL_DEPTH" in out and "statistics:" in out
+    assert "CREDIT TO VERIFY" in out
+    assert f"NOT PUBLISHED: no sha256 pinned for this table; to publish, run again with --sha256 {sha}" in out
+    size, rest = out.split("BEGIN-BASE64 saturn_rings_preview.png ")[1].split("END-BASE64")[0].split("\n", 1)
+    data = base64.b64decode("".join(rest.split()))
+    assert len(data) == int(size) < rings.PREVIEW_MAX_BYTES and data == (tmp_path / rings.PREVIEW_PNG).read_bytes()
+    assert not (tmp_path / rings.FRAGMENT).exists() and (tmp_path / rings.PROFILE_PNG).is_file()
+    # gather leaves an image no fragment names as a side file: nothing is published
+    src = gather._scan(gather.Source("run", 1, tmp_path), None)
+    assert "saturn_rings" not in src.layers and (tmp_path / rings.PROFILE_PNG) in src.side_files
+
+
+def test_publishing_run_needs_the_sha256_and_writes_the_fragment(tmp_path, monkeypatch, capsys):
+    table = synthetic_table()
+    sha = hashlib.sha256(table).hexdigest()
+    label = labelled(extra='PRODUCER_FULL_NAME = "A. N. AUTHOR"\n').encode()
+    serve(monkeypatch, {URL: (200, table), URL[:-4] + ".LBL": (200, label)})
+    assert rings.main(["--url", URL, "--out", str(tmp_path / "bad"), "--sha256", "0" * 64], sleep=lambda s: None) == 1
+    assert "SHA256 MISMATCH" in capsys.readouterr().out and not (tmp_path / "bad" / rings.FRAGMENT).exists()
+    assert rings.main(["--url", URL, "--out", str(tmp_path), "--sha256", sha], sleep=lambda s: None) == 0
+    out = capsys.readouterr().out
+    assert "PUBLISHABLE" in out and "CREDIT TO VERIFY" not in out
+    frag = json.loads((tmp_path / rings.FRAGMENT).read_text())
+    cid = rings.PRODUCT["credit_id"]
+    credit = frag["credits"][cid]
+    assert credit["license"] == rings.PRODUCT["license"] and "by A. N. AUTHOR" in credit["text"]
+    assert "RSS_TEST_TAU" in credit["text"] and "TEST-DATA-SET" in credit["text"]
+    assert "Ring-Moon Systems Node" in credit["text"] and credit["url"] == URL.rsplit("/", 1)[0] + "/"
+    acc = frag["accuracy"]["saturn_rings"]
+    assert "2005-05-03" in acc and "threshold" in acc and "colour is illustrative" in acc   # the B ring saturates at 2.5
+    info = frag["images"][rings.PROFILE_PNG]
+    assert info["layer"] == "saturn_rings" and info["credit_ids"] == [cid] and info["profile"]["colour_illustrative"] is True
+    # through gather and meta.json's checks, as the build does it
+    src = gather._scan(gather.Source("run", 1, tmp_path), None)
+    assert src.layers["saturn_rings"][0][2] == info
+    entry, _, _ = meta_mod.describe_file(tmp_path / rings.PROFILE_PNG, info)
+    assert (entry["width"], entry["height"], entry["media_type"]) == (rings.WIDTH, 1, "image/png")
+    entry["path"] = "u-20261205-0000000/saturn_rings_profile.png"
+    meta_mod._check_file(entry, 0)
+    for bad in ({"height": 2}, {"profile": {**info["profile"], "colour_illustrative": False}},
+                {"profile": {**info["profile"], "inner_km": 150000.0}}, {"profile": {"format": "x"}}):
+        with pytest.raises(FormatError):
+            meta_mod._check_file({**entry, **bad}, 0)
+    with pytest.raises(FormatError, match="profile"):
+        meta_mod.describe_file(tmp_path / rings.PROFILE_PNG, {k: v for k, v in info.items() if k != "profile"})
+
+
+def test_a_missing_product_lists_its_folder_without_hammering(tmp_path, monkeypatch, capsys):
+    folder = URL.rsplit("/", 1)[0] + "/"
+    page = ('<pre><a href="?C=N">Name</a> <a href="/volumes/V/data/">Parent Directory</a>\n'
+            '<a href="RSS_TEST_TAU_01KM.TAB">RSS_TEST_TAU_01KM.TAB</a>  2009-01-01 12:00   11M\n'
+            '<a href="RSS_TEST_TAU_01KM.LBL">RSS_TEST_TAU_01KM.LBL</a>  2009-01-01 12:00   9.1K\n</pre>').encode()
+    server = serve(monkeypatch, {folder: (200, page)})
+    assert rings.main(["--url", URL, "--out", str(tmp_path)], sleep=lambda s: None) == 2
+    cap = capsys.readouterr()
+    assert server.calls == [URL[:-4] + ".LBL", folder]
+    assert "PRODUCT NOT FOUND: HTTP 404" in cap.out and f"{folder}RSS_TEST_TAU_01KM.TAB  2009-01-01 12:00   11M" in cap.out
+    assert "Parent Directory" not in cap.out and "PRODUCT NOT FOUND" in cap.err
+    # the folder missing too: the one above it, and no more
+    server = serve(monkeypatch, {})
+    assert rings.main(["--url", URL, "--out", str(tmp_path)], sleep=lambda s: None) == 2
+    assert server.calls == [URL[:-4] + ".LBL", folder, folder.rstrip("/").rsplit("/", 1)[0] + "/"]
+    # a refusal while listing: respected, exit 3
+    server = serve(monkeypatch, {folder: (503, b"busy")})
+    assert rings.main(["--url", URL, "--out", str(tmp_path)], sleep=lambda s: None) == 3
+    assert server.calls == [URL[:-4] + ".LBL", folder]
+
+
+def test_probe_shows_the_label_and_the_folder(monkeypatch, capsys):
+    folder = URL.rsplit("/", 1)[0] + "/"
+    server = serve(monkeypatch, {URL[:-4] + ".LBL": (200, labelled().encode()),
+                                 folder: (200, b'<a href="RSS_TEST_TAU.TAB">x</a> 11M\n')})
+    assert rings.main(["--probe", "--url", URL], sleep=lambda s: None) == 0
+    out = capsys.readouterr().out
+    assert server.calls == [URL[:-4] + ".LBL", folder]     # never the table
+    assert 'PRODUCT_ID = "RSS_TEST_TAU"' in out and "column 1: RING_RADIUS" in out and f"{folder}RSS_TEST_TAU.TAB" in out
+
+
+def test_label_fields_and_tables_in_other_layouts():
+    fields = rings.label_fields('PDS_VERSION_ID = PDS3\nDATA_SET_NAME = "CASSINI RSS\n   RING PROFILES"\n'
+                                'PRODUCER_FULL_NAME = "N/A"\nOBJECT = TABLE\nNAME = X\nEND_OBJECT = TABLE\n')
+    assert fields["DATA_SET_NAME"] == "CASSINI RSS RING PROFILES" and "NAME" not in fields
+    assert rings.authors(fields) is None
+    # white-space separated, a text column, an ingress profile (radius falling): read and sorted
+    lines = [f"{x:10.3f} 2005-123T07:00:00 {0.1:8.4f} 2.5" for x in (80003.0, 80002.0, 80001.0)]
+    label = LABEL.replace("RING_LONGITUDE", "UTC_TIME")
+    r, tau, thr = rings.parse_table("\n".join(lines), label)
+    assert list(r) == [80001.0, 80002.0, 80003.0] and list(thr) == [2.5] * 3
+    with pytest.raises(rings.ProfileError, match="cannot be read"):
+        rings.parse_table("80001.0, x, nan?, 2.5", LABEL)
+
+
+def test_the_app_fixture_is_what_the_builder_makes(tmp_path):
+    """tests/fixtures/universe-rings (the browser test's profile) regenerates from rings.py --fixture: a MADE-UP
+    profile with an opaque band in the C ring and an empty gap in the B ring."""
+    assert rings.main(["--fixture", str(tmp_path)]) == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(p.name for p in FIXTURE_DIR.iterdir())
+    got = np.array(Image.open(tmp_path / rings.PROFILE_PNG))
+    want = np.array(Image.open(FIXTURE_DIR / rings.PROFILE_PNG))
+    assert got.shape == (1, rings.WIDTH, 4) and np.array_equal(got, want)
+    frag = json.loads((FIXTURE_DIR / rings.FRAGMENT).read_text())
+    new = json.loads((tmp_path / rings.FRAGMENT).read_text())
+    for f in (frag, new):
+        f["files"][0].pop("bytes"), f["files"][0].pop("sha256")   # PNG bytes may differ between Pillow versions
+    assert new == frag and "NOT CASSINI DATA" in frag["credits"]["rings_fixture"]["text"]
+    inner, outer = rings.profile_range(B)
+    alpha = lambda km: int(want[0, int((km - inner) / (outer - inner) * rings.WIDTH), 3])  # noqa: E731
+    assert alpha(sum(rings.SYNTHETIC_BAND_KM) / 2) > 230 and alpha(78000) < 30          # the band in the C ring
+    assert alpha(sum(rings.SYNTHETIC_GAP_KM) / 2) == 0 and alpha(100000) > 230          # the gap in the B ring

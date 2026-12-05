@@ -33,9 +33,9 @@ they were written, and every stamped file is decoded again here. OUT also
 gets the fragment OUT/<build>/manifest-gathered.json, for assemble, and
 OUT/extras/ (this run's builder side files: logs, reports; never published).
 
-An image (earth_color, moon_color, saturn_color, sun_disc) is a layer file only when a fragment of its run names
-it in `images` with its layer, licence and credits, and for sun_disc its date and disc (contract.IMAGE_EXTRA_KEYS),
-which travel with it into meta.json.
+An image (earth_color, moon_color, saturn_color, sun_disc, saturn_rings) is a layer file only when a fragment of its
+run names it in `images` with its layer, licence and credits, for sun_disc its date and disc, for saturn_rings its
+profile (contract.IMAGE_EXTRA_KEYS), which travel with it into meta.json.
 
 A tiles1 layer (earth_tiles, moon_tiles, the planet maps mercury_tiles ...
 pluto_tiles, venusclouds_tiles; contract.LAYERS; FORMATS.md 6) is a whole body

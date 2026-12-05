@@ -1,0 +1,40 @@
+{
+ "credits": {
+  "rings_fixture": {
+   "short": "Rings fixture",
+   "text": "MADE-UP TEST PROFILE, NOT CASSINI DATA (tools/universe/builders/rings.py synthetic_product)",
+   "url": null,
+   "license": "Test data (made up; not for publication)"
+  }
+ },
+ "accuracy": {
+  "saturn_rings": "MADE-UP TEST PROFILE, NOT CASSINI DATA (tools/universe/builders/rings.py synthetic_product): round optical depths per region, with an opaque band in the C ring and an empty gap in the B ring that the real rings do not have. The colour is illustrative."
+ },
+ "images": {
+  "saturn_rings_profile.png": {
+   "layer": "saturn_rings",
+   "license": "Test data (made up; not for publication)",
+   "credit_ids": [
+    "rings_fixture"
+   ],
+   "profile": {
+    "format": "one row, RGBA8, linear colour + (1 - exp(-normal optical depth)), D inner edge to F outer edge",
+    "inner_km": 66900.0,
+    "outer_km": 139856.0,
+    "colour_illustrative": true
+   }
+  }
+ },
+ "files": [
+  {
+   "path": "saturn_rings_profile.png",
+   "bytes": 253,
+   "sha256": "fcdff6e92d837563c870781d0a783708003bbda6678b0423954c5a9124326424",
+   "source": {
+    "file": "synthetic",
+    "note": "MADE-UP TEST PROFILE, NOT CASSINI DATA (tools/universe/builders/rings.py synthetic_product)"
+   },
+   "table_sha256": "f23c49c6981bae3f61767a90c9453e870b18e2d8c1cc14a06f96e448ae7cc812"
+  }
+ ]
+}

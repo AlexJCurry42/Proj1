@@ -57,6 +57,9 @@ LAYERS = {layer.id: layer for layer in (
     Layer('saturn_color',   'image', None,  'geocentre',   False, None,       False),
     # the Sun's real full-disc picture of one date (builders/sundisc.py; js/universe/sun.js SUN_DISC_LAYER)
     Layer('sun_disc',       'image', None,  'heliocentre', False, None,       False),
+    # Saturn's rings' radial optical-depth profile from a Cassini occultation (builders/rings.py; one row of RGBA8,
+    # js/universe/layers/rings.js RINGS_PROFILE_LAYER)
+    Layer('saturn_rings',   'image', None,  'geocentre',   False, None,       False),
     # tiles1 body folders (FORMATS.md 6): named in meta.json's `tiles` list, never in `files`;
     # published at universe/tiles/<body>/ (tiles1.py).
     Layer('earth_tiles',    'tiles1', None, 'geocentre',   False, None,       False),
@@ -90,9 +93,11 @@ FORMAT_BY_EXTENSION = {'upc': 'upc1', 'bin': 'sbf1', 'json': 'json', 'jpg': 'ima
 # entry: every image its layer, licence and credits; some layers more (FORMATS.md 4). The Sun's full-disc
 # picture: `date` (ISO 8601 UTC, when it was taken) and `disc` {cx, cy, r} (the disc's centre as shares of the
 # picture's width and height from its top-left corner, its radius as a share of the width), which
-# js/universe/sun.js parseSunDisc reads.
+# js/universe/sun.js parseSunDisc reads. Saturn's rings' profile: `profile` {format, inner_km, outer_km,
+# colour_illustrative} (rings.js RING_PROFILE_FORMAT, the radial range of its one row in km, and that its colour is
+# illustrative), which js/universe/layers/rings.js ringProfileMeta reads.
 IMAGE_INFO_KEYS = ('layer', 'license', 'credit_ids')
-IMAGE_EXTRA_KEYS = {'sun_disc': ('date', 'disc')}
+IMAGE_EXTRA_KEYS = {'sun_disc': ('date', 'disc'), 'saturn_rings': ('profile',)}
 
 
 def image_info_keys(layer: str) -> tuple:

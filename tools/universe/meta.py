@@ -341,6 +341,8 @@ def _check_file(e, i):
         need_choice(e['media_type'], ('image/jpeg', 'image/png'), f'{what}.media_type')
         if 'disc' in picture_keys:
             _check_disc_picture(e, what)
+        if 'profile' in picture_keys:
+            _check_ring_profile(e, what)
     else:
         need_int(e['count'], f'{what}.count', 1)
     if fmt == 'upc1':
@@ -366,6 +368,23 @@ def _check_disc_picture(e, what):
     for k, lo, hi in (('cx', 0, 1), ('cy', 0, 1), ('r', 0, 0.5)):
         if not is_number(d[k]) or not (lo < d[k] < hi or (k == 'r' and d[k] == hi)):
             raise FormatError(f'{what}.disc.{k} must be a number in ({lo}, {hi}{"]" if k == "r" else ")"}')
+
+
+def _check_ring_profile(e, what):
+    """Saturn's rings' profile (builders/rings.py): one row of RGBA PNG, and `profile` {format (rings.js
+    RING_PROFILE_FORMAT), inner_km < outer_km (the row's radial range, km from Saturn's centre), colour_illustrative
+    (true: an occultation measures no colour)}; js/universe/layers/rings.js draws nothing from an entry that fails these."""
+    if e['height'] != 1 or e['media_type'] != 'image/png':
+        raise FormatError(f'{what}: a ring profile is one row of PNG')
+    p = e['profile']
+    if not isinstance(p, dict):
+        raise FormatError(f'{what}.profile must be an object')
+    only_keys(p, ('format', 'inner_km', 'outer_km', 'colour_illustrative'), (), f'{what}.profile')
+    need_str(p['format'], f'{what}.profile.format')
+    if not (is_number(p['inner_km']) and is_number(p['outer_km']) and 0 < p['inner_km'] < p['outer_km']):
+        raise FormatError(f'{what}.profile: inner_km and outer_km must be numbers, 0 < inner_km < outer_km')
+    if p['colour_illustrative'] is not True:
+        raise FormatError(f'{what}.profile.colour_illustrative must be true (an occultation measures no colour)')
 
 
 def _check_tiles_entry(e, i):

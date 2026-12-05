@@ -143,6 +143,14 @@ north up, outside 1.02 radii black). Its entry adds `date` (ISO 8601 UTC, YYYY-M
 taken) and `disc` {cx, cy, r}: the disc's centre as shares of the width and height from the top-left corner
 (pixel i spans [i, i+1)) and its radius as a share of the width (contract.IMAGE_EXTRA_KEYS; the fragment's
 `images` entry carries them and gather keeps them).
+The image layer `saturn_rings` (tools/universe/builders/rings.py; js/universe/layers/rings.js ringProfileMeta,
+setProfile) is Saturn's rings' radial profile from ONE Cassini radio occultation (PDS Ring-Moon Systems Node): a PNG
+of one row (height 1) of RGBA8 texels, texel i covering [i, i+1) / width of the radial range; rgb an ILLUSTRATIVE
+linear colour by region, a = 1 - exp(-normal optical depth) (0 where the occultation has no samples). Its entry adds
+`profile` {format (rings.js RING_PROFILE_FORMAT, the exact string), inner_km, outer_km (the range, km from Saturn's
+centre: rings.js RING_INNER_KM, RING_OUTER_KM), colour_illustrative (true)}. The app takes it only when all of these
+match its own and `simulated` is false; it is fetched once Saturn is approached (scene.js SCENE_APPROACH_LAYERS),
+never at first open, and draws both the rings and their shadow on Saturn's globe.
 Apply the equal-fraction rule only to web_real and web_fill; every web_fill tier boundary is
 also a web_real tier boundary. Both are written at the edges 0, .01, .05, .10, .20, .30, .40, .70, 1.0
 (contract.WEB_TIER_EDGES); the fill stops at 0.10.
