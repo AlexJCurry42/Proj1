@@ -38,11 +38,10 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 ## Next items, in order (the owner's choices)
 1. Read the live check result and Checks on the development tip; tell the owner. Ask (multiple choice) whether
    v139 goes live once green.
-2. Ask again the unanswered question on position accuracy (STATUS.md, "POSITIONS").
-3. Ask the owner for a verdict on the Saturn and Milky Way pictures sent on 5 Dec (files may be gone: retake
-   with the engineers' scripts if the scratchpad was cleared).
-4. Two engineers: bodies item 4 (tile stream + GPU cache), and the ring follow-ups or item 14 (living Sun),
-   whichever does not overlap. Then the list in STATUS.md "Next items".
+2. Two engineers at once: (a) Saturn's rings second pass, (b) Milky Way spiral disc: both as written in
+   STATUS.md "Next items" 1 and 2, with the owner's verdicts quoted there. Pictures to the owner early.
+3. Ask the owner (multiple choice) the scope of the moons (BODIES-PLAN item 16).
+4. Then bodies item 4, 5 and the rest of STATUS.md "Next items".
 
 ## Waiting on the owner (remind, do not work around)
 Require "All checks passed" on the live branch (Settings > Branches); Pages source = GitHub Actions

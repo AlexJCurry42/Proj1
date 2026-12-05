@@ -49,5 +49,9 @@ Horizons mosaic + DEM, far side filled. Sun: SDO HMI continuum.
 10. Relief (aux channel; not parallel with 7). 11. Rocky-body maps (Mercury, Mars, Pluto, Venus + switch).
 12. Giant-planet maps with fills. 13. Ring shadow on Saturn, Uranus's rings, limb haze. 14. Living Sun (after 2).
 15. Phone pass: measure memory, stalls, governor, lost context on WebKit; correct budgets.
+16. NEW (owner, 5 Dec): models of each planet's moons. Scope not yet asked: which moons (the large round ones
+    have global maps: Galilean four, Titan and Saturn's mid-size moons, Triton, Charon, Uranus's five; Phobos,
+    Deimos are irregular), level of detail, orbits at the app clock. Ask before briefing.
+Owner on the rings v1 (5 Dec): "far too dark and flat ... much greater detail. Not just flat rings."
 Parallel engineers both append to tests/unit.mjs and tests/browser/run.mjs: the manager merges those by hand.
 Open from item 1: "never finer than the source" holds on face centre lines only (edges up to sqrt(2) finer).
