@@ -3,6 +3,10 @@
 # (tests/live-check.mjs). Every other browser check drives a local server;
 # this one loads the real pages, gzip and CDN included, and prints what the
 # worker did, the versions, every error, and what ?universe=1 shows.
+# A crashed or failed run prints a full report (a timeline in ms since
+# navigation) and every run's events go to a JSON file kept as an artifact
+# for 14 days. `repeat` > 1 runs the first visit only, that many times, in
+# fresh contexts of one browser (exit 3 if any crashed).
 # Manual, plus a push that changes the check itself: it touches the live
 # site (one visitor's worth of requests per engine). (A workflow that is not
 # yet on the default branch cannot be dispatched; the push covers that.)
@@ -21,6 +25,17 @@ on:
         required: false
         default: ''
         type: string
+      engine:
+        description: 'Engine(s) to run'
+        required: false
+        default: 'both'
+        type: choice
+        options: [both, webkit, chromium]
+      repeat:
+        description: 'First visits to make, each in a fresh context (1-20; 1 = the full sequence)'
+        required: false
+        default: '1'
+        type: string
 
 permissions:
   contents: read
@@ -30,9 +45,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [webkit, chromium]
+        # A push (no inputs) runs both.
+        engine: ${{ fromJSON(inputs.engine == 'webkit' && '["webkit"]' || inputs.engine == 'chromium' && '["chromium"]' || '["webkit","chromium"]') }}
     runs-on: ubuntu-24.04   # pinned with Playwright, as in browser-tests.yml
-    timeout-minutes: 15
+    timeout-minutes: 30   # repeat 20 x about 50 s, plus the install
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,4 +66,14 @@ jobs:
           BROWSER_ENGINE: ${{ matrix.engine }}
           # Data, never spliced into the command; live-check.mjs validates it.
           LIVE_URL: ${{ inputs.url }}
+          REPEAT: ${{ inputs.repeat || '1' }}
+          LIVE_CHECK_OUT: live-check-${{ matrix.engine }}.json
         run: node tests/live-check.mjs
+      - name: Keep the report (${{ matrix.engine }})
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-check-${{ matrix.engine }}
+          path: live-check-${{ matrix.engine }}.json
+          retention-days: 14
+          if-no-files-found: warn

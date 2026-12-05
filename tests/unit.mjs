@@ -6972,6 +6972,118 @@ await test('atmosphere: the layer gives Earth\'s globe its air (LUT on unit 8, S
   assert.ok(AS.ATMOSPHERE_CHUNK.includes(`(x * ${A.LUT_W - 1}.0 + 0.5) / ${A.LUT_W}.0`));
 });
 
+// ------------------------------------------ live check: crash report ---
+
+await test('live check: the crash report is built from recorded events alone (synthetic crash)', async () => {
+  const lc = await import('./live-check.mjs');   // main() runs only when the file is the program
+  const sample = (t, extra = {}) => ({ t, kind: 'sample', ready: 'complete', vis: 'visible', shell: 'v156', controlled: false, sw: 'installing:installing', caches: [], universe: false, webglLost: 0, workers: 0, heapMB: null, resources: 10, sky: true, memory: { rssMB: { WebKitWebProcess: 400, WebKitNetworkProcess: 50 }, availableMB: 3000 }, ...extra });
+  // Out of order on purpose: requestfinished is recorded after its awaits.
+  const events = [
+    { t: 0, kind: 'step', name: 'first visit: loading the page' },
+    { t: 5, kind: 'req', id: 1, path: '/', type: 'document', by: 'page' },
+    { t: 40, kind: 'req', id: 2, path: '/js/vendor/aladin/aladin.js', type: 'script', by: 'page' },
+    { t: 30, kind: 'reqend', id: 1, status: 200, bytes: 9000, ms: 25, worker: false },
+    { t: 900, kind: 'reqend', id: 2, status: 200, bytes: 2391663, ms: 860, worker: false },
+    { t: 950, kind: 'req', id: 3, path: 'alasky.cds.unistra.fr/DSS/Norder3/Dir0/Npix1.jpg', type: 'image', by: 'page' },
+    { t: 1200, kind: 'reqfail', id: 3, error: 'net::ERR_FAILED' },
+    { t: 1300, kind: 'req', id: 4, path: '/data/constellation_zones.json', type: 'fetch', by: 'page' },
+    { t: 1350, kind: 'sw', what: 'register called' },
+    { t: 1400, kind: 'sw', what: 'registered', text: 'https://x/Proj1/' },
+    { t: 1401, kind: 'sw', what: 'installing', state: 'installing' },
+    { t: 1500, kind: 'req', id: 5, path: '/css/style.css?v=dsa-shell-v156', type: 'fetch', by: 'worker' },
+    { t: 1700, kind: 'reqend', id: 5, status: 200, bytes: 82117, ms: 150, worker: false },
+    { t: 2000, kind: 'step', name: 'first visit: waiting for the worker' },
+    sample(2000),
+    { t: 2500, kind: 'console', level: 'warning', text: 'WebGL: context lost (synthetic)' },
+    { t: 2600, kind: 'console', level: 'log', text: 'hello' },
+    { t: 2700, kind: 'pageerror', text: 'TypeError: x is undefined' },
+    { t: 3000, kind: 'worker', what: 'made', url: 'https://x/js/universe/decodeworker.js', alive: 1 },
+    { t: 3100, kind: 'webgl', what: 'context lost on #cosmos-canvas' },
+    { t: 3200, kind: 'visibility', state: 'visible' },
+    { t: 4000, kind: 'sw', what: 'state', state: 'activated' },
+    { t: 4001, kind: 'sw', what: 'controllerchange' },
+    sample(4000, { controlled: true, sw: 'active:activated', heapMB: { used: 80, total: 100, limit: 4096 }, memory: { rssMB: { WebKitWebProcess: 900 }, availableMB: 2500 } }),
+    sample(6000, { controlled: true, sw: 'active:activated', heapMB: { used: 60, total: 100, limit: 4096 }, workers: 1, webglLost: 1 }),
+    { t: 27300, kind: 'crash', step: 'first visit: waiting for the worker' }
+  ];
+  const before = JSON.stringify(events);
+  const r = lc.buildRunReport(events, { run: 2, runs: 5, engine: 'webkit', error: 'page.evaluate: Target crashed', endT: 27310 });
+  assert.equal(JSON.stringify(events), before, 'the events are not changed');
+  assert.deepEqual(JSON.stringify(lc.buildRunReport(events, { run: 2, runs: 5, engine: 'webkit', error: 'page.evaluate: Target crashed', endT: 27310 })), JSON.stringify(r), 'pure: same events, same report');
+  assert.equal(r.outcome, 'crashed');
+  assert.deepEqual(r.crash, { t: 27300, step: 'first visit: waiting for the worker' });
+  assert.equal(r.requests.total, 5);
+  assert.equal(r.requests.failed, 1);
+  assert.equal(r.requests.pending, 1, 'the zones file never answered');
+  assert.equal(r.requests.workerOwn, 1);
+  assert.equal(r.requests.bytes, 9000 + 2391663 + 82117);
+  assert.deepEqual(r.requests.byKind.script, { count: 1, bytes: 2391663, failed: 0 });
+  assert.deepEqual(r.requests.byKind.image, { count: 1, bytes: 0, failed: 1 });
+  assert.deepEqual(r.requests.byKind['worker:fetch'], { count: 1, bytes: 82117, failed: 0 });
+  assert.deepEqual(r.console, { total: 2, errors: 0, warnings: 1 });
+  assert.equal(r.pageErrors, 1);
+  assert.equal(r.controlledAt, 4001, 'the controllerchange, not the sample');
+  assert.deepEqual(r.workers, { made: 1, ended: 0 });
+  assert.equal(r.webglLost, 1);
+  assert.equal(r.glLines.length, 2, 'the console line and the loss event both name WebGL');
+  assert.deepEqual(r.memory, { peakHeapMB: 80, peakRssMB: 900, minAvailMB: 2500 });
+  assert.equal(r.lastSample.t, 6000);
+  assert.deepEqual(r.serviceWorker.map((s) => s.what), ['register called', 'registered', 'installing', 'state', 'controllerchange']);
+  // The timeline: in time order, one line per event, request starts folded into their ends.
+  const iAladin = r.timeline.findIndex((l) => l.includes('/js/vendor/aladin/aladin.js'));
+  assert.match(r.timeline[iAladin], /^ {3}900 ms {2}<- 200 script \/js\/vendor\/aladin\/aladin\.js 2\.28 MB in 860 ms \[asked at 40\]$/);
+  assert.ok(r.timeline.findIndex((l) => l.includes('STEP first visit: loading')) < iAladin);
+  assert.ok(r.timeline.some((l) => /<- 200 worker-own fetch \/css\/style\.css\?v=dsa-shell-v156 80\.2 KB/.test(l)));
+  assert.ok(r.timeline.some((l) => /x {2}image alasky\.cds\.unistra\.fr\S+ net::ERR_FAILED/.test(l)));
+  assert.ok(r.timeline.some((l) => /^ 27300 ms {2}!! PAGE CRASHED during "first visit: waiting for the worker"$/.test(l)));
+  assert.ok(r.timeline.at(-1).includes('still unanswered at the end: fetch /data/constellation_zones.json'));
+  assert.ok(r.timeline.some((l) => /sample .*controlled=yes sw=active:activated .*heap=80\/4096 MB .*rssMB=WebKitWebProcess:900 availMB=2500/.test(l)));
+  // The log: a headed report with the crash, the sums per kind, the last state and the timeline.
+  const lines = lc.reportLines(r);
+  assert.match(lines[0], /^==== CRASH REPORT: run 2\/5 \(webkit\): page crashed at 27\.3 s after navigation during "first visit: waiting for the worker"$/);
+  assert.ok(lines.some((l) => /bytes per kind \(count\/bytes\): script 1\/2\.28 MB, worker:fetch 1\/80\.2 KB, document 1\/8\.8 KB, image 1\/0 B\/1 failed, fetch 1\/0 B/.test(l)));
+  assert.ok(lines.some((l) => /last state read: 6000 ms ready=complete .*workers=1/.test(l)));
+  assert.ok(lines.some((l) => /Workers made 1, ended 0; WebGL contexts lost 1/.test(l)));
+  assert.equal(lines.at(-1), '==== END OF REPORT (run 2/5 (webkit))');
+  assert.ok(lines.length > r.timeline.length + 10);
+  // A long timeline keeps its last lines and says so.
+  const capped = lc.reportLines(r, { maxTimeline: 3 });
+  assert.ok(capped.some((l) => l.includes(`(${r.timeline.length - 3} earlier lines left out here`)));
+  // No crash event, only Playwright's error text: still a crash, at the end, in the step then running.
+  const r2 = lc.buildRunReport(events.filter((e) => e.kind !== 'crash'), { error: 'page.goto: Navigation failed because page crashed!', endT: 9000 });
+  assert.equal(r2.outcome, 'crashed');
+  assert.deepEqual(r2.crash, { t: 9000, step: 'first visit: waiting for the worker', fromError: true });
+});
+
+await test('live check: a failed step gives a full report, a passing run one line', async () => {
+  const lc = await import('./live-check.mjs');
+  const events = [
+    { t: 0, kind: 'step', name: 'first visit: loading the page' },
+    { t: 1, kind: 'req', id: 1, path: '/', type: 'document', by: 'page' },
+    { t: 20, kind: 'reqend', id: 1, status: 200, bytes: 2048, ms: 19, worker: false },
+    { t: 3000, kind: 'step', name: 'first visit: settling' }
+  ];
+  const fail = lc.buildRunReport(events, { run: 1, runs: 1, engine: 'chromium', error: 'forced failure (LIVE_CHECK_FAIL_AT=settling) at step "first visit: settling"', endT: 3001 });
+  assert.equal(fail.outcome, 'failed');
+  assert.equal(fail.crash, null);
+  assert.equal(fail.step, 'first visit: settling');
+  const fl = lc.reportLines(fail);
+  assert.match(fl[0], /^==== FAILURE REPORT: run 1\/1 \(chromium\): failed during "first visit: settling": forced failure/);
+  assert.ok(fl.some((l) => l.includes('-- timeline (ms since navigation, 3 lines)')));
+  assert.ok(fl.some((l) => /^ {6}20 ms {2}<- 200 document \/ 2\.0 KB in 19 ms \[asked at 1\]$/.test(l)));
+  assert.ok(fl.some((l) => l.includes('last state read: none')));
+  const ok = lc.buildRunReport(events, { run: 3, runs: 4, engine: 'webkit', endT: 41000 });
+  assert.equal(ok.outcome, 'passed');
+  const ol = lc.reportLines(ok);
+  assert.equal(ol.length, 1);
+  assert.match(ol[0], /^run 3\/4 \(webkit\): PASSED in 41\.0 s; controlled never; 1 requests 2\.0 KB; console errors 0, page errors 0, failed requests 0; peak heap n\/a MB, peak rss n\/a MB$/);
+  assert.match(lc.reportLines(ok, { full: true })[0], /^==== REPORT: run 3\/4 \(webkit\): passed$/);
+  assert.equal(lc.fmtBytes(-1), '? B');
+  assert.equal(lc.fmtBytes(1023), '1023 B');
+  // Empty: no events at all (the page never got as far as a step).
+  assert.equal(lc.buildRunReport([], { error: 'browserType.launch: failed' }).outcome, 'failed');
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

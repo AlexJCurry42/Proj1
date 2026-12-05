@@ -165,6 +165,8 @@ by flag or previous release. Owner's deliberate exceptions: animations ignore th
   install webkit` then `... install-deps webkit` (about 10 minutes) worked in the old session, and a launch
   reported WebGL2 and half-float buffers available. A new container starts without it: run both again. The
   browser suite has not yet been run with `BROWSER_ENGINE=webkit` here; try that before a CI round trip.
+- Live check: dispatch `live-check.yml` with `-f 'inputs[engine]=webkit' -f 'inputs[repeat]=8'`; a crash or failed step prints `==== CRASH REPORT` / `==== FAILURE REPORT` (timeline, ms since navigation) in the job log, all runs in artifact `live-check-<engine>` (14 days).
+  Locally: serve the worktree on 127.0.0.1, then `LIVE_URL=http://127.0.0.1:PORT/ BROWSER_ENGINE=webkit node tests/live-check.mjs`; `LIVE_CHECK_FAIL_AT=<step>` forces a report without a crash.
 - The usage limit stops all engineers together (six times in 31 hours). Work is saved; start again after the reset.
 
 ## 8. What moved here from the old session's scratchpad
