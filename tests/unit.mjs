@@ -8603,7 +8603,7 @@ await test('Venus: its cloud deck by default (computed light; faint SIMULATED st
   assert.match(surf, /Surface: A test map \(2002\)\./);
   assert.match(surf, /It is a radar map\./);
   assert.match(surf, /RADAR brightness map \(Magellan\), not what the eye sees/);
-  assert.match(surf, /grey as the source gives it \(false, monochrome colour/);
+  assert.match(surf, /orange as the source tints it \(a false colour/);
   assert.match(surf, /3\.2% of the surface has never been imaged: shown blank \(a plain dark grey\)/);
   assert.match(surf, /the limb haze stays/);
   assert.deepEqual(layer.farTint('venus').map((v) => +v.toFixed(6)), [0.3, 0.3, 0.3], 'far: the radar map\'s mean');

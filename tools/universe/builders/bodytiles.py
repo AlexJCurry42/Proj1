@@ -630,17 +630,18 @@ PLANET_MAPS: dict[str, dict] = {
         "credit": _credit("NASA/JPL (Magellan radar)", "Venus surface: NASA/JPL, Magellan synthetic aperture radar "
                           "global mosaic (radar brightness, not colour), via Wikimedia Commons."),
         "accuracy": "Radar brightness from Magellan (1990-1994), not visible colour and not what an eye would see: "
-                    "Venus's surface cannot be seen through its clouds. Grey as the source gives it (bright: rough or "
-                    "steep ground). Gaps in Magellan's coverage stay as they are in the mosaic.",
+                    "Venus's surface cannot be seen through its clouds. Orange as the source tints it: a false colour (bright: rough "
+                    "or steep ground). The map's centre longitude is read from landmarks, good to a degree or two.",
         "candidates": [
-            # NOT pinned. Probe run 47519526973 found "File:Cylindrical Map of Venus.jpg" (5120 x 2560, public
-            # domain, NASA/JPL, sha1 1cc32f51adbe73dad5716b63bd9b2be668896537); on trial run 47520823079 Maxwell
-            # Montes and Alpha Regio sit about 120 degrees east of their place: the map is centred near 60 E, a
-            # centre the builder can now state as a number (east_centre_<degrees>). To pin: run --trial (VENUS_TRIAL
-            # below), read where the IAU landmarks fall, then fill in sha1, longitude and latitude here.
-            _cand("File:Cylindrical Map of Venus.jpg", coverage="Magellan radar mosaic; gaps (unimaged strips) to "
-                  "verify on the trial", note="centred near 60 E by eye (trial 47520823079): exact centre TO VERIFY "
-                  "with --trial; sha1 seen on probe 47519526973: 1cc32f51adbe73dad5716b63bd9b2be668896537"),
+            # PINNED from trial run 47550974439 (5 Dec 2026): Commons states public domain; the picture is
+            # 5120 x 2560, orange false colour (colour spread 137), no black gaps; with the map read as centred on
+            # 60 E, nine landmarks (Maxwell Montes, Lakshmi Planum, Ariadne, Alpha, Beta, Ovda, Aphrodite, Thetis,
+            # Atalanta: coordinates remembered from the IAU Gazetteer, TO VERIFY) each fall on their feature. The
+            # centre is exact to the landmarks' fit (a degree or two), not to a stated header.
+            {**_cand("File:Cylindrical Map of Venus.jpg", coverage="global Magellan radar mosaic, no black gaps "
+                     "(trial 47550974439)", longitude="east_centre_60", latitude="planetocentric",
+                     note="centre read from nine landmarks on trial 47550974439"),
+             "sha1": "1cc32f51adbe73dad5716b63bd9b2be668896537"},
             _cand("File:Venus Magellan global mosaic.jpg", coverage="~98% of the surface (Magellan); gaps to verify"),
             _cand("File:Magellan Venus global SAR mosaic.jpg", coverage="~98%; to verify"),
             _cand("File:Venus - Magellan SAR mosaic.jpg", coverage="~98%; to verify"),

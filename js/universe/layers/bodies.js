@@ -260,7 +260,7 @@ export function untiledCardNote({ named, simulated, credits, mean }) {
 export function venusCardNote({ view, realOnly, named, surface, credits }) {
   const by = credits.length ? ` (${andList(credits)})` : '';
   const radar = 'It is a RADAR brightness map (Magellan), not what the eye sees: the clouds hide the ground from view; ' +
-    'grey as the source gives it (false, monochrome colour: bright is rough or steep ground). Its light is computed.';
+    'orange as the source tints it (a false colour: bright is rough or steep ground). Its light is computed.';
   if (view === 'surface' && named) {
     return `Showing the surface (switch: Surface (radar)). ${surface ?? `Surface: a real radar map${by} is drawn in tiles as you come closer; far away the globe is one flat colour.`} ${radar} ` +
       'The pale cloud deck that hides it is not drawn now; the limb haze stays (illustrative).';

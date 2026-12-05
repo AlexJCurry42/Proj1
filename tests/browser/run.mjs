@@ -10608,7 +10608,7 @@ await scenario('universe map: Venus: its cloud deck by default (no tile asked fo
     d = await debug();
     assert(d.card.views[1].pressed && !d.card.views[0].pressed && d.surfaceViews.venus === 'surface', `switched by keyboard: ${JSON.stringify(d.card.views)}`);
     assert(await page.evaluate(() => document.activeElement?.dataset?.view) === 'surface', 'the focus stays on the button used');
-    for (const want of ['Showing the surface', 'RADAR brightness map', 'not what the eye sees', 'monochrome', 'radar map']) assert(d.card.text.includes(want), `the card says "${want}": ${d.card.text}`);
+    for (const want of ['Showing the surface', 'RADAR brightness map', 'not what the eye sees', 'false colour', 'radar map']) assert(d.card.text.includes(want), `the card says "${want}": ${d.card.text}`);
 
     // 3. The surface: tiles, the white disc where universeProject puts its point.
     await look(found, markW, 2.4 * R);

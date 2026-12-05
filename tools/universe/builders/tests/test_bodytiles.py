@@ -201,8 +201,8 @@ def test_planet_table_is_honest():
             assert c["title"].startswith("File:") and c["coverage"], (body, c)
             assert c["licence_expected"] == "Public domain"
             assert bt.map_pinned(c) == (c["sha1"] != bt.TO_VERIFY), (body, c)
-        # pinned from probes and trial builds read on runners (5 Dec 2026): these four, each by its first candidate
-        assert bt.map_pinned(spec["candidates"][0]) == (body in ("mercury", "mars", "jupiter", "pluto")) \
+        # pinned from probes and trial builds read on runners (5 Dec 2026): these five, each by its first candidate
+        assert bt.map_pinned(spec["candidates"][0]) == (body in ("mercury", "venus", "mars", "jupiter", "pluto")) \
             if spec["candidates"] else True, body
         assert "jonsson" not in json.dumps(spec).lower(), body
     assert total <= 110_000_000
@@ -413,7 +413,9 @@ def test_numeric_centre_parsed_and_the_pins_unchanged(monkeypatch):
     for body, spec in bt.PLANET_MAPS.items():
         for c in spec["candidates"]:
             if bt.map_pinned(c):
-                assert c["longitude"] in bt._longitudes(), body      # every pin keeps its exact old path
+                # every older pin keeps its exact old path; Venus alone states its centre as a number
+                assert (c["longitude"] in bt._longitudes()) == (body != "venus"), body
+                assert bt.parse_longitude(c["longitude"]) is not None, body
     # the sampling coordinates: identical to the old _xy with lon0 = 0 (the default), bit for bit
     a = np.linspace(-1, 1, 37)[None, :]
     b = np.linspace(-1, 1, 29)[:, None]
