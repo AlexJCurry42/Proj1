@@ -113,11 +113,11 @@ PREVIEW_PNG = "saturn_rings_preview.png"
 PREVIEW_MAX_BYTES = 150_000
 LIST_PAUSE_S = 2.0
 
-# The product, pinned once a runner's log has been read. sha256 None: TO VERIFY ON A RUNNER (the build is then
-# checked but not published unless --sha256 gives the value read from an earlier run's log).
+# The product, pinned from a runner's log (trial run 47548170491: HTTP 200, all six checks PASS, and the table's
+# sha256 as printed there). A table that hashes otherwise is checked but not published.
 PRODUCT: dict = {
     "url": DEFAULT_URL,
-    "sha256": None,
+    "sha256": "f76db8041aa063d9e18d96cdb88255970557c6c3b36c328540bd44e43400b5ea",
     # PDS data are NASA's: the wording bodyrelief.py pinned for PDS data (read on a runner, run 47514557317):
     # NASA's media usage guidelines say NASA content "generally are not subject to copyright in the United
     # States" and that NASA should be acknowledged; the PDS asks to be cited as publisher.

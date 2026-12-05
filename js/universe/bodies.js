@@ -7,7 +7,7 @@
 // nominal solar radius). They are checked against JPL Horizons' physical data
 // on a runner by tools/universe/builders/solsys_radii_check.py, which reads
 // this file; a value that disagrees fails the check, so nothing in BODIES is
-// unverified (MOON_BODIES, the moons, below: not yet; each says verified: false). Bodies are drawn as spheres of that radius: true size, but not
+// unverified (MOON_BODIES, the moons, below: checked the same way, run 47553729741; `verified` says so). Bodies are drawn as spheres of that radius: true size, but not
 // yet their flattening (Saturn's poles are 10% closer than its equator).
 //
 // SHAPES AND FRAMES (equatorialRadiusKm, polarRadiusKm, rotation) are from the

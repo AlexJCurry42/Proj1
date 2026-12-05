@@ -8,8 +8,8 @@
 // says how long their light takes. Accuracy: planets to arcminutes (JPL's
 // approximate elements), the Moon to ELP-2000/82 as truncated by Meeus;
 // measured against Horizons by solsys_ephemeris_check.py. The other planets'
-// moons (js/universe/moons.js): mean orbital elements about their parent, NOT
-// YET VERIFIED (solsys_moons_check.py on a runner), synchronous frames.
+// moons (js/universe/moons.js): mean orbital elements about their parent, fitted
+// to Horizons and checked by solsys_moons_check.py (run 47553595154), synchronous frames.
 
 import { computePlanetPositions, computeSunPosition, computeMoonPosition, planetOrbit, ORBIT_BODIES } from '../planets.js';
 import { raDecToVec, gmstDeg } from '../astro.js';
