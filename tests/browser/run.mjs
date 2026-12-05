@@ -7457,12 +7457,13 @@ await scenario('universe map: the Milky Way rung reads as a spiral: the simulate
   }
 });
 
-// Saturn's globe, second pass (js/universe/shaders/bodies.js saturnStandIn): the illustrative stand-in is not
-// ruler-straight bands. Read from the drawing buffer (universeReadPixels): along a row at 50 N and round a ring
-// inside the hexagon the colour changes with longitude far more than a smooth curve would (the v142 stand-in,
-// straight bands with faint streaks, scored under the thresholds), yet "Real data only" still drops it.
+// Saturn's globe, third pass (js/universe/shaders/bodies.js saturnStandIn): the balance between the v142 stand-in
+// (straight bands, faint streaks) and v144's (rows of curls, folded bands, marbled hexagon), toward Cassini's look.
+// Read from the drawing buffer (universeReadPixels): along a row at 50 N and round a ring inside the hexagon the
+// colour changes with longitude more than v142's did (0.0057, 0.0059) yet clearly less than v144's (about 0.022,
+// 0.09): a band, both ends with margin. "Real data only" still drops it.
 // SATURN_SWIRL_SHOTS=<folder> also writes pictures (1200 x 900): pole, oblique (35 N, the rings), equator close-up, far.
-await scenario('universe map: Saturn\'s globe, second pass: storms and swirls, not straight bands: varies along longitude at 50 N and inside the hexagon', async () => {
+await scenario('universe map: Saturn\'s globe, third pass: the balance: rougher along longitude than v142\'s straight bands, calmer than v144\'s swirls, at 50 N and inside the hexagon', async () => {
   const DATE = '2017-10-01T00:00:00Z', A = 60268e3, Q = 54364 / 60268;
   const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
@@ -7544,12 +7545,13 @@ await scenario('universe map: Saturn\'s globe, second pass: storms and swirls, n
       return rough(cs, lag);
     };
     // 50 N in steps of 0.5 degrees compared 2 degrees apart; 84 N in steps of 1.5 degrees compared 3 apart.
-    // The v142 stand-in scored 0.0057 and 0.0059 here (Chromium); straight bands would score about 0.
+    // v142 scored 0.0057 and 0.0059 here, v144 about 0.022 and 0.09 (Chromium); straight bands would score about 0.
     const mid = await row(img, 50, -60, 60, 0.5, 4), hex = await row(img, 84, -150, 150, 1.5, 2);
+    const MID_LO = 0.008, MID_HI = 0.017, HEX_LO = 0.009, HEX_HI = 0.05;
     console.log(`      along longitude: 50 N roughness ${mid.r.toFixed(4)} (mean ${mid.mean.toFixed(0)}), inside the hexagon (84 N) ${hex.r.toFixed(4)} (mean ${hex.mean.toFixed(0)})`);
     assert(mid.mean > 120 && hex.mean > 40, `both rows are on the lit globe: ${mid.mean.toFixed(0)}, ${hex.mean.toFixed(0)}`);
-    assert(mid.r > 0.012, `at 50 N the colour changes with longitude (storms, curls, festoons): roughness ${mid.r.toFixed(4)}`);
-    assert(hex.r > 0.025, `inside the hexagon the colour swirls: roughness ${hex.r.toFixed(4)}`);
+    assert(mid.r > MID_LO && mid.r < MID_HI, `at 50 N rougher than straight bands, calmer than v144: roughness ${mid.r.toFixed(4)} (want ${MID_LO} to ${MID_HI})`);
+    assert(hex.r > HEX_LO && hex.r < HEX_HI, `inside the hexagon faint banding, no marbling: roughness ${hex.r.toFixed(4)} (want ${HEX_LO} to ${HEX_HI})`);
     // "Real data only" still drops it: the same row goes smooth.
     await page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));
     await page.waitForTimeout(300);

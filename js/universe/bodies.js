@@ -138,23 +138,24 @@ export const SUN_ABS_MAG = 4.74;
  *   the terminator is softened by letting the light wrap `terminatorWrap` past it.
  * - Haze: toward the limb the colour turns to a pale haze, (1 - mu)^hazePower.
  * - The stand-in surface (shaders/bodies.js saturnStandIn), drawn until a real
- *   map is published and where a map has no data: zonal bands by planetographic
- *   latitude whose edges meander (domain-warped noise), rows of vortices that
- *   curl them, shear that draws festoons and streaks along the flow, small
- *   storms, a bright wavy ribbon near `ribbonLatDeg` N, a blue-grey north polar
- *   region with the hexagon, gold and cream swirls inside it and a spiral
- *   winding into a dark central vortex. Band latitudes and colours are NOT measured; the card says so.
+ *   map is published and where a map has no data: soft zonal bands by
+ *   planetographic latitude whose edges wave gently (lightly domain-warped
+ *   noise), faint streaks drawn out along the flow, a few small eddies and
+ *   white storm spots scattered at random (no rows), a thin bright wavy ribbon
+ *   near `ribbonLatDeg` N, a paler blue collar round the north polar hexagon,
+ *   smooth blue inside it with faint banding and a small dark eye. Band
+ *   latitudes, colours and every storm are NOT measured; the card says so.
  */
 export const GIANT_LOOK = deepFreeze({
   minnaertK: 1.2, terminatorWrap: 0.1, hazePower: 3, hazeStrength: 0.5, hazeColour: [0.62, 0.66, 0.72],
   ribbonLatDeg: 42,
-  // The flow (all illustrative): vortex rows, band shear (radians), the polar spiral's winding (radians),
-  // the stretch of streaks along longitude, how far band edges meander (degrees), and the mid-latitudes'
-  // share of the stirring (the pole's is 1).
-  vortexRowDeg: 4, bandShear: 0.35, polarTwist: 4, stretch: 4, edgeWarpDeg: 5, stirMid: 0.55,
+  // The flow (all illustrative): the eddies' lattice cell (degrees) and the share of cells holding one,
+  // band shear (radians), the polar spiral's winding (radians), the stretch of streaks along longitude,
+  // how far band edges wave (degrees), and the mid-latitudes' share of the stirring (the pole's is 1).
+  eddyCellDeg: 5, eddyShare: 0.2, bandShear: 0.3, polarTwist: 3, stretch: 8, edgeWarpDeg: 6, stirMid: 0.6,
   cream: [0.86, 0.75, 0.58], butterscotch: [0.84, 0.66, 0.45], pale: [0.93, 0.88, 0.78], greyCream: [0.8, 0.77, 0.7],
   peach: [0.9, 0.7, 0.55], ochre: [0.66, 0.5, 0.3], gold: [0.95, 0.78, 0.46], eye: [0.06, 0.08, 0.12],
-  polarBlue: [0.38, 0.52, 0.72], hexBlue: [0.24, 0.36, 0.52]
+  polarBlue: [0.36, 0.56, 0.84], hexBlue: [0.18, 0.37, 0.7], collarBlue: [0.72, 0.8, 0.9]
 });
 
 /**

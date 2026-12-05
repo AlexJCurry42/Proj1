@@ -5712,16 +5712,17 @@ await test('universe/galaxymodel: the simulated Milky Way\'s light lies on an il
   assert.match(card.statusLine, /spiral arms, bar and dust lanes of its simulated stars are illustrative, not measured/);
 });
 
-// Saturn's globe, second pass: storms and swirls (shaders/bodies.js saturnStandIn), still flagged, the hexagon still real.
-await test('Saturn\'s globe, second pass: storms and swirls flagged illustrative; the hexagon still at 78 N, six-sided; the shader\'s loops bounded', async () => {
+// Saturn's globe, third pass: soft bands, a few eddies and storm spots (shaders/bodies.js saturnStandIn), still flagged, the hexagon still real.
+await test('Saturn\'s globe, third pass: a few eddies and storm spots flagged illustrative; the hexagon still at 78 N, six-sided; the shader\'s loops bounded', async () => {
   const B = await import('../js/universe/bodies.js');
   const L = await import('../js/universe/layers/bodies.js');
   const { BODY_FRAGMENT } = await import('../js/universe/shaders/bodies.js');
   const note = L.saturnCardNote({ mapped: false, realOnly: false });
-  assert.match(note, /swirls and storms/);
+  assert.match(note, /a few small eddies and white storm spots/);
   assert.match(note, /illustrative stand-in/);
   assert.match(note, /simulated, not measured, none of them a real storm/);
-  assert.ok(!/swirl|storm/.test(L.saturnCardNote({ mapped: false, realOnly: true })), 'Real data only names no storms');
+  assert.ok(!/eddies|storm/.test(L.saturnCardNote({ mapped: false, realOnly: true })), 'Real data only names no storms');
+  assert.ok(!/vortices|festoons|swirls/.test(note), 'the card names nothing no longer drawn');
   // The hexagon the shader draws is insideHexagon's: the same "radius" (colatitude times the cosine of the angle
   // from a side's middle) against the same apothem, so a side lies at 78 N and a corner beyond it.
   assert.ok(BODY_FRAGMENT.includes(`float qh = colat * cos(mod(lon - ${B.SATURN_HEXAGON.rotationRad}, sector) - sector * 0.5);`));
@@ -5736,7 +5737,7 @@ await test('Saturn\'s globe, second pass: storms and swirls flagged illustrative
   assert.equal((BODY_FRAGMENT.match(/\{/g) || []).length, (BODY_FRAGMENT.match(/\}/g) || []).length);
   const loops = BODY_FRAGMENT.match(/for \([^)]*\)/g) || [];
   assert.ok(loops.length >= 1 && loops.every((l) => /for \(int i = 0; i < \d+; i\+\+\)/.test(l)), loops.join('; '));
-  for (const k of ['vortexRowDeg', 'bandShear', 'polarTwist', 'stretch', 'edgeWarpDeg', 'stirMid']) assert.ok(Number.isFinite(B.GIANT_LOOK[k]), k);
+  for (const k of ['eddyCellDeg', 'eddyShare', 'bandShear', 'polarTwist', 'stretch', 'edgeWarpDeg', 'stirMid']) assert.ok(Number.isFinite(B.GIANT_LOOK[k]), k);
 });
 
 // ------------------------------------------------------------- summary ---

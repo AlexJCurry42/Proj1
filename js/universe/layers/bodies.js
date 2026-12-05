@@ -68,7 +68,7 @@ export function saturnCardNote({ mapped, realOnly }) {
   if (mapped && realOnly) return `Globe: colour from a Cassini map; where the map has no data it is left dark (Real data only). ${look}`;
   if (mapped) return `Globe: colour from a Cassini map; where the map has no data (near the poles) an illustrative stand-in fills it: simulated, not measured. ${look}`;
   if (realOnly) return `Globe: shape real; surface not drawn (a flat illustrative tint). ${look}`;
-  return `Globe: shape real; its bands, swirls and storms (rows of vortices, sheared festoons, the spiral inside the hexagon), streaks and polar colours are an illustrative stand-in until a Cassini map is loaded: simulated, not measured, none of them a real storm. The north polar hexagon's ${SATURN_HEXAGON.sides} sides and latitude (about ${SATURN_HEXAGON.latDeg} N) are real. ${look}`;
+  return `Globe: shape real; its soft bands with gently waving edges, faint streaks, the thin bright ribbon, a few small eddies and white storm spots, and the polar colours (a pale blue collar, smooth blue inside the hexagon, a dark eye) are an illustrative stand-in until a Cassini map is loaded: simulated, not measured, none of them a real storm. The north polar hexagon's ${SATURN_HEXAGON.sides} sides and latitude (about ${SATURN_HEXAGON.latDeg} N) are real. ${look}`;
 }
 
 /** @returns {Layer & {setState: (state: SolarSystemState) => void, setPicture: (id: string, image: TexImageSource) => void,

@@ -1,15 +1,14 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v144**). Live branch: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v145**). Live: **v143** (`c912b48`).
 
 ## Now
-- LIVE BRANCH = v143 (`c912b48`, green on development 47469660259), pushed 5 Dec (chat 4) on the owner's word.
-  v139 never deployed (governor "Spread syntax … null" on WebKit, fixed by v140): the SITE serves v135 until
-  Checks pass on the live branch. Then dispatch live-check.yml and read it.
-- Development v144: Saturn's globe second pass (owner: "much less linear ... storms and swirls"; two reference
-  pictures, chat 4 only): meandering bands, vortex rows, ribbon, blue hexagon with swirls; all flagged. Pictures
-  sent, verdict awaited. Short of the pictures: vortex rows too regular, gold in the hexagon blobby, frame cost
-  about 1.45x on software GL, not measured on a phone. Real map NOT pinned (globes.py --probe).
+- LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
+  on WebKit ("Target crashed" on first visit, live-check.mjs:40, as v135 did); repeat 47478490848 PASSED.
+  OWNER: keep v143 live; the WebKit first-visit crash is the NEXT engineer item.
+- Development v145: Saturn's globe third pass (owner on v144: too illustrative, wants a middle ground with
+  v142): soft bands, a few eddies and storm spots, thin ribbon, smooth blue hexagon; flagged. Pictures sent,
+  verdict awaited. Real map NOT pinned (globes.py --probe). Reference pictures were in chat 4 only.
 - RING RADII DO NOT MATCH NSSDC (run 47466862095; also live in v139): page has 91,975 / 117,507 / 122,340 /
   136,780 where rings.js has 92,000 / 117,580 / 122,170 / 136,775. Fix rings.js to the page and make the
   checker read one number per line (rings.py page_rows). Small item, next.
