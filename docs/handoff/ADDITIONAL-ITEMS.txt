@@ -64,7 +64,7 @@ out of the main prompt
  9. Filament and void emphasis: the tags exist in the published data; nothing draws them.
    Open.
 10. Named stars: names on the brightest stars in the nearby and naked-eye layers. Open.
-11. Planets with real surfaces and rings. The planets are plain lit spheres. The owner
+11. (DECIDED 5 Dec, moved to STATUS.md 'Next items' 0: photoreal bodies, now.) Planets with real surfaces and rings. The planets are plain lit spheres. The owner
    asked for accurate models of Earth, the Moon and major nearby galaxies; the planets
    (Saturn's rings, Jupiter's bands, Mars) were never asked about. Ask the owner.
 12. Other Local Group galaxies as more than round glows (Triangulum, the Magellanic

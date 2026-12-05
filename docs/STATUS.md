@@ -19,6 +19,10 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v135**). Li
   Andromeda (PHAT at datalab.noirlab.edu timed out twice; respected) is on the backlog.
 
 ## Next items, in order (owner's choice; two engineers at a time)
+0. NOW (owner, 5 Dec): photoreal Sun, Earth, Moon, planets, Pluto. Rulings: real mission maps, gaps
+   artist-filled and flagged; tiled/streamed to the mission originals; Earth clouds, night lights, glint,
+   atmosphere, relief; Saturn/Uranus rings with shadows, flattened poles; haze rims and relief; living Sun.
+   Starts when a running engineer hands back: plan first, then small items. Ahead of items 2 to 5.
 1. Read Checks on the v135 tip (`b322c20` or later); then the WebKit crash item, then a first look at the real Milky Way stars.
 2. Governor scenario on WebKit "Spread syntax … null": `universeDebug().pointSizeRange` (js/universe/mode.js)
    spreads a null `gl.getParameter()` after a lost context. Small.
