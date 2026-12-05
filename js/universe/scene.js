@@ -142,8 +142,10 @@ export function createScene(renderer) {
   // The galaxy models (galaxymodel.js): stars as stars (H1 to H9), the simulated ones in the simulated style.
   for (const id of GALAXY_MODEL_LAYERS) {
     const milkyWay = MILKY_WAY_LAYERS.includes(id);
+    // The measured Milky Way stars are dimmed at galaxy scale while the glow is drawn (galaxymodel.js measuredStarDim).
     layers.add(createPointLayer({ id, appearance: milkyWay ? MILKY_WAY_APPEARANCE : ANDROMEDA_APPEARANCE,
-      fade: milkyWay ? milkyWayFade : andromedaFade, ...(milkyWay ? { uniforms: milkyWayUniforms } : {}) }));
+      fade: milkyWay ? milkyWayFade : andromedaFade,
+      ...(milkyWay ? { uniforms: (fs) => ({ ...milkyWayUniforms(fs), uMeasuredDim: milkyWayGlow.measuredDim(fs) }) } : {}) }));
   }
   let realOnly = false;
   return {

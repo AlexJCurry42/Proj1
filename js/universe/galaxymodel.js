@@ -138,6 +138,7 @@ export function galaxyLegendLines(fs, loaded, realOnly) {
     for (const l of layers) if (loaded.has(l) && !(realOnly && (l === MILKYWAY_SIM || l === ANDROMEDA_SIM))) lines.push(/** @type {Record<string, string>} */ (GALAXY_LEGEND)[l]);
   };
   add(MILKY_WAY_LAYERS, milkyWayFade(fs));
+  if (lines.length && loaded.has(MILKYWAY_STARS) && measuredStarDim(Math.log10(fs.d), loaded.has(MILKYWAY_SIM) && !realOnly) < 1 - 1e-9) lines.push(MEASURED_DIM_LEGEND);
   // Andromeda is named in the legend only once the eye has left the bubble: from Earth its stars are below the eye's limit (H8).
   add(ANDROMEDA_LAYERS, fs.d > 10 ** MILKY_WAY_FADE.fromLog ? andromedaFade(fs) : 0);
   return lines;
@@ -394,12 +395,46 @@ export const glowExposure = (logD, shortSidePx = GLOW.exposureShortSidePx) => 10
 /**
  * How much of the glow the measured stars take over where their cover is full, at camera distance 10^logD m, on a
  * view whose short side is shortSidePx CSS px: more on a small screen, where the stars are drawn brighter per area
- * than the glow follows (glowExposure's screen part is capped), at most COVER.takeoverMax.
+ * than the glow follows (glowExposure's screen part is capped), at most COVER.takeoverMax. The glow layer scales it
+ * by measuredStarDim, as the measured stars' light is: at galaxy scale they are dimmed and the glow stays nearly whole.
  * @param {number} logD @param {number} [shortSidePx]
  */
 export const coverTakeover = (logD, shortSidePx = GLOW.exposureShortSidePx) => Math.min(COVER.takeoverMax,
   (COVER.takeoverNear + (COVER.takeover - COVER.takeoverNear) * smoothstep(20.15, 20.9, logD))
   * Math.max(1, GLOW.exposureShortSidePx / Math.max(1, shortSidePx)) ** 0.5);
+
+// ---- The measured stars at galaxy scale (DISPLAY SETTINGS) ---------------------
+//
+// Seen from far enough to frame the whole disc, the measured stars (Gaia, within a few kpc of the Sun) are drawn as
+// dots of a fixed size with the light rule H8 gives them, and read as a bright, speckled patch laid on the
+// illustrative glow. So while the glow is drawn, as the view pulls back from MEASURED_DIM.nearLog to
+// MEASURED_DIM.farLog the measured stars' light is scaled down to MEASURED_DIM.light (and with it the growth of
+// a bright star's dot, rule H8's apparentSizeScale), and the glow gives way to them by the same factor
+// (coverTakeover times it), so the Sun's neighbourhood keeps the glow's own brightness and colour. A display
+// choice, not a measurement: no star is removed or moved, the legend says so while it applies, and with "Real
+// data only" (no glow) the measured stars keep their full light at every scale.
+
+/** The measured stars' dimming at galaxy scale (display choices): log10 m of the camera distance, and the light kept. */
+export const MEASURED_DIM = Object.freeze({
+  // Full light at and nearer than nearLog (the view of the Sun's neighbourhood, 10^20.15 m), the least from farLog
+  // (the Milky Way rung, 10^20.9 m) outwards, a smoothstep in log distance between.
+  nearLog: 20.15, farLog: 20.9,
+  // The share of their light the measured stars keep from farLog on.
+  light: 0.1
+});
+
+/**
+ * The factor the measured Milky Way stars' light is drawn with (and the glow's cover takeover scaled by), at camera
+ * distance 10^logD m: 1 nearer than MEASURED_DIM.nearLog or whenever the glow is not drawn ("Real data only", or the
+ * simulated stars not loaded), MEASURED_DIM.light from MEASURED_DIM.farLog out, smooth and monotonic between.
+ * @param {number} logD @param {boolean} glowOn  the glow is drawn (galaxyglow.js: not real-only, simulated stars loaded)
+ */
+export const measuredStarDim = (logD, glowOn) => (glowOn
+  ? 1 - (1 - MEASURED_DIM.light) * smoothstep(MEASURED_DIM.nearLog, MEASURED_DIM.farLog, logD) : 1);
+
+/** The legend's line while the measured stars are dimmed (galaxyLegendLines). */
+export const MEASURED_DIM_LEGEND = 'At this scale the measured stars are dimmed to sit within the illustrative glow; '
+  + '"Real data only" shows them at full brightness.';
 
 /**
  * The glow's weight this frame: the model's fade, and 0 with "Real data only" or before the simulated stars load

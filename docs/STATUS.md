@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v147**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v148**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -14,9 +14,9 @@ Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v1
 - WebKit trap (Aladin wasm): cause unknown; suite retries it; watchdog toast wording not yet approved by the owner.
 - PHOTOREAL BODIES (owner: "now"): rulings, architecture, item list in `docs/handoff/BODIES-PLAN.md`.
   Done: items 1, 2, 3, 6. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB built (47458055840), NOT published.
-- MILKY WAY v147 (continuous illustrative glow, layers/galaxyglow.js; flagged): OWNER: looks good, EXCEPT at
-  the galaxy rung the measured stars look out of place: they must be dimmer and less visible at that scale.
-  An engineer was briefed on that in chat 4 (fade by view scale; Real data only keeps them; card says so).
+- MILKY WAY v147 glow (layers/galaxyglow.js; flagged; owner: looks good) + v148: measured stars fade to 0.1
+  light between 10^20.15 and 10^20.9 m while the glow is drawn (galaxymodel.js MEASURED_DIM; card and legend
+  say so; Real data only keeps them). Pictures sent, verdict awaited. Faint streaks remain mid-fade.
 - OWNER'S VERDICTS (5 Dec): Saturn's globe must look like the Cassini north-pole views (bands, ribbon, blue
   hexagon, soft limb); MOONS for every planet; Milky Way: see Next items 2;
   arcsecond positions in the BACKLOG.

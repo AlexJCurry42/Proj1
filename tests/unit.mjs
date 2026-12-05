@@ -3916,7 +3916,8 @@ await test('universe/galaxymodel: the models hand over with the bubble and the c
   const all = new Set(G.GALAXY_MODEL_LAYERS);
   assert.deepEqual(G.galaxyLegendLines(fsAt(7), all, false), [], 'nothing from Earth');
   const out = G.galaxyLegendLines(fsAt(21), all, false);
-  assert.equal(out.length, 4);
+  assert.equal(out.length, 5);
+  assert.ok(out.includes(G.MEASURED_DIM_LEGEND), 'the measured stars are said to be dimmed at this scale');
   assert.ok(out.some((l) => /how far each lies in front of or behind the disc is modelled/.test(l)));
   assert.equal(G.galaxyLegendLines(fsAt(21), all, true).filter((l) => /simulated/i.test(l)).length, 0);
 });
@@ -5706,7 +5707,7 @@ await test('universe/galaxymodel: the simulated Milky Way\'s light lies on an il
   assert.ok(along > 5 * across, `bar ${along} vs ${across}`);
   assert.ok(Math.abs(G.spiralWeight(...s.gap[0].slice(0, 2), 20000) / G.SPIRAL_NORM - 1) < 0.01);
   // The shader shares SIMULATED stars' light only; a measured star returns its own light before the pattern.
-  assert.match(MILKY_WAY_APPEARANCE.glsl, new RegExp(`!= ${SOURCE_SIMULATED}\\) return light;`));
+  assert.match(MILKY_WAY_APPEARANCE.glsl, new RegExp(`!= ${SOURCE_SIMULATED}\\) return light \\* uMeasuredDim;`));
   assert.equal((MILKY_WAY_APPEARANCE.glsl.match(/vec3 pointLight\(/g) || []).length, 1);
   // Flagged: the legend and the Milky Way's card call the pattern illustrative.
   assert.match(G.GALAXY_LEGEND[G.MILKYWAY_SIM], /simulated .*spiral arms, bar and dust lanes are illustrative, not measured\. Not real stars\./);
@@ -5805,6 +5806,39 @@ await test('universe/galaxymodel: the Milky Way\'s illustrative glow: arms on th
   assert.equal(typeof layer.setRealOnly, 'function');
   assert.ok(GLOW_VERTEX.includes('localToEye(') && !/uniform vec3 uEye[^G]/.test(GLOW_VERTEX));
   assert.deepEqual([...GLOW_FRAGMENT.matchAll(/for \(int i = 0; i < (\d+); i\+\+\)/g)].map((m) => m[1]), ['4']);
+});
+
+await test('universe/galaxymodel: the measured stars are dimmed at galaxy scale only while the glow is drawn, smoothly, and the legend and card say so', async () => {
+  const G = await import('../js/universe/galaxymodel.js');
+  const { objectCard } = await import('../js/universe/scale.js');
+  const { MEASURED_DIM: D, measuredStarDim: dim } = G;
+  // Full light near (the Sun's neighbourhood, 10^20.15 m) and nearer; small from the Milky Way rung (10^20.9 m) out.
+  for (const logD of [7, 12.85, 17.3, 19.5, D.nearLog]) assert.equal(dim(logD, true), 1, `full light at 10^${logD} m`);
+  assert.equal(D.nearLog, 20.15);
+  assert.equal(D.farLog, 20.9);
+  assert.ok(D.light > 0 && D.light <= 0.15, `small at the rung: ${D.light}`);
+  for (const logD of [D.farLog, 22.75, 27]) assert.ok(Math.abs(dim(logD, true) - D.light) < 1e-12, `${D.light} at 10^${logD} m`);
+  // Monotonic and without a step: never brighter as the view pulls back, no jump between neighbouring scales.
+  let last = 1;
+  for (let logD = 19; logD <= 22; logD += 0.005) {
+    const v = dim(logD, true);
+    assert.ok(v <= last + 1e-12 && last - v < 0.01, `smooth and monotonic at 10^${logD.toFixed(3)} m: ${last} then ${v}`);
+    last = v;
+  }
+  const half = dim((D.nearLog + D.farLog) / 2, true);
+  assert.ok(Math.abs(half - (1 + D.light) / 2) < 1e-9, `halfway through the fade: ${half}`);
+  // Without the glow ("Real data only", or the simulated stars not loaded) the measured stars keep their light at every scale.
+  for (let logD = 7; logD <= 27; logD += 0.25) assert.equal(dim(logD, false), 1);
+  // The legend says so while it applies (and only then); the Milky Way's card says so too.
+  const fsAt = (logD) => /** @type {any} */ ({ d: 10 ** logD, logD, eye: [0, 0, 0], origins: { SSB: [0, 0, 0], heliocentre: [0, 0, 0], geocentre: [0, 0, 0] } });
+  const mw = new Set([G.MILKYWAY_STARS, G.MILKYWAY_SIM]);
+  assert.match(G.MEASURED_DIM_LEGEND, /At this scale the measured stars are dimmed to sit within the illustrative glow/);
+  assert.ok(G.galaxyLegendLines(fsAt(20.9), mw, false).includes(G.MEASURED_DIM_LEGEND));
+  assert.ok(!G.galaxyLegendLines(fsAt(20.9), mw, true).includes(G.MEASURED_DIM_LEGEND), 'not with real data only');
+  assert.ok(!G.galaxyLegendLines(fsAt(20.9), new Set([G.MILKYWAY_STARS]), false).includes(G.MEASURED_DIM_LEGEND), 'not without the glow');
+  assert.ok(!G.galaxyLegendLines(fsAt(20.1), mw, false).includes(G.MEASURED_DIM_LEGEND), 'not near the Sun');
+  const card = objectCard({ id: 'milkyway', name: 'Milky Way', kind: 'galaxy', origin: 'SSB', posM: [0, 0, 0] }, null, { posM: [2.5e20, 0, 0] });
+  assert.match(card.statusLine, /measured stars are dimmed to sit within the illustrative glow; "Real data only" shows them at full brightness/);
 });
 
 // ------------------------------------------------------------- summary ---

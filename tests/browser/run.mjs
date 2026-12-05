@@ -7599,6 +7599,7 @@ await scenario('universe map: the Milky Way disc is one continuous illustrative 
         return {
           rung: { focus: [0, 0, 0], logD: r.logD, yaw: r.yaw, pitch: r.pitch },
           sun: { focus: [0, 0, 0], logD: 20.15, yaw: r.yaw, pitch: r.pitch },
+          mid: { focus: [0, 0, 0], logD: (20.15 + r.logD) / 2, yaw: r.yaw, pitch: r.pitch },
           face: { focus: G.GALACTOCENTRIC.centrePc.map((v) => v * PC_M), logD: 20.95, yaw: Math.atan2(n[1], n[0]), pitch: Math.asin(n[2]) }
         };
       });
@@ -7621,29 +7622,34 @@ await scenario('universe map: the Milky Way disc is one continuous illustrative 
         const img = m.universeReadPixels(null);
         const ms = performance.now() - t0;
         const px = atob(img.data), scale = img.w / innerWidth;
+        // A box's mean colour, and (as its fourth value) the mean departure of its pixels' light from the box's mean:
+        // a speckle of separate dots departs a lot, a continuous glow little.
         const box = (g, half) => {
           const p = m.universeProject(G.galactocentricToIcrs(g).map((v) => v * PC_M));
           if (!p || p.x < half || p.y < half || p.x > innerWidth - half || p.y > innerHeight - half) return null;
-          const c = [0, 0, 0]; let k = 0;
+          const c = [0, 0, 0], l = [];
           for (let j = Math.round((p.y - half) * scale); j < Math.round((p.y + half) * scale); j++) {
-            for (let i = Math.round((p.x - half) * scale); i < Math.round((p.x + half) * scale); i++, k++) {
-              for (let ch = 0; ch < 3; ch++) c[ch] += px.charCodeAt(4 * (j * img.w + i) + ch);
+            for (let i = Math.round((p.x - half) * scale); i < Math.round((p.x + half) * scale); i++) {
+              let s = 0;
+              for (let ch = 0; ch < 3; ch++) { const v = px.charCodeAt(4 * (j * img.w + i) + ch); c[ch] += v; s += v; }
+              l.push(s);
             }
           }
-          return c.map((v) => v / k);
+          const k = l.length, mean = l.reduce((a, b) => a + b, 0) / k;
+          return [...c.map((v) => v / k), l.reduce((a, b) => a + Math.abs(b - mean), 0) / k];
         };
         const radii = []; for (let r = 4500; r <= 13000; r += 250) radii.push(r);
         const ridge = G.spiralSamples(radii).arm.map((g) => box(g, 1.5)).filter(Boolean).map((c) => c[0] + c[1] + c[2]);
         const sorted = [...ridge].sort((a, b) => a - b), median = sorted[Math.floor(sorted.length / 2)] || 0;
         const sun = G.icrsToGalactocentric([0, 0, 0]);
         const ring = (r0, r1) => {
-          const c = [0, 0, 0]; let k = 0;
+          const c = [0, 0, 0, 0]; let k = 0;
           for (let r = r0; r <= r1; r += (r1 - r0) / 4) for (let a = 0; a < 36; a++) {
             const b = box([sun[0] + r * Math.cos(a * Math.PI / 18), sun[1] + r * Math.sin(a * Math.PI / 18), 0], 2);
-            if (b) { for (let ch = 0; ch < 3; ch++) c[ch] += b[ch]; k++; }
+            if (b) { for (let ch = 0; ch < 4; ch++) c[ch] += b[ch]; k++; }
           }
           const s = c[0] + c[1] + c[2];
-          return { light: s / Math.max(1, k), red: s ? c[0] / s : 0, blue: s ? c[2] / s : 0, n: k };
+          return { light: s / Math.max(1, k), red: s ? c[0] / s : 0, blue: s ? c[2] / s : 0, speckle: s ? c[3] / s : 0, n: k };
         };
         const L = m.universeDebug().layers;
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -7662,7 +7668,7 @@ await scenario('universe map: the Milky Way disc is one continuous illustrative 
           if (pics) await writePng(path.join(pics, `${key}-${device}.png`), r.img);
           const f = (x) => x.toFixed(2);
           console.log(`      ${device} ${key}: ${r.ms.toFixed(1)} ms; ridge ${r.ridge.n} boxes, median ${f(r.ridge.median)}, ${r.ridge.gaps} gaps; ` +
-            `near the Sun ${f(r.inner.light)} (red ${f(r.inner.red)}, blue ${f(r.inner.blue)}), beyond ${f(r.outer.light)} (red ${f(r.outer.red)}, blue ${f(r.outer.blue)}); drawn sim ${r.sim} real ${r.real} glow ${r.glow}`);
+            `near the Sun ${f(r.inner.light)} (red ${f(r.inner.red)}, blue ${f(r.inner.blue)}, speckle ${f(r.inner.speckle)}), beyond ${f(r.outer.light)} (red ${f(r.outer.red)}, blue ${f(r.outer.blue)}, speckle ${f(r.outer.speckle)}); drawn sim ${r.sim} real ${r.real} glow ${r.glow}`);
         }
         await page.evaluate(() => window.__map.universeSetRealOnly(false));
       }
@@ -7681,6 +7687,23 @@ await scenario('universe map: the Milky Way disc is one continuous illustrative 
       assert(inner.n > 100 && outer.n > 100, `${device}: the Sun's neighbourhood is on screen: ${inner.n}, ${outer.n}`);
       assert(inner.light < 2 * outer.light && inner.light > 0.5 * outer.light, `${device}: no brightness step around the measured stars: ${inner.light} against ${outer.light}`);
       assert(Math.abs(inner.red - outer.red) < 0.05 && Math.abs(inner.blue - outer.blue) < 0.05, `${device}: no colour step around the measured stars: ${JSON.stringify({ inner, outer })}`);
+      // v148: at the rung the measured stars are dimmed into the glow (galaxymodel.js measuredStarDim): no brighter patch and
+      // no speckle of separate dots where they are. v147 (Chromium) failed both: 1.74 times the light on a phone, and a
+      // speckle (mean departure of a pixel's light from its 4 CSS px box's mean, against the light) of 0.27 near the Sun
+      // against 0.19 beyond on a desktop (0.25 against 0.18 on a phone); v148 measured 1.05 and 1.16 times, speckle 0.06 to 0.10.
+      console.log(`      ${device}: at the rung, near the Sun against beyond: light ${(inner.light / outer.light).toFixed(2)} times, speckle ${inner.speckle.toFixed(3)} against ${outer.speckle.toFixed(3)}`);
+      assert(inner.light < 1.3 * outer.light && inner.light > 0.77 * outer.light, `${device}: at the rung the Sun's neighbourhood is as bright as the glow about it: ${inner.light} against ${outer.light}`);
+      assert(inner.speckle < 0.15 && inner.speckle < 1.25 * outer.speckle, `${device}: at the rung no speckle of measured stars: ${inner.speckle} against ${outer.speckle}`);
+      // Close in (10^20.15 m) they are as before (undimmed): separate dots, as v147 drew them (speckle 0.35 desktop, 0.34 phone).
+      assert(out.sun.inner.speckle > 0.25 && out.sun.inner.speckle > 2 * inner.speckle, `${device}: near the Sun the measured stars are dots as before: speckle ${out.sun.inner.speckle}`);
+      // Halfway through the fade, between the two.
+      assert(out.mid.inner.speckle < out.sun.inner.speckle && out.mid.inner.speckle > inner.speckle, `${device}: halfway, the speckle is between: ${out.mid.inner.speckle}`);
+      // Real data only: no glow, so no dimming: the measured stars alone near the Sun keep most of the light glow and stars give
+      // together (v147: 0.76 desktop, 0.91 phone); dimmed they would give about a tenth.
+      assert(out['rung-real'].inner.light > 0.6 * inner.light, `${device}: real data only, the measured stars at the rung are not dimmed: ${out['rung-real'].inner.light} against ${inner.light}`);
+      // The legend says they are dimmed while they are, and only then.
+      assert(/At this scale the measured stars are dimmed to sit within the illustrative glow/.test(out.rung.legend), `${device}: the legend says the measured stars are dimmed: ${out.rung.legend}`);
+      for (const k of ['sun', 'rung-real', 'sun-real']) assert(!/dimmed/.test(out[k].legend), `${device} ${k}: no dimming line: ${out[k].legend}`);
       // Flagged while drawn; real data only removes the glow and the simulated stars, keeping every measured star.
       assert(/glow of its disc is painted from the same model; .*spiral arms, bar and dust lanes are illustrative, not measured/.test(out.rung.legend), `${device}: the legend flags the glow: ${out.rung.legend}`);
       for (const k of ['rung-real', 'face-real', 'sun-real']) {

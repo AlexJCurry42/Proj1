@@ -401,7 +401,8 @@ export function objectCard(marker, info, { posM, cosmology = undefined, accuracy
     statusLine = 'Measured: tracked by radio from Earth.';
   } else if (kind === 'galaxy') {
     statusLine = 'Measured: the direction and distance of its centre. Its shape on this map is drawn from a model; '
-      + 'the spiral arms, bar and dust lanes of its simulated stars, and the glow of its disc, are illustrative, not measured.';
+      + 'the spiral arms, bar and dust lanes of its simulated stars, and the glow of its disc, are illustrative, not measured. '
+      + 'Zoomed out to the whole Galaxy, its measured stars are dimmed to sit within the illustrative glow; "Real data only" shows them at full brightness.';
     layer = '';
   } else if (kind === 'localvolume') {
     statusLine = 'Measured: its distance comes from its own stars, not from its redshift.';

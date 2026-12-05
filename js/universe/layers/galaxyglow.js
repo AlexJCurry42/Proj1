@@ -6,14 +6,16 @@
 // then), fades with them (milkyWayFade), and "Real data only" removes it.
 // Where Gaia's stars are measured it gives way to them: the measured stars'
 // cover of the plane (galaxymodel.js addToCover, coverBytes) is a small
-// texture made once as their files arrive.
+// texture made once as their files arrive. Seen from galaxy scale the measured
+// stars are dimmed (galaxymodel.js measuredStarDim) and the glow gives way to
+// them by the same factor; `measuredDim` hands that factor to their layer.
 //
 // Cost: two triangles; one fragment a pixel of the disc's footprint (four
 // arms, two 4-octave noises and three single ones, one texture read); no
 // download (the cover is made from stars already loaded).
 
 import { GLOW_VERTEX, GLOW_FRAGMENT } from '../shaders/galaxymodel.js';
-import { GLOW, COVER, GALACTOCENTRIC, glowWeight, glowExposure, coverTakeover, addToCover, coverBytes, icrsToGalactocentric } from '../galaxymodel.js';
+import { GLOW, COVER, GALACTOCENTRIC, glowWeight, glowExposure, coverTakeover, measuredStarDim, addToCover, coverBytes, icrsToGalactocentric } from '../galaxymodel.js';
 import { PC_M } from '../units.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
@@ -25,7 +27,7 @@ const SUN_G = icrsToGalactocentric([0, 0, 0]);
 
 /**
  * @param {{id?: string}} [options]
- * @returns {Layer & {setSimLoaded: (on: boolean) => void, setRealOnly: (on: boolean) => void,
+ * @returns {Layer & {setSimLoaded: (on: boolean) => void, setRealOnly: (on: boolean) => void, measuredDim: (fs: FrameState) => number,
  *   addMeasured: (points: ArrayLike<number>, lattice: {centre: readonly number[], step: number}, absBins: ArrayLike<number> | null,
  *     absScale: {min: number, max: number, max_bin: number, missing?: number} | null) => void}}
  */
@@ -74,6 +76,9 @@ export function createGalaxyGlowLayer({ id = 'milkyway_glow' } = {}) {
     setSimLoaded(on) { simLoaded = !!on; },
     setRealOnly(on) { realOnly = !!on; },
 
+    /** The factor the measured stars' light is drawn with this frame (galaxymodel.js measuredStarDim): 1 while the glow is not drawn. */
+    measuredDim: (fs) => measuredStarDim(fs.logD, simLoaded && !realOnly),
+
     /** Measured stars (milkyway_stars) as they load: their cover of the plane, which the glow gives way to. */
     addMeasured(points, lattice, absBins, absScale) {
       addToCover(coverSum, points, lattice, absBins, absScale);
@@ -99,7 +104,8 @@ export function createGalaxyGlowLayer({ id = 'milkyway_glow' } = {}) {
       gl.uniform3f(u.uEyeG, eye[0], eye[1], eye[2]);
       gl.uniform2f(u.uSunG, SUN_G[0], SUN_G[1]);
       gl.uniform1f(u.uLight, GLOW.gain * prepared.weight * glowExposure(fs.logD, Math.min(fs.cssW, fs.cssH)));
-      gl.uniform1f(u.uTakeover, coverTakeover(fs.logD, Math.min(fs.cssW, fs.cssH)));
+      // The glow gives way to the measured stars only as far as they are drawn (dimmed at galaxy scale by the same factor).
+      gl.uniform1f(u.uTakeover, coverTakeover(fs.logD, Math.min(fs.cssW, fs.cssH)) * measuredStarDim(fs.logD, true));
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, cover);
       gl.uniform1i(u.uCover, 0);

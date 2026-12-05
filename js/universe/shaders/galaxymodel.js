@@ -51,14 +51,18 @@ ${SPIRAL.arms.map(([deg, strength]) => `  {
  * The Milky Way (milkyway_stars, milkyway_sim): Gaia's absolute G and BP-RP,
  * as the nearby stars. A simulated star's light is shared along the
  * illustrative spiral (galaxymodel.js SPIRAL); a measured star's never is.
+ * A measured star's light is scaled by uMeasuredDim (galaxymodel.js
+ * measuredStarDim: 1 except at galaxy scale with the glow drawn) before rule
+ * H8 sizes its dot, so its dot shrinks with its light; the layer must set it.
  */
 export const MILKY_WAY_APPEARANCE = Object.freeze({
   ...STAR_APPEARANCE,
   simulatedBrightness: true,
   glsl: `${STAR_APPEARANCE.glsl.replace('vec3 pointLight(', 'vec3 starLight(')}${SPIRAL_GLSL}
+uniform float uMeasuredDim;   // a measured star's share of its light at galaxy scale (galaxymodel.js measuredStarDim)
 vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
   vec3 light = starLight(cls, value, measured, eyeSpace);
-  if (((cls >> ${CLS_SOURCE_SHIFT}) & ${CLS_SOURCE_MASK}) != ${SOURCE_SIMULATED}) return light;
+  if (((cls >> ${CLS_SOURCE_SHIFT}) & ${CLS_SOURCE_MASK}) != ${SOURCE_SIMULATED}) return light * uMeasuredDim;
   vec3 g = (eyeSpace - vec3(uGalCx, uGalCy, uGalCz)) * (uD / 3.0856775814913673e16);
   return light * spiralWeight(vec3(dot(g, ${v3(GALACTOCENTRIC.x)}), dot(g, ${v3(GALACTOCENTRIC.y)}), dot(g, ${v3(GALACTOCENTRIC.z)})));
 }
