@@ -1,5 +1,4 @@
 # Status (manager updates on every merge; max 40 lines)
-
 Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v171**). Live: **v143** (`c912b48`).
 
 ## Now
