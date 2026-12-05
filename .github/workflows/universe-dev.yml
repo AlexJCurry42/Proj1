@@ -103,7 +103,7 @@ jobs:
           read -r -a argv <<< "$ARGS"
           python "$SCRIPT" "${argv[@]}"
           echo "--- out/ ---"
-          find "$UNIVERSE_OUT" -type f -printf '%s\t%P\n' | sort -k2 | head -200
+          find "$UNIVERSE_OUT" -type f -printf '%s\t%P\n' | sort -k2 | sed -n '1,200p'
       # Saved even when a later stage of the build failed, so the surveys are
       # not read again for the next attempt.
       - name: Key of the real-web survey cache

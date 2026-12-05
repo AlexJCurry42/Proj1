@@ -1,16 +1,17 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v137**). Live: **v134** (`2af8646`).
+Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v137**). Live: **v135** (`06aeb74`), pushed 5 Dec on the owner's word.
 
 ## Now
-- Live is v134 (`2af8646`), green on that commit; live check 47440989220 PASSED.
+- Live is v135 (`06aeb74`), green on that commit (run 47453456145). OWED: live check after the Pages deploy.
 - Development v137 = v136 + IAU body frames and shapes (unverified until the runner check passes); v136 = v135 (card extras, map-scenario flake fixes, `galaxy.py --skip m31`, published Milky Way
   stars `u-20261205-4e8fdda`) + sky-engine WebKit trap handling + `bodytiles.py`. Not live; needs the owner's word.
 - WebKit trap (Aladin wasm `webclient_update`): NOT reproduced in 8 local chaos runs; cause unknown, no fix on
   our side. Done instead: suite retries both wordings (CRASH_RE); js/watchdog.js `isEngineTrap` ends on a
   "reload the page" toast; `CHAOS_TILES=1` switch kept for investigation. Owner has not yet seen the toast wording.
 - PHOTOREAL BODIES (owner, 5 Dec, "now"): plan, rulings and item list in `docs/handoff/BODIES-PLAN.md`.
-  Item 1 (tiles1 format + `bodytiles.py`) merged; dev run to dispatch, contact sheets to the owner.
+  Items 1, 2 merged. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB (dev run 47458055840; sheets sent).
+  IAU frames VERIFIED against NAIF pck00011 (dev run 47459028844): bodies.js header still says unverified, fix at next merge.
 - Milky Way first look done (pictures sent). Owner: fix the Milky Way view now (second slot): glow off the
   disc line, only tier 0 (35k of 2.8M stars) ever loaded, disc geometry.
 - Engineers' commits are refused by the permission check; owner's standing word: the manager reviews the diff
