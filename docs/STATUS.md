@@ -1,14 +1,15 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v143**). Live: **v139** (`52651ad`).
+Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v144**). Live branch: **v143** (`c912b48`).
 
 ## Now
-- Live is v139 (`52651ad`), pushed 5 Dec on the owner's word, green on that commit (47465071347). LIVE CHECK
-  NOT YET DISPATCHED: dispatch live-check.yml once "pages build and deployment" has completed, and read it.
-- Development: v140 governor null guard; v141 rings second pass (OWNER: "The rings look good"); v142 Saturn's
-  globe: simulated stand-in (bands, ribbon, hexagon; flagged on the card), limb darkening and haze, approach
-  layer `saturn_color`, card shows scene notes. Pictures sent; owner's view of the globe not yet given. Real
-  map NOT pinned: dispatch globes.py `--probe --only saturn_color`, read licences, pin in CHOSEN.
+- LIVE BRANCH = v143 (`c912b48`, green on development 47469660259), pushed 5 Dec (chat 4) on the owner's word.
+  v139 never deployed (governor "Spread syntax … null" on WebKit, fixed by v140): the SITE serves v135 until
+  Checks pass on the live branch. Then dispatch live-check.yml and read it.
+- Development v144: Saturn's globe second pass (owner: "much less linear ... storms and swirls"; two reference
+  pictures, chat 4 only): meandering bands, vortex rows, ribbon, blue hexagon with swirls; all flagged. Pictures
+  sent, verdict awaited. Short of the pictures: vortex rows too regular, gold in the hexagon blobby, frame cost
+  about 1.45x on software GL, not measured on a phone. Real map NOT pinned (globes.py --probe).
 - RING RADII DO NOT MATCH NSSDC (run 47466862095; also live in v139): page has 91,975 / 117,507 / 122,340 /
   136,780 where rings.js has 92,000 / 117,580 / 122,170 / 136,775. Fix rings.js to the page and make the
   checker read one number per line (rings.py page_rows). Small item, next.

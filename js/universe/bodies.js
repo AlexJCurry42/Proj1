@@ -139,15 +139,22 @@ export const SUN_ABS_MAG = 4.74;
  * - Haze: toward the limb the colour turns to a pale haze, (1 - mu)^hazePower.
  * - The stand-in surface (shaders/bodies.js saturnStandIn), drawn until a real
  *   map is published and where a map has no data: zonal bands by planetographic
- *   latitude, fine streaks, small storms, a bright wavy ribbon near
- *   `ribbonLatDeg` N, a blue-grey north polar region with the hexagon and a
- *   central vortex. Band latitudes and colours are NOT measured; the card says so.
+ *   latitude whose edges meander (domain-warped noise), rows of vortices that
+ *   curl them, shear that draws festoons and streaks along the flow, small
+ *   storms, a bright wavy ribbon near `ribbonLatDeg` N, a blue-grey north polar
+ *   region with the hexagon, gold and cream swirls inside it and a spiral
+ *   winding into a dark central vortex. Band latitudes and colours are NOT measured; the card says so.
  */
 export const GIANT_LOOK = deepFreeze({
   minnaertK: 1.2, terminatorWrap: 0.1, hazePower: 3, hazeStrength: 0.5, hazeColour: [0.62, 0.66, 0.72],
   ribbonLatDeg: 42,
+  // The flow (all illustrative): vortex rows, band shear (radians), the polar spiral's winding (radians),
+  // the stretch of streaks along longitude, how far band edges meander (degrees), and the mid-latitudes'
+  // share of the stirring (the pole's is 1).
+  vortexRowDeg: 4, bandShear: 0.35, polarTwist: 4, stretch: 4, edgeWarpDeg: 5, stirMid: 0.55,
   cream: [0.86, 0.75, 0.58], butterscotch: [0.84, 0.66, 0.45], pale: [0.93, 0.88, 0.78], greyCream: [0.8, 0.77, 0.7],
-  polarBlue: [0.42, 0.52, 0.64], hexBlue: [0.24, 0.36, 0.52]
+  peach: [0.9, 0.7, 0.55], ochre: [0.66, 0.5, 0.3], gold: [0.95, 0.78, 0.46], eye: [0.06, 0.08, 0.12],
+  polarBlue: [0.38, 0.52, 0.72], hexBlue: [0.24, 0.36, 0.52]
 });
 
 /**

@@ -7457,6 +7457,109 @@ await scenario('universe map: the Milky Way rung reads as a spiral: the simulate
   }
 });
 
+// Saturn's globe, second pass (js/universe/shaders/bodies.js saturnStandIn): the illustrative stand-in is not
+// ruler-straight bands. Read from the drawing buffer (universeReadPixels): along a row at 50 N and round a ring
+// inside the hexagon the colour changes with longitude far more than a smooth curve would (the v142 stand-in,
+// straight bands with faint streaks, scored under the thresholds), yet "Real data only" still drops it.
+// SATURN_SWIRL_SHOTS=<folder> also writes pictures (1200 x 900): pole, oblique (35 N, the rings), equator close-up, far.
+await scenario('universe map: Saturn\'s globe, second pass: storms and swirls, not straight bands: varies along longitude at 50 N and inside the hexagon', async () => {
+  const DATE = '2017-10-01T00:00:00Z', A = 60268e3, Q = 54364 / 60268;
+  const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1, beforeGoto: routeUniverseFixture });
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(async (d) => (await import('./js/clock.js')).setAppTime(new Date(d)), DATE);
+    const g = await page.evaluate(async (d) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(d));
+      return { sat: ss.positionsM.saturn, sun: ss.positionsM.sun, rot: ss.rotations.saturn };
+    }, DATE);
+    const n = [g.rot[6], g.rot[7], g.rot[8]], s = unit(sub(g.sun, g.sat)), sn = dot(s, n);
+    const e1 = unit(s.map((x, k) => x - sn * n[k])), e2 = cross(n, e1), nLit = n.map((x) => x * Math.sign(sn));
+    const dirOf = (el, az) => {
+      const a = el * Math.PI / 180, z = az * Math.PI / 180;
+      return [0, 1, 2].map((k) => Math.cos(a) * (Math.cos(z) * e1[k] + Math.sin(z) * e2[k]) + Math.sin(a) * nLit[k]);
+    };
+    const view = (el, az, logD, focus = g.sat) => { const b = dirOf(el, az); return { focus, logD, yaw: Math.atan2(b[1], b[0]), pitch: Math.asin(b[2]) }; };
+    const set = async (v) => { await page.evaluate(async (x) => (await import('./js/universe/mode.js')).universeSetView(x), v); await page.waitForTimeout(400); };
+    const read = async () => {
+      const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const onPage = (posM) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), posM);
+    const rot = g.rot;
+    const toW = (v) => [0, 1, 2].map((i) => rot[i] * v[0] + rot[3 + i] * v[1] + rot[6 + i] * v[2]);
+    const toB = (v) => [0, 1, 2].map((i) => rot[3 * i] * v[0] + rot[3 * i + 1] * v[1] + rot[3 * i + 2] * v[2]);
+    const surface = (lat, dir, dLon = 0) => {
+      const eb = toB(dir), lon = Math.atan2(eb[1], eb[0]) + dLon * Math.PI / 180, p = lat * Math.PI / 180;
+      const nb = [Math.cos(p) * Math.cos(lon), Math.cos(p) * Math.sin(lon), Math.sin(p)];
+      const k = 1 / Math.sqrt(nb[0] ** 2 + nb[1] ** 2 + (Q * nb[2]) ** 2);
+      return g.sat.map((x, i) => x + A * toW([nb[0] * k, nb[1] * k, Q * Q * nb[2] * k])[i]);
+    };
+    const rgbAt = (img, p) => {
+      const k = (Math.round(p.y) * img.w + Math.round(p.x)) * 4;
+      return [img.data[k], img.data[k + 1], img.data[k + 2]];
+    };
+    // The pictures first (wanted even when a check below fails).
+    const shots = process.env.SATURN_SWIRL_SHOTS;
+    if (shots) {
+      await mkdir(shots, { recursive: true });
+      const views = {
+        pole: view(89, 20, Math.log10(1.35 * A), g.sat.map((x, k) => x + 0.9 * A * Q * nLit[k])),
+        oblique: view(35, 25, Math.log10(2.6 * A), g.sat.map((x, k) => x + 0.25 * A * nLit[k])),
+        equator: view(8, 20, Math.log10(0.22 * A), surface(4, dirOf(8, 20))),
+        far: view(25, 20, Math.log10(40 * A))
+      };
+      const crc = (buf) => { const b = Buffer.alloc(4); b.writeUInt32BE(zlib.crc32(buf) >>> 0); return b; };
+      const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+      for (const [name, v] of Object.entries(views)) {
+        await set(v);
+        const img = await read();
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+        const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+        for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+        for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+        const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+        await (await import('node:fs/promises')).writeFile(path.join(shots, `saturn-${name}-${ENGINE}.png`), png);
+      }
+    }
+    // Roughness of a row of samples: the mean departure of each from the mean of its neighbours two steps
+    // away, relative to the row's mean brightness (light falls off smoothly along a row; storms do not).
+    const rough = (cs, k = 2) => {
+      const l = cs.map((c) => c[0] + c[1] + c[2]), mean = l.reduce((a, b) => a + b, 0) / l.length;
+      let d = 0;
+      for (let i = k; i < l.length - k; i++) d += Math.abs(l[i] - (l[i - k] + l[i + k]) / 2);
+      return { r: d / (l.length - 2 * k) / mean, mean };
+    };
+    // From above the north pole, about 2.5 Saturn radii above it: the row at 50 N across the lit side, and a ring inside the hexagon.
+    const poleDir = dirOf(89, 20);
+    await set(view(89, 20, Math.log10(3.5 * A)));
+    const img = await read();
+    const row = async (im, lat, from, to, step, lag) => {
+      const cs = [];
+      for (let lon = from; lon <= to; lon += step) cs.push(rgbAt(im, await onPage(surface(lat, poleDir, lon))));
+      return rough(cs, lag);
+    };
+    // 50 N in steps of 0.5 degrees compared 2 degrees apart; 84 N in steps of 1.5 degrees compared 3 apart.
+    // The v142 stand-in scored 0.0057 and 0.0059 here (Chromium); straight bands would score about 0.
+    const mid = await row(img, 50, -60, 60, 0.5, 4), hex = await row(img, 84, -150, 150, 1.5, 2);
+    console.log(`      along longitude: 50 N roughness ${mid.r.toFixed(4)} (mean ${mid.mean.toFixed(0)}), inside the hexagon (84 N) ${hex.r.toFixed(4)} (mean ${hex.mean.toFixed(0)})`);
+    assert(mid.mean > 120 && hex.mean > 40, `both rows are on the lit globe: ${mid.mean.toFixed(0)}, ${hex.mean.toFixed(0)}`);
+    assert(mid.r > 0.012, `at 50 N the colour changes with longitude (storms, curls, festoons): roughness ${mid.r.toFixed(4)}`);
+    assert(hex.r > 0.025, `inside the hexagon the colour swirls: roughness ${hex.r.toFixed(4)}`);
+    // "Real data only" still drops it: the same row goes smooth.
+    await page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));
+    await page.waitForTimeout(300);
+    const flat = await row(await read(), 50, -60, 60, 0.5, 4);
+    console.log(`      Real data only: 50 N roughness ${flat.r.toFixed(4)}`);
+    assert(flat.r < 0.3 * mid.r, `with Real data only the swirls are gone: roughness ${flat.r.toFixed(4)}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await ctx.close(); }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

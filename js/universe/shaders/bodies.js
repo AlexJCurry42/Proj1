@@ -63,73 +63,148 @@ float vnoise(vec3 p) {
   return mix(mix(mix(h31(i), h31(i + vec3(1, 0, 0)), q.x), mix(h31(i + vec3(0, 1, 0)), h31(i + vec3(1, 1, 0)), q.x), q.y),
              mix(mix(h31(i + vec3(0, 0, 1)), h31(i + vec3(1, 0, 1)), q.x), mix(h31(i + vec3(0, 1, 1)), h31(i + vec3(1, 1, 1)), q.x), q.y), q.z);
 }
-// A small storm: a bright oval at (latDeg, a cell of longitude), present in some cells only.
-float storms(float lat, float lon, float latC, float cells, float seed, float detail) {
-  float c = floor(lon / (2.0 * PI) * cells), h = h31(vec3(c, seed, 7.0));
-  float lonC = (c + 0.25 + 0.5 * h31(vec3(c, seed, 3.0))) * 2.0 * PI / cells;
-  float dLon = (lon - lonC) * cos(radians(lat)) * 180.0 / PI, dLat = lat - latC - (h - 0.5) * 3.0;
-  float r = 0.35 + 0.5 * h31(vec3(c, seed, 11.0));
-  return h > 0.55 ? detail * exp(-(dLon * dLon / (4.0 * r * r) + dLat * dLat / (r * r))) : 0.0;
+vec2 rot2(vec2 v, float a) { float c = cos(a), s = sin(a); return vec2(c * v.x - s * v.y, s * v.x + c * v.y); }
+// Value-noise fbm in [0, 1] whose octaves fade out once one of their cells spans
+// under ~2 pixels (px: this pixel's footprint in the same units as p): no shimmer
+// far away, and the loop stops there, so a distant globe costs a few octaves.
+float fbmAA(vec3 p, float px, int octaves) {
+  float s = 0.0, a = 0.5, f = 1.0;
+  for (int i = 0; i < 9; i++) {
+    if (i >= octaves) break;
+    float keep = 1.0 - smoothstep(0.3, 0.75, px * f);
+    if (keep <= 0.0) break;
+    s += a * keep * (vnoise(p * f + float(i) * 17.3) - 0.5);
+    a *= 0.5; f *= 2.03;
+  }
+  return 0.5 + s * 1.25;
+}
+// A row of vortices: rings hRow degrees tall in latitude, each with cells about as wide
+// round it. Some cells hold a vortex that turns the flow about its centre
+// (its sense alternates ring by ring, as the shear between jets alternates):
+// returns the displacement of the point the flow came from (degrees east, north)
+// and, in z, a storm's bright core where a cell holds one.
+vec3 vortexRow(float lat, float lon, float strength, float hRow, float seed) {
+  float i = floor((lat + 90.0) / hRow), latC = -90.0 + hRow * (i + 0.5);
+  float n = max(1.0, floor(360.0 * cos(radians(latC)) / hRow));
+  float t = fract(lon / (2.0 * PI) + 1.0), c = floor(t * n);
+  c = mod(c, n);
+  float h = h31(vec3(c, i, 7.0 + seed)), h2 = h31(vec3(c, i, 3.0 + seed)), h3 = h31(vec3(c, i, 11.0 + seed));
+  if (h < 0.3) return vec3(0.0);
+  float lonC = (c + 0.5 + 0.16 * (h2 - 0.5)) / n * 2.0 * PI;
+  float dLon = mod(lon - lonC + PI, 2.0 * PI) - PI;
+  vec2 o = vec2(degrees(dLon) * cos(radians(lat)), lat - latC - 0.5 * (h3 - 0.5));
+  float R = hRow * (0.17 + 0.17 * h3), r = length(o);
+  float g = exp(-r * r / (R * R)) * smoothstep(0.5 * hRow, 0.3 * hRow, r);
+  float sense = mod(i, 2.0) < 0.5 ? 1.0 : -1.0;
+  vec2 d = rot2(o, sense * strength * (2.0 + 2.5 * h2) * g) - o;
+  float core = h > 0.86 ? smoothstep(0.55 * R, 0.3 * R, r) * (0.7 + 0.3 * smoothstep(0.3 * R, 0.0, r)) : 0.0;
+  return vec3(d, core);
+}
+// Small round cloud tops: one in some cells of a 3-D lattice, kept inside its cell (no grid shows).
+float speckle(vec3 p) {
+  vec3 c = floor(p), f = p - c;
+  float h = h31(c + 41.0);
+  vec3 at = 0.3 + 0.4 * vec3(h31(c + 3.0), h31(c + 9.0), h31(c + 27.0));
+  float r = 0.08 + 0.12 * h;
+  return h > 0.55 ? smoothstep(r, 0.5 * r, length(f - at)) : 0.0;
 }
 // sc: the planetocentric direction, body frame. Planetographic latitude
-// (the latitude of the surface normal) is what the bands follow.
+// (the latitude of the surface normal) is what the bands follow. Everything is
+// noise on the 3-D direction (no seam at longitude 0 or at the pole), or cells
+// whose count round a ring is whole.
 vec3 saturnStandIn(vec3 sc) {
   vec3 nb = normalize(vec3(sc.xy, sc.z * uPolarFlat));
-  float lat = degrees(asin(clamp(nb.z, -1.0, 1.0)));
+  float rxy = length(nb.xy);
+  float colat = degrees(atan(rxy, nb.z)), lat = 90.0 - colat, alat = abs(lat);
   float lon = atan(nb.y, nb.x);
-  // How many degrees of latitude one pixel spans: fine detail fades out before it would shimmer.
-  float px = max(fwidth(lat), 1e-4);
-  float detail = 1.0 - smoothstep(0.25, 1.2, px);
-  float fine = 1.0 - smoothstep(0.05, 0.3, px);
-  // Latitude warped a little by slow noise: bands that wander and streaks that are not straight.
-  float warp = (vnoise(vec3(nb.xy * 5.0, lat * 0.12)) - 0.5) * 2.2 * detail;
-  float lw = lat + warp;
-  float r = radians(lw);
-  float band = 0.45 + 0.26 * sin(r * 15.0 + 0.4) + 0.16 * sin(r * 33.0 + 1.7) + 0.08 * sin(r * 71.0 + 0.3);
-  vec3 cream = ${v3(L.cream)}, butter = ${v3(L.butterscotch)}, pale = ${v3(L.pale)};
-  vec3 col = mix(cream, butter, clamp(band, 0.0, 1.0));
-  // Broad zones: a pale equatorial zone, warmer mid-latitudes, cooler grey-cream toward the poles.
-  float alat = abs(lat);
-  col = mix(col, pale, 0.55 * (1.0 - smoothstep(6.0, 16.0, alat)));
-  col = mix(col, butter, 0.2 * smoothstep(14.0, 24.0, lat) * (1.0 - smoothstep(34.0, 44.0, lat)));
-  col = mix(col, ${v3(L.greyCream)}, smoothstep(46.0, 62.0, alat));
-  // Fine streaks along the latitude lines.
-  float s1 = vnoise(vec3(nb.xy * 9.0, lw * 2.4)), s2 = vnoise(vec3(nb.xy * 30.0, lw * 6.0));
-  // Finer still, for close views: it fades in only where a pixel spans well under a tenth of a degree.
-  float closeUp = 1.0 - smoothstep(0.01, 0.06, px);
-  float s3 = closeUp > 0.0 ? vnoise(vec3(nb.xy * 350.0, lw * 24.0)) + 0.5 * vnoise(vec3(nb.xy * 1000.0, lw * 70.0)) - 0.75 : 0.0;
-  col *= 1.0 + detail * (s1 - 0.5) * 0.11 + fine * (s2 - 0.5) * 0.08 + closeUp * s3 * 0.09;
-  // Small storms.
-  float st = storms(lat, lon, 52.0, 40.0, 1.0, fine) + storms(lat, lon, 33.0, 30.0, 2.0, fine) + storms(lat, lon, -38.0, 30.0, 3.0, fine)
-           + storms(lat, lon, 66.0, 26.0, 4.0, fine);
-  col = mix(col, pale * 1.06, clamp(st, 0.0, 1.0) * 0.55);
-  // The ribbon: a bright wavy line near ${L.ribbonLatDeg} N, with a darker edge on its equator side.
-  // Its wave is irregular (noise on a slow sine), its body broken into bright knots.
-  float rl = ${f(L.ribbonLatDeg)} + 0.5 * sin(lon * 9.0 + 0.9 * sin(lon * 4.0)) + 0.9 * (vnoise(vec3(nb.xy * 7.0, 3.0)) - 0.5);
-  float d = lat - rl;
-  float knots = 0.6 + 0.4 * vnoise(vec3(nb.xy * 40.0, lat * 2.0));
-  col = mix(col, pale * 1.2, detail * knots * exp(-d * d / 0.35));
-  col = mix(col, pale, detail * 0.25 * exp(-(d - 1.2) * (d - 1.2) / 1.5));
-  col *= 1.0 - detail * 0.18 * exp(-(d + 0.9) * (d + 0.9) / 0.35);
-  // The north polar region: blue-grey, the hexagon (${H.sides} sides, its flat sides at ${H.latDeg} N), its jet and the vortex.
-  float colat = 90.0 - lat;
+  // This pixel's footprint on the unit sphere (radians), and in degrees.
+  float px = max(length(fwidth(nb)), 1e-7), pxd = degrees(px);
+  float detail = 1.0 - smoothstep(0.25, 1.2, pxd);
+  // The north polar hexagon (${H.sides} sides, its flat sides at ${H.latDeg} N): its own "radius" q.
   float sector = 2.0 * PI / ${f(H.sides)};
-  float q = colat * cos(mod(lon - ${f(H.rotationRad)}, sector) - sector * 0.5);   // the hexagon's own "radius"
+  float qh = colat * cos(mod(lon - ${f(H.rotationRad)}, sector) - sector * 0.5);
   float apothem = 90.0 - ${f(H.latDeg)};
-  vec3 blue = ${v3(L.polarBlue)}, deep = ${v3(L.hexBlue)};
-  // Outside the hexagon a pale grey-cream collar, a hint of blue just outside its edge.
-  col = mix(col, ${v3(L.greyCream)}, 0.5 * smoothstep(apothem + 16.0, apothem + 6.0, colat));
-  col = mix(col, mix(col, blue, 0.45), smoothstep(apothem + 7.0, apothem + 0.5, q));
-  float edgeWobble = 0.5 * (vnoise(vec3(nb.xy * 60.0, 5.0)) - 0.5);
-  float inside = smoothstep(apothem + 1.1, apothem - 1.1, q + edgeWobble);
-  vec3 hexCol = mix(blue, deep, smoothstep(apothem - 1.0, 3.0, colat));
-  hexCol *= 1.0 + detail * (vnoise(vec3(nb.xy * 22.0, 9.0)) - 0.5) * 0.18 + fine * (vnoise(vec3(nb.xy * 90.0, 2.0)) - 0.5) * 0.08;
-  col = mix(col, hexCol, inside);
-  col = mix(col, pale, detail * 0.35 * exp(-(q - apothem - 0.6) * (q - apothem - 0.6) / 0.6));   // the jet: a soft pale rim
-  // The vortex: a brighter swirl about a small dark eye.
-  float vortex = 1.0 - smoothstep(0.0, 3.5, colat);
-  col = mix(col, blue * 1.2, detail * 0.45 * vortex * (0.5 + 0.5 * cos(colat * 4.0)));
-  col = mix(col, deep * 0.6, detail * (1.0 - smoothstep(0.2, 0.7, colat)));
+  // Near the hexagon the bands take its shape; further out they are round.
+  float hexShape = lat > 0.0 ? 1.0 - smoothstep(apothem + 4.0, apothem + 22.0, colat) : 0.0;
+  float latB = 90.0 - mix(colat, qh, hexShape);
+  // How stirred the flow is: gentle in the mid-latitudes, strong toward the pole.
+  float stir = mix(${f(L.stirMid)}, 1.0, smoothstep(30.0, 68.0, lat));
+  // 1. Vortices in rows: the flow is curled about them before anything is read.
+  vec3 vx = colat > 5.0 ? vortexRow(lat, lon, stir * stir * detail, ${f(L.vortexRowDeg)}, 0.0) : vec3(0.0);
+  // Toward the pole a second, finer row of eddies.
+  if (lat > 55.0 && colat > 3.0) vx += vortexRow(lat, lon, detail * smoothstep(55.0, 65.0, lat), ${f(L.vortexRowDeg / 2)}, 5.0);
+  vec3 east = vec3(-sin(lon), cos(lon), 0.0), north = vec3(-nb.z * cos(lon), -nb.z * sin(lon), rxy);
+  vec3 w = normalize(nb + radians(vx.x) * east + radians(vx.y) * north);
+  // 2. Shear: each band slides along its latitude against its neighbours (festoons and streaks
+  //    are drawn out along the flow); near the pole the flow winds into a spiral.
+  float twist = ${f(L.bandShear)} * sin(radians(lat) * 14.0) + ${f(L.polarTwist)} * exp(-colat / 7.0) + 1.5 * exp(-colat / 18.0);
+  w.xy = rot2(w.xy, twist);
+  // Stretched along longitude (z carries latitude away from the pole): streaks, not blobs.
+  vec3 q = vec3(w.xy, w.z * ${f(L.stretch)});
+  float pxs = px * mix(1.0, ${f(L.stretch)}, rxy);
+  // 3. Domain-warped fbm: band edges meander, fold and scallop.
+  vec3 o = vec3(fbmAA(q * 3.0, pxs * 3.0, 3), fbmAA(q * 3.0 + 5.2, pxs * 3.0, 3), 0.0);
+  float m = fbmAA(q * 6.0 + 2.2 * (o - 0.5), pxs * 6.0, 7);
+  latB += vx.y + (m - 0.5) * stir * ${f(L.edgeWarpDeg)};
+  // 4. Zonal bands: cream, peach and pale gold, soft-edged.
+  float r = radians(latB);
+  float b1 = sin(r * 14.0 + 0.4), b2 = sin(r * 31.0 + 1.7), b3 = sin(r * 67.0 + 0.3);
+  vec3 cream = ${v3(L.cream)}, butter = ${v3(L.butterscotch)}, pale = ${v3(L.pale)}, peach = ${v3(L.peach)};
+  vec3 col = mix(cream, butter, clamp(0.45 + 0.28 * b1 + 0.16 * b2, 0.0, 1.0));
+  col = mix(col, peach, 0.4 * smoothstep(0.2, 0.9, b3) * (1.0 - smoothstep(50.0, 70.0, alat)));
+  col = mix(col, pale, 0.55 * (1.0 - smoothstep(6.0, 16.0, abs(latB))));
+  col = mix(col, butter, 0.2 * smoothstep(14.0, 24.0, latB) * (1.0 - smoothstep(34.0, 44.0, latB)));
+  col = mix(col, ${v3(L.greyCream)}, 0.6 * smoothstep(46.0, 62.0, alat) * (1.0 - hexShape));
+  // Toward the hexagon, ochre and cream rings with thin dark lanes (the first picture's look).
+  float polarRings = smoothstep(52.0, 66.0, lat);
+  col = mix(col, mix(${v3(L.ochre)}, pale, 0.5 + 0.5 * b2), polarRings * 0.55);
+  col *= 1.0 - polarRings * 0.35 * smoothstep(0.55, 0.95, b3);
+  // 5. Filaments: ridged noise drawn out along the flow, finer ones fading in close up.
+  float fil = fbmAA(q * 16.0 + 1.7 * (o - 0.5), pxs * 16.0, 9);
+  float ridge = 1.0 - abs(2.0 * fil - 1.0);
+  col *= 1.0 + (fil - 0.5) * 0.22 * detail;
+  col = mix(col, pale * 1.08, detail * stir * 0.5 * pow(ridge, 6.0));
+  // Fine speckle: small bright cloud tops, only where a pixel is small enough to hold them.
+  col = mix(col, pale * 1.1, 0.45 * speckle(w * 240.0) * (1.0 - smoothstep(0.05, 0.14, pxd)));
+  // 6. Storms: the bright cores of some vortices.
+  col = mix(col, pale * 1.12, clamp(vx.z, 0.0, 1.0) * 0.75 * detail);
+  // 7. The ribbon: a bright wavy line near ${L.ribbonLatDeg} N with a darker edge on its equator side,
+  //    curled by the vortices that sit on it.
+  float rl = ${f(L.ribbonLatDeg)} + 0.6 * sin(lon * 9.0 + 0.9 * sin(lon * 4.0)) + 1.2 * (o.x - 0.5);
+  float d = lat + vx.y + (m - 0.5) * 0.8 - rl;
+  float knots = 0.6 + 0.4 * fil;
+  col = mix(col, pale * 1.22, detail * knots * exp(-d * d / 0.3));
+  col *= 1.0 - detail * 0.16 * exp(-(d + 0.9) * (d + 0.9) / 0.35);
+  // 8. The north polar region: a blue-grey collar, a dark lane hugging the hexagon, and inside it
+  //    deep blue filled with gold and cream swirls winding into the dark eye of the vortex.
+  if (colat < apothem + 26.0) {
+    vec3 blue = ${v3(L.polarBlue)}, deep = ${v3(L.hexBlue)}, gold = ${v3(L.gold)};
+    float edge = qh + 0.4 * (m - 0.5);
+    col = mix(col, mix(col, blue, 0.35), smoothstep(apothem + 9.0, apothem + 1.5, edge) * (0.6 + 0.4 * fil));
+    float lane = edge - apothem - 0.8 - 0.3 * (fil - 0.5);
+    col *= 1.0 - detail * 0.5 * exp(-lane * lane / 0.04);   // the dark lane hugging it
+    float ew = max(0.15, 1.5 * pxd);
+    float inside = smoothstep(apothem + ew, apothem - ew, edge);
+    if (inside > 0.0) {
+      vec2 sp = rot2(normalize(w).xy, 4.0 * exp(-colat / 3.0) + 1.0 * exp(-colat / 10.0));   // the spiral's winding
+      float pxp = px * 10.0;
+      vec3 sq = vec3(sp * 10.0, 1.3);
+      vec3 so = vec3(fbmAA(sq, pxp, 4), fbmAA(sq + 4.7, pxp, 4), 0.0);
+      float t = fbmAA(sq * 2.5 + 2.6 * (so - 0.5), pxp * 2.5, 7);
+      float tr = 1.0 - abs(2.0 * t - 1.0);
+      vec3 hexCol = mix(blue, deep, 0.3 + 0.7 * smoothstep(0.3, 0.7, so.y)) * (0.85 + 0.3 * t);
+      // Gold and cream: patches where the stirred field is high, and thin filaments along its contours.
+      float goldW = 0.75 * smoothstep(0.58, 0.7, t) + 0.6 * pow(tr, 5.0) * smoothstep(0.45, 0.6, so.x);
+      hexCol = mix(hexCol, mix(gold, pale, 0.5 * fil), detail * clamp(goldW, 0.0, 1.0) * smoothstep(1.5, 5.0, colat));
+      hexCol = mix(hexCol, pale, detail * 0.45 * pow(tr, 10.0) * smoothstep(2.0, 6.0, colat));
+      // The eye: dark at the centre, a few spiral arms of the vortex around it.
+      float arms = 0.5 + 0.5 * sin(3.0 * lon + 9.0 * log(colat + 0.4) + 4.0 * (so.x - 0.5));
+      hexCol = mix(hexCol, deep * 0.75, (1.0 - smoothstep(1.0, 5.0, colat)) * 0.5 * arms);
+      hexCol = mix(hexCol, ${v3(L.eye)}, 1.0 - smoothstep(0.3, 1.6, colat));
+      col = mix(col, hexCol, inside);
+    }
+    col = mix(col, pale, detail * 0.3 * exp(-(edge - apothem - 0.25) * (edge - apothem - 0.25) / 0.06));   // the jet: a thin pale rim
+  }
   // The south pole: a cooler grey-tan cap and a small dark vortex.
   float scol = 90.0 + lat;
   col = mix(col, ${v3(L.greyCream)} * 0.85, smoothstep(22.0, 6.0, scol));

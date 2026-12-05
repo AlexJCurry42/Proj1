@@ -5712,6 +5712,33 @@ await test('universe/galaxymodel: the simulated Milky Way\'s light lies on an il
   assert.match(card.statusLine, /spiral arms, bar and dust lanes of its simulated stars are illustrative, not measured/);
 });
 
+// Saturn's globe, second pass: storms and swirls (shaders/bodies.js saturnStandIn), still flagged, the hexagon still real.
+await test('Saturn\'s globe, second pass: storms and swirls flagged illustrative; the hexagon still at 78 N, six-sided; the shader\'s loops bounded', async () => {
+  const B = await import('../js/universe/bodies.js');
+  const L = await import('../js/universe/layers/bodies.js');
+  const { BODY_FRAGMENT } = await import('../js/universe/shaders/bodies.js');
+  const note = L.saturnCardNote({ mapped: false, realOnly: false });
+  assert.match(note, /swirls and storms/);
+  assert.match(note, /illustrative stand-in/);
+  assert.match(note, /simulated, not measured, none of them a real storm/);
+  assert.ok(!/swirl|storm/.test(L.saturnCardNote({ mapped: false, realOnly: true })), 'Real data only names no storms');
+  // The hexagon the shader draws is insideHexagon's: the same "radius" (colatitude times the cosine of the angle
+  // from a side's middle) against the same apothem, so a side lies at 78 N and a corner beyond it.
+  assert.ok(BODY_FRAGMENT.includes(`float qh = colat * cos(mod(lon - ${B.SATURN_HEXAGON.rotationRad}, sector) - sector * 0.5);`));
+  assert.ok(BODY_FRAGMENT.includes(`float apothem = 90.0 - ${B.SATURN_HEXAGON.latDeg}.0;`) && BODY_FRAGMENT.includes('2.0 * PI / 6.0'));
+  const sector = 2 * Math.PI / 6, rot = B.SATURN_HEXAGON.rotationRad;
+  for (let lon = 0; lon < 360; lon += 7) for (let lat = 70; lat < 90; lat += 0.37) {
+    const qh = (90 - lat) * Math.cos((((lon * Math.PI / 180 - rot) % sector) + sector) % sector - sector / 2);
+    assert.equal(qh < 90 - B.SATURN_HEXAGON.latDeg, B.insideHexagon(lat, lon), `${lat} N ${lon} E`);
+  }
+  // The source builds: every template value filled in, braces balanced, every loop bounded by a constant.
+  assert.ok(!BODY_FRAGMENT.includes('${') && !/undefined|NaN/.test(BODY_FRAGMENT));
+  assert.equal((BODY_FRAGMENT.match(/\{/g) || []).length, (BODY_FRAGMENT.match(/\}/g) || []).length);
+  const loops = BODY_FRAGMENT.match(/for \([^)]*\)/g) || [];
+  assert.ok(loops.length >= 1 && loops.every((l) => /for \(int i = 0; i < \d+; i\+\+\)/.test(l)), loops.join('; '));
+  for (const k of ['vortexRowDeg', 'bandShear', 'polarTwist', 'stretch', 'edgeWarpDeg', 'stirMid']) assert.ok(Number.isFinite(B.GIANT_LOOK[k]), k);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
