@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v170**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v171**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143, on the owner's word (chat 4). Nothing goes live without green Checks AND the owner's word.
@@ -23,8 +23,9 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - CHECKS were red on WebKit since v159/v163. v170: the Sun's limb profile and a tile's far colour are read from
   the texture through a framebuffer (CI's older WebKit returns wrong 2D-canvas readbacks: white Sun, grey far
   Jupiter; maybe real Safari too, unconfirmed); the Earth-unchanged test waits for all data. READ v170's Checks.
-- Running: Milky Way phone pass (galaxyglow.js, shaders/galaxymodel.js). Clouds: wedges
-  gone in the app; a wide white sheet over south-central Africa (September haze) reads too opaque: owner's eye.
+- v171: the "white sheet over Africa" and the "wedges" were the simulated cloud drift (6 deg/day unbounded: 114
+  deg east after 439 days). Now a sway of at most 2 deg about the snapshot. Left in the TILES: a clear ring 62-77 S
+  with a hard edge, a grey veil at 86 S, a soft straight strip near 6 E 20-31 S. Running: Milky Way phone pass.
 - Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
   ends its turn mid-run is messaged to carry on. Sandbox cannot reach artifact storage, NASA/PDS or Commons:
   read runs through job logs. One universe-dev.yml run at a time (a new dispatch cancels the running one).

@@ -672,8 +672,8 @@ function decodePng(buf) {
     else if (type === 'IEND') break;
     o += 12 + len;
   }
-  if (bd !== 8 || (ct !== 6 && ct !== 2)) throw new Error(`unsupported png ct=${ct} bd=${bd}`);
-  const ch = ct === 6 ? 4 : 3;
+  if (bd !== 8 || (ct !== 6 && ct !== 2 && ct !== 0)) throw new Error(`unsupported png ct=${ct} bd=${bd}`);
+  const ch = ct === 6 ? 4 : ct === 2 ? 3 : 1;   // 0: grey (the clouds' data tiles)
   const raw = zlib.inflateSync(Buffer.concat(idat));
   const stride = w * ch, out = Buffer.alloc(h * stride);
   let p = 0;
@@ -8632,11 +8632,11 @@ await scenario('universe map: Earth\'s atmosphere: a blue rim outside the solid 
 // has no clouds (meta.json naming that index; it asks for no cloud tile) and from the fixture as made (clouds asked
 // for after colour). At the March equinox, 18:00 UTC: the DAY disc over the Atlantic brightens the dark sea; the
 // SHADOW disc over the western Sahara, where the Sun is about 11 degrees up, darkens the ground just beyond its edge
-// on the side away from the Sun and not on the Sun's side; the NIGHT disc over Moscow dims its lights. Three app days
-// later the DAY disc has drifted 18 degrees east (EARTH_CLOUDS.driftDegPerDay); under "Real data only" it is back
-// where the snapshot has it. CLOUDS_SHOTS=<folder> writes the pictures (overview, day, terminator, night; with and
+// on the side away from the Sun and not on the Sun's side; the NIGHT disc over Moscow dims its lights. pi / 2 app days
+// (and seven swings) after the snapshot the DAY disc has swayed to 2 degrees west of its place (EARTH_CLOUDS.driftMaxDeg: the sway,
+// cloudDriftRad); under "Real data only" it is back where the snapshot has it. CLOUDS_SHOTS=<folder> writes the pictures (overview, day, terminator, night; with and
 // without clouds; drifted; real data only).
-await scenario('universe map: Earth\'s clouds: they stream behind the colour; lit white by day over the sea, their shadows fall away from the Sun near the terminator, city lights dim under them at night; they drift east with the app clock and stop under "Real data only"', async () => {
+await scenario('universe map: Earth\'s clouds: they stream behind the colour; lit white by day over the sea, their shadows fall away from the Sun near the terminator, city lights dim under them at night; they sway with the app clock, within 2 degrees of the snapshot, and stop under "Real data only"', async () => {
   const DATE = Date.parse('2025-03-20T18:00:00Z'), DAY = 86400000, R = 6378137, RKM = 6371;
   const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
   const entry = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles[0];
@@ -8745,7 +8745,9 @@ await scenario('universe map: Earth\'s clouds: they stream behind the colour; li
   const step = (n, u, ang) => norm(n.map((x, i) => x * Math.cos(ang) + u[i] * Math.sin(ang)));
   const VIEWS = async (d, page, tag) => {
     const out = {};
-    const t3 = DATE + 3 * DAY;
+    // The sway's west extreme: pi / 2 days after the snapshot's 12:00 UTC (2 sin(3 x days) degrees).
+    // (pi / 2 + 7 x 2 pi / 3 days: 2025-04-05 17:34 UTC, the DAY disc by day as at the scenario's time.)
+    const t3 = Date.UTC(2025, 2, 20, 12) + (Math.PI / 2 + 14 * Math.PI / 3) * DAY;
     const drift0 = await driftDeg(page, DATE), drift3 = await driftDeg(page, t3);
     // Overview: Earth 420 px in radius over 0 E, 20 N: the day side west, the night east, the terminator across Africa.
     let v = await d.view(DATE, 0, 20, 420);
@@ -8775,10 +8777,12 @@ await scenario('universe map: Earth\'s clouds: they stream behind the colour; li
     await d.until(`${tag}: night close up`);
     out.night = { img: await d.read(), moscow: await v.at(dirBody(...MOSCOW)) };
     await shoot(`night-${tag}`, out.night.img);
-    // Three app days later: the overview again, the DAY disc where the drift has taken it.
+    // At the sway's west extreme: the overview again, the DAY disc where the drift has taken it; probes 4 degrees west
+    // and east of the snapshot's place (1 degree inside the swayed disc's west edge; 3 degrees beyond its east edge).
     v = await d.view(t3, 0, 20, 420);
-    await d.until(`${tag}: three days later`);
-    out.later = { img: await d.read(), moved: await v.at(dirBody(DISC.day[0] + drift3, DISC.day[1])), was: await v.at(dirBody(DISC.day[0] + drift0, DISC.day[1])),
+    await d.until(`${tag}: swayed west`);
+    out.later = { img: await d.read(), moved: await v.at(dirBody(DISC.day[0] + drift3, DISC.day[1])),
+      west: await v.at(dirBody(DISC.day[0] - 4, DISC.day[1])), was: await v.at(dirBody(DISC.day[0] + 4, DISC.day[1])),
       snapshot: await v.at(dirBody(DISC.day[0], DISC.day[1])) };
     await shoot(`later-${tag}`, out.later.img);
     return { ...out, drift0, drift3 };
@@ -8802,8 +8806,8 @@ await scenario('universe map: Earth\'s clouds: they stream behind the colour; li
     const d = await drive(page, true);
     const w = await VIEWS(d, page, 'with');
     const t = await d.tiles();
-    console.log(`      ${JSON.stringify(t.frame)}; clouds resident ${t.extras?.clouds}; drift at the scenario's time ${w.drift0.toFixed(2)} degrees, 3 days later ${w.drift3.toFixed(2)}`);
-    assert(Math.abs(w.drift0 - 1.5) < 0.01 && Math.abs(w.drift3 - 19.5) < 0.01, 'the drift: 6 degrees a day east from the snapshot\'s date (12:00 UTC)');
+    console.log(`      ${JSON.stringify(t.frame)}; clouds resident ${t.extras?.clouds}; drift at the scenario's time ${w.drift0.toFixed(2)} degrees, at the west extreme ${w.drift3.toFixed(2)}`);
+    assert(Math.abs(w.drift0 - 2 * Math.sin(0.75)) < 0.01 && Math.abs(w.drift3 + 2) < 0.01, 'the drift: a sway of 2 degrees, east first, from the snapshot\'s date (12:00 UTC)');
     const firstC = tileRequests.findIndex((p) => /\/clouds\//.test(p));
     assert(firstC > 0 && tileRequests.slice(0, firstC).some((p) => /\/color\//.test(p)), 'colour is asked for before clouds');
     assert(!tileRequests.some((p) => /\/clouds\/[2-9]\//.test(p)), 'no clouds level the index does not hold');
@@ -8831,21 +8835,22 @@ await scenario('universe map: Earth\'s clouds: they stream behind the colour; li
     const M = w.night.moscow, ma = lum(w.night.img, M.x, M.y), mb = lum(without.night.img, M.x, M.y);
     console.log(`      night: Moscow under cloud ${ma.toFixed(1)}, clear ${mb.toFixed(1)}`);
     assert(mb > 30 && ma < 0.5 * mb, `city lights dim under cloud at night: ${ma} against ${mb}`);
-    // Drift: three app days later the DAY disc is 18 degrees further east, its old place clear.
+    // Drift: at the west extreme the DAY disc is 2 degrees west of its place: cloud 4 degrees west of it, clear 4 east.
     const L = w.later, mv = lum(L.img, L.moved.x, L.moved.y), mvb = lum(without.later.img, L.moved.x, L.moved.y);
     const wa = lum(L.img, L.was.x, L.was.y), wab = lum(without.later.img, L.was.x, L.was.y);
-    console.log(`      3 days later: at the drifted place ${mv.toFixed(1)} (clear ${mvb.toFixed(1)}); at the old place ${wa.toFixed(1)} (clear ${wab.toFixed(1)})`);
-    assert(mv > mvb + 40 && Math.abs(wa - wab) < 4, `the pattern drifts east with the app clock: ${mv}/${mvb}, ${wa}/${wab}`);
+    const we = lum(L.img, L.west.x, L.west.y), web = lum(without.later.img, L.west.x, L.west.y);
+    console.log(`      swayed west: at the drifted place ${mv.toFixed(1)} (clear ${mvb.toFixed(1)}); 4 degrees west ${we.toFixed(1)} (clear ${web.toFixed(1)}); 4 degrees east ${wa.toFixed(1)} (clear ${wab.toFixed(1)})`);
+    assert(mv > mvb + 40 && we > web + 40 && Math.abs(wa - wab) < 4, `the pattern sways with the app clock: ${mv}/${mvb}, ${we}/${web}, ${wa}/${wab}`);
     // Real data only: no drift: the disc where the snapshot has it, the drifted place clear.
     await page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));
     await page.waitForTimeout(500);
     await d.until('Real data only');
     const real = await d.read();
     await shoot('realonly', real);
-    const rs = lum(real, L.snapshot.x, L.snapshot.y), rsb = lum(without.later.img, L.snapshot.x, L.snapshot.y), rm = lum(real, L.moved.x, L.moved.y);
-    console.log(`      Real data only: at the snapshot's place ${rs.toFixed(1)} (clear ${rsb.toFixed(1)}); at the drifted place ${rm.toFixed(1)} (clear ${mvb.toFixed(1)}); drift ${(await d.tiles()).frame.cloudDriftDeg}`);
+    const rs = lum(real, L.snapshot.x, L.snapshot.y), rsb = lum(without.later.img, L.snapshot.x, L.snapshot.y), rm = lum(real, L.west.x, L.west.y);
+    console.log(`      Real data only: at the snapshot's place ${rs.toFixed(1)} (clear ${rsb.toFixed(1)}); 4 degrees west ${rm.toFixed(1)} (clear ${web.toFixed(1)}); drift ${(await d.tiles()).frame.cloudDriftDeg}`);
     assert((await d.tiles()).frame.cloudDriftDeg === 0, 'Real data only: no drift');
-    assert(rs > rsb + 40 && Math.abs(rm - mvb) < 4, `Real data only: the snapshot at its real place: ${rs}/${rsb}, ${rm}/${mvb}`);
+    assert(rs > rsb + 40 && Math.abs(rm - web) < 4, `Real data only: the snapshot at its real place: ${rs}/${rsb}, ${rm}/${web}`);
     assert(tileRequests.every((p) => /^\/universe\/tiles\/earth\//.test(p)), 'only Earth\'s tiles');
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally {
@@ -11060,6 +11065,144 @@ await scenario('universe map: pictures are measured on the GPU: with every 2D ca
       assert(q.page.__errors.length === 0, `page errors: ${q.page.__errors.join('; ')}`);
     } finally { await q.ctx.close(); }
   } finally { await p.ctx.close().catch(() => {}); }
+});
+
+// Earth's clouds drawn as published, a year and more after the snapshot (layers/bodies.js cloudDriftRad; shaders/bodies.js
+// CLOUD_FRAGMENT): up to v170 the layer turned east 6 degrees a day for ever, so on 2026-12-05 the real 2025-09-22
+// snapshot stood 114 degrees east of its place (the south-east Pacific's stratocumulus deck, cover about 1, drawn as an
+// almost solid sheet over a southern Africa the published tiles show clear, 0.00 to 0.09). On the Earth tile fixture
+// (make_clouds.py: MADE-UP cover, dated 2025-03-20), 442 days on (2026-06-05 19:20 UTC, the Sun over 110 W), each place's
+// drawn colour is read from the drawing buffer with and without the clouds (an index without them) and compared with the
+// cover the fixture's own tiles hold there (decoded here, at the place less the app's drift, which stays within
+// EARTH_CLOUDS.driftMaxDeg): with c the cover, G the clear ground and W a cloud top's colour, a pixel is
+// c W + (1 - c)(1 - s c) G (s: the shadow's depth with the Sun high, 0.6; 0 when the governor dropped the shadows).
+// W is solved from a thick place (cover about 0.87); a thin place (about 0.41) must then draw within 0.08 of its cover,
+// a clear place (cover 0) as the clear ground, and on the small whole Earth (coarse tiles, footprint taps) the same,
+// with the full-cover DAY disc drawn where the snapshot has it (up to v170 it stood 134 degrees east, on the night side).
+// CLOUD_COVER_SHOTS=<folder> writes the pictures.
+await scenario('universe map: Earth\'s clouds a year after their snapshot: each place draws the published cover (thin reads thin, clear reads clear, the full disc where the snapshot has it), close up and on the small whole Earth', async () => {
+  const DATE = '2026-06-05T19:20:00Z', R = 6378137, rad = Math.PI / 180, Q = 6356752.3 / 6378136.6;
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  const entry = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles[0];
+  const noClouds = JSON.parse((await readFile(path.join(tilesDir, 'earth/index.json'))).toString('utf8'));
+  delete noClouds.channels.clouds;
+  const noCloudsBody = Buffer.from(JSON.stringify(noClouds));
+  const { dirToFace } = await import('../../js/universe/bodytiles.js');
+  const { EARTH_CLOUDS } = await import('../../js/universe/bodies.js');
+  const dirBody = (lon, lat) => [Math.cos(lat * rad) * Math.cos(lon * rad), Math.cos(lat * rad) * Math.sin(lon * rad), Math.sin(lat * rad)];
+  // The fixture's cover at (lon, lat), level L: the mean of the 3 x 3 texels about it, 0..1.
+  const tileCache = new Map();
+  const cover = async (L, lon, lat) => {
+    const f = dirToFace(...dirBody(lon, lat)), n = 254 << L;
+    const i = Math.min(n - 1, Math.floor((f.a + 1) / 2 * n)), j = Math.min(n - 1, Math.floor((1 - f.b) / 2 * n));
+    const tx = Math.floor(i / 254), ty = Math.floor(j / 254), key = `${L}/${f.face}/${ty}_${tx}`;
+    if (!tileCache.has(key)) tileCache.set(key, decodePng(await readFile(path.join(tilesDir, `earth/clouds/${key}.png`))));
+    const t = tileCache.get(key);
+    let s = 0;
+    for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) s += t.data[(j - 254 * ty + 1 + y) * t.w * t.ch + (i - 254 * tx + 1 + x) * t.ch];
+    return s / 9 / 255;
+  };
+  const PLACES = { thick: [-112, 0], thin: [-110, 10], clear: [-110, 25], disc: [-45, 10] };
+  const shots = process.env.CLOUD_COVER_SHOTS;
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    const raw = Buffer.alloc((img.w * 3 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) for (let k = 0; k < 3; k++) raw[y * (img.w * 3 + 1) + 1 + 3 * x + k] = img.data[4 * (y * img.w + x) + k];
+    const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8); b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    await mkdir(shots, { recursive: true });
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(path.join(shots, `cloud-cover-${name}-${ENGINE}.png`), Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+  };
+  // One page (with or without the clouds): two views, centred over 110 W 10 N, Earth 450 px (full tiles) and 200 px (coarse) in radius.
+  const measure = async (withClouds) => {
+    const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1000, height: 1000 }, deviceScaleFactor: 1 });
+    try {
+      await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+      await routeUniverseFixture(ctx);
+      const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+      meta.tiles = [withClouds ? entry : { ...entry, bytes: noCloudsBody.length, sha256: createHash('sha256').update(noCloudsBody).digest('hex') }];
+      const metaBody = JSON.stringify(meta);
+      await ctx.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+      await ctx.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+        const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+        const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        try {
+          await route.fulfill({ body: rel === 'earth/index.json' && !withClouds ? noCloudsBody : await readFile(path.join(tilesDir, rel)), contentType: type });
+        } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+      });
+      const page = await ctx.newPage();
+      lastPage = page;
+      page.__errors = [];
+      page.on('pageerror', (e) => page.__errors.push(e.message));
+      await page.goto(`${baseURL}/map-lab.html`);
+      await page.evaluate(async () => { window.__map = await import('./js/universe/mode.js'); await window.__map.setUniverseMap(true); });
+      const debug = () => page.evaluate(() => window.__map.universeDebug());
+      for (let i = 0; i < 80 && !(await debug()).data?.totalBytes; i++) await page.waitForTimeout(125);
+      const g = await page.evaluate(async (t) => {
+        (await import('./js/clock.js')).setAppTime(new Date(t));
+        const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t));
+        const L = await import('./js/universe/layers/bodies.js');
+        return { earth: ss.positionsM.earth, rot: ss.rotations.earth, drift: L.cloudDriftRad(Date.parse(t), L.snapshotTimeMs('2025-03-20'), false) / (Math.PI / 180) };
+      }, DATE);
+      const toW = (v) => [0, 1, 2].map((i) => g.rot[i] * v[0] + g.rot[3 + i] * v[1] + g.rot[6 + i] * v[2]);
+      const e = toW(dirBody(-110, 10));
+      const set = async (dist) => {
+        await page.evaluate((v) => window.__map.universeSetView(v), { focus: g.earth, logD: Math.log10(dist), yaw: Math.atan2(e[1], e[0]), pitch: Math.asin(e[2]) });
+        await page.waitForTimeout(400);
+      };
+      await set(20 * R);
+      const k = (await debug()).earth.r * 20 * R;
+      const tiles = async () => (await debug()).layers.bodies.tiles;
+      const settled = (x) => x.bodies.earth === 'ready' && x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 && x.inFlight === 0 &&
+        (!withClouds || (x.frame.clouds > 0 && x.frame.cloudsOwn === x.frame.clouds));
+      const out = { drift: g.drift };
+      for (const [view, px] of [['close', 450], ['small', 200]]) {
+        await set(k / px);
+        let t;
+        for (let i = 0; i < 240; i++) { t = await tiles(); if (settled(t)) break; await page.waitForTimeout(125); }
+        assert(settled(t), `${withClouds ? 'with' : 'without'} clouds, ${view}: the tiles settle: ${JSON.stringify(t)}`);
+        await page.waitForTimeout(300);
+        t = await tiles();
+        const r = await page.evaluate(() => window.__map.universeReadPixels(null));
+        const img = { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+        if (withClouds) await shoot(view, img);
+        const lum = (x, y) => { const q = (Math.round(y) * img.w + Math.round(x)) * 4; return 0.2126 * img.data[q] + 0.7152 * img.data[q + 1] + 0.0722 * img.data[q + 2]; };
+        const at = {};
+        for (const [name, [lon, lat]] of Object.entries(PLACES)) {
+          const n = dirBody(lon, lat), p = await page.evaluate((q) => window.__map.universeProject(q), toW([n[0], n[1], n[2] * Q]).map((x, i) => g.earth[i] + R * x));
+          if (!p || p.x < 2 || p.y < 2 || p.x > img.w - 3 || p.y > img.h - 3) { at[name] = null; console.log(`      ${view}: ${name} off the picture: ${JSON.stringify(p)} (${img.w} x ${img.h})`); continue; }
+          let s = 0;
+          for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) s += lum(p.x + x, p.y + y);
+          at[name] = s / 9;
+        }
+        out[view] = { at, level: t.frame.finest, mode: t.frame.modes?.earth, shadows: !!t.frame.cloudShadows };
+      }
+      assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+      return out;
+    } finally { await ctx.close(); }
+  };
+  const ground = await measure(false), drawn = await measure(true);
+  const drift = drawn.drift;
+  for (const view of ['close', 'small']) {
+    const P = drawn[view].at, G = ground[view].at, L = Math.min(1, drawn[view].level), s = drawn[view].shadows ? EARTH_CLOUDS.shadow : 0;
+    const c = {};
+    for (const [name, [lon, lat]] of Object.entries(PLACES)) c[name] = await cover(L, lon - drift, lat);
+    const mix = (cc, w, gg) => cc * w + (1 - cc) * (1 - s * cc) * gg;
+    const W = (P.thick - (1 - c.thick) * (1 - s * c.thick) * G.thick) / c.thick;
+    const want = mix(c.thin, W, G.thin);
+    const f = (x) => (x == null ? 'n/a' : x.toFixed(1));
+    console.log(`      ${view} (${drawn[view].mode}, level ${drawn[view].level}, drift ${drift.toFixed(2)} deg): covers ${Object.entries(c).map(([n, v]) => `${n} ${v.toFixed(2)}`).join(', ')}; ` +
+      `drawn/clear: thick ${f(P.thick)}/${f(G.thick)}, thin ${f(P.thin)}/${f(G.thin)} (the cover asks ${want.toFixed(1)}, a cloud top ${W.toFixed(1)}), clear ${f(P.clear)}/${f(G.clear)}, disc ${f(P.disc)}/${f(G.disc)}`);
+    assert(c.thick > 0.75 && c.thin > 0.3 && c.thin < 0.5 && c.clear < 0.02, `the fixture's covers at the places: ${JSON.stringify(c)}`);
+    assert(W > G.thick + 60, `${view}: a cloud top is bright by day: ${W} over ${G.thick}`);
+    assert(Math.abs(P.thin - want) < 0.08 * (W - G.thin), `${view}: thin cover reads thin: ${P.thin} drawn, ${want} for cover ${c.thin} (clear ${G.thin}, cloud ${W})`);
+    assert(Math.abs(P.clear - G.clear) < 4, `${view}: clear reads clear: ${P.clear} against ${G.clear}`);
+    if (view === 'small') {
+      assert(P.disc != null && c.disc > 0.9 && P.disc > G.disc + 30, `${view}: the full-cover DAY disc drawn where the snapshot has it (65 degrees off, near the limb: hazed, the Sun lower): ${P.disc} (cloud ${W}, clear ${G.disc}, cover ${c.disc})`);
+    }
+  }
+  assert(Math.abs(drift) <= EARTH_CLOUDS.driftMaxDeg + 1e-9, `442 days on, the layer is within ${EARTH_CLOUDS.driftMaxDeg} degrees of the snapshot's place: ${drift}`);
 });
 
 // ---------------------------------------------------------------- done ---

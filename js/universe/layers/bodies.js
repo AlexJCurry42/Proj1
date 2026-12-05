@@ -94,9 +94,11 @@
 //   a lit shell EARTH_CLOUDS.heightKm up (shaders/bodies.js CLOUD_*): white
 //   by day, reddened as the Sun sets for them, dark at night (so they cover
 //   the city lights under them), with their shadows on the ground first,
-//   offset away from the Sun. The shell turns east about Earth's axis with the
-//   app clock (cloudDriftRad: EARTH_CLOUDS.driftDegPerDay from where the
-//   snapshot has it at its date), SIMULATED motion, flagged on the card;
+//   offset away from the Sun. The shell sways east and west about Earth's
+//   axis with the app clock (cloudDriftRad: at most EARTH_CLOUDS.driftMaxDeg
+//   from where the snapshot has it, at up to driftDegPerDay), SIMULATED
+//   motion, flagged on the card; the cover is drawn as it is published
+//   (opacity = cover, the coarse levels' and the footprint's means of it);
 //   "Real data only" stops it (the snapshot at its real place). Its tiles are
 //   chosen in the shell's own frame (bodystream.js selectChannel). The
 //   governor drops the shadows with relief and earthx (RELIEF_DROP_SCALE),
@@ -351,15 +353,19 @@ export function snapshotTimeMs(date) {
 }
 
 /**
- * The clouds' simulated drift: the angle (radians, east positive, in (-pi, pi]) the cloud layer has turned about
- * the body's axis at app time `timeMs`, from where the snapshot has it at `snapshotMs`, at
- * EARTH_CLOUDS.driftDegPerDay. Zero under "Real data only" (the snapshot stays at its real place).
+ * The clouds' simulated drift: the angle (radians, east positive) the cloud layer has turned about the body's axis
+ * at app time `timeMs`, from where the snapshot has it at `snapshotMs`: a sway, EARTH_CLOUDS.driftMaxDeg
+ * sin(driftDegPerDay / driftMaxDeg x days), east first, at most driftDegPerDay, never more than driftMaxDeg from the
+ * snapshot's place at any date (the layer turning east for ever, up to v170, stood 114 degrees off a year on: the
+ * snapshot's south-east Pacific deck drawn over a southern Africa it shows clear). Zero under "Real data only".
  * @param {number} timeMs @param {number} snapshotMs @param {boolean} realOnly
  */
 export function cloudDriftRad(timeMs, snapshotMs, realOnly) {
   if (realOnly || !Number.isFinite(timeMs) || !Number.isFinite(snapshotMs)) return 0;
-  const deg = ((EARTH_CLOUDS.driftDegPerDay * (timeMs - snapshotMs) / DAY_MS) % 360 + 360) % 360;
-  return (deg > 180 ? deg - 360 : deg) * Math.PI / 180;
+  const max = EARTH_CLOUDS.driftMaxDeg, days = (timeMs - snapshotMs) / DAY_MS;
+  // The phase taken modulo a whole turn first, so it stays exact years after the snapshot.
+  const turns = (EARTH_CLOUDS.driftDegPerDay / max) * days / (2 * Math.PI);
+  return max * Math.sin(2 * Math.PI * (turns - Math.round(turns))) * Math.PI / 180;
 }
 
 /**
@@ -377,10 +383,10 @@ export function cloudsCardNote(channel, { realOnly, shadows, dropped }) {
     : `${typeof s.title === 'string' ? s.title : 'a picture without a stated source'}${typeof s.license === 'string' ? ` (${s.license})` : ''}`;
   const date = typeof c.date === 'string' ? c.date : typeof s.date === 'string' ? s.date : null;
   const when = snapshotTimeMs(date) !== null ? `one snapshot of ${date}, not live` : 'one snapshot of an unstated date (to verify), not live';
-  const rate = EARTH_CLOUDS.driftDegPerDay;
+  const rate = EARTH_CLOUDS.driftDegPerDay, max = EARTH_CLOUDS.driftMaxDeg;
   const motion = realOnly
     ? 'Real data only: they do not move; the snapshot is shown where it was taken.'
-    : `Their slow drift (the whole layer turning east about Earth's axis at ${rate} degrees a day with the app clock, from where the snapshot has them) is simulated motion, not data.`;
+    : `Their slow drift (the whole layer swaying east and west about Earth's axis with the app clock, at most ${rate} degrees a day and never more than ${max} degrees from where the snapshot has them) is simulated motion, not data.`;
   const shade = shadows
     ? ` Their shadows are computed for clouds taken to be ${EARTH_CLOUDS.heightKm} km high (illustrative), so they fall beside each cloud on the side away from the Sun.`
     : ' Their shadows are set aside for now to keep the frame rate.';

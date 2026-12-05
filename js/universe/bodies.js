@@ -381,15 +381,18 @@ export const SATURN_HEXAGON = deepFreeze({ sides: 6, latDeg: 78, rotationRad: 0.
  * - heightKm: every cloud is drawn on one shell this high above the ground; their shadows fall from it, so a
  *   shadow lies heightKm / sin(Sun's elevation) away on the side away from the Sun (real cloud tops: about 1 to
  *   15 km; one height for all);
- * - driftDegPerDay: the SIMULATED motion: the whole cloud layer turns east about Earth's axis at this rate
- *   with the app clock, from where the snapshot has it at its date (about 7.7 m/s at the equator, the order of
- *   real winds; real clouds move with the weather, not as one sheet). "Real data only" stops it: the
+ * - driftDegPerDay, driftMaxDeg: the SIMULATED motion: the whole cloud layer sways east and west about Earth's
+ *   axis with the app clock, never more than driftMaxDeg from where the snapshot has it (layers/bodies.js
+ *   cloudDriftRad: driftMaxDeg sin(driftDegPerDay / driftMaxDeg x days since the snapshot), so at most
+ *   driftDegPerDay, about 7.7 m/s at the equator, the order of real winds; real clouds move with the weather, not
+ *   as one sheet). Bounded: a layer turning east for ever (up to v170) stood 114 degrees from its place a year
+ *   on (the south-east Pacific's deck over a cloudless southern Africa). "Real data only" stops it: the
  *   snapshot stays where it was taken;
  * - shadow: the share of the direct sunlight a fully cloudy column takes from the ground under its shadow
  *   (the sky's light stays);
  * - twilight: the colour of sunlight on the clouds as the Sun sets for them (reddened through a long path).
  */
-export const EARTH_CLOUDS = deepFreeze({ heightKm: 8, driftDegPerDay: 6, shadow: 0.6, twilight: [1.0, 0.56, 0.36] });
+export const EARTH_CLOUDS = deepFreeze({ heightKm: 8, driftDegPerDay: 6, driftMaxDeg: 2, shadow: 0.6, twilight: [1.0, 0.56, 0.36] });
 
 /**
  * Venus's cloud deck: what its globe shows by default (layers/bodies.js, shaders/bodies.js venusDeck). No real global

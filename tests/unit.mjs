@@ -1990,7 +1990,7 @@ await test('release gate: every push runs the required checks, and only a commit
     assert.match(wf(f), /\non:\n  workflow_call:/, `${f} is called by the gate`);
     assert.doesNotMatch(wf(f), /\n  push:/, `${f} must not run on push by itself`);
   }
-  for (const i of [1, 2, 3]) assert.ok(wf('browser-tests.yml').includes(`{ engine: chromium, shard: ${i}/3 }`), `Chromium shard ${i} of 3`);
+  for (const i of [1, 2, 3, 4]) assert.ok(wf('browser-tests.yml').includes(`{ engine: chromium, shard: ${i}/4 }`), `Chromium shard ${i} of 4`);
   // A quote inside a single-quoted description once made a whole workflow file invalid (no dispatch, no run).
   for (const f of ['checks.yml', 'browser-tests.yml', 'universe-build.yml', 'universe-dev.yml', 'data-refresh.yml']) {
     for (const [i, line] of wf(f).split('\n').entries()) {
@@ -7103,7 +7103,7 @@ function cloudsIndex(body, top, cTop, date = '2002-07-15', extra = {}) {
   return j;
 }
 
-await test('clouds: the snapshot\'s date read from the index; the drift turns the layer east at EARTH_CLOUDS.driftDegPerDay from that date with the app clock, and stops under Real data only', async () => {
+await test('clouds: the snapshot\'s date read from the index; the drift sways the layer east first at up to EARTH_CLOUDS.driftDegPerDay from that date with the app clock, never past driftMaxDeg, and stops under Real data only', async () => {
   const { snapshotTimeMs, cloudDriftRad, CLOUD_EPOCH_MS } = await import('../js/universe/layers/bodies.js');
   const { EARTH_CLOUDS } = await import('../js/universe/bodies.js');
   assert.equal(snapshotTimeMs('2002-07-15'), Date.UTC(2002, 6, 15, 12));
@@ -7112,16 +7112,20 @@ await test('clouds: the snapshot\'s date read from the index; the drift turns th
   for (const bad of ['test', 'July 2002', '2002-13', '2002-7-1', null, undefined, 2002]) assert.equal(snapshotTimeMs(bad), null, String(bad));
   assert.equal(CLOUD_EPOCH_MS, Date.UTC(2000, 0, 1, 12));
   assert.equal(EARTH_CLOUDS.driftDegPerDay, 6);
+  assert.equal(EARTH_CLOUDS.driftMaxDeg, 2);
   const t0 = snapshotTimeMs('2025-03-20'), day = 86400000, deg = (r) => r * 180 / Math.PI;
   assert.equal(cloudDriftRad(t0, t0, false), 0, 'at its date the snapshot is where it was taken');
-  near(deg(cloudDriftRad(t0 + day, t0, false)), 6, 1e-9, 'one day: 6 degrees east');
-  near(deg(cloudDriftRad(t0 + 0.25 * day, t0, false)), 1.5, 1e-9);
-  near(deg(cloudDriftRad(t0 - day, t0, false)), -6, 1e-9, 'before its date: west of it');
-  near(deg(cloudDriftRad(t0 + 40 * day, t0, false)), -120, 1e-9, '240 degrees east is 120 west: kept in (-180, 180]');
-  near(deg(cloudDriftRad(t0 + 30 * day, t0, false)), 180, 1e-9);
-  // Years after the snapshot the angle stays exact enough (doubles) and in range.
+  // 2 sin(3 x days) degrees: east first at 6 degrees a day, a quarter swing (pi / 6 days) at 2 degrees east.
+  near(deg(cloudDriftRad(t0 + 0.25 * day, t0, false)), 2 * Math.sin(0.75), 1e-9);
+  near(deg(cloudDriftRad(t0 + Math.PI / 6 * day, t0, false)), 2, 1e-9, 'a quarter swing: 2 degrees east');
+  near(deg(cloudDriftRad(t0 + Math.PI / 2 * day, t0, false)), -2, 1e-9, 'three quarters: 2 degrees west');
+  near(deg(cloudDriftRad(t0 - 0.25 * day, t0, false)), -2 * Math.sin(0.75), 1e-9, 'before its date: west of it');
+  near((deg(cloudDriftRad(t0 + 1e-3 * day, t0, false)) - 0) / 1e-3, 6, 1e-4, 'at the snapshot it moves east at 6 degrees a day');
+  // Years after the snapshot the angle stays exact and bounded.
+  near(deg(cloudDriftRad(t0 + (Math.PI / 6 + 2 * Math.PI / 3 * 1000) * day, t0, false)), 2, 1e-6, '1000 swings on: still 2 degrees');
+  for (let k = 0; k < 2000; k++) assert.ok(Math.abs(deg(cloudDriftRad(t0 + k * 0.37 * day, t0, false))) <= 2 + 1e-12);
   const r = cloudDriftRad(Date.UTC(2026, 11, 5), snapshotTimeMs('2002-07-15'), false);
-  assert.ok(Math.abs(r) <= Math.PI);
+  assert.ok(Math.abs(r) <= 2 * Math.PI / 180);
   // Real data only: no drift at any time.
   for (const t of [t0, t0 + day, t0 + 400 * day]) assert.equal(cloudDriftRad(t, t0, true), 0);
   assert.equal(cloudDriftRad(NaN, t0, false), 0, 'no clock, no drift');
@@ -7262,9 +7266,10 @@ await test('clouds: the layer draws them in the blended pass, shadows first then
   assert.ok(fr.clouds > 0 && fr.cloudsOwn === fr.clouds && fr.cloudShadows === true, JSON.stringify(fr));
   const n = shadowDraws.length / 2;
   assert.ok(n > 0 && shadowDraws.slice(0, n).every((v) => v === 1) && shadowDraws.slice(n).every((v) => v === 0), `shadows first: ${shadowDraws}`);
-  // One day after the snapshot: turned 6 degrees east. Earth's frame here is the world's: uBodyRot is Rz(6 deg).
-  near(fr.cloudDriftDeg, 6, 1e-9);
-  const c6 = Math.cos(6 * Math.PI / 180), s6 = Math.sin(6 * Math.PI / 180);
+  // One day after the snapshot: turned 2 sin(3) degrees east (the sway). Earth's frame here is the world's: uBodyRot is Rz(that).
+  const d1 = 2 * Math.sin(3);
+  near(fr.cloudDriftDeg, d1, 1e-9);
+  const c6 = Math.cos(d1 * Math.PI / 180), s6 = Math.sin(d1 * Math.PI / 180);
   assert.deepEqual(set['clouds.uBodyRot'][1].map((v) => Math.round(v * 1e9) / 1e9), [c6, s6, 0, -s6, c6, 0, 0, 0, 1].map((v) => Math.round(v * 1e9) / 1e9));
   // The Sun (along world +y) in the cloud frame: turned back by the drift.
   assert.deepEqual(set['clouds.uSunCloud'].map((v) => Math.round(v * 1e6) / 1e6), [s6, c6, 0].map((v) => Math.round(v * 1e6) / 1e6));
@@ -7272,7 +7277,7 @@ await test('clouds: the layer draws them in the blended pass, shadows first then
   assert.deepEqual([set['clouds.uSrc'], set['clouds.uUnder']], [[0], [1]]);
   // The card: the snapshot, its date, its credit, the motion flagged simulated, the height illustrative.
   let card = layer.cardNote('earth');
-  assert.match(card, / Clouds: NASA Blue Marble cloud mosaic, one snapshot of 2002-07-15, not live\. Their slow drift \(the whole layer turning east about Earth's axis at 6 degrees a day with the app clock, from where the snapshot has them\) is simulated motion, not data\. Their shadows are computed for clouds taken to be 8 km high \(illustrative\), so they fall beside each cloud on the side away from the Sun\. One moment, not live\.$/);
+  assert.match(card, / Clouds: NASA Blue Marble cloud mosaic, one snapshot of 2002-07-15, not live\. Their slow drift \(the whole layer swaying east and west about Earth's axis with the app clock, at most 6 degrees a day and never more than 2 degrees from where the snapshot has them\) is simulated motion, not data\. Their shadows are computed for clouds taken to be 8 km high \(illustrative\), so they fall beside each cloud on the side away from the Sun\. One moment, not live\.$/);
   // Real data only: the drift stops (the snapshot at its real place); the clouds stay (they are data).
   layer.setRealOnly(true);
   draw(layer);
@@ -7283,9 +7288,9 @@ await test('clouds: the layer draws them in the blended pass, shadows first then
   assert.match(card, /Real data only: they do not move; the snapshot is shown where it was taken\./);
   assert.doesNotMatch(card, /simulated motion/);
   layer.setRealOnly(false);
-  // Ten days on: 60 degrees.
+  // Ten days on: 2 sin(30) degrees (no longer 60: the sway stays within 2 degrees of the snapshot's place).
   draw(layer, { ...FS, time: t0 + 10 * DAY });
-  near(layer.tiles().frame.cloudDriftDeg, 60, 1e-9);
+  near(layer.tiles().frame.cloudDriftDeg, 2 * Math.sin(30), 1e-9);
   // The governor, first step: shadows go (with relief and earthx), the clouds stay.
   layer.setGovernorScale(RELIEF_DROP_SCALE + 0.1);
   draw(layer);
@@ -8891,6 +8896,27 @@ await test('pictures measured on the GPU: readTexturePixels reads a mip or an ar
   const src = (f) => readFileSync(new URL(`../js/universe/${f}`, import.meta.url), 'utf8');
   for (const f of ['sun.js', 'bodystream.js']) assert.ok(!src(f).includes('getImageData'), `${f}: no 2D canvas read back`);
   assert.ok(src('sun.js').includes('readTexturePixels(gl, t, { level, w: pw, h: ph })'));
+});
+
+// Earth's clouds drawn where the published snapshot has them (layers/bodies.js cloudDriftRad): up to v170 the layer
+// turned east 6 degrees a day for ever, so on 2026-12-05 the 2025-09-22 snapshot stood 114 degrees east of its place and
+// the south-east Pacific's stratocumulus deck (published cover about 1 at 18 S, 85 W) lay over southern Africa, which
+// the snapshot shows clear (cover 0.00 to 0.09 at Angola, Zambia, Zimbabwe, Botswana, Mozambique). The sway keeps it
+// within driftMaxDeg of its place at any date.
+await test('clouds: the published snapshot stays within EARTH_CLOUDS.driftMaxDeg of its place at any date (a year on it is not 114 degrees away)', async () => {
+  const { cloudDriftRad, snapshotTimeMs } = await import('../js/universe/layers/bodies.js');
+  const { EARTH_CLOUDS } = await import('../js/universe/bodies.js');
+  const snap = snapshotTimeMs('2025-09-22'), deg = (r) => r * 180 / Math.PI;
+  const now = deg(cloudDriftRad(Date.parse('2026-12-05T12:00:00Z'), snap, false));
+  assert.ok(Math.abs(now) <= EARTH_CLOUDS.driftMaxDeg + 1e-12, `the evidence's moment: ${now} degrees`);
+  near(now, 2 * Math.sin(3 * 439 - 2 * Math.PI * Math.round(3 * 439 / (2 * Math.PI))), 1e-9);
+  for (let y = 0; y <= 30; y++) {
+    const t = Date.UTC(2025 + y, (y * 5) % 12, 1 + (y * 7) % 28, y % 24);
+    assert.ok(Math.abs(deg(cloudDriftRad(t, snap, false))) <= 2 + 1e-12, `${new Date(t).toISOString()}: within 2 degrees`);
+  }
+  // It still moves with the clock (the simulated motion the card flags): an hour after the snapshot, 0.25 degrees east.
+  near(deg(cloudDriftRad(snap + 3600e3, snap, false)), 2 * Math.sin(3 / 24), 1e-12);
+  assert.equal(cloudDriftRad(Date.parse('2026-12-05T12:00:00Z'), snap, true), 0);
 });
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
