@@ -8,19 +8,13 @@ Read first, in this order: `docs/STATUS.md` (the truth, 40 lines max), the dated
 of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands, WebKit install),
 `docs/handoff/wip/README.md`.
 
-## State on 5 December 2026 (end of the fifth chat of the day)
-- LIVE: v143 (`c912b48`), unchanged. The WebKit first-visit crash (live check) is still the next engineer
-  item by the owner's word; the live check must be dispatched RIGHT AFTER the next deploy and read.
-- Development: v151. v150 ring gaps as inner edge + width (all 16 edges verified on the NSSDC page, run
-  47484755665; owner on the unsourced widths: "I dont care about the source": closed). Tile publishing path
-  merged; v151 the app draws a body from tiles only when meta.json names it (proven on the fixture, both
-  engines; picture of the tiled fixture Earth and the real Earth contact sheet sent, no verdict yet).
-- Checks: v149 green. v150 (`0fb0fa0`) was in progress, never read. Nothing read on v151: read the newest.
-- Earth tiles: built on a runner (run 47485540832). A PUBLISH run (universe-build.yml, scripts
-  "tools/universe/builders/bodytiles.py --body earth --log-images", publish true) was dispatched after v151:
-  read it; it commits to development, so PULL before the next push. Then the Moon the same way, publish
-  false first (518 MB source, 120-minute job: may not fit). reuse_runs accepts only universe-dev.yml runs.
-- This session may push to development (owner, each chat asks again). No engineer is running; wip/ is empty.
+## State on 5 December 2026 (sixth chat of the day, still running)
+- LIVE: v143 (`c912b48`), unchanged. Live check full-sequence WebKit was green; the crash's cause is unknown.
+- Development: v169. `docs/STATUS.md` is the truth for what each version did, what is published (293 MB of
+  the 300 MB cap) and what is running. The owner's mandate (STATUS, "Now") stands: finish everything.
+- Checks: RED ON WEBKIT since about v163 (three scenarios; STATUS names them). Chromium green. Fix first.
+- Published data builds commit to development: PULL before every push. reuse_runs takes "RUNID:layer".
+- This session may push to development (owner, each chat asks again). Engineers running: see STATUS.
 
 ## The owner's rules
 1. Stay under ~150k tokens; near it, update STATUS.md, HANDOFF.md and this file and ask for a new chat. One
