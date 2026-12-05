@@ -6,8 +6,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - LIVE = v143, on the owner's word (chat 4). Nothing goes live without green Checks AND the owner's word.
 - OWNER'S MANDATE (5 Dec, chat 6): finish everything without asking: all deferred features and data sets, every
   planet and the Sun with high quality models, Earth with atmosphere glow, clouds and full night lights.
-  Verdicts: real tiled Earth, v148, Saturn v145 "looks good"; 5 Dec late: "The clouds look good. So does everything
-  else" (v156-v171 sheets). Clouds fifth pass published (build a5af09c; ring, veil, strips fixed).
+  Verdicts: real tiled Earth, v148, Saturn v145 "looks good"; 5 Dec late: "The clouds look good. So does
+  everything else" (v156-v171). Clouds fifth pass published (build a5af09c; ring, veil, strips fixed).
 - PUBLISHED DATA (universe/ = 293 MB of the 300 MB cap: ASK THE OWNER before more): Earth colour + `earthx`
   (night lights) + clouds (GIBS, 22 Sep 2025: Terra, Aqua, NOAA-20; one day, not live; build 2ca96a4, fourth pass: swath gaps matched and feathered, glint 2%); Moon
   colour + relief (LOLA); Mars, Mercury (false colour, said so), Jupiter, Pluto; VENUS radar (Magellan, Commons
@@ -25,8 +25,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   the texture through a framebuffer (CI's older WebKit returns wrong 2D-canvas readbacks: white Sun, grey far
   Jupiter; maybe real Safari too, unconfirmed); the Earth-unchanged test waits for all data. READ v170's Checks.
 - v171: the "white sheet over Africa" and the "wedges" were the simulated cloud drift (6 deg/day unbounded: 114
-  deg east after 439 days). Now a sway of at most 2 deg about the snapshot. Left in the TILES: a clear ring 62-77 S
-  with a hard edge, a grey veil at 86 S, a soft straight strip near 6 E 20-31 S. Running: Milky Way phone pass.
+  deg east after 439 days). Now a sway of at most 2 deg about the snapshot. Running: Milky Way phone pass; WebKit
+  shard 4/4 flaky sky scenarios (a different one fails each run).
 - Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit. Sandbox cannot
   reach artifact storage, NASA/PDS or Commons: read runs through job logs. One universe-dev.yml run at a time.
 
