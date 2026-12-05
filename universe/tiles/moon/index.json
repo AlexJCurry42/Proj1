@@ -1,0 +1,73 @@
+{
+ "format": "tiles1",
+ "body": "moon",
+ "frame": "Moon body-fixed (mean Earth / polar axis): longitude 0 the mean sub-Earth point, east positive; +Z the north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 4,
+ "simulated": false,
+ "source": {
+  "title": "File:CGI Moon Kit - Lroc color poles.tif",
+  "url": "https://commons.wikimedia.org/wiki/File:CGI_Moon_Kit_-_Lroc_color_poles.tif",
+  "sha1": "ad0cce66767381af5f09eca917da7a8dd9e42ab3",
+  "bytes": 518090428,
+  "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'; NASA's media guidelines: texture maps 'generally are not subject to copyright in the United States'",
+  "credit_id": "nasa_svs_moon_kit",
+  "credit": {
+   "short": "NASA SVS CGI Moon Kit (LRO)",
+   "text": "Moon: NASA's Scientific Visualization Studio (Ernie Wright, Noah Petro), CGI Moon Kit, colour from the Lunar Reconnaissance Orbiter Camera (NASA/GSFC/Arizona State University), via Wikimedia Commons.",
+   "url": "https://svs.gsfc.nasa.gov/4720/",
+   "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'; NASA's media guidelines: texture maps 'generally are not subject to copyright in the United States'"
+  },
+  "accuracy": "A colour map from the Lunar Reconnaissance Orbiter, about 11 km a pixel; the near side faces Earth, without the slight rocking (libration) the real Moon shows.",
+  "size": "27360 x 13680"
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////",
+    "2": "////////////////",
+    "3": "////////////////////////////////////////////////////////////////",
+    "4": "////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24,
+    "2": 96,
+    "3": 384,
+    "4": 1536
+   },
+   "bytes": {
+    "0": 81514,
+    "1": 309705,
+    "2": 1149420,
+    "3": 4132549,
+    "4": 14485679
+   },
+   "simulated_fraction": null
+  }
+ },
+ "tiles_sha256": "eca01dd27e3771e4c4caf0a86d140c4904451762796aad08e2f56d2ba7589d76"
+}
