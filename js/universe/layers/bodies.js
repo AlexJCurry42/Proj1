@@ -52,6 +52,21 @@
 //   illustrative wind-roughened sea, SEA_GLINT). "Real data only" leaves out
 //   the lights and water the data flag simulated. The card credits the
 //   lights and the water from the index (earthxCardNote).
+// - Earth's clouds: when Earth's index lists `clouds` (one real snapshot of
+//   cloud cover; FORMATS.md section 6), they stream behind the colour like
+//   earthx and are drawn in the blended pass (lines) over the tiled globe as
+//   a lit shell EARTH_CLOUDS.heightKm up (shaders/bodies.js CLOUD_*): white
+//   by day, reddened as the Sun sets for them, dark at night (so they cover
+//   the city lights under them), with their shadows on the ground first,
+//   offset away from the Sun. The shell turns east about Earth's axis with the
+//   app clock (cloudDriftRad: EARTH_CLOUDS.driftDegPerDay from where the
+//   snapshot has it at its date), SIMULATED motion, flagged on the card;
+//   "Real data only" stops it (the snapshot at its real place). Its tiles are
+//   chosen in the shell's own frame (bodystream.js selectChannel). The
+//   governor drops the shadows with relief and earthx (RELIEF_DROP_SCALE),
+//   the clouds one step later (CLOUD_DROP_SCALE). No clouds channel in the
+//   index: nothing of this, Earth as before. The far Earth (the small globe
+//   below TILE_START_PX) has no clouds.
 // The fragment program of a tiled globe is chosen per body from what its
 // index lists (tileVariant: relief, earthx), made the first time it is used.
 // - Atmospheres (js/universe/atmosphere.js; Earth, and Mars and Venus as
@@ -70,7 +85,7 @@
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
 
 import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT, TILE_VERTEX, TILE_FRAGMENT, TILE_RELIEF_FRAGMENT, TILE_EARTHX_FRAGMENT,
-  tileFragment, SEA_GLINT } from '../shaders/bodies.js';
+  tileFragment, SEA_GLINT, CLOUD_VERTEX, CLOUD_FRAGMENT } from '../shaders/bodies.js';
 import { LUNAR_PHOTOMETRY, DISPLAY_EXAGGERATION } from '../relief.js';
 import { unitSphere, tileGrid, TILE_GRID } from '../geometry.js';
 import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, SLOTS_PER_ARRAY } from '../bodystream.js';
@@ -78,7 +93,7 @@ import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bo
 import { detectTier } from '../tiers.js';
 import { sizePx, project } from '../camera.js';
 import { sizeWindowAlpha } from '../handover.js';
-import { BODIES, SATURN_HEXAGON } from '../bodies.js';
+import { BODIES, SATURN_HEXAGON, EARTH_CLOUDS } from '../bodies.js';
 import { AU_M, M_PER_KM } from '../units.js';
 import { ATMOSPHERE_SHELL_VERTEX, ATMOSPHERE_SHELL_FRAGMENT } from '../shaders/atmosphere.js';
 import { atmosphereOf, atmosphereUnits, transmittanceLut, transmittance, toHalf, atmosphereLevel, analyticShare, atmosphereCardNote,
@@ -195,6 +210,62 @@ export function earthxCardNote(channel, { simulated, realOnly, dropped }) {
     `${dropped ? ' Set aside for now to keep the frame rate (it returns when the device keeps up).' : ''}`;
 }
 
+/** The clouds (not only their shadows) are dropped once the governor's tile scale passes this (its second step down). */
+export const CLOUD_DROP_SCALE = 1.2;
+/** The drift's starting moment when a clouds channel states no date the app can read: J2000.0 (2000-01-01 12:00 UTC). */
+export const CLOUD_EPOCH_MS = Date.UTC(2000, 0, 1, 12);
+const DAY_MS = 86400000;
+
+/**
+ * The moment a clouds snapshot is dated (index.json channels.clouds.date): "YYYY-MM-DD" is 12:00 UTC of that day,
+ * "YYYY-MM" and "YYYY" the first day of that month or year at 12:00 UTC; anything else is null.
+ * @param {unknown} date @returns {number | null}
+ */
+export function snapshotTimeMs(date) {
+  const m = typeof date === 'string' ? /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(date) : null;
+  if (!m) return null;
+  const mo = m[2] ? Number(m[2]) : 1, d = m[3] ? Number(m[3]) : 1;
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? Date.UTC(Number(m[1]), mo - 1, d, 12) : null;
+}
+
+/**
+ * The clouds' simulated drift: the angle (radians, east positive, in (-pi, pi]) the cloud layer has turned about
+ * the body's axis at app time `timeMs`, from where the snapshot has it at `snapshotMs`, at
+ * EARTH_CLOUDS.driftDegPerDay. Zero under "Real data only" (the snapshot stays at its real place).
+ * @param {number} timeMs @param {number} snapshotMs @param {boolean} realOnly
+ */
+export function cloudDriftRad(timeMs, snapshotMs, realOnly) {
+  if (realOnly || !Number.isFinite(timeMs) || !Number.isFinite(snapshotMs)) return 0;
+  const deg = ((EARTH_CLOUDS.driftDegPerDay * (timeMs - snapshotMs) / DAY_MS) % 360 + 360) % 360;
+  return (deg > 180 ? deg - 360 : deg) * Math.PI / 180;
+}
+
+/**
+ * What Earth's card says about its clouds, from the index's clouds channel (its source, credit and date), never
+ * typed here: one real snapshot and its date (not live); the drift called simulated motion, or stopped under
+ * "Real data only"; the cloud height and the shadows called illustrative.
+ * @param {any} channel  the index's channels.clouds
+ * @param {{realOnly: boolean, shadows: boolean, dropped: boolean}} how
+ *        shadows: drawn now; dropped: the clouds set aside by the governor
+ */
+export function cloudsCardNote(channel, { realOnly, shadows, dropped }) {
+  const c = channel && typeof channel === 'object' ? channel : {};
+  const s = c.source && typeof c.source === 'object' ? c.source : {};
+  const who = typeof s.credit?.text === 'string' ? s.credit.text.replace(/\.$/, '').replace(/^Clouds: /, '')
+    : `${typeof s.title === 'string' ? s.title : 'a picture without a stated source'}${typeof s.license === 'string' ? ` (${s.license})` : ''}`;
+  const date = typeof c.date === 'string' ? c.date : typeof s.date === 'string' ? s.date : null;
+  const when = snapshotTimeMs(date) !== null ? `one snapshot of ${date}, not live` : 'one snapshot of an unstated date (to verify), not live';
+  const rate = EARTH_CLOUDS.driftDegPerDay;
+  const motion = realOnly
+    ? 'Real data only: they do not move; the snapshot is shown where it was taken.'
+    : `Their slow drift (the whole layer turning east about Earth's axis at ${rate} degrees a day with the app clock, from where the snapshot has them) is simulated motion, not data.`;
+  const shade = shadows
+    ? ` Their shadows are computed for clouds taken to be ${EARTH_CLOUDS.heightKm} km high (illustrative), so they fall beside each cloud on the side away from the Sun.`
+    : ' Their shadows are set aside for now to keep the frame rate.';
+  return `Clouds: ${who}, ${when}. ${motion}${dropped ? ' Set aside for now to keep the frame rate (they return when the device keeps up).' : shade}` +
+    `${typeof s.accuracy === 'string' ? ` ${s.accuracy}` : ''}`;
+}
+
 /**
  * @param {{tiles?: {tier?: string, gpu?: import('../bodystream.js').TileGpu,
  *          fetchJson?: (url: string, sha256: string) => Promise<any>, fetchImage?: (url: string, signal: AbortSignal) => Promise<any>}}} [opts]
@@ -250,6 +321,10 @@ export function createBodiesLayer(opts = {}) {
    *             aux: import('../bodystream.js').TileDraw | null, earthx: import('../bodystream.js').TileDraw | null}} Patch
    *             aux: its relief, earthx: its lights and water (null: the body has none drawn) */
   /** @type {Map<string, Patch[]>} */ let patches = new Map();
+  /** Each body's cloud patches this frame (cloud frame: the body frame turned by `drift` about its axis); shadows: drawn too. */
+  /** @type {Map<string, {drift: number, shadows: boolean, list: {level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw}[]}>} */
+  let cloudPatches = new Map();
+  /** @type {{program: Program, vao: WebGLVertexArrayObject} | null} */ let cloudVariant = null;
   const FACE = [0, 1, 2, 3, 4, 5].map((f) => { const { c, r, u } = faceAxes(f); return new Float32Array([...c, ...r, ...u]); });
   const bounds = { a0: 0, a1: 0, b0: 0, b1: 0 }, win = { level: 0, x: 0, y: 0, scale: 0, offsetS: 0, offsetT: 0 };
   const centre = new Float64Array(3);
@@ -259,8 +334,10 @@ export function createBodiesLayer(opts = {}) {
   function newTileFrame() {
     // relief: patches drawn with relief; reliefOwn / reliefAncestor: from their own aux tile or an ancestor's; reliefNone: the smooth sphere.
     // earthx, earthxOwn, earthxAncestor, earthxNone: the same for Earth's lights and water (none: no lights, no glint).
+    // clouds, cloudsOwn, cloudsAncestor, cloudsNone: the cloud patches (their own frame); cloudShadows: their shadows drawn; cloudDriftDeg.
     return { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1, relief: 0, reliefOwn: 0, reliefAncestor: 0, reliefNone: 0,
-      earthx: 0, earthxOwn: 0, earthxAncestor: 0, earthxNone: 0 };
+      earthx: 0, earthxOwn: 0, earthxAncestor: 0, earthxNone: 0, clouds: 0, cloudsOwn: 0, cloudsAncestor: 0, cloudsNone: 0,
+      cloudShadows: false, cloudDriftDeg: 0 };
   }
 
   function freeOrbits() {
@@ -361,8 +438,10 @@ export function createBodiesLayer(opts = {}) {
       const note = tileCardNote(info, b.equatorialRadiusKm);
       const relief = reliefDrawn(id) ? stream?.reliefInfo(id) : null;
       const night = earthxDrawn(id) ? earthxCardNote(stream?.channelJson(id, 'earthx'),
-        { simulated: !!stream?.channelInfo(id, 'earthx')?.simulated, realOnly, dropped: !stream?.extrasOn() }) : null;
-      return [note, relief ? reliefCardNote(relief, b.equatorialRadiusKm, { lunar: id === 'moon', dropped: !stream?.auxOn() }) : null, air, night]
+        { simulated: !!stream?.channelInfo(id, 'earthx')?.simulated, realOnly, dropped: !stream?.extrasOn('earthx') }) : null;
+      const clouds = stream?.hasChannel(id, 'clouds') ? cloudsCardNote(stream.channelJson(id, 'clouds'),
+        { realOnly, shadows: governorScale <= RELIEF_DROP_SCALE, dropped: !stream.extrasOn('clouds') }) : null;
+      return [note, relief ? reliefCardNote(relief, b.equatorialRadiusKm, { lunar: id === 'moon', dropped: !stream?.auxOn() }) : null, air, night, clouds]
         .filter(Boolean).join(' ');
     },
 
@@ -469,6 +548,7 @@ export function createBodiesLayer(opts = {}) {
 
     lines(fs) {
       if (prepared?.fs !== fs) return;
+      for (const [id, c] of cloudPatches) drawClouds(fs, id, c);
       drawRims(fs);
       if (!prepared.orbitAlpha.size) return;
       gl.useProgram(orbitProgram.handle);
@@ -493,6 +573,9 @@ export function createBodiesLayer(opts = {}) {
       stream?.dispose();
       stream = null;
       patches = new Map();
+      cloudPatches = new Map();
+      if (cloudVariant) { renderer.free(cloudVariant.vao); renderer.free(cloudVariant.program); }
+      cloudVariant = null;
       freeOrbits();
       for (const t of pictures.values()) renderer.free(t);
       pictures.clear();
@@ -734,10 +817,13 @@ export function createBodiesLayer(opts = {}) {
    */
   function prepareTiles(fs) {
     patches = new Map();
+    cloudPatches = new Map();
     tileFrame = newTileFrame();
     if (!stream || !state || !fs.eye || !stream.beginFrame()) return false;
-    // Under frame-rate pressure the data channels go first (RELIEF_DROP_SCALE): no aux nor earthx is asked for, their slots are freed.
-    stream.setExtras(governorScale <= RELIEF_DROP_SCALE);
+    // Under frame-rate pressure the data channels go first (RELIEF_DROP_SCALE): no aux nor earthx is asked for, their slots are
+    // freed, and the clouds' shadows are not drawn; the clouds themselves go one step later (CLOUD_DROP_SCALE).
+    stream.setExtras(governorScale <= RELIEF_DROP_SCALE, ['aux', 'earthx']);
+    stream.setExtras(governorScale <= CLOUD_DROP_SCALE, ['clouds']);
     let active = false;
     for (const id of TILED_BODIES) {
       const at = state.positionsM[id], b = BODIES.find((x) => x.id === id), src = stream.source(id);
@@ -783,9 +869,108 @@ export function createBodiesLayer(opts = {}) {
         if (draw.src >= 0) t.finest = Math.max(t.finest, draw.srcLevel);
       }
       patches.set(id, out);
+      if (stream.hasChannel(id, 'clouds') && stream.extrasOn('clouds')) {
+        // The cloud shell's frame: the body frame turned east by the drift about its axis (body = Rz(drift) cloud).
+        const json = stream.channelJson(id, 'clouds');
+        const drift = cloudDriftRad(fs.time, snapshotTimeMs(json?.date ?? json?.source?.date) ?? CLOUD_EPOCH_MS, realOnly);
+        const c = Math.cos(drift), s = Math.sin(drift);
+        const toCloud = (/** @type {number[]} */ v) => [c * v[0] + s * v[1], -s * v[0] + c * v[1], v[2]];
+        const cl = stream.selectChannel(id, 'clouds', { radius: aM * (1 + EARTH_CLOUDS.heightKm / b.equatorialRadiusKm),
+          eye: toCloud(toBody(rel)), forward: toCloud(toBody(fs.forward)), fovY: 2 * Math.atan(1 / fs.fy), aspect: fs.cssW / fs.cssH,
+          viewportPx: fs.cssH * fs.dpr, governorScale });
+        const cMax = stream.channelInfo(id, 'clouds')?.maxLevel ?? 0;
+        const shadows = governorScale <= RELIEF_DROP_SCALE;
+        /** @type {{level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw}[]} */ const cList = [];
+        const t = tileFrame;
+        for (let i = 0; i < cl.count; i++) {
+          const level = cl.level[i], face = cl.face[i], x = cl.x[i], y = cl.y[i];
+          const draw = stream.resolveExtra('clouds', id, level, face, x, y, i);
+          cList.push({ level, face, x, y, draw });
+          t.clouds++;
+          if (draw.src < 0) t.cloudsNone++; else if (draw.srcLevel === Math.min(level, cMax)) t.cloudsOwn++; else t.cloudsAncestor++;
+        }
+        t.cloudShadows = shadows;
+        t.cloudDriftDeg = drift * 180 / Math.PI;
+        cloudPatches.set(id, { drift, shadows, list: cList });
+      }
     }
     stream.endFrame();
     return active && stream.busy();
+  }
+
+  /**
+   * One body's clouds in the blended pass: their shadows on the ground first (when drawn), then the lit shell
+   * (shaders/bodies.js CLOUD_*), each patch from its own origin; depth tested, depth not written (the pass's state).
+   * @param {FrameState} fs @param {string} id @param {{drift: number, shadows: boolean, list: {level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw}[]}} clouds
+   */
+  function drawClouds(fs, id, clouds) {
+    const b = /** @type {typeof BODIES[number]} */ (BODIES.find((x) => x.id === id));
+    const at = /** @type {Vec3} */ (state?.positionsM[id]);
+    const sun = /** @type {Vec3} */ (state?.positionsM.sun);
+    if (!at || !sun || !clouds.list.some((p) => p.draw.src >= 0)) return;
+    if (!cloudVariant) {
+      const program = renderer.program(CLOUD_VERTEX, CLOUD_FRAGMENT);
+      const vao = renderer.vertexArray();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gridBuffer);
+      gl.enableVertexAttribArray(program.attributes.aPos);
+      gl.vertexAttribPointer(program.attributes.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gridIndices);
+      gl.bindVertexArray(null);
+      cloudVariant = { program, vao };
+    }
+    const { program, vao } = cloudVariant;
+    const u = program.uniforms;
+    const m = state?.rotations?.[id] ?? IDENTITY;
+    // Cloud frame -> world: the body's rotation after the drift about the body's z (column-major products).
+    const c = Math.cos(clouds.drift), s = Math.sin(clouds.drift);
+    const mc = [c * m[0] + s * m[3], c * m[1] + s * m[4], c * m[2] + s * m[5], -s * m[0] + c * m[3], -s * m[1] + c * m[4], -s * m[2] + c * m[5], m[6], m[7], m[8]];
+    const aM = b.equatorialRadiusKm * M_PER_KM, q = (b.polarRadiusKm ?? b.equatorialRadiusKm) / b.equatorialRadiusKm;
+    const hA = EARTH_CLOUDS.heightKm / b.equatorialRadiusKm;
+    const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(d[0], d[1], d[2]) || 1;
+    const sunC = [0, 1, 2].map((i) => (mc[3 * i] * d[0] + mc[3 * i + 1] * d[1] + mc[3 * i + 2] * d[2]) / n);
+    gl.useProgram(program.handle);
+    renderer.bindFrame(program, fs);
+    gl.bindVertexArray(vao);
+    gl.uniform3f(u.uShape, 1, 1, q);
+    gl.uniformMatrix3fv(u.uBodyRot, false, mc);
+    gl.uniform3f(u.uSunCloud, sunC[0], sunC[1], sunC[2]);
+    gl.uniform1f(u.uHeight, hA);
+    gl.uniform1i(u.uSrc, 0);
+    gl.uniform1i(u.uUnder, 1);
+    for (const shadow of clouds.shadows ? [1, 0] : [0]) {
+      gl.uniform1f(u.uShadow, shadow);
+      for (const p of clouds.list) {
+        const dr = p.draw;
+        if (dr.src < 0) continue;
+        tileBounds(p.level, p.x, p.y, bounds);
+        gl.uniformMatrix3fv(u.uFace, false, FACE[p.face]);
+        gl.uniform4f(u.uBounds, bounds.a0, bounds.a1, bounds.b0, bounds.b1);
+        faceToDir(p.face, (bounds.a0 + bounds.a1) / 2, (bounds.b0 + bounds.b1) / 2, centre);
+        const r = 1 + hA;
+        const o = [centre[0] * r, centre[1] * r, centre[2] * q * r];
+        gl.uniform3f(u.uOrigin, o[0], o[1], o[2]);
+        const w = [0, 1, 2].map((i) => mc[i] * o[0] + mc[3 + i] * o[1] + mc[6 + i] * o[2]);
+        renderer.bindLocal(program, fs, [at[0] + aM * w[0], at[1] + aM * w[1], at[2] + aM * w[2]], aM);
+        // Above the ground's facets by half a grid cell's sag at this level (the skirt's measure).
+        const seg = Math.PI / 2 / 2 ** p.level / (TILE_GRID - 1);
+        gl.uniform1f(u.uLift, 0.5 * seg * seg + 1e-6);
+        tileUvWindow(p.level, p.x, p.y, dr.srcLevel, win);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, stream?.texture(dr.src) ?? null);
+        gl.uniform4f(u.uSrcWin, dr.src % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
+        gl.uniform1f(u.uFade, dr.fade);
+        if (dr.under >= 0) {
+          tileUvWindow(p.level, p.x, p.y, dr.underLevel, win);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, stream?.texture(dr.under) ?? null);
+          gl.uniform4f(u.uUnderWin, dr.under % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
+        }
+        gl.uniform1f(u.uUnderOn, dr.under >= 0 ? 1 : 0);
+        gl.drawElements(gl.TRIANGLES, gridIndexCount, gl.UNSIGNED_SHORT, 0);
+      }
+    }
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   /**

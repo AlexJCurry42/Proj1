@@ -175,7 +175,7 @@ def test_js_fixture_is_current():
     index = json.loads((FIXTURE / "index.json").read_text())
     x = index["channels"]["earthx"]
     assert x["levels"] == [0, 1] and sorted(bt.tile_paths(index, "earthx")) == sorted(
-        str(p.relative_to(FIXTURE)) for p in FIXTURE.rglob("*.png"))
+        str(p.relative_to(FIXTURE)) for p in (FIXTURE / "earthx").rglob("*.png"))
     tile = np.asarray(Image.open(FIXTURE / "earthx/0/0/0_0.png"))
     lights, water, sim = bx.decode(tile)
     assert tile.shape == (256, 256, 3) and lights.max() > 0.3 and 0.2 < water.mean() < 0.9 and sim.max() == 1

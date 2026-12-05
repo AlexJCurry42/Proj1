@@ -118,6 +118,41 @@
     "0": "AgAAAAAA",
     "1": "AAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
    }
+  },
+  "clouds": {
+   "extension": "png",
+   "media_type": "image/png",
+   "colour_space": "none (data: decode without colour conversion)",
+   "encoding": "grey: cloud cover (opacity) of the texel = V / 255 (0 clear, 1 opaque): the source picture's grey value taken as opacity, area-averaged; not a measured optical depth",
+   "date": "2025-03-20",
+   "snapshot": "one moment as the source dates it, not live; any motion the app shows is simulated",
+   "cover_fraction": 0.1654,
+   "source_level_max": 1,
+   "source": {
+    "title": "earth_clouds_test.png",
+    "size": "2048 x 1024",
+    "date": "2025-03-20",
+    "license": "test picture",
+    "credit_id": null,
+    "accuracy": "A made-up test picture: not clouds; its date is made up for the tests."
+   },
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 46202,
+    "1": 131716
+   },
+   "simulated_fraction": null
   }
  }
 }

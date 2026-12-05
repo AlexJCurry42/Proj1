@@ -9,7 +9,7 @@
 // An orbit is a closed polyline on an int32 lattice about the Sun
 // (LATTICE_CHUNK): the exact path, so it stays on the body even close up.
 
-import { GIANT_LOOK, SATURN_HEXAGON } from '../bodies.js';
+import { GIANT_LOOK, SATURN_HEXAGON, EARTH_CLOUDS } from '../bodies.js';
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK, LOCAL_CHUNK } from './chunks.js';
 import { RELIEF_CHUNK } from './relief.js';
 import { ATMOSPHERE_CHUNK } from './atmosphere.js';
@@ -436,7 +436,7 @@ vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float 
  * under). Every variant carries the atmosphere (shaders/atmosphere.js, ATMOSPHERE_CHUNK), switched per body by
  * uAtmOn: the sunlight through the air on the day term (and the glint), then the haze between the ground and the
  * eye (atmAerial) last. Clouds (BODIES-PLAN 9) are one more channel here and one more name in bodystream.js
- * EXTRA_CHANNELS, laid over the lit ground BEFORE atmAerial (the seam is marked in main()).
+ * EXTRA_CHANNELS; they are drawn on their own over the globe (CLOUD_*, below), not hazed by atmAerial yet.
  * @param {{relief?: boolean, earthx?: boolean}} [opts]
  */
 export function tileFragment({ relief = false, earthx = false } = {}) {
@@ -514,3 +514,107 @@ export const TILE_RELIEF_FRAGMENT = tileFragment({ relief: true });
 
 /** Earth's tiled globe when its index lists earthx: night lights and the Sun's glint on water (tileFragment). */
 export const TILE_EARTHX_FRAGMENT = tileFragment({ earthx: true });
+
+// ---------------------------------------------------------------- Clouds and their shadows
+
+const C = EARTH_CLOUDS;
+/** Clouds stay sunlit a little past the ground's terminator: the Sun sets for a cloud top heightKm up when it is
+ * acos(R / (R + h)) below the ground's horizon (about 2.9 degrees for 8 km), i.e. mu0 down to -sin of that. */
+export const CLOUD_SUNSET_MU0 = -Math.sin(Math.acos(6371 / (6371 + C.heightKm)));
+/** The shadow's offset uses the Sun's elevation down to this mu0 (about 3 degrees): lower, the offset stops growing
+ * (and the shadow has faded out: CLOUD_SHADOW_FADE_MU0). */
+export const CLOUD_SHADOW_MIN_MU0 = 0.05;
+/** The light on the clouds is white once the Sun is this high for them (mu0, about 20 degrees), warmer below. */
+export const CLOUD_WHITE_MU0 = 0.35;
+/** A shadow is full once the Sun is this high (mu0) where the cloud is, and fades out to none at the horizon. */
+export const CLOUD_SHADOW_FADE_MU0 = 0.1;
+
+/**
+ * The colour of a cloud top in the scene's units (white Lambert ground under an overhead Sun = 1), from mu0, the
+ * cosine of the Sun's zenith angle at the cloud (JS twin of the GLSL cloudShade): white by day, the light reddened
+ * (EARTH_CLOUDS.twilight) as the Sun sets for it, at night the same trace of light as the ground (NIGHT_LIGHT), so a
+ * cloud over a city at night covers its lights. Illustrative.
+ * @param {number} mu0 @returns {number[]}
+ */
+export function cloudShade(mu0) {
+  const day = Math.min(1, Math.max(0, (mu0 - CLOUD_SUNSET_MU0) / (1 - CLOUD_SUNSET_MU0)));
+  const w = smoothstepJs(CLOUD_SUNSET_MU0, CLOUD_WHITE_MU0, mu0);
+  const light = NIGHT_LIGHT + (1 - NIGHT_LIGHT) * day;
+  return C.twilight.map((t) => (t + (1 - t) * w) * light);
+}
+
+/** How far a cloud's shadow lies from the point under it, km, on the side away from the Sun (JS twin). @param {number} mu0 */
+export const cloudShadowOffsetKm = (mu0) => C.heightKm / Math.max(mu0, CLOUD_SHADOW_MIN_MU0);
+
+/** The share of the direct light a cloud of cover `cover` takes from its shadow (JS twin). @param {number} cover @param {number} mu0 */
+export const cloudShadowDepth = (cover, mu0) => cover * C.shadow * smoothstepJs(0, CLOUD_SHADOW_FADE_MU0, mu0);
+
+/**
+ * Earth's clouds (the tiles' `clouds` channel, layers/bodies.js), drawn in the blended pass over the tiled globe,
+ * depth tested against it, never writing depth. One patch per cloud tile, on the shared grid (no skirt: a skirt
+ * would blend twice), in the CLOUD frame: the body frame turned about its axis by the drift (uBodyRot is cloud frame
+ * -> world). Two draws of the same patches:
+ *  - uShadow 1, first: each grid point moved from the cloud shell (EARTH_CLOUDS.heightKm up) along the Sun's rays down
+ *    to the ground (flat-ground offset heightKm / mu0, mu0 kept above CLOUD_SHADOW_MIN_MU0), so the patch lands where
+ *    its shadow falls and reads its own cover there: the ground darkened by cloudShadowDepth;
+ *  - uShadow 0: the cloud shell itself, its cover as opacity over the ground, lit by cloudShade.
+ * uLift raises both a hair above the ground's facets (half a grid cell's sag at this level, as the skirt's depth).
+ */
+export const CLOUD_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
+in vec3 aPos;           // the patch grid (p, q, skirt); the skirt is not used
+uniform mat3 uBodyRot;  // cloud frame -> world axes
+uniform vec3 uShape;    // (1, 1, c / a)
+uniform mat3 uFace;
+uniform vec4 uBounds;
+uniform vec3 uOrigin;   // the patch origin, cloud frame, units of a
+uniform vec3 uSunCloud; // toward the Sun, cloud frame, unit
+uniform float uHeight;  // the cloud shell's height, units of a
+uniform float uLift;    // a hair above the ground's facets, units of a
+uniform float uShadow;  // 1: the shadow on the ground; 0: the clouds
+out vec2 vPQ;
+out float vMu0;
+void main() {
+  float a = mix(uBounds.x, uBounds.y, aPos.x), b = mix(uBounds.w, uBounds.z, aPos.y);
+  vec3 d = normalize(uFace[0] + tan(0.78539816 * a) * uFace[1] + tan(0.78539816 * b) * uFace[2]);
+  float mu0 = dot(normalize(d / uShape), uSunCloud);
+  vec3 p = d * uShape * (1.0 + uHeight + uLift);
+  if (uShadow > 0.5) {
+    vec3 g = d * uShape * (1.0 + uHeight) - uSunCloud * (uHeight / max(mu0, ${f(CLOUD_SHADOW_MIN_MU0)}));
+    p = normalize(g / uShape) * uShape * (1.0 + uLift);
+  }
+  vPQ = aPos.xy;
+  vMu0 = mu0;
+  gl_Position = projectEye(localToEye(uBodyRot * (p - uOrigin)));
+}
+`;
+
+export const CLOUD_FRAGMENT = `${FRAGMENT_HEAD}
+precision highp sampler2DArray;
+in vec2 vPQ;
+in float vMu0;
+uniform sampler2DArray uSrc;    // the clouds tile (or the ancestor standing in for it)
+uniform sampler2DArray uUnder;  // what it fades in over
+uniform vec4 uSrcWin;           // layer, scale, offsetS, offsetT (bodytiles.js tileUvWindow at the channel's level)
+uniform vec4 uUnderWin;
+uniform float uFade;            // 0: nothing loaded; 1: the tile
+uniform float uUnderOn;         // 1: uUnder holds clouds; 0: clear sky under
+uniform float uShadow;          // 1: the shadow pass
+out vec4 outColour;
+const float SUNSET_MU0 = ${f(+CLOUD_SUNSET_MU0.toFixed(6))};
+const vec3 TWILIGHT = ${v3(C.twilight)};
+float cover(sampler2DArray t, vec4 w) { return texture(t, vec3(w.zw + w.y * vPQ, w.x)).r; }
+vec3 cloudShade(float mu0) {
+  float day = clamp((mu0 - SUNSET_MU0) / (1.0 - SUNSET_MU0), 0.0, 1.0);
+  float w = smoothstep(SUNSET_MU0, ${f(CLOUD_WHITE_MU0)}, mu0);
+  return mix(TWILIGHT, vec3(1.0), w) * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day);
+}
+void main() {
+  float under = uUnderOn > 0.5 ? cover(uUnder, uUnderWin) : 0.0;
+  float c = uFade > 0.0 ? mix(under, cover(uSrc, uSrcWin), uFade) : under;
+  if (uShadow > 0.5) {
+    outColour = vec4(0.0, 0.0, 0.0, c * ${f(C.shadow)} * smoothstep(0.0, ${f(CLOUD_SHADOW_FADE_MU0)}, vMu0));
+  } else {
+    outColour = vec4(cloudShade(vMu0), c);
+  }
+}
+`;

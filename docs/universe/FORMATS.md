@@ -258,7 +258,16 @@ the top: 2 x 2 box averages, of the linear quantities):
 - B: simulated, the fraction of the texel whose lights or water are simulated (filled, not measured),
   B / 255; 0 for measured data and for data derived from measurements by a stated rule. "Real data
   only" leaves out every texel with B > 0. The channel's `simulated_fraction` is filled from B.
-Channel name `clouds` is reserved for later; readers ignore unknown channels.
+Channel `clouds` (Earth only: cloud cover, ONE snapshot; writer builders/bodyclouds.py through
+`bodytiles.py --body earth --clouds`, reader js/universe/bodystream.js selectChannel / resolveExtra and
+shaders/bodies.js CLOUD_*): 8-bit GREY PNG (colour type 0), extension `png`, DATA (no colour conversion).
+Same faces, tiles, borders and level numbering as `color`; its levels are 0..min(colour top, the cloud
+picture's own top level). Per texel: cover = V / 255, the cloud cover (opacity), 0 clear, 1 opaque: the
+source picture's grey value taken as opacity (NASA's Blue Marble cloud mosaic is a white-on-black picture
+made to be laid over the surface map), area-averaged; levels below the top are 2 x 2 box averages. Not a
+measured optical depth. `date` (YYYY, YYYY-MM or YYYY-MM-DD) is the snapshot's date as the source states
+it; the app draws the clouds where they are at that date and, flagged simulated, turns the layer slowly
+about the axis with the app clock ("Real data only" stops it). Unknown channels are ignored by readers.
 There are no per-tile checksums in the index; meta.json carries the index's sha256 and one digest
 over every tile (`tiles_sha256`, above).
 
@@ -282,6 +291,9 @@ earthx adds: "encoding" (text), "lights": {date (the composite's year), relative
   "sources": {"lights": {title, url, sha1, bytes, size, date, license, credit_id, credit, accuracy,
   pinned}, "water": {... as the colour's source when derived, with derived true, rule, accuracy}};
   a body fragment credits every source of every channel and is refused while any is unpinned.
+clouds adds: "encoding" (text), "date" (the snapshot's), "snapshot" (text), "cover_fraction" (mean cover over
+  the sphere), "source_level_max", "source": {title, url, sha1, bytes, size, date, license, credit_id, credit,
+  accuracy, pinned}
 ```
 - Presence bitmap of level L: 6 * 4^L bits, bit k = face * 4^L + y * 2^L + x; bit k is bit (k & 7)
   (least significant first) of byte k >> 3. A set bit means the file exists; the files on disk
@@ -305,4 +317,5 @@ earthx adds: "encoding" (text), "lights": {date (the composite's year), relative
   level-2 faces (or the top level, if lower) as a cross: faces 3, 0, 1, 2 left to right
   (longitude 90 W, 0, 90 E, 180) with face 4 above and face 5 below face 0; with aux also
   `<body>_aux_contact.png`, a hillshade of the same faces (Sun low in the local east); with earthx
-  `earth_earthx_contact.png`, the lights warm on black over dim blue water.
+  `earth_earthx_contact.png`, the lights warm on black over dim blue water; with clouds
+  `earth_clouds_contact.png`, the cover as grey.

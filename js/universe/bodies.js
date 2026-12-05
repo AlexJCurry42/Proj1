@@ -271,6 +271,22 @@ export const ATMOSPHERES = deepFreeze({
 export const SATURN_HEXAGON = deepFreeze({ sides: 6, latDeg: 78, rotationRad: 0.5 });
 
 /**
+ * Earth's clouds (the tiles' `clouds` channel: one real snapshot, its date on the card). The numbers here are
+ * the drawing's, ILLUSTRATIVE, and the card states them (layers/bodies.js cloudsCardNote):
+ * - heightKm: every cloud is drawn on one shell this high above the ground; their shadows fall from it, so a
+ *   shadow lies heightKm / sin(Sun's elevation) away on the side away from the Sun (real cloud tops: about 1 to
+ *   15 km; one height for all);
+ * - driftDegPerDay: the SIMULATED motion: the whole cloud layer turns east about Earth's axis at this rate
+ *   with the app clock, from where the snapshot has it at its date (about 7.7 m/s at the equator, the order of
+ *   real winds; real clouds move with the weather, not as one sheet). "Real data only" stops it: the
+ *   snapshot stays where it was taken;
+ * - shadow: the share of the direct sunlight a fully cloudy column takes from the ground under its shadow
+ *   (the sky's light stays);
+ * - twilight: the colour of sunlight on the clouds as the Sun sets for them (reddened through a long path).
+ */
+export const EARTH_CLOUDS = deepFreeze({ heightKm: 8, driftDegPerDay: 6, shadow: 0.6, twilight: [1.0, 0.56, 0.36] });
+
+/**
  * Planetographic latitude (of the surface normal) at a point of a spheroid
  * with polar/equatorial ratio q = c / a, from its planetocentric direction.
  * @param {readonly number[]} dir  the direction from the centre, body frame (any length)

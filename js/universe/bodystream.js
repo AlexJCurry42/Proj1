@@ -31,8 +31,14 @@
 //    normal, lights and water to none; colour is never held back by them).
 //    Decoded without colour conversion (data, not a picture). setExtras(false)
 //    (or setAux) stops asking for any of them and frees their slots (the
-//    governor's first drop). resolveExtra(channel, ...) serves every channel
-//    alike, so a later one (clouds) is one more name in EXTRA_CHANNELS.
+//    governor's first drop); setExtras(on, channels) does so for some only
+//    (the governor keeps clouds a step longer). resolveExtra(channel, ...)
+//    serves every channel alike;
+//  · `clouds` (Earth's cloud cover, one snapshot) is drawn as its own shell
+//    that turns about the body's axis (layers/bodies.js), so its tiles are
+//    chosen in the shell's own frame: selectChannel(id, 'clouds', ...) runs a
+//    selector of its own, down to the channel's finest level, and
+//    resolveExtra gives each of those tiles, behind the colour like the rest.
 //
 // The GPU side is a small interface (createTileArrays), so the pool, the
 // queue and the stream are unit-tested without a GL context.
@@ -74,7 +80,7 @@ export function tileSlots(tier) {
 /** The key of a tile in the pool and the queue. @param {string} body @param {number} level @param {number} face @param {number} x @param {number} y */
 export const tileKey = (body, level, face, x, y) => `${body}/${level}/${face}/${y}_${x}`;
 /** The data channels streamed behind the colour when an index lists them (FORMATS.md section 6). */
-export const EXTRA_CHANNELS = Object.freeze(['aux', 'earthx']);
+export const EXTRA_CHANNELS = Object.freeze(['aux', 'earthx', 'clouds']);
 /**
  * The key of a data channel's tile. @param {string} body @param {string} channel
  * @param {number} level @param {number} face @param {number} x @param {number} y
@@ -337,7 +343,9 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     load: (key, signal) => fetchImage(/** @type {string} */ (urlOf.get(key)), signal, isExtraKey(key) ? 'data' : 'colour') });
   /** @type {Map<string, number>} */ const readyAt = new Map();      // key -> when it was uploaded
   /** @type {Map<string, number>} */ let wanted = new Map();         // key -> priority, this frame
-  let stamp = 0, fading = false, uploads = 0, lostCount = 0, disposed = false, extrasOn = true, auxGaveWay = 0;
+  let stamp = 0, fading = false, uploads = 0, lostCount = 0, disposed = false, auxGaveWay = 0;
+  /** @type {Set<string>} */ const off = new Set();   // data channels set aside (setExtras)
+  /** @type {Map<string, ReturnType<typeof createTileSelector>>} */ const channelSelectors = new Map();
   /** @type {TileDraw[]} */ let extraDraws = [];   // this frame's data draws, in case a slot one reads gives way to colour
 
   /** @param {string} id @returns {BodyTiles} */
@@ -436,19 +444,24 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     /** What the loaded index says about a body's relief (its aux channel), else null. @param {string} id */
     reliefInfo: (id) => channelInfo(id, 'aux'),
     /**
-     * Every data channel on or off for every body (the governor's first drop, layers/bodies.js). Off: no data
-     * tile is asked for, uploaded or resolved, and every data slot is freed for colour. Back on, they stream again.
-     * @param {boolean} on
+     * Data channels on or off for every body (the governor's drops, layers/bodies.js): every one, or those named.
+     * Off: none of the channel's tiles is asked for, uploaded or resolved, and its slots are freed for colour.
+     * Back on, they stream again.
+     * @param {boolean} on @param {readonly string[]} [channels]
      */
-    setExtras(on) {
-      if (extrasOn === !!on) return;
-      extrasOn = !!on;
-      if (!extrasOn) for (const key of pool.keys()) if (isExtraKey(key)) { pool.release(key); readyAt.delete(key); }
+    setExtras(on, channels = EXTRA_CHANNELS) {
+      for (const ch of channels) {
+        if (!on === off.has(ch)) continue;
+        if (on) { off.delete(ch); continue; }
+        off.add(ch);
+        for (const key of pool.keys()) if (key.includes(`:${ch}/`)) { pool.release(key); readyAt.delete(key); }
+      }
     },
     /** setExtras, by the name relief first had. @param {boolean} on */
     setAux(on) { this.setExtras(on); },
-    extrasOn: () => extrasOn,
-    auxOn: () => extrasOn,
+    /** Whether a data channel is on (none named: every one). @param {string} [channel] */
+    extrasOn: (channel) => (channel ? !off.has(channel) : off.size === 0),
+    auxOn: () => !off.has('aux'),
 
     /** Start a frame: a new stamp for the pool's LRU, an empty want list. A lost context drops every slot. */
     beginFrame() {
@@ -471,6 +484,20 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     select(id, params) {
       const b = bodyOf(id);
       return b.selector.select({ ...params, pixelTarget: budget.pixelTarget, maxLevel: Math.max(0, b.maxLevel) });
+    },
+
+    /**
+     * The tiles of a data channel drawn as a layer of its own (clouds): a selector of its own (the colour's list
+     * stays valid), down to the channel's finest level. Params as select(), in that layer's own frame.
+     * @param {string} id @param {string} channel
+     * @param {Omit<import('./bodytiles.js').SelectParams, 'pixelTarget' | 'maxLevel'>} params
+     */
+    selectChannel(id, channel, params) {
+      const key = `${id}:${channel}`;
+      let sel = channelSelectors.get(key);
+      if (!sel) { sel = createTileSelector(); channelSelectors.set(key, sel); }
+      const max = bodies.get(id)?.extra[channel]?.max ?? 0;
+      return sel.select({ ...params, pixelTarget: budget.pixelTarget, maxLevel: Math.max(0, max) });
     },
 
     /**
@@ -512,7 +539,7 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     resolveExtra(channel, id, level, face, x, y, order, out = { src: -1, srcLevel: 0, fade: 0, under: -1, underLevel: 0 }) {
       out.src = -1; out.under = -1; out.fade = 0; out.srcLevel = 0; out.underLevel = 0;
       const b = bodies.get(id), max = b?.extra[channel]?.max ?? -1;
-      if (!extrasOn || !b || b.state !== 'ready' || max < 0) return out;
+      if (off.has(channel) || !b || b.state !== 'ready' || max < 0) return out;
       extraDraws.push(out);
       for (let l = Math.min(level, max); l >= 0; l--) {
         const k = level - l, ax = x >> k, ay = y >> k;
@@ -599,8 +626,10 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         extras[c] = (extras[c] ?? 0) + 1;
       }
       // aux: every data channel together (the governor drops them together); extras: resident slots per channel.
+      // aux.on: relief and earthx on (the governor's first drop); extrasOff: the channels set aside now.
       return { ...queue.stats(), resident: pool.size(), capacity: pool.capacity, slotsMade: pool.highWater(), evictions: pool.evictions(),
-        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states, aux: { on: extrasOn, resident: aux, gaveWay: auxGaveWay }, extras };
+        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states, aux: { on: !off.has('aux'), resident: aux, gaveWay: auxGaveWay }, extras,
+        extrasOff: [...off] };
     },
 
     dispose() {

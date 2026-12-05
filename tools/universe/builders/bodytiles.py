@@ -31,6 +31,7 @@ and prints the tile count and bytes per level.
   python tools/universe/builders/bodytiles.py --body moon --max-level 3
   python tools/universe/builders/bodytiles.py --body moon --aux --aux-max-level 3 --elevation-sha1 HEX   # + relief
   python tools/universe/builders/bodytiles.py --body earth --earthx     # + night lights, water (bodyearthx.py)
+  python tools/universe/builders/bodytiles.py --body earth --clouds     # + clouds (bodyclouds.py)
   python tools/universe/builders/bodytiles.py --from-file pic.png --name test   # a local equirectangular picture
 
 Planet maps (PLANET_MAPS, BODIES-PLAN items 11 and 12: mercury, venus (radar), venusclouds, mars, jupiter, saturn,
@@ -495,7 +496,7 @@ def fragment(out: Path, body: str, *, log=print) -> Path | None:
         if licence not in licences:
             licences.append(licence)
         if src.get("accuracy"):
-            label = {"color": "", "aux": "Relief: ", "earthx": f"{role.capitalize()}: "}.get(channel, f"{channel}: ")
+            label = {"color": "", "aux": "Relief: ", "earthx": f"{role.capitalize()}: ", "clouds": "Clouds: "}.get(channel, f"{channel}: ")
             if label + src["accuracy"] not in accuracy:
                 accuracy.append(label + src["accuracy"])
     entry = tiles1.describe(folder, {"layer": layer, "license": "; ".join(licences), "credit_ids": credit_ids})
@@ -967,6 +968,13 @@ def planet_tiles(img: np.ndarray, body: str, out: Path, cand: dict, source: dict
                  fill_rgb=None, log=print) -> dict:
     """A planet map (equirectangular, the source's conventions) checked 2:1, shrunk to what its level cap needs,
     turned to the app's frame, its holes measured, and cut under the body's level cap and byte budget."""
+    off = img.shape[1] - 2 * img.shape[0]
+    if off in (-2, -1, 1, 2):
+        # A source a pixel or two off 2:1 (a rounded size, like 21339 x 10670): the seam column is repeated or
+        # dropped; said in the log, an error of under 0.02 degrees of longitude at the seam only.
+        log(f"{body}: {img.shape[1]} x {img.shape[0]} is {abs(off)} px off 2:1; the seam column "
+            f"{'repeated' if off < 0 else 'dropped'} to make it {2 * img.shape[0]} wide")
+        img = np.concatenate([img, img[:, :-off]], axis=1) if off < 0 else img[:, :2 * img.shape[0]]
     if img.shape[1] != 2 * img.shape[0]:
         raise SystemExit(f"{body}: not an equirectangular 2:1 picture: {img.shape[1]} x {img.shape[0]}")
     spec = PLANET_MAPS[body]
@@ -1027,6 +1035,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --from-file: a local water mask (white = water); default: derived from the colour")
     parser.add_argument("--simulated-from-file", type=Path,
                         help="with --from-file: a local mask of simulated lights and water (white = simulated)")
+    parser.add_argument("--clouds", nargs="?", const=True, default=None, metavar="PICTURE",
+                        help="also build Earth's clouds channel (bodyclouds.py); with --from-file, a local cloud picture")
     args = parser.parse_args(argv)
     if args.probe:
         if args.body in ("earth", "moon"):
@@ -1073,6 +1083,9 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--earthx with --from-file needs --lights-from-file")
             earthx(args, img, source, out, Report)
             sheets.append(f"{body}_earthx_contact.png")
+        if args.clouds:
+            from tools.universe.builders import bodyclouds  # noqa: PLC0415
+            sheets.append(bodyclouds.build(args.clouds, body, out, Report, from_file=bool(args.from_file)))
         del img
         if args.aux:
             from tools.universe.builders import bodyrelief  # noqa: PLC0415

@@ -6502,7 +6502,7 @@ function earthxIndex(body, top, xTop, extra = {}) {
 }
 
 await test('earthx: Earth\'s lights and water stream behind the colour through the same generic path as relief (decoded as data, nearest ancestor, given way first); setExtras drops them with aux', async () => {
-  assert.deepEqual([...BS.EXTRA_CHANNELS], ['aux', 'earthx']);
+  assert.deepEqual([...BS.EXTRA_CHANNELS], ['aux', 'earthx', 'clouds']);
   assert.equal(BS.extraKey('earth', 'earthx', 1, 2, 0, 1), 'earth:earthx/1/2/1_0');
   assert.ok(BS.isExtraKey('earth:earthx/1/2/1_0') && BS.isExtraKey(BS.auxKey('moon', 0, 0, 0, 0)) && !BS.isExtraKey(BS.tileKey('earth', 0, 0, 0, 0)));
   assert.ok(!BS.isAuxKey('earth:earthx/1/2/1_0'));
@@ -7082,6 +7082,244 @@ await test('live check: a failed step gives a full report, a passing run one lin
   assert.equal(lc.fmtBytes(1023), '1023 B');
   // Empty: no events at all (the page never got as far as a step).
   assert.equal(lc.buildRunReport([], { error: 'browserType.launch: failed' }).outcome, 'failed');
+});
+
+// ---------------------------------------------------------------- Earth's clouds (BODIES-PLAN item 9)
+// bodystream.js (clouds in EXTRA_CHANNELS, selectChannel, setExtras by channel), layers/bodies.js (snapshotTimeMs,
+// cloudDriftRad, cloudsCardNote, the cloud shell and its shadows in the blended pass, the governor's two steps),
+// shaders/bodies.js (cloudShade, cloudShadowOffsetKm, cloudShadowDepth and their GLSL), bodies.js EARTH_CLOUDS, and the
+// Earth tile fixture's clouds channel (make_clouds.py).
+/** An index with colour 0..top and a clouds channel 0..cTop dated `date`. */
+function cloudsIndex(body, top, cTop, date = '2002-07-15', extra = {}) {
+  const j = fullIndex(body, top), a = fullIndex(body, cTop).channels.color;
+  j.channels.clouds = { ...a, extension: 'png', date, source: { title: 'clouds.jpg', date, license: 'PD',
+    credit: { text: 'Clouds: NASA Blue Marble cloud mosaic.' }, accuracy: 'One moment, not live.' }, ...extra };
+  return j;
+}
+
+await test('clouds: the snapshot\'s date read from the index; the drift turns the layer east at EARTH_CLOUDS.driftDegPerDay from that date with the app clock, and stops under Real data only', async () => {
+  const { snapshotTimeMs, cloudDriftRad, CLOUD_EPOCH_MS } = await import('../js/universe/layers/bodies.js');
+  const { EARTH_CLOUDS } = await import('../js/universe/bodies.js');
+  assert.equal(snapshotTimeMs('2002-07-15'), Date.UTC(2002, 6, 15, 12));
+  assert.equal(snapshotTimeMs('2002-07'), Date.UTC(2002, 6, 1, 12));
+  assert.equal(snapshotTimeMs('2002'), Date.UTC(2002, 0, 1, 12));
+  for (const bad of ['test', 'July 2002', '2002-13', '2002-7-1', null, undefined, 2002]) assert.equal(snapshotTimeMs(bad), null, String(bad));
+  assert.equal(CLOUD_EPOCH_MS, Date.UTC(2000, 0, 1, 12));
+  assert.equal(EARTH_CLOUDS.driftDegPerDay, 6);
+  const t0 = snapshotTimeMs('2025-03-20'), day = 86400000, deg = (r) => r * 180 / Math.PI;
+  assert.equal(cloudDriftRad(t0, t0, false), 0, 'at its date the snapshot is where it was taken');
+  near(deg(cloudDriftRad(t0 + day, t0, false)), 6, 1e-9, 'one day: 6 degrees east');
+  near(deg(cloudDriftRad(t0 + 0.25 * day, t0, false)), 1.5, 1e-9);
+  near(deg(cloudDriftRad(t0 - day, t0, false)), -6, 1e-9, 'before its date: west of it');
+  near(deg(cloudDriftRad(t0 + 40 * day, t0, false)), -120, 1e-9, '240 degrees east is 120 west: kept in (-180, 180]');
+  near(deg(cloudDriftRad(t0 + 30 * day, t0, false)), 180, 1e-9);
+  // Years after the snapshot the angle stays exact enough (doubles) and in range.
+  const r = cloudDriftRad(Date.UTC(2026, 11, 5), snapshotTimeMs('2002-07-15'), false);
+  assert.ok(Math.abs(r) <= Math.PI);
+  // Real data only: no drift at any time.
+  for (const t of [t0, t0 + day, t0 + 400 * day]) assert.equal(cloudDriftRad(t, t0, true), 0);
+  assert.equal(cloudDriftRad(NaN, t0, false), 0, 'no clock, no drift');
+});
+
+await test('clouds: the light on a cloud top (white by day, reddened as the Sun sets for it, dark at night like the ground), the shadow\'s offset away from the Sun and its depth; the GLSL carries the same numbers', async () => {
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const { EARTH_CLOUDS } = await import('../js/universe/bodies.js');
+  const { cloudShade, cloudShadowOffsetKm, cloudShadowDepth, CLOUD_SUNSET_MU0, CLOUD_SHADOW_MIN_MU0, NIGHT_LIGHT } = SH;
+  const noon = cloudShade(1);
+  assert.deepEqual(noon.map((v) => Math.round(v * 1e6) / 1e6), [1, 1, 1], 'overhead Sun: white');
+  const low = cloudShade(Math.sin(3 * Math.PI / 180));
+  assert.ok(low[0] > 1.4 * low[2] && low[0] > low[1] && low[0] < 0.2, `a low Sun: dim and warm: ${low}`);
+  // The Sun sets for a cloud 8 km up about 2.9 degrees after it sets for the ground: lit a little past the ground's terminator.
+  near(Math.asin(-CLOUD_SUNSET_MU0) * 180 / Math.PI, Math.acos(6371 / (6371 + EARTH_CLOUDS.heightKm)) * 180 / Math.PI, 1e-9);
+  assert.ok(cloudShade(-0.02)[0] > NIGHT_LIGHT * 1.05, 'still sunlit just past the ground\'s terminator');
+  const night = cloudShade(-0.3);
+  assert.deepEqual(night.map((v) => +v.toFixed(6)), EARTH_CLOUDS.twilight.map((t) => +(t * NIGHT_LIGHT).toFixed(6)), 'night: a trace of light, no more than the ground');
+  // Brighter as the Sun rises.
+  let prev = -1;
+  for (let mu = -0.2; mu <= 1; mu += 0.05) { const l = cloudShade(mu)[1]; assert.ok(l >= prev, `monotonic at ${mu}`); prev = l; }
+  // Shadow: heightKm / sin(elevation) away, capped where the Sun is about 3 degrees up; full depth once it is high, none at the horizon.
+  near(cloudShadowOffsetKm(1), EARTH_CLOUDS.heightKm, 1e-12);
+  near(cloudShadowOffsetKm(Math.sin(10 * Math.PI / 180)), 46.07, 0.01);
+  near(cloudShadowOffsetKm(0.01), EARTH_CLOUDS.heightKm / CLOUD_SHADOW_MIN_MU0, 1e-9);
+  near(cloudShadowDepth(1, 0.5), EARTH_CLOUDS.shadow, 1e-12);
+  near(cloudShadowDepth(0.5, 0.5), EARTH_CLOUDS.shadow / 2, 1e-12);
+  assert.equal(cloudShadowDepth(1, 0), 0);
+  assert.equal(cloudShadowDepth(1, -0.3), 0, 'no shadow on the night side');
+  const V = SH.CLOUD_VERTEX, F = SH.CLOUD_FRAGMENT;
+  assert.ok(V.includes('uniform float uShadow;') && V.includes(`uHeight / max(mu0, ${CLOUD_SHADOW_MIN_MU0})`) && V.includes('uniform mat3 uBodyRot;'));
+  assert.ok(F.includes(`const float SUNSET_MU0 = ${+CLOUD_SUNSET_MU0.toFixed(6)};`) && F.includes(`c * ${EARTH_CLOUDS.shadow} * smoothstep(0.0, ${SH.CLOUD_SHADOW_FADE_MU0}`));
+  assert.ok(F.includes('outColour = vec4(cloudShade(vMu0), c);'), 'the cover is the opacity');
+  // The tiled globe's programs are unchanged by the clouds (drawn on their own).
+  assert.ok(!SH.TILE_EARTHX_FRAGMENT.includes('uShadow') && !SH.TILE_FRAGMENT.includes('uShadow'));   // the ground programs draw no clouds (only a comment names them)
+});
+
+await test('clouds: they stream behind the colour through the generic data path; their tiles are chosen in the cloud layer\'s own frame (selectChannel); setExtras by channel keeps them while relief and earthx are dropped', async () => {
+  let t = 0;
+  /** @type {string[]} */ const fetched = [];
+  const s = BS.createTileStream({ tier: 'desktop', gpu: fakeGpu(), now: () => t, fetchJson: async () => cloudsIndex('earth', 2, 1),
+    fetchImage: async (url, signal, kind) => { fetched.push(`${kind} ${url}`); return {}; } });
+  s.setSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64) }]);
+  s.activate('earth');
+  await settle();
+  assert.ok(s.hasChannel('earth', 'clouds') && !s.hasChannel('earth', 'earthx'));
+  assert.equal(s.channelInfo('earth', 'clouds').maxLevel, 1);
+  assert.equal(s.channelJson('earth', 'clouds').date, '2002-07-15');
+  const R = 6378137;
+  const params = { radius: R, eye: [1.3 * R, 0, 0], forward: [-1, 0, 0], fovY: 0.8, aspect: 1, viewportPx: 1000 };
+  // Close in, the colour wants level 2 while the cloud layer stops at its finest level, 1; both lists stay valid together.
+  const col = s.select('earth', params);
+  const colMax = Math.max(...col.level.subarray(0, col.count));
+  const cl = s.selectChannel('earth', 'clouds', params);
+  const clLevels = [...cl.level.subarray(0, cl.count)];
+  assert.ok(colMax === 2 && Math.max(...clLevels) === 1 && cl.count > 0, `colour to 2, clouds to 1: ${colMax} ${clLevels}`);
+  assert.equal(Math.max(...col.level.subarray(0, col.count)), 2, 'the colour list is not overwritten by the clouds\' selection');
+  // The cloud layer's own frame: turned 90 degrees, it selects around a different face.
+  const turned = s.selectChannel('earth', 'clouds', { ...params, eye: [0, -1.3 * R, 0], forward: [0, 1, 0] });
+  assert.ok([...turned.face.subarray(0, turned.count)].includes(3) && !clLevels.includes(undefined));
+  s.selectChannel('earth', 'clouds', params);   // the list is the selector's own, reused: back to the first view
+  assert.ok(!([...cl.face.subarray(0, cl.count)].includes(3)));
+  for (let i = 0; i < 10; i++) {
+    s.beginFrame();
+    for (let k = 0; k < cl.count; k++) s.resolveExtra('clouds', 'earth', cl.level[k], cl.face[k], cl.x[k], cl.y[k], k);
+    s.endFrame();
+    await settle();
+    t += 1000;
+  }
+  assert.ok(fetched.some((f) => /^data T\/earth\/clouds\/1\/0\//.test(f)) && fetched.every((f) => /^(data|colour) /.test(f)) &&
+    fetched.filter((f) => /clouds/.test(f)).every((f) => f.startsWith('data ')), `clouds decoded as data: ${fetched.slice(0, 4)}`);
+  assert.ok(!fetched.some((f) => /clouds\/2\//.test(f)), 'no clouds level the index does not hold');
+  assert.ok(s.stats().extras.clouds > 0);
+  // The governor's first step: relief and earthx off, clouds kept.
+  s.setExtras(false, ['aux', 'earthx']);
+  assert.deepEqual([s.extrasOn('clouds'), s.extrasOn('earthx'), s.extrasOn(), s.auxOn()], [true, false, false, false]);
+  assert.ok(s.stats().extras.clouds > 0, 'cloud slots kept');
+  s.beginFrame();
+  const kept = s.resolveExtra('clouds', 'earth', cl.level[0], cl.face[0], cl.x[0], cl.y[0], 0);
+  s.endFrame();
+  assert.ok(kept.src >= 0);
+  // The second step: clouds off too, their slots freed, nothing resolved.
+  s.setExtras(false, ['clouds']);
+  assert.deepEqual([s.stats().extras.clouds, s.stats().extrasOff.sort()], [0, ['aux', 'clouds', 'earthx']]);
+  s.beginFrame();
+  assert.equal(s.resolveExtra('clouds', 'earth', cl.level[0], cl.face[0], cl.x[0], cl.y[0], 0).src, -1);
+  s.endFrame();
+  s.setExtras(true);
+  assert.ok(s.extrasOn() && s.extrasOn('clouds'));
+  s.dispose();
+});
+
+await test('clouds: the layer draws them in the blended pass, shadows first then the lit shell, turned by the drift (cloud frame -> world); Real data only stops the drift; the governor drops shadows, then clouds; the card names the snapshot, its date and credit, and flags the motion', async () => {
+  const { createBodiesLayer, cloudsCardNote, RELIEF_DROP_SCALE, CLOUD_DROP_SCALE, snapshotTimeMs } = await import('../js/universe/layers/bodies.js');
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const noop = () => {};
+  /** @type {string[]} */ let used = [];
+  /** @type {Record<string, any>} */ let set = {};
+  /** @type {number[]} */ let shadowDraws = [];
+  let lastShadow = -1;
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false
+    : k === 'useProgram' ? (h) => used.push(h.name) : k === 'drawElements' ? () => { if (used.at(-1) === 'clouds') shadowDraws.push(lastShadow); }
+      : /^uniform/.test(String(k)) ? (loc, ...v) => { if (loc) { set[loc] = v; if (loc === 'clouds.uShadow') lastShadow = v[0]; } } : noop) });
+  const renderer = /** @type {any} */ ({ gl, vertexArray: () => ({}), buffer: () => ({}), free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop,
+    program: (vs, fs) => {
+      const name = fs === SH.CLOUD_FRAGMENT ? 'clouds' : fs === SH.TILE_FRAGMENT ? 'tile' : 'other';
+      return { handle: { name }, attributes: {}, uniforms: new Proxy({}, { get: (t, k) => `${name}.${String(k)}` }) };
+    } });
+  const R = 6378137, DAY = 86400000;
+  const t0 = snapshotTimeMs('2002-07-15');
+  const FS = { eye: [2 * R, 0, 0], d: 2 * R, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1, time: t0 + DAY };
+  const make = async (index) => {
+    const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(), fetchJson: async () => index, fetchImage: async () => ({}) } }));
+    layer.init(renderer);
+    layer.setTileSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64), simulated: false, license: 'PD', credits: ['NASA'] }]);
+    layer.setState({ positionsM: { sun: [0, 1.5e11, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0] }, orbitsAu: {} });
+    for (let i = 0; i < 20; i++) { layer.prepare(FS); await settle(); }
+    return layer;
+  };
+  const draw = (layer, fs = FS) => {
+    layer.prepare(fs);
+    used = []; set = {}; shadowDraws = [];
+    layer.opaque(fs, { kind: 'opaque', depthOnly: false });
+    layer.lines(fs, { kind: 'lines' });
+  };
+  // No clouds channel: nothing of this; Earth as before.
+  let layer = await make(fullIndex('earth', 1));
+  draw(layer);
+  assert.ok(used.includes('tile') && !used.includes('clouds'), `no clouds: ${used}`);
+  assert.equal(layer.tiles().frame.clouds, 0);
+  assert.doesNotMatch(layer.cardNote('earth'), /Clouds/);
+  layer.dispose();
+  // With clouds: the ground by its own program, then in the blended pass the shadows (uShadow 1), then the clouds (uShadow 0).
+  layer = await make(cloudsIndex('earth', 1, 1));
+  draw(layer);
+  assert.ok(used.includes('tile') && used.lastIndexOf('clouds') > used.indexOf('tile'), `the ground, then the clouds (the air's rim after them): ${used}`);
+  const fr = layer.tiles().frame;
+  assert.ok(fr.clouds > 0 && fr.cloudsOwn === fr.clouds && fr.cloudShadows === true, JSON.stringify(fr));
+  const n = shadowDraws.length / 2;
+  assert.ok(n > 0 && shadowDraws.slice(0, n).every((v) => v === 1) && shadowDraws.slice(n).every((v) => v === 0), `shadows first: ${shadowDraws}`);
+  // One day after the snapshot: turned 6 degrees east. Earth's frame here is the world's: uBodyRot is Rz(6 deg).
+  near(fr.cloudDriftDeg, 6, 1e-9);
+  const c6 = Math.cos(6 * Math.PI / 180), s6 = Math.sin(6 * Math.PI / 180);
+  assert.deepEqual(set['clouds.uBodyRot'][1].map((v) => Math.round(v * 1e9) / 1e9), [c6, s6, 0, -s6, c6, 0, 0, 0, 1].map((v) => Math.round(v * 1e9) / 1e9));
+  // The Sun (along world +y) in the cloud frame: turned back by the drift.
+  assert.deepEqual(set['clouds.uSunCloud'].map((v) => Math.round(v * 1e6) / 1e6), [s6, c6, 0].map((v) => Math.round(v * 1e6) / 1e6));
+  near(set['clouds.uHeight'][0], 8 / 6378.137, 1e-9);
+  assert.deepEqual([set['clouds.uSrc'], set['clouds.uUnder']], [[0], [1]]);
+  // The card: the snapshot, its date, its credit, the motion flagged simulated, the height illustrative.
+  let card = layer.cardNote('earth');
+  assert.match(card, / Clouds: NASA Blue Marble cloud mosaic, one snapshot of 2002-07-15, not live\. Their slow drift \(the whole layer turning east about Earth's axis at 6 degrees a day with the app clock, from where the snapshot has them\) is simulated motion, not data\. Their shadows are computed for clouds taken to be 8 km high \(illustrative\), so they fall beside each cloud on the side away from the Sun\. One moment, not live\.$/);
+  // Real data only: the drift stops (the snapshot at its real place); the clouds stay (they are data).
+  layer.setRealOnly(true);
+  draw(layer);
+  assert.equal(layer.tiles().frame.cloudDriftDeg, 0);
+  assert.deepEqual(set['clouds.uBodyRot'][1], [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+  assert.ok(used.includes('clouds'), 'the clouds are drawn under Real data only');
+  card = layer.cardNote('earth');
+  assert.match(card, /Real data only: they do not move; the snapshot is shown where it was taken\./);
+  assert.doesNotMatch(card, /simulated motion/);
+  layer.setRealOnly(false);
+  // Ten days on: 60 degrees.
+  draw(layer, { ...FS, time: t0 + 10 * DAY });
+  near(layer.tiles().frame.cloudDriftDeg, 60, 1e-9);
+  // The governor, first step: shadows go (with relief and earthx), the clouds stay.
+  layer.setGovernorScale(RELIEF_DROP_SCALE + 0.1);
+  draw(layer);
+  assert.ok(used.includes('clouds') && shadowDraws.length > 0 && shadowDraws.every((v) => v === 0), `no shadow draw: ${shadowDraws}`);
+  assert.ok(layer.tiles().frame.cloudShadows === false && layer.tiles().extras.clouds > 0);
+  assert.match(layer.cardNote('earth'), /Their shadows are set aside for now to keep the frame rate\./);
+  // Second step: the clouds go too, their slots freed; the colour stays.
+  layer.setGovernorScale(CLOUD_DROP_SCALE + 0.1);
+  draw(layer);
+  assert.ok(!used.includes('clouds') && layer.tiles().extras.clouds === 0 && layer.tiles().frame.clouds === 0);
+  assert.ok(layer.tiles().frame.own + layer.tiles().frame.ancestor === layer.tiles().frame.patches);
+  assert.match(layer.cardNote('earth'), /Clouds: .* Set aside for now to keep the frame rate \(they return when the device keeps up\)\./);
+  layer.setGovernorScale(1);
+  for (let i = 0; i < 10; i++) { layer.prepare(FS); await settle(); }
+  draw(layer);
+  assert.ok(used.includes('clouds') && layer.tiles().frame.cloudShadows, 'back at full scale: clouds and shadows again');
+  layer.dispose();
+  // An index without a readable date: the card says so (to verify), and the drift counts from J2000.
+  assert.match(cloudsCardNote({ source: { title: 'k.png', license: 'test picture' }, date: 'test' }, { realOnly: false, shadows: true, dropped: false }),
+    /^Clouds: k\.png \(test picture\), one snapshot of an unstated date \(to verify\), not live\. /);
+});
+
+await test('clouds: the Earth tile fixture (make_clouds.py) lists clouds beside the colour and earthx: grey PNG data tiles, levels 0 and 1, a stated (made-up) date and the test licence; its meta entry names it', async () => {
+  const { createHash } = await import('node:crypto');
+  const { snapshotTimeMs } = await import('../js/universe/layers/bodies.js');
+  const entry = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/meta-tiles.json', import.meta.url), 'utf8')).tiles[0];
+  const bytes = readFileSync(new URL('./fixtures/universe-tiles/earth/index.json', import.meta.url));
+  assert.equal(entry.sha256, createHash('sha256').update(bytes).digest('hex'));
+  const json = JSON.parse(bytes.toString('utf8'));
+  const idx = BT.parseIndex(json);
+  assert.deepEqual([idx.maxLevel('color'), idx.maxLevel('earthx'), idx.maxLevel('clouds'), idx.extension('clouds')], [1, 1, 1, 'png']);
+  const c = json.channels.clouds;
+  assert.deepEqual([c.date, c.source.license, c.simulated_fraction, snapshotTimeMs(c.date)], ['2025-03-20', 'test picture', null, Date.UTC(2025, 2, 20, 12)]);
+  assert.ok(/not a measured optical depth/.test(c.encoding) && c.cover_fraction > 0 && c.cover_fraction < 0.5);
+  const files = readdirSync(new URL('./fixtures/universe-tiles/earth/clouds', import.meta.url), { recursive: true }).filter((f) => /\.png$/.test(String(f)));
+  assert.equal(files.length, 30);
+  // An 8-bit grey PNG (colour type 0), 256 x 256.
+  const png = readFileSync(new URL('./fixtures/universe-tiles/earth/clouds/0/0/0_0.png', import.meta.url));
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25]], [256, 256, 8, 0]);
+  assert.equal(entry.count, 90, 'colour, earthx and clouds: 30 tiles each');
 });
 
 // ------------------------------------------------------------- summary ---
