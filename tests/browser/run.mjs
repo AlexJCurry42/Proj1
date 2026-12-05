@@ -7723,7 +7723,9 @@ await scenario('universe map: the Milky Way disc is one continuous illustrative 
 // tiles load, the level-0 parents standing in while the level-1 tiles are held back; the same view drawn
 // from the tiles is sharper than from the far picture (the fixture build's 128 px one) by a measure the far
 // picture fails; across a face edge (longitude 45) and a tile edge (longitude 0) the picture runs on with no
-// seam. EARTH_TILES_SHOTS=<folder> also writes far, mid and close pictures.
+// seam. The fixture's meta.json is served with the `tiles` list of tests/fixtures/universe-tiles/meta-tiles.json
+// (tiles1.py describe() of the fixture folder), so the app streams Earth because meta.json names it, from the
+// index it names, checked against its sha256. EARTH_TILES_SHOTS=<folder> also writes far, mid and close pictures.
 await scenario('universe map: the tiled Earth: first open asks for no tile; close up its tiles load, parents standing in meanwhile, sharper than the far picture, with no seam at a tile or a face edge', async () => {
   const DATE = '2025-03-20T10:40:00Z', R = 6378137;
   const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
@@ -7733,6 +7735,10 @@ await scenario('universe map: the tiled Earth: first open asks for no tile; clos
   const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1,
     beforeGoto: async (c) => {
       await routeUniverseFixture(c);
+      const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+      meta.tiles = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles;
+      const metaBody = JSON.stringify(meta);
+      await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
       c.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
       // Registered last, so it answers before the fixture's route.
       await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
@@ -7870,12 +7876,50 @@ await scenario('universe map: the tiled Earth: first open asks for no tile; clos
     await until('close up', (x) => x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 && x.inFlight === 0);
     await shoot('close', await read());
     assert(tileRequests.every((p) => /^\/universe\/tiles\/earth\//.test(p)), 'only Earth\'s tiles were asked for');
+    assert(tileRequests.filter((p) => p === '/universe/tiles/earth/index.json').length === 1, `the index meta.json names, asked for once: ${tileRequests.filter((p) => !/\/color\//.test(p)).join(', ')}`);
+    assert((await tiles()).bodies.moon === undefined, 'the Moon, which meta.json does not name, was never looked for');
     assert(!tileRequests.some((p) => /\/color\/[2-9]\//.test(p)), 'no level the index does not hold');
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally {
     for (const r of held.splice(0)) r();
     await ctx.close();
   }
+});
+
+// The same approach to Earth on the fixture build as published, whose meta.json names no tiles: the tile stream
+// asks for nothing (no index, no 404), and Earth stays its picture.
+await scenario('universe map: the tiled Earth: no tiles request when meta names none', async () => {
+  const R = 6378137;
+  /** @type {string[]} */ const tileRequests = [];
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1,
+    beforeGoto: async (c) => {
+      await routeUniverseFixture(c);
+      c.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
+    } });
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    const debug = () => page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug());
+    const meta = await page.evaluate(async () => (await fetch('universe/meta.json')).json());
+    assert(meta.tiles === undefined, 'the fixture build names no tiles');
+    let d;
+    for (let i = 0; i < 80 && !(d = await debug()).data?.totalBytes; i++) await page.waitForTimeout(125);
+    const set = async (dist) => { await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), { focus: [0, 0, 0], logD: Math.log10(dist), yaw: 0.4, pitch: 0.1 }); await page.waitForTimeout(400); };
+    await set(20 * R);
+    d = await debug();
+    const k = d.earth.r * 20 * R;
+    for (const px of [480, 900]) {
+      await set(k / px);
+      d = await debug();
+      assert(d.earth.r > 400, `Earth is ${d.earth.r} px in radius`);
+    }
+    await page.waitForTimeout(1000);
+    d = await debug();
+    console.log(`      Earth at ${d.earth.r.toFixed(0)} px: tile requests ${tileRequests.length}, tile stream ${JSON.stringify(d.layers.bodies.tiles.bodies)}, patches ${d.layers.bodies.tiles.frame.patches}`);
+    assert(tileRequests.length === 0, `no tiles request when meta names none: ${tileRequests.join(', ')}`);
+    assert(Object.keys(d.layers.bodies.tiles.bodies).length === 0 && d.layers.bodies.tiles.frame.patches === 0, `no body is streamed: ${JSON.stringify(d.layers.bodies.tiles)}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await ctx.close(); }
 });
 
 // ---------------------------------------------------------------- done ---

@@ -8,24 +8,19 @@ Read first, in this order: `docs/STATUS.md` (the truth, 40 lines max), the dated
 of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands, WebKit install),
 `docs/handoff/wip/README.md`.
 
-## State on 5 December 2026 (end of the fourth chat of the day)
-- LIVE: v143 (`c912b48`), deployed 04:06 UTC on the owner's word. First live check crashed on WebKit (first
-  visit, "Target crashed"), repeat passed; owner: keep v143. Cause unproven, not reproduced locally (8 tries).
-  tests/live-check.mjs now prints a heartbeat and a crash report (exit 3): it only helps when dispatched RIGHT
-  AFTER a deploy, so dispatch live-check.yml as soon as the next release has deployed, and read it.
-- Development: v147 (`0c5d263` or later). v144/v145 Saturn's globe (owner: "looks good"), v146 ring edges to
-  the NSSDC page, v147 Milky Way glow (owner: good, except the measured stars at the galaxy rung).
-  No Checks run has been read on v144-v147: read the newest one first.
-- v148: measured stars dimmed at the galaxy rung (merged; pictures sent; owner's verdict awaited).
-- v149 (merged in chat 4, owner asked "finish Earth, finish the Moon"): tile stream + tiled globe proven on an
-  Earth FIXTURE; Moon relief data path and shading module merged, not wired. NEXT for both: (1) publishing
-  path for tiles1 (bodytiles.py manifest fragment, gather/publish.py) then build + publish Earth and Moon;
-  (2) wire relief.js into the tiled globe (STATUS "Now"); (3) verify the LOLA pin on a runner. Pictures of the
-  fixture Earth were sent; the owner has not judged them. No engineer is running.
-- Runner check dispatched, NOT read: universe-dev.yml rings.py --check-boundaries (after v146). Expect the
-  four main edges to pass and the gap centres (Encke, Keeler, Colombo, Huygens, F) to fail: the page lists
-  gaps by inner edge; rings.py should print labels and sub-1000 numbers so they can be converted, not guessed.
-- This session may push to development (owner). Read `docs/handoff/BODIES-PLAN.md` after STATUS.md.
+## State on 5 December 2026 (end of the fifth chat of the day)
+- LIVE: v143 (`c912b48`), unchanged. The WebKit first-visit crash (live check) is still the next engineer
+  item by the owner's word; the live check must be dispatched RIGHT AFTER the next deploy and read.
+- Development: v151. v150 ring gaps as inner edge + width (all 16 edges verified on the NSSDC page, run
+  47484755665; owner on the unsourced widths: "I dont care about the source": closed). Tile publishing path
+  merged; v151 the app draws a body from tiles only when meta.json names it (proven on the fixture, both
+  engines; picture of the tiled fixture Earth and the real Earth contact sheet sent, no verdict yet).
+- Checks: v149 green. v150 (`0fb0fa0`) was in progress, never read. Nothing read on v151: read the newest.
+- Earth tiles: built on a runner (run 47485540832). A PUBLISH run (universe-build.yml, scripts
+  "tools/universe/builders/bodytiles.py --body earth --log-images", publish true) was dispatched after v151:
+  read it; it commits to development, so PULL before the next push. Then the Moon the same way, publish
+  false first (518 MB source, 120-minute job: may not fit). reuse_runs accepts only universe-dev.yml runs.
+- This session may push to development (owner, each chat asks again). No engineer is running; wip/ is empty.
 
 ## The owner's rules
 1. Stay under ~150k tokens; near it, update STATUS.md, HANDOFF.md and this file and ask for a new chat. One
@@ -47,13 +42,14 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 10. Whenever you need something from the owner, ask with multiple-choice options.
 
 ## Next items, in order (the owner's choices)
-1. Read Checks on the development tip and the ring boundary run; tell the owner.
-2. Measured stars at the galaxy rung (above): finish or re-brief; pictures to the owner; then ask (multiple
-   choice) whether the tip goes live once green. After the deploy: live check at once (crash evidence).
-3. Ring gap centres against the NSSDC page (small; Sonnet).
-4. Real Saturn map: the Commons probe found none; try other searches (globes.py --probe) or a NASA PIA product.
-5. Bodies item 4 (tile stream), then 5 (first sharp Earth and Moon), then moons (BODIES-PLAN item 16), then
-   the rest of STATUS.md "Next items". Phone cost of the Saturn stand-in and the glow is unmeasured (item 15).
+1. Read Checks on the development tip and the Earth publish run; pull; tell the owner.
+2. Moon tiles: build (publish false), read, publish. Then one picture of the REAL tiled Earth and Moon in the
+   app (dev site or a local run on the published data) to the owner.
+3. WebKit first-visit crash on the live site (one engineer, diagnosis first).
+4. Wire Moon relief (relief.js) into the tiled globe; verify the LOLA pin (universe-dev.yml bodyrelief.py --probe).
+5. Ask (multiple choice): verdicts on v148 (measured stars dimming) and the Earth pictures; whether the tip
+   goes live once green. After any deploy: live check at once.
+6. Real Saturn map (globes.py --probe, or a NASA PIA product); moons (BODIES-PLAN item 16); STATUS "Next items".
 
 ## Waiting on the owner (remind, do not work around)
 Require "All checks passed" on the live branch (Settings > Branches); Pages source = GitHub Actions

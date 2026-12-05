@@ -106,6 +106,46 @@ function checkFile(f, seen) {
   if (f.simulated !== SIMULATED_LAYERS.includes(f.layer)) fail(`${where}: simulated flag and layer disagree`);
 }
 
+/** The format of a body's surface tiles (FORMATS.md section 6). */
+export const TILES_FORMAT = 'tiles1';
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/** @param {any} t  an untrusted tiles entry @param {Set<string>} bodies */
+function checkTiles(t, bodies) {
+  const where = `tiles entry ${JSON.stringify(t?.id)}`;
+  const body = typeof t?.body === 'string' && /^[a-z][a-z0-9]*$/.test(t.body) ? t.body : fail(`${where}: bad body`);
+  if (bodies.has(body)) fail(`${where}: a second tiles entry for ${body}`);
+  bodies.add(body);
+  // One entry per layer <body>_tiles; its index sits in the fixed folder tiles/<body>/ beside meta.json.
+  if (t.layer !== `${body}_tiles` || t.id !== t.layer) fail(`${where}: id and layer must be ${body}_tiles`);
+  if (t.format !== TILES_FORMAT) fail(`${where}: unknown format ${JSON.stringify(t.format)}`);
+  // The index's own name is meta.json's to give (no file name in the engine); it must stay in its body's folder.
+  if (typeof t.path !== 'string' || !/^tiles\/[a-z][a-z0-9]*\/[\w.-]+$/.test(t.path) || !t.path.startsWith(`tiles/${body}/`) ||
+    t.path.endsWith('/..') || t.path.endsWith('/.')) fail(`${where}: bad path`);
+  for (const k of ['bytes', 'count', 'tile_bytes']) if (!Number.isInteger(t[k]) || t[k] <= 0) fail(`${where}: ${k} must be a positive integer`);
+  for (const k of ['sha256', 'tiles_sha256']) if (!HEX64.test(t[k] || '')) fail(`${where}: ${k} must be 64 hex digits`);
+  if (typeof t.simulated !== 'boolean') fail(`${where}: simulated must be true or false`);
+  if (typeof t.license !== 'string' || !t.license) fail(`${where}: no license`);
+  if (!Array.isArray(t.credit_ids) || !t.credit_ids.every((/** @type {unknown} */ c) => typeof c === 'string' && c)) fail(`${where}: credit_ids must be a list of ids`);
+}
+
+/**
+ * The bodies meta.json names surface tiles for, each with what the tile stream and the card need: where its
+ * index is (`path` against meta.json's own URL, not `base`: the folders live at a fixed place), the index's
+ * sha256 (checked as every data file's is), whether the map is simulated, its licence and its credits
+ * (credit_ids resolved through `credits` to their short names, as the card's "Measured by" line does).
+ * @param {Meta} meta @param {string} metaUrl  the absolute URL meta.json was fetched from
+ * @returns {import('../types/providers.js').TileSource[]}
+ */
+export function tileSources(meta, metaUrl) {
+  const credits = meta.credits ?? {};
+  return (meta.tiles ?? []).map((t) => Object.freeze({
+    id: t.id, layer: t.layer, body: t.body, url: new URL(t.path, metaUrl).href, bytes: t.bytes, sha256: t.sha256, count: t.count,
+    simulated: t.simulated, license: t.license, creditIds: Object.freeze([...t.credit_ids]),
+    credits: Object.freeze(t.credit_ids.map((id) => credits[id]?.short).filter((s) => typeof s === 'string' && s !== ''))
+  }));
+}
+
 /**
  * Check a parsed meta.json and return it deeply frozen. Throws with the
  * reason on anything the engine cannot rely on: a build that fails here is
@@ -137,6 +177,12 @@ export function readMeta(json) {
   if (!Array.isArray(json.files)) fail('no files list');
   const seen = new Set();
   for (const f of json.files) checkFile(f, seen);
+  // The bodies' surface tiles (FORMATS.md section 6): absent in a build that publishes none.
+  if (json.tiles !== undefined) {
+    if (!Array.isArray(json.tiles)) fail('tiles must be a list');
+    const bodies = new Set();
+    for (const t of json.tiles) checkTiles(t, bodies);
+  }
   for (const f of json.files) {
     if (f.tier === null && json.files.some((/** @type {any} */ g) => g !== f && g.layer === f.layer)) fail(`files entry ${JSON.stringify(f.id)}: an untiered file must be its layer's only file`);
   }

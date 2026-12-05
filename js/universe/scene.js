@@ -173,6 +173,8 @@ export function createScene(renderer) {
       bodies.setRealOnly(realOnly);
       milkyWayGlow.setRealOnly(realOnly);
     },
+    setTiles: (list) => bodies.setTileSources(list),
+    setGovernorScale: (scale) => bodies.setGovernorScale(scale),
     approachOpen: (layer) => layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX,
     cardNotes(markerId) {
       const surface = bodies.cardNote(markerId === 'home:earth' ? 'earth' : markerId.replace(/^body:/, ''));   // a tiled globe's map

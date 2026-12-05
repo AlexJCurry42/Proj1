@@ -47,7 +47,7 @@ import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, ope
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SCENE_APPROACH_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
-import { META_URL, readMeta, planFiles, createLoadSession, isMilkyWayRegionJob, WEB_FILL, WEB_REAL } from './data.js';
+import { META_URL, readMeta, planFiles, createLoadSession, isMilkyWayRegionJob, tileSources, WEB_FILL, WEB_REAL } from './data.js';
 import { milkyWayFade } from './galaxymodel.js';
 import { latticeOf } from './layer.js';
 import { createFetchLoader } from './loader.js';
@@ -561,6 +561,8 @@ async function startData() {
   try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
   metaAccuracy = meta.accuracy && typeof meta.accuracy === 'object' ? /** @type {Record<string, string>} */ (meta.accuracy) : null;
   metaManifest = meta;
+  // The bodies' surface tiles: only the bodies meta.json names are streamed, from the index it names.
+  scene.setTiles(tileSources(meta, metaUrl));
   const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...SCENE_OTHER_LAYERS, ...MARKER_LAYERS, ...SCENE_APPROACH_LAYERS];
   const wanted = new Set(order);
   const { jobs } = planFiles(meta, { metaUrl, tier, layerOrder: order });
@@ -821,6 +823,8 @@ function frame() {
     lastFrameMs = now;
     lastViewKey = viewKey;
     lastFs = camera.frameState(renderer.viewport(), { time: appNow().getTime(), sunM });
+    // The tiles' share follows the points' (tiles on screen go as 1 / texel size squared).
+    scene.setGovernorScale(1 / Math.sqrt(governor.scale?.() ?? 1));
     const plan = renderer.frame(lastFs, scene.layers, governor.budget({ moving }));
     stats.frames++;
     webDemand();

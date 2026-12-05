@@ -6033,9 +6033,10 @@ await test('bodystream: a loading tile shows its nearest loaded ancestor (or the
   let t = 0, fetched = [], indexAsked = 0;
   /** @type {Map<string, () => void>} */ const release = new Map();
   const gpu = fakeGpu();
-  const s = BS.createTileStream({ tier: 'desktop', gpu, base: 'T/', now: () => t,
+  const s = BS.createTileStream({ tier: 'desktop', gpu, now: () => t,
     fetchJson: async (url) => { indexAsked++; assert.equal(url, 'T/earth/index.json'); return fullIndex('earth', 2); },
     fetchImage: (url) => { fetched.push(url); return new Promise((resolve) => release.set(url, () => resolve({ url }))); }, closeImage: () => {} });
+  s.setSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64) }]);
   assert.equal(indexAsked, 0, 'nothing is asked for before activate');
   assert.equal(s.activate('earth'), 'index');
   await settle();
@@ -6091,8 +6092,9 @@ await test('bodystream: a loading tile shows its nearest loaded ancestor (or the
 await test('bodystream: uploads are capped per frame, and only the tiles still wanted are uploaded', async () => {
   const gpu = fakeGpu();
   const closed = [];
-  const s = BS.createTileStream({ tier: 'phone', gpu, base: 'T/', now: () => 0, fetchJson: async () => fullIndex('moon', 1),
+  const s = BS.createTileStream({ tier: 'phone', gpu, now: () => 0, fetchJson: async () => fullIndex('moon', 1),
     fetchImage: async (url) => ({ url }), closeImage: (im) => closed.push(im) });
+  s.setSources([{ body: 'moon', url: 'T/moon/index.json', sha256: '0'.repeat(64) }]);
   s.activate('moon');
   await settle();
   s.beginFrame();
@@ -6115,7 +6117,8 @@ await test('bodystream: uploads are capped per frame, and only the tiles still w
 
 await test('bodystream: the level of detail follows the selector: finer close up, coarse far away, coarser on a phone (2 px) than a desktop (1 px)', async () => {
   const make = async (tier) => {
-    const s = BS.createTileStream({ tier, gpu: fakeGpu(), base: 'T/', fetchJson: async () => fullIndex('earth', 6), fetchImage: () => new Promise(() => {}) });
+    const s = BS.createTileStream({ tier, gpu: fakeGpu(), fetchJson: async () => fullIndex('earth', 6), fetchImage: () => new Promise(() => {}) });
+    s.setSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64) }]);
     s.activate('earth');
     await settle();
     return s;
@@ -6156,9 +6159,10 @@ await test('bodystream: the patch grid is 33 x 33 with a skirt round it; the til
   const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms: {} }), vertexArray: () => ({}), buffer: () => ({}),
     free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop });
   const asked = [];
-  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', base: 'T/', gpu: fakeGpu(),
+  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(),
     fetchJson: async (url) => { asked.push(url); return fullIndex('earth', 2); }, fetchImage: async (url) => { asked.push(url); return {}; } } }));
   layer.init(renderer);
+  layer.setTileSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64), simulated: false, license: null, credits: [] }]);
   layer.setState({ positionsM: { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0] }, orbitsAu: {} });
   const R = 6378137;
   const fsAt = (dist) => ({ eye: [dist, 0, 0], d: dist, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 });
@@ -6186,6 +6190,107 @@ await test('bodystream: the patch grid is 33 x 33 with a skirt round it; the til
   // The fixture the browser scenario serves is a valid index (made by bodytiles.py from the 2048 px Earth picture).
   const fx = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/earth/index.json', import.meta.url), 'utf8'));
   assert.equal(BT.parseIndex(fx).maxLevel('color'), 1);
+});
+
+await test('meta.json tiles: only the bodies meta.json names are streamed, from the index it names, checked against its sha256; the card credits the entry; simulated is honoured', async () => {
+  const { createHash } = await import('node:crypto');
+  const { readMeta, tileSources } = await import('../js/universe/data.js');
+  const { createBodiesLayer, tileCardNote } = await import('../js/universe/layers/bodies.js');
+  // The fixture the browser scenario serves: the main fixture's meta.json plus the entry tiles1.py describe() wrote.
+  const main = JSON.parse(readFileSync(new URL('./fixtures/universe/meta.json', import.meta.url), 'utf8'));
+  const entry = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/meta-tiles.json', import.meta.url), 'utf8')).tiles[0];
+  const indexBytes = readFileSync(new URL('./fixtures/universe-tiles/earth/index.json', import.meta.url));
+  assert.equal(entry.sha256, createHash('sha256').update(indexBytes).digest('hex'), 'the entry names the index by its sha256');
+  assert.equal(entry.bytes, indexBytes.length);
+  const tileFiles = readdirSync(new URL('./fixtures/universe-tiles/earth/color', import.meta.url), { recursive: true }).filter((f) => /\.jpg$/.test(String(f)));
+  assert.equal(entry.count, tileFiles.length);
+  const metaUrl = 'https://example.org/app/universe/meta.json';
+  assert.deepEqual(tileSources(readMeta(structuredClone(main)), metaUrl), [], 'a build without a tiles list names no body');
+  const meta = readMeta({ ...structuredClone(main), tiles: [entry] });
+  const [src, ...more] = tileSources(meta, metaUrl);
+  assert.equal(more.length, 0);
+  // Relative to meta.json itself, not to `base` (the body folders live at a fixed place).
+  assert.equal(src.url, 'https://example.org/app/universe/tiles/earth/index.json');
+  assert.deepEqual([src.body, src.sha256, src.simulated, src.license, [...src.credits]], ['earth', entry.sha256, false, 'test picture', ['Natural Earth']]);
+  // A tiles entry the engine cannot rely on fails meta.json, as a bad files entry does.
+  const bad = (change, why) => assert.throws(() => readMeta({ ...structuredClone(main), tiles: [change({ ...entry })] }), why);
+  bad((e) => ({ ...e, path: 'tiles/earth/../../x' }), /bad path/);
+  bad((e) => ({ ...e, path: 'tiles/moon/index.json' }), /bad path/);
+  bad((e) => ({ ...e, layer: 'moon_tiles', id: 'moon_tiles' }), /earth_tiles/);
+  bad((e) => ({ ...e, format: 'tiles2' }), /format/);
+  bad((e) => ({ ...e, sha256: 'x' }), /sha256/);
+  bad((e) => ({ ...e, simulated: 'no' }), /simulated/);
+  bad((e) => ({ ...e, credit_ids: 'natural_earth' }), /credit_ids/);
+  assert.throws(() => readMeta({ ...structuredClone(main), tiles: [entry, entry] }), /second tiles entry/);
+  assert.throws(() => readMeta({ ...structuredClone(main), tiles: {} }), /tiles must be a list/);
+  // The stream: a body meta.json does not name is never asked for; the default fetch checks the index's sha256.
+  const realFetch = globalThis.fetch;
+  /** @type {string[]} */ const asked = [];
+  globalThis.fetch = async (url) => { asked.push(String(url)); return new Response(indexBytes); };
+  try {
+    const s = BS.createTileStream({ tier: 'desktop', gpu: fakeGpu(), fetchImage: () => new Promise(() => {}) });
+    assert.equal(s.activate('earth'), 'off', 'no source: no request');
+    s.setSources([{ ...src, sha256: '0'.repeat(64) }]);
+    assert.equal(s.activate('moon'), 'off');
+    assert.equal(s.activate('earth'), 'index');
+    await settle(); await settle(); await settle();
+    assert.equal(s.state('earth'), 'none', 'an index whose sha256 is not the one meta.json lists is refused');
+    const s2 = BS.createTileStream({ tier: 'desktop', gpu: fakeGpu(), fetchImage: () => new Promise(() => {}) });
+    s2.setSources([src]);
+    s2.activate('earth');
+    for (let i = 0; i < 5; i++) await settle();
+    assert.equal(s2.state('earth'), 'ready', 'the index meta.json lists is read');
+    assert.deepEqual(asked, [src.url, src.url], 'only the index meta.json names was fetched');
+    assert.equal(s2.info('earth')?.entry.license, 'test picture');
+    s.dispose(); s2.dispose();
+  } finally { globalThis.fetch = realFetch; }
+  assert.equal(BS.TILE_FOLDER, undefined, 'no tile folder of its own: meta.json gives the place');
+  assert.doesNotMatch(readFileSync(new URL('../js/universe/bodystream.js', import.meta.url), 'utf8'), /INDEX_FILE|\['index', 'json'\]/);
+  // The layer, on a fake GL, close to Earth: with no tiles named nothing is asked for; named, the index meta.json gives.
+  const noop = () => {};
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false : noop) });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms: {} }), vertexArray: () => ({}), buffer: () => ({}),
+    free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop });
+  const R = 6378137;
+  const fsAt = (dist) => ({ eye: [dist, 0, 0], d: dist, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 });
+  const ss = { positionsM: { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [R * 1.2, 0, 0] }, orbitsAu: {} };
+  const make = () => {
+    /** @type {string[]} */ const got = [];
+    const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(),
+      fetchJson: async (url, sha) => { got.push(`${url} ${sha}`); return fullIndex('earth', 1); }, fetchImage: async (url) => { got.push(url); return {}; } } }));
+    layer.init(renderer);
+    layer.setState(ss);
+    return { layer, got };
+  };
+  const frames = async (layer) => { for (let i = 0; i < 3; i++) { layer.prepare(fsAt(2 * R)); await settle(); } };
+  let { layer, got } = make();
+  await frames(layer);
+  assert.deepEqual(got, [], 'meta.json names no tiles: no request, no 404, at 2 R from Earth');
+  assert.equal(layer.cardNote('earth'), null);
+  assert.equal(layer.stats().tiles.frame.patches, 0, 'Earth stays its picture');
+  layer.dispose();
+  ({ layer, got } = make());
+  layer.setTileSources(tileSources(meta, metaUrl));
+  await frames(layer);
+  assert.equal(got[0], `${src.url} ${entry.sha256}`, 'the index meta.json names, with its sha256');
+  assert.ok(got.slice(1).every((u) => u.startsWith('https://example.org/app/universe/tiles/earth/color/')), `then its tiles, beside it: ${got.slice(1, 3)}`);
+  assert.ok(layer.stats().tiles.frame.patches > 0);
+  assert.match(layer.cardNote('earth'), / Map measured by Natural Earth\. Licence: test picture\.$/, 'the card credits the entry');
+  assert.equal(layer.cardNote('moon'), null, 'the Moon is not named');
+  layer.dispose();
+  // A map meta.json calls simulated: said on the card, credited to nobody's measurement, not drawn under "Real data only".
+  ({ layer, got } = make());
+  layer.setTileSources([{ ...src, simulated: true }]);
+  await frames(layer);
+  assert.match(layer.cardNote('earth'), / This map is simulated, not measured; made by Natural Earth\. Licence: test picture\.$/);
+  assert.doesNotMatch(layer.cardNote('earth'), /measured by|Parts of this map/);
+  layer.setRealOnly(true);
+  await frames(layer);
+  assert.equal(layer.stats().tiles.frame.patches, 0, 'real data only: the simulated map is not drawn');
+  assert.equal(layer.cardNote('earth'), null);
+  layer.dispose();
+  assert.match(tileCardNote({ source: { title: 'x' }, simulated: true, maxLevel: 0, entry: { simulated: false, license: 'CC0', credits: ['A', 'B'] } }, 1000),
+    / Map measured by A and B\. Licence: CC0\. Parts of this map are simulated, not measured\.$/);
 });
 
 // ------------------------------------------------------------- summary ---

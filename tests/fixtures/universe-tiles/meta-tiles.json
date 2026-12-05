@@ -1,0 +1,21 @@
+{
+ "tiles": [
+  {
+   "id": "earth_tiles",
+   "layer": "earth_tiles",
+   "body": "earth",
+   "format": "tiles1",
+   "path": "tiles/earth/index.json",
+   "bytes": 918,
+   "sha256": "02d5249d43e43839ff36df7dbb29150c4a1de657b3962473cf3e0ee10318ca9b",
+   "count": 30,
+   "tile_bytes": 212777,
+   "tiles_sha256": "09ae66db788005157869e615a57905f0f722f067f3d53e98efe737fb9b885594",
+   "simulated": false,
+   "license": "test picture",
+   "credit_ids": [
+    "natural_earth"
+   ]
+  }
+ ]
+}

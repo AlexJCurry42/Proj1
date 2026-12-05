@@ -2,9 +2,12 @@
 // docs/universe/FORMATS.md section 6; the maths is bodytiles.js). One stream
 // serves every tiled body of a map session, under one GPU budget:
 //
-//  · the index (the index.json of universe/tiles/<body>) is asked for only once the
-//    body is more than TILE_START_PX in radius on screen, so the first open
-//    of the map does not grow (no request, no byte);
+//  · only a body meta.json names in its `tiles` list is streamed (setSources,
+//    from data.js tileSources): the index is fetched from the URL meta.json
+//    gives, checked against its sha256, and only once the body is more than
+//    TILE_START_PX in radius on screen, so the first open of the map does not
+//    grow (no request, no byte); a body it does not name is never asked for;
+//  · the tiles are beside the index, in its folder (FORMATS.md section 6);
 //  · a fetch queue, at most `fetches` tiles at once (4 on a phone, 8 on a
 //    desktop), coarse levels first, decoded off the main thread by
 //    createImageBitmap;
@@ -34,12 +37,7 @@ export const TILE_FADE_MS = 250;
 export const SLOT_BYTES = TILE_PX * TILE_PX * 4;
 /** Layers per TEXTURE_2D_ARRAY (WebGL2 guarantees 256; small arrays let the pool grow in 8 MB steps). */
 export const SLOTS_PER_ARRAY = 32;
-/** Where the body folders are, relative to the page (each holds its index.json, FORMATS.md section 6). */
-export const TILE_FOLDER = 'universe/tiles/';
-// The index every body folder holds: a name the format fixes (FORMATS.md section 6), not a file of a build
-// (written in two parts so the "engine names no data file" check still guards the rest of js/universe/).
-const INDEX_FILE = ['index', 'json'].join('.');
-/** The bodies whose tiles are looked for (FORMATS.md section 6: the builder's bodies). Giants keep their own globe. */
+/** The bodies the app can draw from tiles (their frames are known), when meta.json names their tiles. Giants keep their own globe. */
 export const TILED_BODIES = Object.freeze(['earth', 'moon']);
 
 /**
@@ -269,21 +267,25 @@ export function createTileArrays(renderer) {
  */
 
 /** @typedef {{state: 'off'|'index'|'ready'|'none', index: import('./bodytiles.js').TileIndex | null, json: any,
- *             selector: ReturnType<typeof createTileSelector>, maxLevel: number, ext: string}} BodyTiles */
+ *             selector: ReturnType<typeof createTileSelector>, maxLevel: number, ext: string, folder: string}} BodyTiles
+ *          folder: the URL of the index's folder (ends in "/"), where its tiles are */
+
+/** @typedef {Pick<import('../types/providers.js').TileSource, 'body' | 'url' | 'sha256'> & Partial<import('../types/providers.js').TileSource>} StreamSource */
 
 /**
- * @param {{tier: string, gpu: TileGpu, base?: string, now?: () => number,
- *          fetchJson?: (url: string) => Promise<any>,
+ * @param {{tier: string, gpu: TileGpu, now?: () => number,
+ *          fetchJson?: (url: string, sha256: string) => Promise<any>,
  *          fetchImage?: (url: string, signal: AbortSignal) => Promise<any>,
  *          closeImage?: (image: any) => void, onChange?: () => void}} opts
- *        base: the URL of the folder holding the body folders (ends in "/")
+ *        fetchJson: the index, checked against the sha256 meta.json gives
  */
-export function createTileStream({ tier, gpu, base = TILE_FOLDER, now = () => performance.now(),
+export function createTileStream({ tier, gpu, now = () => performance.now(),
   fetchJson = defaultFetchJson, fetchImage = defaultFetchImage, closeImage = (im) => im?.close?.(), onChange = () => {} }) {
   const budget = TILE_BUDGETS[/** @type {keyof typeof TILE_BUDGETS} */ (tier)];
   if (!budget) throw new Error(`unknown tier "${tier}"`);
   const pool = createSlotPool(tileSlots(tier));
   /** @type {Map<string, BodyTiles>} */ const bodies = new Map();
+  /** @type {Map<string, StreamSource>} */ let sources = new Map();
   /** @type {Map<string, string>} */ const urlOf = new Map();
   const queue = createFetchQueue({ limit: budget.fetches, load: (key, signal) => fetchImage(/** @type {string} */ (urlOf.get(key)), signal), onSettle: onChange });
   /** @type {Map<string, number>} */ const readyAt = new Map();      // key -> when it was uploaded
@@ -294,7 +296,7 @@ export function createTileStream({ tier, gpu, base = TILE_FOLDER, now = () => pe
   function bodyOf(id) {
     let b = bodies.get(id);
     if (!b) {
-      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg' };
+      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg', folder: '' };
       bodies.set(id, b);
     }
     return b;
@@ -314,7 +316,7 @@ export function createTileStream({ tier, gpu, base = TILE_FOLDER, now = () => pe
     if (!b.index?.has('color', level, face, x, y)) return;
     const key = tileKey(id, level, face, x, y);
     if (pool.slot(key) >= 0 || queue.failed(key)) return;
-    if (!urlOf.has(key)) urlOf.set(key, base + tilePath(id, 'color', level, face, x, y, b.ext));
+    if (!urlOf.has(key)) urlOf.set(key, b.folder + tilePath(id, 'color', level, face, x, y, b.ext).slice(id.length + 1));
     const p = wanted.get(key);
     if (p === undefined || priority < p) wanted.set(key, priority);
   }
@@ -323,14 +325,25 @@ export function createTileStream({ tier, gpu, base = TILE_FOLDER, now = () => pe
     pool,
     budget,
     /**
-     * Ask for a body's index (once; only call this when the body is large on screen). Returns its state.
+     * The bodies meta.json names tiles for (data.js tileSources). Only these are ever asked for.
+     * @param {readonly StreamSource[]} list
+     */
+    setSources(list) { sources = new Map(list.map((s) => [s.body, s])); },
+    /** @param {string} id */
+    source: (id) => sources.get(id) ?? null,
+    /**
+     * Ask for a body's index (once; only call this when the body is large on screen). Returns its state:
+     * 'off', with no request, for a body meta.json does not name.
      * @param {string} id
      */
     activate(id) {
+      const src = sources.get(id);
+      if (!src) return bodies.get(id)?.state ?? 'off';
       const b = bodyOf(id);
       if (b.state !== 'off' || disposed) return b.state;
       b.state = 'index';
-      fetchJson(`${base}${id}/${INDEX_FILE}`).then((json) => {
+      b.folder = src.url.slice(0, src.url.lastIndexOf('/') + 1);
+      fetchJson(src.url, src.sha256).then((json) => {
         const index = parseIndex(json);
         if (index.body !== id || index.maxLevel('color') < 0) throw new Error(`tiles1 index of ${id}: no color channel`);
         b.index = index;
@@ -345,15 +358,17 @@ export function createTileStream({ tier, gpu, base = TILE_FOLDER, now = () => pe
     state: (id) => bodies.get(id)?.state ?? 'off',
     /**
      * What the loaded index says about the map (for the card), else null: its `source` (title, credit, size,
-     * accuracy), whether it is simulated, its finest level.
+     * accuracy), whether parts of it are simulated, its finest level; and what meta.json's entry says: the
+     * whole map simulated, its licence and credits.
      * @param {string} id
-     * @returns {{source: any, simulated: boolean, maxLevel: number} | null}
+     * @returns {{source: any, simulated: boolean, maxLevel: number, entry: {simulated: boolean, license: string | null, credits: readonly string[]}} | null}
      */
     info(id) {
-      const b = bodies.get(id);
+      const b = bodies.get(id), src = sources.get(id);
       if (b?.state !== 'ready' || !b.index) return null;
       const sim = b.json?.channels?.color?.simulated_fraction;
-      return { source: b.json.source ?? null, simulated: b.index.simulated || (sim !== null && sim !== undefined), maxLevel: b.maxLevel };
+      return { source: b.json.source ?? null, simulated: b.index.simulated || (sim !== null && sim !== undefined), maxLevel: b.maxLevel,
+        entry: { simulated: !!src?.simulated, license: src?.license ?? null, credits: src?.credits ?? [] } };
     },
     /** @param {string} id */
     maxLevel: (id) => bodies.get(id)?.maxLevel ?? -1,
@@ -457,11 +472,20 @@ export function createTileStream({ tier, gpu, base = TILE_FOLDER, now = () => pe
   };
 }
 
-/** @param {string} url */
-async function defaultFetchJson(url) {
+/** @param {ArrayBuffer} buffer */
+const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** A body's index, checked against the sha256 meta.json lists (as loader.js checks every data file). @param {string} url @param {string} sha256 */
+async function defaultFetchJson(url, sha256) {
   const res = await fetch(url, { cache: 'no-cache' });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  return res.json();
+  const buffer = await res.arrayBuffer();
+  // crypto.subtle exists in every secure context the app is served from.
+  if (globalThis.crypto?.subtle) {
+    const sha = hex(await crypto.subtle.digest('SHA-256', buffer));
+    if (sha !== sha256) throw new Error(`${url}: sha256 ${sha} is not the one meta.json lists`);
+  }
+  return JSON.parse(new TextDecoder().decode(buffer));
 }
 
 /** A tile decoded off the main thread, rows top first (as the globes' pictures, loader.js). @param {string} url @param {AbortSignal} signal */

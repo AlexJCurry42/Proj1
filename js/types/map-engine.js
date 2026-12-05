@@ -231,6 +231,10 @@
  *           frame state's heliocentre, and the bodies' markers.
  * @property {(layer: string, image: TexImageSource) => boolean} addPicture
  *           A body's picture (earth_color, moon_color, saturn_color); false for a layer it does not draw.
+ * @property {(list: readonly import('./providers.js').TileSource[]) => void} setTiles
+ *           The bodies meta.json names surface tiles for (data.js tileSources): only these are streamed.
+ * @property {(scale: number) => void} setGovernorScale
+ *           The frame-rate governor's factor for the tiles' level of detail (>= 1 coarsens).
  * @property {(layer: string) => boolean} approachOpen
  *           For a picture fetched only near its body (scene.js SCENE_APPROACH_LAYERS): true once it is approached.
  * @property {(markerId: string) => string[]} cardNotes

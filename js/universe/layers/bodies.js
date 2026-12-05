@@ -22,7 +22,10 @@
 //   drops the stand-in: the flat tint, or the map alone. The card says which
 //   (saturnCardNote).
 //
-// - Earth and the Moon (bodystream.js TILED_BODIES), once more than
+// - Earth and the Moon (bodystream.js TILED_BODIES), when meta.json names
+//   their tiles (setTileSources; a body it does not name keeps its picture
+//   and asks for nothing; under "Real data only" a map meta.json calls
+//   simulated is not drawn), once more than
 //   TILE_START_PX in radius on screen, are drawn from their surface tiles
 //   (tiles1): one patch per tile the selector picks by screen-space error,
 //   each from the shared grid (geometry.js tileGrid) with its own origin.
@@ -35,7 +38,7 @@
 
 import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT, TILE_VERTEX, TILE_FRAGMENT } from '../shaders/bodies.js';
 import { unitSphere, tileGrid, TILE_GRID } from '../geometry.js';
-import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, TILE_FOLDER, SLOTS_PER_ARRAY } from '../bodystream.js';
+import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, SLOTS_PER_ARRAY } from '../bodystream.js';
 import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bodytiles.js';
 import { detectTier } from '../tiers.js';
 import { sizePx, project } from '../camera.js';
@@ -82,29 +85,40 @@ export function saturnCardNote({ mapped, realOnly }) {
   return `Globe: shape real; its soft bands with gently waving edges, faint streaks, the thin bright ribbon, a few small eddies and white storm spots, and the polar colours (a pale blue collar, smooth blue inside the hexagon, a dark eye) are an illustrative stand-in until a Cassini map is loaded: simulated, not measured, none of them a real storm. The north polar hexagon's ${SATURN_HEXAGON.sides} sides and latitude (about ${SATURN_HEXAGON.latDeg} N) are real. ${look}`;
 }
 
+/** "A", "A and B", "A, B and C". @param {readonly string[]} list */
+const andList = (list) => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+
 /**
- * What a tiled body's card says about its surface: from the tile index (source, credit, date), never typed here.
- * @param {{source: any, simulated: boolean, maxLevel: number}} info @param {number} radiusKm
+ * What a tiled body's card says about its surface: from the tile index (source, credit, date) and meta.json's
+ * tiles entry (licence, credits, simulated), never typed here. A map the entry calls simulated credits
+ * nobody's measurement (as the card's "Measured by" line, scale.js measuredByLine).
+ * @param {{source: any, simulated: boolean, maxLevel: number,
+ *          entry?: {simulated: boolean, license: string | null, credits: readonly string[]}}} info @param {number} radiusKm
  */
-export function tileCardNote({ source, simulated, maxLevel }, radiusKm) {
+export function tileCardNote({ source, simulated, maxLevel, entry }, radiusKm) {
   const s = source && typeof source === 'object' ? source : {};
   const what = typeof s.credit?.text === 'string' ? s.credit.text
     : `${typeof s.title === 'string' ? s.title : 'a map without a stated source'}${typeof s.license === 'string' ? ` (${s.license})` : ''}.`;
   const km = texelAngle(maxLevel) * radiusKm;
+  const lic = entry?.license ? ` Licence: ${entry.license}.` : '';
+  const credit = !entry ? '' : entry.simulated
+    ? ` This map is simulated, not measured${entry.credits.length ? `; made by ${andList(entry.credits)}` : ''}.${lic}`
+    : entry.credits.length || lic ? `${entry.credits.length ? ` Map measured by ${andList(entry.credits)}.` : ''}${lic}` : '';
   return `Surface: ${what}${typeof s.size === 'string' ? ` Source picture ${s.size} px.` : ''} Shown in tiles as you come closer, ` +
     `down to about ${km < 10 ? km.toFixed(1) : Math.round(km)} km a texel.` +
-    `${typeof s.accuracy === 'string' ? ` ${s.accuracy}` : ''}${simulated ? ' Parts of this map are simulated, not measured.' : ''}`;
+    `${typeof s.accuracy === 'string' ? ` ${s.accuracy}` : ''}${credit}${simulated && !entry?.simulated ? ' Parts of this map are simulated, not measured.' : ''}`;
 }
 
 /**
- * @param {{tiles?: {tier?: string, base?: string, gpu?: import('../bodystream.js').TileGpu,
- *          fetchJson?: (url: string) => Promise<any>, fetchImage?: (url: string, signal: AbortSignal) => Promise<any>}}} [opts]
- *        tiles: the tile stream's tier (default: this device's) and folder (default universe/tiles/ from the page)
+ * @param {{tiles?: {tier?: string, gpu?: import('../bodystream.js').TileGpu,
+ *          fetchJson?: (url: string, sha256: string) => Promise<any>, fetchImage?: (url: string, signal: AbortSignal) => Promise<any>}}} [opts]
+ *        tiles: the tile stream's tier (default: this device's); where each body's tiles are comes from meta.json (setTileSources)
  * @returns {Layer & {setState: (state: SolarSystemState) => void, setPicture: (id: string, image: TexImageSource) => void,
  *            pictureCount: () => number, screenOf: (id: string) => ({x: number, y: number, w: number} | null),
  *            setRingProfile: (image: TexImageSource) => void, setRealOnly: (on: boolean) => void,
  *            apparentPx: (id: string) => number, cardNote: (id: string) => string | null, illustrative: (id: string) => boolean,
- *            setGovernorScale: (scale: number) => void, tiles: () => (object | null)}} */
+ *            setGovernorScale: (scale: number) => void, tiles: () => (object | null),
+ *            setTileSources: (list: readonly import('../../types/providers.js').TileSource[]) => void}} */
 export function createBodiesLayer(opts = {}) {
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
@@ -128,6 +142,8 @@ export function createBodiesLayer(opts = {}) {
   let gridIndexCount = 0;
   /** @type {ReturnType<typeof createTileStream> | null} */ let stream = null;
   let governorScale = 1;
+  /** The bodies meta.json names tiles for (data.js tileSources). @type {readonly import('../../types/providers.js').TileSource[]} */
+  let tileSources = [];
   /** @type {Set<string>} */ const tilesOn = new Set();
   /** @typedef {{level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw}} Patch */
   /** @type {Map<string, Patch[]>} */ let patches = new Map();
@@ -178,9 +194,9 @@ export function createBodiesLayer(opts = {}) {
       gridIndexCount = g.indices.length;
       bytes += g.grid.byteLength + g.indices.byteLength;
       const t = opts.tiles ?? {};
-      const base = t.base ?? (globalThis.document ? new URL(TILE_FOLDER, globalThis.document.baseURI).href : TILE_FOLDER);
       const tier = t.tier ?? (typeof globalThis.window?.matchMedia === 'function' ? detectTier() : 'desktop');
-      stream = createTileStream({ ...t, tier, base, gpu: t.gpu ?? createTileArrays(r) });
+      stream = createTileStream({ ...t, tier, gpu: t.gpu ?? createTileArrays(r) });
+      stream.setSources(tileSources.filter((x) => TILED_BODIES.includes(x.body)));
     },
 
     /** The rings' real profile (rings.py's PNG), for their shadow on Saturn: the scene gives it with the rings layer's. */
@@ -227,7 +243,14 @@ export function createBodiesLayer(opts = {}) {
     cardNote(id) {
       if (id === 'saturn') return saturnCardNote({ mapped: pictures.has(id), realOnly });
       const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
-      return info && b ? tileCardNote(info, b.equatorialRadiusKm) : null;
+      // Not drawn under "Real data only" (prepareTiles): nothing to say.
+      return info && b && !(realOnly && info.entry.simulated) ? tileCardNote(info, b.equatorialRadiusKm) : null;
+    },
+
+    /** The bodies meta.json names surface tiles for: only these are streamed (the others keep their picture). */
+    setTileSources(list) {
+      tileSources = [...list];
+      stream?.setSources(tileSources.filter((x) => TILED_BODIES.includes(x.body)));
     },
 
     /** The frame-rate governor's factor (>= 1 coarsens the tiles' level of detail). @param {number} scale */
@@ -373,8 +396,9 @@ export function createBodiesLayer(opts = {}) {
     if (!stream || !state || !fs.eye || !stream.beginFrame()) return false;
     let active = false;
     for (const id of TILED_BODIES) {
-      const at = state.positionsM[id], b = BODIES.find((x) => x.id === id);
-      if (!at || !b) { tilesOn.delete(id); continue; }
+      const at = state.positionsM[id], b = BODIES.find((x) => x.id === id), src = stream.source(id);
+      // Only a body meta.json names; "Real data only" leaves a map it calls simulated undrawn (the picture stays).
+      if (!at || !b || !src || (realOnly && src.simulated)) { tilesOn.delete(id); continue; }
       const aM = b.equatorialRadiusKm * M_PER_KM;
       const rel = [fs.eye[0] - at[0], fs.eye[1] - at[1], fs.eye[2] - at[2]];
       const dist = Math.hypot(rel[0], rel[1], rel[2]);

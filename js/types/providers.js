@@ -106,6 +106,41 @@
  * @property {MetaFile[]} files
  * @property {Record<string, { short: string, text: string, url: string|null, license: string }>} [credits]
  * @property {Record<string, string>} [accuracy]
+ * @property {MetaTiles[]} [tiles]  the bodies' surface tiles (FORMATS.md section 6); absent when the build has none
+ */
+
+/**
+ * One entry of meta.json's `tiles` (docs/universe/FORMATS.md section 6), as readMeta() has checked it.
+ * @typedef {Object} MetaTiles
+ * @property {string} id           = layer
+ * @property {string} layer        <body>_tiles
+ * @property {string} body
+ * @property {'tiles1'} format
+ * @property {string} path         of the body's index, relative to meta.json (tiles/<body>/ and the index's name)
+ * @property {number} bytes        of the index
+ * @property {string} sha256       of the index
+ * @property {number} count        tile files
+ * @property {number} tile_bytes
+ * @property {string} tiles_sha256
+ * @property {boolean} simulated
+ * @property {string} license
+ * @property {string[]} credit_ids
+ */
+
+/**
+ * A body the tile stream may draw from tiles (data.js tileSources): only the bodies meta.json names.
+ * @typedef {Object} TileSource
+ * @property {string} id
+ * @property {string} layer
+ * @property {string} body
+ * @property {string} url          absolute URL of the body's index
+ * @property {number} bytes
+ * @property {string} sha256       of the index, checked before it is read
+ * @property {number} count
+ * @property {boolean} simulated
+ * @property {string} license
+ * @property {readonly string[]} creditIds
+ * @property {readonly string[]} credits  the credits' short names (meta.json `credits`)
  */
 
 /**

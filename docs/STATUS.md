@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 5). Development: `claude/universe-map-v119` (**v150**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 5). Development: `claude/universe-map-v119` (**v151**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -11,11 +11,11 @@ Updated: 5 December 2026 (chat 5). Development: `claude/universe-map-v119` (**v1
 - RING EDGES: all 16 edges VERIFIED on the NSSDC page (run 47484755665; v150: gaps and F ring as inner edge +
   width). The page has no widths and no Huygens row; OWNER (5 Dec, chat 5): "I dont care about the source":
   the gap widths stay as they are, no second-source item. Old edges LIVE in v143.
-- PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. v149: tile stream + tiled globe (bodystream.js; Earth on
-  a FIXTURE). TILE PUBLISHING PATH MERGED (tools/universe/tiles1.py; meta.json `tiles` list; publish mirrors
-  universe/tiles/<body>/): universe-build.yml scripts "tools/universe/builders/bodytiles.py --body earth
-  --log-images" (then moon), publish false first; never yet run on a runner. Open: governor not wired, no
-  mipmaps, Moon index 404 once, bodystream INDEX_FILE dodge (needs meta.tiles passed to the bodies layer).
+- PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. Tile publishing path merged (tools/universe/tiles1.py;
+  meta.json `tiles`; publish mirrors universe/tiles/<body>/). v151: the app streams a body only when meta.json
+  names it (index sha256 checked; card credits; governor scales tiles, unmeasured). EARTH built on a runner
+  (run 47485540832, 510 tiles), PUBLISH DISPATCHED after v151: read it, pull, then the Moon (publish false
+  first; reuse_runs takes only universe-dev.yml runs). Open: no mipmaps; real tiles unseen in the app.
 - MOON RELIEF (merged, not drawn yet): bodyrelief.py pins LOLA ldem_64 (paths, sha1, licence TO VERIFY: dispatch
   universe-dev.yml bodyrelief.py --probe), `aux` channel in bodytiles.py, js/universe/relief.js + shaders/relief.js.
 - MILKY WAY v147 glow (layers/galaxyglow.js; flagged; owner: looks good) + v148: measured stars fade to 0.1
