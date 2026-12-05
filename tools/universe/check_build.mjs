@@ -10,7 +10,9 @@
 // above all), and compares a hash of the DECODED points with the one the
 // Python writer recorded (meta.files[].decoded_sha256). That last check is
 // the cross-language round trip: Python wrote these values, JavaScript read
-// the same ones, in the same order.
+// the same ones, in the same order. Body tiles (meta.tiles, FORMATS.md 6):
+// each index is read with js/universe/bodytiles.js parseIndex, every tile it
+// names must be on disk and nothing else, and the tile digest is recomputed.
 //
 // Dependency-free Node, so the publish job of universe-build.yml can run it
 // without installing anything. Exit code 0 only if nothing is wrong; every
@@ -24,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 
 import { parseUPC, checkAgainstManifest } from '../../js/universe/upc.js';
 import { parseSBF } from '../../js/universe/sbf.js';
+import { parseIndex, tilePath } from '../../js/universe/bodytiles.js';
 
 const BUILD = /^u-[0-9]{8}-[0-9a-f]{7}$/;
 const sha256 = (...parts) => {
@@ -38,6 +41,75 @@ const bytesOf = (typed) => Buffer.from(typed.buffer, typed.byteOffset, typed.byt
 export function decodedSha256(upc) {
   if (endianness() !== 'LE') throw new Error('decodedSha256 needs a little-endian machine');
   return sha256(bytesOf(upc.points), ...upc.header.attrs.slice(1).map((a) => bytesOf(upc.attrs[a.name])));
+}
+
+/** Every file under `dir`, as sorted posix paths relative to it. @param {string} dir @returns {string[]} */
+function treeFiles(dir) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())
+    .map((d) => path.relative(dir, path.join(d.parentPath ?? d.path, d.name)).split(path.sep).join('/'))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Problems with the body folders meta.json's `tiles` names (and any it does not). */
+export function checkTiles(root, meta, { forbidFixture = false } = {}) {
+  const problems = [];
+  const entries = meta.tiles ?? [];
+  if (!Array.isArray(entries)) return ['meta.json: tiles is not a list'];
+  const tilesDir = path.join(root, 'tiles');
+  const named = new Set();
+  for (const e of entries) {
+    const where = `tiles/${e?.body}`;
+    try {
+      if (!/^[a-z][a-z0-9]*$/.test(e?.body ?? '') || e.path !== `tiles/${e.body}/index.json` || e.layer !== `${e.body}_tiles`) {
+        throw new Error('bad body, layer or path');
+      }
+      named.add(e.body);
+      const folder = path.join(tilesDir, e.body);
+      const data = readFileSync(path.join(folder, 'index.json'));
+      if (data.length !== e.bytes || sha256(data) !== e.sha256) throw new Error('index.json differs from meta.json');
+      const json = JSON.parse(data.toString('utf8'));
+      const index = parseIndex(json);
+      if (index.body !== e.body) throw new Error(`index.json is the index of ${index.body}`);
+      if (index.simulated !== e.simulated) throw new Error('simulated flag differs from meta.json');
+      const want = new Set();
+      for (const channel of index.channels) {
+        const ext = /** @type {string} */ (index.extension(channel));
+        for (let level = 0; level <= index.maxLevel(channel); level++) {
+          for (let face = 0; face < 6; face++) {
+            for (let y = 0; y < 2 ** level; y++) {
+              for (let x = 0; x < 2 ** level; x++) {
+                if (index.has(channel, level, face, x, y)) want.add(tilePath(e.body, channel, level, face, x, y, ext).slice(e.body.length + 1));
+              }
+            }
+          }
+        }
+      }
+      const onDisk = treeFiles(folder).filter((f) => f !== 'index.json');
+      const missing = [...want].filter((f) => !onDisk.includes(f));
+      const extra = onDisk.filter((f) => !want.has(f));
+      if (missing.length || extra.length) throw new Error(`${missing.length} tiles missing (${missing.slice(0, 3)}), ${extra.length} not in the index (${extra.slice(0, 3)})`);
+      const h = createHash('sha256');
+      let total = 0;
+      for (const f of onDisk) {
+        const tile = readFileSync(path.join(folder, f));
+        total += tile.length;
+        h.update(`${f}\0${sha256(tile)}\n`);
+      }
+      if (onDisk.length !== e.count || total !== e.tile_bytes || h.digest('hex') !== e.tiles_sha256) {
+        throw new Error('tile count, bytes or tiles_sha256 differ from meta.json');
+      }
+      if (!e.credit_ids?.length || e.credit_ids.some((id) => !meta.credits?.[id])) throw new Error('a credit is not in meta.credits');
+      if (forbidFixture && e.license === 'test picture') throw new Error('cut from a local test picture; never published');
+    } catch (err) {
+      problems.push(`${where}: ${err.message}`);
+    }
+  }
+  if (existsSync(tilesDir)) {
+    for (const d of readdirSync(tilesDir, { withFileTypes: true })) {
+      if (!named.has(d.name)) problems.push(`tiles/${d.name}: on disk but not in meta.json`);
+    }
+  }
+  return problems;
 }
 
 /**
@@ -107,6 +179,7 @@ export function checkBuild(root, { forbidFixture = false } = {}) {
       problems.push(`${name}: ${err.message}`);
     }
   }
+  problems.push(...checkTiles(root, meta, { forbidFixture }));
   for (const d of readdirSync(root, { withFileTypes: true })) {
     if (!d.isDirectory() || !BUILD.test(d.name)) continue;
     for (const f of readdirSync(path.join(root, d.name))) {

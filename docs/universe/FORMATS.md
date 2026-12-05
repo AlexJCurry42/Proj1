@@ -118,7 +118,8 @@ icrs_to_supergalactic, icrs_to_ecliptic} (rows = target axes in ICRS), distance_
 dc_Mpc, lookback_Gyr, age_Gyr} (600 rows: z = 0, then log-spaced 1e-4..1100), nr {web_real?,
 web_fill?: [[r_lo, r_hi, points per Mpc^3 at f = 1]]}, scale_anchors [{id, label, r, unit}]
 (ascending), cls {kinds, environments, sources}, files, credits {id: {short, text, url|null,
-license}}, accuracy {layer: sentence}`.
+license}}, accuracy {layer: sentence}`, tiles? (body tiles, section 6; their layers count for
+`credits` and `accuracy`).
 Paths: a file lives at universe/<stamp>/<name>, <stamp> being the build that first wrote it; a
 later build that leaves the file unchanged names the same path, so a URL's bytes never change
 and a publish adds only changed files and deletes only those meta.json no longer names
@@ -149,8 +150,27 @@ its file) and `xyz_<unit>`. Item fields per layer are in tools/universe/jsonlaye
 times must follow from z under the one cosmology.
 
 ## 6. tiles1: planet surface tiles (cube-sphere quadtree)
-Writer tools/universe/builders/bodytiles.py (tests: builders/tests/test_bodytiles.py). Not yet
-published or named in meta.json; this section fixes the format the reader will be written to.
+Writer tools/universe/builders/bodytiles.py (tests: builders/tests/test_bodytiles.py); reader
+js/universe/bodytiles.js, bodystream.js. Published by the build pipeline (tools/universe/tiles1.py,
+tests/test_tiles_publish.py) as below.
+
+**In a build.** A body folder is published at the fixed path `universe/tiles/<body>/` (not in a
+<stamp>/ folder) and named in meta.json's `tiles` list, one entry per layer `<body>_tiles`
+(earth_tiles, moon_tiles; contract.py, format `tiles1`), ordered by layer:
+`{id (= layer), layer, body, format "tiles1", path "tiles/<body>/index.json" (relative to meta.json),
+bytes, sha256 (of index.json), count (tile files), tile_bytes, tiles_sha256, simulated (the index's;
+false), license, credit_ids}`. `tiles_sha256` = sha256 of the lines `<path in the body folder>\0<sha256
+of the file>\n`, one per tile, in sorted path order; the builder also writes it into index.json, so a
+changed tile always changes the index (sw.js forgets a body's cached tiles when its index changes).
+The folder holds exactly index.json and the tiles its presence bitmaps name (validate.py and
+check_build.mjs refuse anything missing or extra). These are the one exception to "a URL's bytes
+never change": publish.py replaces a body folder's changed files and deletes the tiles the new index
+no longer names. The builder hands a body over in `manifest-bodytiles-<body>.json`: `{credits,
+accuracy: {<body>_tiles}, tiles: {<body>_tiles: {dir (the folder, relative to the fragment), license,
+credit_ids, count, tile_bytes, tiles_sha256, index_sha256, ...}}}`; gather reuses a body from the
+published build or an earlier run like any layer. Tiles cut from a `--from-file` picture carry the
+licence "test picture" and are refused by `--forbid-fixture`; a relief channel without a pinned,
+licensed source gets no fragment.
 
 **Body-fixed frame.** Right-handed, unit sphere: +X = (longitude 0, latitude 0), +Y = (longitude
 90 E, latitude 0), +Z = the north pole. Longitude is east-positive. Earth: longitude 0 Greenwich;
@@ -222,7 +242,8 @@ with right axis r: tangent frame T = normalize(r - (r.d) d), B = d x T, N = d.
   sphere. True scale: vertical exaggeration 1; any display exaggeration is a named, flagged
   renderer setting (relief.js DISPLAY_EXAGGERATION), never in the data.
 Channel names `earthx`, `clouds` are reserved for later; readers ignore unknown channels.
-There are no per-tile checksums (no sha256 per tile); the index's own entry in meta.json will carry one.
+There are no per-tile checksums in the index; meta.json carries the index's sha256 and one digest
+over every tile (`tiles_sha256`, above).
 
 **index.json.**
 ```

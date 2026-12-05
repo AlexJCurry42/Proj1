@@ -12,7 +12,8 @@ meta.json their parts in fragment files named
 
     {"credits": {id: {"short", "text", "url", "license"?}},
      "accuracy": {layer: sentence}, "nr"?: {...}, "scale_anchors"?: [...],
-     "images"?: {file name: {"layer", "license", "credit_ids"}}, ...}
+     "images"?: {file name: {"layer", "license", "credit_ids"}},
+     "tiles"?: {layer: {"license", "credit_ids", ...}}, ...}
 
 (other keys, such as the "files" entries the temporary adapters write, are
 ignored: the manifest is always re-read from the files themselves.)
@@ -23,6 +24,11 @@ A file that claims to be a layer but does not decode stops the build.
 meta.json gets the distance table, frames and constants from this package;
 `nr` for the galaxy layers is measured from their files when no builder gave
 it, and the scale anchors default to the standard ladder below.
+
+Body tiles (tiles1, FORMATS.md 6): every ROOT/tiles/<body>/ folder (gather
+puts them there) becomes an entry of meta.json's `tiles` list, read from the
+folder itself (tiles1.describe: exactly the tiles its index names); its
+licence and credits come from a fragment's `tiles` entry for <body>_tiles.
 """
 
 import argparse
@@ -34,7 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cosmo, meta, upc, validate
+from . import cosmo, meta, tiles1, upc, validate
 from ._container import FormatError
 from .contract import FILE_RE, LAYERS
 
@@ -96,12 +102,12 @@ def measured_nr(root: Path, layer: str):
 def assemble(root, build: str, *, complete=False, forbid_fixture=False) -> dict:
     root = Path(root)
     extras = root / 'extras'
-    parts = {'credits': {}, 'accuracy': {}, 'nr': {}, 'images': {}, 'scale_anchors': []}
+    parts = {'credits': {}, 'accuracy': {}, 'nr': {}, 'images': {}, 'tiles': {}, 'scale_anchors': []}
     for path in meta.stamped_files(root):
         if not _is_layer_file(path):
             if _is_fragment(path):
                 frag = json.loads(path.read_text(encoding='utf-8'))
-                for key in ('credits', 'accuracy', 'nr', 'images'):
+                for key in ('credits', 'accuracy', 'nr', 'images', 'tiles'):
                     parts[key].update(frag.get(key) or {})
                 parts['scale_anchors'] += frag.get('scale_anchors') or []
             extras.mkdir(exist_ok=True)
@@ -113,6 +119,13 @@ def assemble(root, build: str, *, complete=False, forbid_fixture=False) -> dict:
 
     # Licence of a credit a builder did not state: the licence of the files citing it.
     entries = [meta.describe_file(p, parts['images'].get(p.name))[0] for p in meta.stamped_files(root)]
+    tile_entries = []
+    for folder in meta.tile_folders(root):
+        layer = folder.name + tiles1.LAYER_SUFFIX
+        if layer not in parts['tiles']:
+            raise FormatError(f'no fragment gives the licence and credits of tiles/{folder.name}/ ({layer})')
+        tile_entries.append(meta.describe_tiles(folder, {**parts['tiles'][layer], 'layer': layer}))
+    entries += tile_entries
     used = {cid for e in entries for cid in e['credit_ids']}
     credits = {}
     for cid in sorted(used):
@@ -128,7 +141,7 @@ def assemble(root, build: str, *, complete=False, forbid_fixture=False) -> dict:
     anchors = parts['scale_anchors'] or default_anchors()
     anchors = sorted(anchors, key=lambda a: a['r'] * meta.UNIT_KM[a['unit']])
     m = meta.build_meta(root, build, credits=credits, accuracy={k: v for k, v in parts['accuracy'].items() if k in layers},
-                        nr=parts['nr'], scale_anchors=anchors, images=parts['images'])
+                        nr=parts['nr'], scale_anchors=anchors, images=parts['images'], tiles=tile_entries)
     path = meta.write_meta(root, m)
     try:
         return validate.validate_build(root, complete=complete, forbid_fixture=forbid_fixture)
@@ -152,6 +165,8 @@ def main(argv=None) -> int:
     print(f'assembled and validated {summary["build"]}: {summary["files"]} files, {summary["bytes"]} bytes')
     for layer, count in summary['points'].items():
         print(f'  {layer}: {count}')
+    for layer, t in summary.get('tiles', {}).items():
+        print(f'  {layer}: {t["count"]} tiles, {t["tile_bytes"]} bytes')
     return 0
 
 

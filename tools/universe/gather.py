@@ -32,6 +32,13 @@ points, records and items are byte-for-byte those that were checked when
 they were written, and every stamped file is decoded again here. OUT also
 gets the fragment OUT/<build>/manifest-gathered.json, for assemble, and
 OUT/extras/ (this run's builder side files: logs, reports; never published).
+
+A tiles1 layer (earth_tiles, moon_tiles; FORMATS.md 6) is a whole body
+folder, not a file: the published build names it in meta.json's `tiles`
+list (universe/tiles/<body>/), a run's fragment in its own `tiles` key
+({layer: {"dir": folder relative to the fragment, "license", "credit_ids",
+...}}, as builders/bodytiles.py writes it). It is chosen like any layer and
+copied whole to OUT/tiles/<body>/; it names no build, so nothing is stamped.
 """
 
 import argparse
@@ -43,7 +50,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import jsonlayer, meta, sbf, upc
+from . import jsonlayer, meta, sbf, tiles1, upc
 from ._container import FormatError, pack_header, unpack_header
 from .assemble import _is_fragment, _is_layer_file
 from .contract import BUILD_RE, LAYERS
@@ -77,6 +84,11 @@ def restamp(data: bytes, fmt: str, build: str) -> bytes:
     if fmt == 'image':
         return data             # an image names no build
     raise FormatError(f'cannot restamp a {fmt} file')
+
+
+def _tiles_info(entry: dict) -> dict:
+    """What a body folder cannot say itself, from its manifest or fragment entry."""
+    return {'layer': entry['layer'], 'license': entry['license'], 'credit_ids': list(entry['credit_ids'])}
 
 
 def _image_info(entry: dict):
@@ -123,6 +135,13 @@ def _scan(source: Source, allowed) -> Source:
             for key in ('credits', 'accuracy', 'nr'):
                 getattr(source, key).update(frag.get(key) or {})
             images.update(frag.get('images') or {})
+            for layer, entry in (frag.get('tiles') or {}).items():
+                folder = (path.parent / entry['dir']).resolve()
+                if not folder.is_relative_to(source.directory.resolve()) or not folder.is_dir():
+                    raise FormatError(f'{path.name}: the {layer} folder {entry["dir"]!r} is not a folder of {source.name}')
+                info = _tiles_info({**entry, 'layer': layer})
+                if allowed is None or layer in allowed:
+                    source.layers[layer] = [(folder, 'tiles1', info)]
     for path in paths:
         if _is_fragment(path):
             continue
@@ -150,6 +169,8 @@ def published_source(universe_dir) -> Source | None:
                nr=dict(m.get('nr') or {}))
     for e in m['files']:
         s.layers.setdefault(e['layer'], []).append((universe_dir / (m['base'] + e['path']), e['format'], _image_info(e)))
+    for e in m.get('tiles') or []:
+        s.layers[e['layer']] = [((universe_dir / e['path']).parent, 'tiles1', _tiles_info(e))]
     return s
 
 
@@ -232,6 +253,18 @@ def _published_twin(name: str, data: bytes, fmt: str, sources: list):
     return None
 
 
+def _credit(entry: dict, what: str, s: Source, sources: list, credits: dict) -> None:
+    """Every credit `entry` cites, into `credits`: from its own source first, then by precedence."""
+    for cid in entry['credit_ids']:
+        value, by = _lookup(cid, 'credits', s, sources)
+        if value is None:
+            raise FormatError(f'{what} (from {s.name}) cites the credit "{cid}", which no source gives')
+        if cid not in credits:
+            credits[cid] = value
+            if by is not s:
+                print(f'    credit {cid} for {what} taken from {by.name}')
+
+
 def gather(out, sources: list, *, date: str = None) -> str:
     """Write OUT/<stamp>/<name> for every chosen file from `sources` (Source
     objects, any order). Returns the new build id."""
@@ -245,12 +278,18 @@ def gather(out, sources: list, *, date: str = None) -> str:
     if not chosen:
         raise FormatError('no layer files in any source')
 
-    files, credits, accuracy, nr, images = {}, {}, {}, {}, {}
+    files, credits, accuracy, nr, images, tiles = {}, {}, {}, {}, {}, {}
     print('layer          source')
     for layer in sorted(chosen, key=list(LAYERS).index):
         s = chosen[layer]
         print(f'  {layer:<14} {s.name}')
         for path, fmt, info in s.layers[layer]:
+            if fmt == 'tiles1':
+                entry = meta.describe_tiles(path, info)     # the folder holds exactly what its index names
+                tiles[layer] = (path, info, entry)
+                print(f'    {entry["count"]} tiles, {entry["tile_bytes"]:,} bytes, from {path}')
+                _credit(entry, layer, s, sources, credits)
+                continue
             if path.name in files:
                 raise FormatError(f'{path.name} is given twice by {s.name}')
             data = path.read_bytes()
@@ -258,15 +297,7 @@ def gather(out, sources: list, *, date: str = None) -> str:
             files[path.name] = (data, fmt, _stamp_of(path, file_build))
             if info:
                 images[path.name] = info
-            for cid in entry['credit_ids']:
-                value, by = _lookup(cid, 'credits', s, sources)
-                if value is None:
-                    raise FormatError(f'{path.name} (from {s.name}) cites the credit "{cid}", '
-                                      'which no source gives')
-                if cid not in credits:
-                    credits[cid] = value
-                    if by is not s:
-                        print(f'    credit {cid} for {path.name} taken from {by.name}')
+            _credit(entry, path.name, s, sources, credits)
         for what, store in (('accuracy', accuracy), ('nr', nr)):
             value, by = _lookup(layer, what, s, sources)
             if value is not None:
@@ -278,6 +309,9 @@ def gather(out, sources: list, *, date: str = None) -> str:
     for name in sorted(files):
         data, fmt, _ = files[name]
         blank.update(f'{name}\0{_blank_sha(data, fmt)}\n'.encode())
+    for layer in sorted(tiles):
+        e = tiles[layer][2]
+        blank.update(f'{e["path"]}\0{e["sha256"]}\0{e["tiles_sha256"]}\n'.encode())
     date = date or datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d')
     build = f'u-{date}-{blank.hexdigest()[:7]}'
     assert BUILD_RE.fullmatch(build)
@@ -290,17 +324,21 @@ def gather(out, sources: list, *, date: str = None) -> str:
             new += twin is None
         (out / stamp).mkdir(parents=True, exist_ok=True)
         (out / stamp / name).write_bytes(data)
+    for layer, (folder, info, entry) in sorted(tiles.items()):
+        shutil.copytree(folder, out / tiles1.TILES_DIR / entry['body'])
     directory = out / build
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'manifest-gathered.json').write_text(json.dumps(
         {'credits': credits, 'accuracy': accuracy, 'nr': nr, 'images': images,
+         'tiles': {layer: info for layer, (_, info, _) in sorted(tiles.items())},
          'provenance': {layer: s.name for layer, s in chosen.items()}}, indent=1, ensure_ascii=False))
     fresh = [s for s in sources if s.name == 'this run']
     if fresh and fresh[0].side_files:
         (out / 'extras').mkdir()
         for path in fresh[0].side_files:
             shutil.copy(path, out / 'extras' / path.name)
-    print(f'build {build}: {len(files)} files, {new} of them new (the rest keep their earlier path)')
+    print(f'build {build}: {len(files)} files, {new} of them new (the rest keep their earlier path)'
+          + (f'; tiles of {", ".join(sorted(tiles))}' if tiles else ''))
     return build
 
 

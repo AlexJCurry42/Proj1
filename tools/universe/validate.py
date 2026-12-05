@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import MAX_FILE_BYTES, frames, meta as meta_mod, sbf, upc
+from . import MAX_FILE_BYTES, frames, meta as meta_mod, sbf, tiles1, upc
 from ._container import FormatError
 from .contract import GALAXY_BUDGET, GALAXY_COMPONENTS, GALAXY_LAYERS, GALAXY_SCALES, LAYERS
 from .healpix import vec2pix_nest
@@ -379,6 +379,27 @@ def validate_build(root, *, complete: bool = False, forbid_fixture: bool = False
         if layer.tiering == 'uniform' and len(mine) > 1:
             attempt(check_tier_counts, layer.id, mine)
 
+    # Body tiles (FORMATS.md 6): each folder under root/tiles/ is named by meta.json's `tiles`, holds
+    # exactly the tiles its index names, and has the index bytes, hash, count and tile digest meta.json gives.
+    named_tiles = {e['body']: e for e in meta.get('tiles', [])}
+    on_disk_tiles = {p.name: p for p in meta_mod.tile_folders(root)}
+    for body in sorted(on_disk_tiles.keys() - named_tiles.keys()):
+        problems.append(f'tiles/{body}/ is on disk but not in meta.json')
+    for body in sorted(named_tiles.keys() - on_disk_tiles.keys()):
+        problems.append(f'tiles/{body}/ is in meta.json but not on disk')
+    for body in sorted(named_tiles.keys() & on_disk_tiles.keys()):
+        entry = named_tiles[body]
+        try:
+            actual = meta_mod.describe_tiles(on_disk_tiles[body], entry)
+        except FormatError as err:
+            problems.append(str(err))
+            continue
+        for key in sorted(set(entry) | set(actual)):
+            if entry.get(key) != actual.get(key):
+                problems.append(f'tiles/{body}: meta.json says {key} = {entry.get(key)!r}, the folder gives {actual.get(key)!r}')
+        if forbid_fixture and entry['license'] == tiles1.TEST_LICENSE:
+            problems.append(f'tiles/{body} is cut from a local test picture; it must never be published')
+
     galaxy = [e for e in meta['files'] if e['layer'] in GALAXY_LAYERS and e['path'] in decoded]
     if galaxy:
         positions = {}
@@ -409,6 +430,7 @@ def validate_build(root, *, complete: bool = False, forbid_fixture: bool = False
         'bytes': sum(e['bytes'] for e in meta['files']),
         'points': {layer: sum(e['count'] for e in meta['files'] if e['layer'] == layer and e['count'])
                    for layer in sorted({e['layer'] for e in meta['files']})},
+        'tiles': {e['layer']: {'count': e['count'], 'tile_bytes': e['tile_bytes']} for e in meta.get('tiles', [])},
     }
 
 
@@ -426,6 +448,8 @@ def main(argv=None) -> int:
     print(f'valid: build {summary["build"]}, {summary["files"]} files, {summary["bytes"]} bytes')
     for layer, count in summary['points'].items():
         print(f'  {layer}: {count}')
+    for layer, t in summary['tiles'].items():
+        print(f'  {layer}: {t["count"]} tiles, {t["tile_bytes"]} bytes')
     return 0
 
 

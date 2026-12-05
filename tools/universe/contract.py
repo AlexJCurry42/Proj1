@@ -42,8 +42,8 @@ WEB_TIER_EDGES = (0.0, 0.01, 0.05, 0.10, 0.20, 0.30, 0.40, 0.70, 1.00)
 class Layer:
     """What a build's files for one layer must look like."""
     id: str
-    format: str            # 'upc1' | 'sbf1' | 'json' | 'image'
-    unit: str | None       # None for images
+    format: str            # 'upc1' | 'sbf1' | 'json' | 'image' | 'tiles1'
+    unit: str | None       # None for images and tiles
     origin: str
     simulated: bool
     tiering: str | None    # upc1 only: 'uniform' | 'priority' | 'single' | 'regions'
@@ -55,6 +55,10 @@ LAYERS = {layer.id: layer for layer in (
     Layer('earth_color',    'image', None,  'geocentre',   False, None,       True),
     Layer('moon_color',     'image', None,  'geocentre',   False, None,       False),
     Layer('saturn_color',   'image', None,  'geocentre',   False, None,       False),
+    # tiles1 body folders (FORMATS.md 6): named in meta.json's `tiles` list, never in `files`;
+    # published at universe/tiles/<body>/ (tiles1.py).
+    Layer('earth_tiles',    'tiles1', None, 'geocentre',   False, None,       False),
+    Layer('moon_tiles',     'tiles1', None, 'geocentre',   False, None,       False),
     Layer('smallbodies',    'sbf1',  'AU',  'heliocentre', False, None,       True),
     Layer('spacecraft',     'json',  'AU',  'heliocentre', False, None,       True),
     Layer('stars_near',     'upc1',  'pc',  'SSB',         False, 'priority', True),

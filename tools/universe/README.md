@@ -83,7 +83,12 @@ Run: `python -m tools.universe.build --stages "web_real" --out DIR --cache DIR`.
 ## Body tiles and relief (tiles1: FORMATS.md section 6)
 
 `python tools/universe/builders/bodytiles.py --body moon [--aux] [--aux-max-level N] [--elevation-sha1 HEX]`
-writes out/bodytiles/<body>/ (colour, and with --aux the relief channel from builders/bodyrelief.py).
+writes out/bodytiles/<body>/ (colour, and with --aux the relief channel from builders/bodyrelief.py) and
+out/manifest-bodytiles-<body>.json. Published like any builder: universe-build.yml with scripts
+`tools/universe/builders/bodytiles.py --body earth`; gather carries the folder to OUT/tiles/<body>/, assemble
+names its index in meta.json's `tiles`, publish makes universe/tiles/<body>/ exactly that folder
+(`tools.universe.tiles1`: the entry, the tile digest; FORMATS.md 6). Test of the whole path (Pillow):
+`python -m unittest tools.universe.tests.test_tiles_publish`.
 `python tools/universe/builders/bodyrelief.py --probe [--hash]` lists the Moon's elevation candidates (PDS
 LOLA GDR directory and label fields, USGS, Commons) and, with --hash, the chosen product's sha1, to pin
 in bodyrelief.ELEVATION (its sha1 and licence are TO VERIFY ON A RUNNER). Tests (pytest, numpy and

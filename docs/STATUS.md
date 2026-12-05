@@ -8,13 +8,14 @@ Updated: 5 December 2026 (chat 5). Development: `claude/universe-map-v119` (**v1
   OWNER: keep v143 live; the WebKit first-visit crash is the NEXT engineer item.
 - SATURN'S GLOBE v145 (third pass, a middle ground): OWNER 5 Dec: "Saturn looks good". Simulated, flagged.
   Real map NOT pinned (globes.py --probe). The owner's reference pictures were in chat 4 only.
-- RING EDGES: main edges VERIFIED on the NSSDC page (run 47479780237). v150: gaps and F ring stored as inner
-  edge + width (inner edges = the page; Huygens 117,507 and the six WIDTHS to verify: read the boundary run
-  dispatched after v150, it prints the whole page). Old edges LIVE in v143. Live check: dispatch after a deploy.
-- PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. v149: tile stream + tiled globe (bodystream.js; Earth
-  proven on a FIXTURE; expects universe/tiles/<body>/). REAL TILES NOT PUBLISHED: bodytiles.py writes no
-  manifest fragment and publish/gather have no tiles1 path: next item. Open: governor not wired (mode.js one
-  line), no mipmaps, Moon index 404 once, bodystream INDEX_FILE dodges the "names no data file" check.
+- RING EDGES: all 16 edges VERIFIED on the NSSDC page (run 47484755665; v150 stores gaps and the F ring as
+  inner edge + width). The page gives NO widths, no Huygens row, and 77,871 is its "Titan ringlet" (Colombo
+  gap): six widths + Huygens edge have no checked source: OWNER TO DECIDE. Old edges LIVE in v143.
+- PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. v149: tile stream + tiled globe (bodystream.js; Earth on
+  a FIXTURE). TILE PUBLISHING PATH MERGED (tools/universe/tiles1.py; meta.json `tiles` list; publish mirrors
+  universe/tiles/<body>/): universe-build.yml scripts "tools/universe/builders/bodytiles.py --body earth
+  --log-images" (then moon), publish false first; never yet run on a runner. Open: governor not wired, no
+  mipmaps, Moon index 404 once, bodystream INDEX_FILE dodge (needs meta.tiles passed to the bodies layer).
 - MOON RELIEF (merged, not drawn yet): bodyrelief.py pins LOLA ldem_64 (paths, sha1, licence TO VERIFY: dispatch
   universe-dev.yml bodyrelief.py --probe), `aux` channel in bodytiles.py, js/universe/relief.js + shaders/relief.js.
 - MILKY WAY v147 glow (layers/galaxyglow.js; flagged; owner: looks good) + v148: measured stars fade to 0.1

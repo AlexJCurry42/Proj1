@@ -6,6 +6,7 @@ constants, the distance table. It never hard-codes a data file name.
 
     universe/meta.json
     universe/<stamp>/<file>              <stamp> = "u-YYYYMMDD-hhhhhhh"
+    universe/tiles/<body>/index.json     a tiles1 body folder (FORMATS.md 6; tiles1.py), and its tiles
 
 A file lives in the folder of the build that first wrote it (its header's
 `build`), and a later build that leaves it unchanged names that same path:
@@ -13,7 +14,10 @@ a URL's bytes never change and may be cached for ever, and a publish adds
 only the files that changed. meta.json ("base": "", each file's "path"
 "<stamp>/<name>", with bytes and sha256) is the only fixed path and names
 every file of the current build. (An older meta.json has "base": "<build>/"
-and bare names; readers still accept it.)
+and bare names; readers still accept it.) Body tiles are the one exception
+to "a URL never changes": a body folder sits at a fixed path, is named by
+meta.json's `tiles` list (index bytes and sha256, tile count, bytes and one
+digest over every tile), and is replaced whole when its tiles change.
 
     build = build_id('20270115', {'code': code_digest(), 'sources': ...})
     ... builders write their files into root/<build>/ ...
@@ -29,7 +33,7 @@ import json
 import struct
 from pathlib import Path
 
-from . import MAX_FILE_BYTES, cosmo, frames, jsonlayer, sbf, upc
+from . import MAX_FILE_BYTES, cosmo, frames, jsonlayer, sbf, tiles1, upc
 from ._container import (FormatError, canonical_json, is_int, is_number, need_bool, need_choice,
                          need_int, need_number, need_str, only_keys)
 from .contract import BUILD_RE, FILE_RE, FORMAT_BY_EXTENSION, STAMPED_PATH_RE, GALAXY_LAYERS, ID_RE, LAYERS, ORIGINS, UNITS
@@ -57,6 +61,8 @@ UNIT_KM = {'km': 1.0, 'AU': cosmo.AU_KM, 'pc': cosmo.PC_KM, 'Mpc': cosmo.MPC_KM}
 
 TOP_KEYS = ('format', 'build', 'base', 'cosmology', 'constants', 'frames', 'distance_table', 'nr',
             'scale_anchors', 'cls', 'files', 'credits', 'accuracy')
+# Optional: `fixture` (the synthetic fixture), `tiles` (tiles1 body folders, FORMATS.md 6).
+OPTIONAL_TOP_KEYS = ('fixture', 'tiles')
 FILE_KEYS = ('id', 'path', 'format', 'layer', 'tier', 'fraction', 'count', 'unit', 'origin',
              'simulated', 'bytes', 'sha256', 'license', 'credit_ids')
 FILE_KEYS_BY_FORMAT = {'upc1': ('decoded_sha256',), 'sbf1': (), 'json': (),
@@ -170,6 +176,22 @@ def describe_file(path, image_info=None) -> tuple:
     return entry, h['build'], obj
 
 
+def describe_tiles(folder, info) -> dict:
+    """The `tiles` entry of one body folder (tiles1.describe), checked against its layer."""
+    try:
+        entry = tiles1.describe(folder, info)
+    except (tiles1.TilesError, KeyError) as err:
+        raise FormatError(f'tiles: {err}') from None
+    _check_tiles_entry(entry, 0)
+    return entry
+
+
+def tile_folders(root) -> list:
+    """Every body folder root/tiles/<body>/, sorted."""
+    d = Path(root) / tiles1.TILES_DIR
+    return sorted(p for p in d.iterdir() if p.is_dir()) if d.is_dir() else []
+
+
 def stamped_files(root) -> list:
     """Every file in root/<stamp>/ folders (folders named like a build id), sorted."""
     root = Path(root)
@@ -190,7 +212,7 @@ def _file_order(entry):
 # ---------------------------------------------------------------- build ----
 
 def build_meta(root, build: str, *, credits: dict, accuracy: dict, nr: dict, scale_anchors: list,
-               images: dict = None, fixture: bool = False) -> dict:
+               images: dict = None, fixture: bool = False, tiles: list = None) -> dict:
     """Assemble meta.json for the files in every root/<stamp>/ and check it.
 
     credits        {credit id: {'short', 'text', 'url', 'license'}}
@@ -199,6 +221,7 @@ def build_meta(root, build: str, *, credits: dict, accuracy: dict, nr: dict, sca
     scale_anchors  [{'id', 'label', 'r', 'unit'}, ...] in ascending size
     images         {file name: {'layer', 'license', 'credit_ids'}} for image files
     fixture        True only for the synthetic test fixture
+    tiles          the `tiles` entries of root/tiles/<body>/ folders (describe_tiles), if any
     """
     root = Path(root)
     need_str(build, 'build', BUILD_RE)
@@ -227,6 +250,8 @@ def build_meta(root, build: str, *, credits: dict, accuracy: dict, nr: dict, sca
         'credits': credits,
         'accuracy': accuracy,
     })
+    if tiles:
+        meta['tiles'] = sorted(tiles, key=lambda e: list(LAYERS).index(e['layer']))
     check_meta(meta)
     return meta
 
@@ -317,6 +342,30 @@ def _check_file(e, i):
         raise FormatError(f'{what}: only UPC1 files have a tier and fraction')
 
 
+def _check_tiles_entry(e, i):
+    """One entry of meta.json's `tiles` list (FORMATS.md 6, tools/universe/tiles1.py)."""
+    what = f'tiles[{i}]'
+    if not isinstance(e, dict):
+        raise FormatError(f'{what} must be an object')
+    only_keys(e, tiles1.ENTRY_KEYS, (), what)
+    what = f'tiles[{i}] ({e["layer"]})'
+    layer = LAYERS.get(e['layer'])
+    if layer is None or layer.format != 'tiles1' or e['format'] != 'tiles1':
+        raise FormatError(f'{what}: not a tiles1 layer')
+    body = tiles1.body_of(e['layer'])
+    if (e['id'], e['body'], e['path']) != (e['layer'], body, tiles1.index_path(body)):
+        raise FormatError(f'{what}: id, body and path must be {e["layer"]!r}, {body!r}, {tiles1.index_path(body)!r}')
+    if e['simulated'] is not layer.simulated:
+        raise FormatError(f'{what}: layer {layer.id} must have simulated {layer.simulated}')
+    need_int(e['bytes'], f'{what}.bytes', 1, MAX_FILE_BYTES)
+    need_int(e['count'], f'{what}.count', 1)
+    need_int(e['tile_bytes'], f'{what}.tile_bytes', 1)
+    _need_sha(e['sha256'], f'{what}.sha256')
+    _need_sha(e['tiles_sha256'], f'{what}.tiles_sha256')
+    need_str(e['license'], f'{what}.license')
+    upc.check_credit_ids(e['credit_ids'], f'{what}.credit_ids')
+
+
 def _check_regions(layer: str, mine) -> None:
     """A layer tiered by sky region (FORMATS.md 2a): fraction null; tier 0 is
     one all-sky file (region null); every further tier holds distinct regions,
@@ -386,7 +435,7 @@ def check_meta(meta: dict) -> None:
     the first missing or inconsistent field."""
     if not isinstance(meta, dict):
         raise FormatError('meta.json must be an object')
-    only_keys(meta, TOP_KEYS, ('fixture',), 'meta.json')
+    only_keys(meta, TOP_KEYS, OPTIONAL_TOP_KEYS, 'meta.json')
     if meta['format'] != FORMAT or not is_int(meta['format']):
         raise FormatError(f'format must be {FORMAT}, got {meta["format"]!r}')
     need_str(meta['build'], 'build', BUILD_RE)
@@ -418,7 +467,16 @@ def check_meta(meta: dict) -> None:
     if files != sorted(files, key=_file_order):
         raise FormatError('files must be ordered by layer, then tier, then id')
     _check_tiers(files)
-    layers_present = {e['layer'] for e in files}
+    tiles = meta.get('tiles', [])
+    if 'tiles' in meta and (not isinstance(tiles, list) or not tiles):
+        raise FormatError('tiles, when present, must be a non-empty list')
+    for i, e in enumerate(tiles):
+        _check_tiles_entry(e, i)
+    if len({e['layer'] for e in tiles}) != len(tiles):
+        raise FormatError('tiles: a layer is named twice')
+    if [e['layer'] for e in tiles] != sorted((e['layer'] for e in tiles), key=list(LAYERS).index):
+        raise FormatError('tiles must be ordered by layer')
+    layers_present = {e['layer'] for e in files} | {e['layer'] for e in tiles}
 
     credits = meta['credits']
     if not isinstance(credits, dict) or not credits:
@@ -432,7 +490,7 @@ def check_meta(meta: dict) -> None:
             need_str(c[k], f'credits.{cid}.{k}')
         if c['url'] is not None and not (isinstance(c['url'], str) and c['url'].startswith('https://')):
             raise FormatError(f'credits.{cid}.url must be an https URL or null')
-    used = {cid for e in files for cid in e['credit_ids']}
+    used = {cid for e in files + tiles for cid in e['credit_ids']}
     if used - credits.keys():
         raise FormatError(f'files name credits that do not exist: {", ".join(sorted(used - credits.keys()))}')
     if credits.keys() - used:

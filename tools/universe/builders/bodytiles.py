@@ -11,11 +11,19 @@ covered by a grid of bilinear samples taken from a box-filtered pyramid of the s
 aliases at the poles. The top level is rendered from the source face by face in row strips; each lower
 level is the 2 x 2 box average of the one above (254 * 2^L px a face, so levels halve exactly).
 
+Publishing: per body it also writes the manifest fragment out/manifest-bodytiles-<body>.json (layer
+<body>_tiles, format tiles1, the folder, index sha256, tile count, bytes and digest, licence, credits,
+accuracy, simulated false), which tools/universe/gather.py reads like any builder's; the build then
+carries the folder to universe/tiles/<body>/ (tools/universe/tiles1.py). A body whose relief channel
+has no pinned, licensed source yet, or a body with no tiles layer, gets no fragment (said so in the log).
+--from-file tiles carry the licence "test picture", which validate --forbid-fixture refuses to publish.
+
 The top level is the largest L whose face (254 * 2^L px for 90 degrees) is not finer than the source
 along the face's centre lines (254 * 2^L <= height / 2); --max-level caps it lower. Per body it writes
   out/bodytiles/<body>/index.json, out/bodytiles/<body>/color/<L>/<face>/<y>_<x>.jpg
   out/bodytiles/<body>_contact.png   (the six level-2 faces as a cross, for a person to look at)
-and prints the tile count and bytes per level. Nothing here is published (no manifest fragment).
+  out/manifest-bodytiles-<body>.json (for gather; see Publishing above)
+and prints the tile count and bytes per level.
 
   python tools/universe/builders/bodytiles.py                       # earth and moon (network)
   python tools/universe/builders/bodytiles.py --body moon --max-level 3
@@ -31,6 +39,7 @@ import hashlib
 import io
 import json
 import math
+import shutil
 import sys
 from pathlib import Path
 
@@ -398,6 +407,61 @@ def tile_body(img: np.ndarray, body: str, out: Path, *, max_level: int | None, s
     return index
 
 
+def fragment(out: Path, body: str, *, log=print) -> Path | None:
+    """Write out/manifest-bodytiles-<body>.json for the finished folder out/bodytiles/<body>/ (FORMATS.md 6),
+    and the tiles' digest into its index.json. None (and why, in the log) when it cannot be published."""
+    from tools.universe import contract, tiles1  # noqa: PLC0415
+    layer = body + tiles1.LAYER_SUFFIX
+    folder = out / "bodytiles" / body
+    index = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+    digest, _ = tiles1.tree_digest(folder)
+    index["tiles_sha256"] = digest              # a changed tile always changes the index (sw.js compares it)
+    (folder / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    if layer not in contract.LAYERS:
+        log(f"{body}: no layer {layer} in contract.LAYERS; no manifest fragment (not publishable)")
+        return None
+    credits, credit_ids, licences, accuracy = {}, [], [], []
+    for channel, ch in index["channels"].items():
+        src = index["source"] if channel == "color" else ch.get("source") or {}
+        if src.get("license") in (tiles1.TEST_LICENSE, "test heights") or not src.get("credit_id"):
+            if src.get("license") not in (tiles1.TEST_LICENSE, "test heights"):
+                log(f"{body}: channel {channel} has no credit; no manifest fragment (not publishable)")
+                return None
+            cid = "test_picture"
+            credits[cid] = {"short": "Test picture",
+                            "text": "A local picture given with --from-file: a test, not a source.",
+                            "url": None, "license": tiles1.TEST_LICENSE}
+            licence = tiles1.TEST_LICENSE
+        else:
+            if not src.get("license") or src.get("pinned") is False:
+                log(f"{body}: channel {channel} has no pinned source with a licence; no manifest fragment "
+                    "(not publishable)")
+                return None
+            cid = src["credit_id"]
+            credits[cid] = {**src["credit"], "url": src["credit"].get("url") or src.get("url"),
+                            "license": src["credit"].get("license") or src["license"]}
+            licence = src["license"]
+        if cid not in credit_ids:
+            credit_ids.append(cid)
+        if licence not in licences:
+            licences.append(licence)
+        if src.get("accuracy"):
+            accuracy.append(src["accuracy"] if channel == "color" else f"Relief: {src['accuracy']}")
+    entry = tiles1.describe(folder, {"layer": layer, "license": "; ".join(licences), "credit_ids": credit_ids})
+    frag = {
+        "credits": credits,
+        "accuracy": {layer: " ".join(accuracy) or "A local test picture cut into tiles: not a map."},
+        "tiles": {layer: {**{k: entry[k] for k in ("format", "body", "count", "tile_bytes", "tiles_sha256",
+                                                    "simulated", "license", "credit_ids")},
+                          "dir": f"bodytiles/{body}", "index": "index.json", "index_bytes": entry["bytes"],
+                          "index_sha256": entry["sha256"]}},
+    }
+    path = out / f"manifest-bodytiles-{body}.json"
+    path.write_text(json.dumps(frag, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    log(f"{body}: manifest fragment {path.name} ({layer}: {entry['count']} tiles, {entry['tile_bytes']:,} bytes)")
+    return path
+
+
 def load_picture(data: bytes) -> np.ndarray:
     from PIL import Image  # noqa: PLC0415
     Image.MAX_IMAGE_PIXELS = 400_000_000   # the Moon original is 27,360 x 13,680: a known file, pinned by sha1
@@ -447,7 +511,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     from tools.universe.builders.nearby import adapter  # noqa: PLC0415
     from tools.universe.builders.nearby.report import Report  # noqa: PLC0415
-    out = adapter.out_dir() / "bodytiles"
+    top = adapter.out_dir()
+    out = top / "bodytiles"
     out.mkdir(parents=True, exist_ok=True)
     jobs = []
     if args.from_file:
@@ -462,6 +527,8 @@ def main(argv: list[str] | None = None) -> int:
         img = load_picture(data)
         del data
         source["size"] = f"{img.shape[1]} x {img.shape[0]}"
+        if (out / body).exists():
+            shutil.rmtree(out / body)           # no tile of an earlier run may stay beside this one's
         tile_body(img, body, out, max_level=args.max_level, source=source)
         del img
         sheets = [f"{body}_contact.png"]
@@ -479,10 +546,12 @@ def main(argv: list[str] | None = None) -> int:
                 radius = bodyrelief.RADIUS_M[body]
             else:
                 print(f"{body}: no elevation source; no aux channel")
-                continue
-            bodyrelief.tile_aux(heights, body, out, radius_m=radius, source=hsrc, max_level=args.aux_max_level)
-            del heights
-            sheets.append(f"{body}_aux_contact.png")
+                heights = None
+            if heights is not None:
+                bodyrelief.tile_aux(heights, body, out, radius_m=radius, source=hsrc, max_level=args.aux_max_level)
+                del heights
+                sheets.append(f"{body}_aux_contact.png")
+        fragment(top, body)
         if args.log_images:
             from PIL import Image  # noqa: PLC0415
             from tools.universe.builders import globes  # noqa: PLC0415

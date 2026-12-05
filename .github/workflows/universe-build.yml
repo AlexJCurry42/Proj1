@@ -14,6 +14,13 @@
 # longer names (python -m tools.universe.publish); it never runs if any check
 # failed. Development builds never touch history.
 #
+# Body tiles (tiles1, FORMATS.md 6): scripts "tools/universe/builders/bodytiles.py
+# --body earth" (or moon) writes out/bodytiles/<body>/ and its manifest
+# fragment; the build carries the folder to universe/tiles/<body>/ and names
+# its index in meta.json's `tiles`; publish replaces that folder's changed
+# tiles and deletes the ones the new index no longer names. A body not
+# rebuilt keeps its published tiles (gather reuses them).
+#
 # Push (tools/universe, the decoders or the fixture changed): the foundation's
 # Python tests, the JS round trip on the fixture, and a byte-for-byte check
 # that tests/fixtures/universe regenerates from its seed.
@@ -24,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       scripts:
-        description: 'Builders to run, separated by ";", each "path [args]" (e.g. tools/universe/builders/web_real.py --sample; tools/universe/builders/clusters.py; tools/universe/builders/galaxy.py for the four Milky Way and Andromeda star layers); may be empty'
+        description: 'Builders to run, separated by ";", each "path [args]" (e.g. tools/universe/builders/web_real.py --sample; tools/universe/builders/clusters.py; tools/universe/builders/galaxy.py for the four Milky Way and Andromeda star layers; tools/universe/builders/bodytiles.py --body earth for the earth_tiles body tiles); may be empty'
         required: false
         default: ''
       publish:
@@ -40,6 +47,7 @@ on:
       - 'tools/universe/**'
       - 'js/universe/upc.js'
       - 'js/universe/sbf.js'
+      - 'js/universe/bodytiles.js'
       - 'tests/fixtures/universe/**'
       - '.github/workflows/universe-build.yml'
 
@@ -67,6 +75,8 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - run: python -m pip install --quiet --require-hashes -r tools/universe/requirements.txt
+      # Pillow, for the body-tile publishing test (test_tiles_publish.py runs bodytiles.py --from-file).
+      - run: python -m pip install --quiet --require-hashes -r tools/universe/builders/requirements-globes.txt
       - run: python -m unittest discover -s tools/universe/tests -t . -v
       - run: node tools/universe/check_build.mjs tests/fixtures/universe
       - name: The fixture regenerates byte for byte
