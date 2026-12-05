@@ -14,12 +14,12 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v135**). Li
 
 ## Data builds on the runners
 - Web + fill PUBLISHED: build `u-20261204-6fb9294` (`2addc1f`), 20 files, 138.5 MB; phone first open 12.17 MB.
-- Milky Way stars: dev run 47441350117 (`--skip m31`) passed every check; publish dispatched 5 Dec
-  (universe-build.yml, reuse_runs=47441350117:milkyway_stars,milkyway_sim, publish=true): READ ITS RESULT.
+- Milky Way stars: dev run 47441350117 (`--skip m31`) passed every check;
+  PUBLISHED on development as build `u-20261205-4e8fdda` (`0869e97`), reusing that run.
   Andromeda (PHAT at datalab.noirlab.edu timed out twice; respected) is on the backlog.
 
 ## Next items, in order (owner's choice; two engineers at a time)
-1. Read the star publish run and Checks on the v135 tip; merge eng/wkfix when it hands back.
+1. Read Checks on the v135 tip (`b322c20` or later); merge eng/wkfix when it hands back.
 2. Governor scenario on WebKit "Spread syntax … null": `universeDebug().pointSizeRange` (js/universe/mode.js)
    spreads a null `gl.getParameter()` after a lost context. Small.
 3. Full lift-off flight (2.5 s from 100 m, over-pull, pinch to land): needs View fovDeg, eye to 10 m,
