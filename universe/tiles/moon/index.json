@@ -67,7 +67,65 @@
     "4": 14485679
    },
    "simulated_fraction": null
+  },
+  "aux": {
+   "extension": "png",
+   "media_type": "image/png",
+   "colour_space": "none (data: decode without colour conversion)",
+   "encoding": "R,G: tangent-space normal x, y = (v - 128) / 127, z = sqrt(1 - x^2 - y^2); T = normalize(r - (r.d) d), B = d x T, N = d (r the face's right axis, d the unit direction); B channel: height_m = height.offset_m + height.scale_m * v",
+   "height": {
+    "offset_m": -9064.3369140625,
+    "scale_m": 77.65971966911765,
+    "reference_radius_m": 1737400.0,
+    "min_m": -9064.3369140625,
+    "max_m": 10738.8916015625
+   },
+   "vertical_exaggeration": 1.0,
+   "source_level_max": 4,
+   "source": {
+    "title": "LRO LOLA Gridded Data Record LDEM_64 (64 pixels per degree)",
+    "url": "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/img/ldem_64.img",
+    "label": "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/img/ldem_64.lbl",
+    "sha1": "28e92b7db17c0adc300d4cfa9ae53af1853a2334",
+    "bytes": 530841600,
+    "size": "23040 x 11520",
+    "values": "value = 1737400.0 + 0.5 * DN (METER); radii, less the label's reference radius 1737400 m; rolled 11520 columns to centre longitude 0",
+    "license": "Not subject to copyright in the United States (NASA media usage guidelines); credit NASA",
+    "credit_id": "nasa_lro_lola",
+    "credit": {
+     "short": "NASA LRO LOLA",
+     "text": "Moon relief: Lunar Orbiter Laser Altimeter (LOLA) Gridded Data Record, NASA Lunar Reconnaissance Orbiter. Publisher: NASA Planetary Data System (Geosciences Node).",
+     "url": "https://pds-geosciences.wustl.edu/lro/lro-l-lola-3-rdr-v1/lrolol_1xxx/data/lola_gdr/cylindrical/"
+    },
+    "accuracy": "Heights from the laser altimeter, gridded at 64 pixels a degree; relief drawn at true scale (no vertical exaggeration).",
+    "pinned": true
+   },
+   "levels": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////",
+    "2": "////////////////",
+    "3": "////////////////////////////////////////////////////////////////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24,
+    "2": 96,
+    "3": 384
+   },
+   "bytes": {
+    "0": 581978,
+    "1": 2274575,
+    "2": 8716028,
+    "3": 31693340
+   },
+   "simulated_fraction": null
   }
  },
- "tiles_sha256": "eca01dd27e3771e4c4caf0a86d140c4904451762796aad08e2f56d2ba7589d76"
+ "tiles_sha256": "8d10ea36903e186395f5c10edf50e1e8568e44e56b2ca262d8edfe562aadce82"
 }
