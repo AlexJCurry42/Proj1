@@ -7742,7 +7742,8 @@ await scenario('universe map: the tiled Earth: first open asks for no tile; clos
   const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
   /** @type {string[]} */ const tileRequests = [];
   /** @type {(() => void)[]} */ const held = [];
-  let holdLevel1 = true;
+  let holdLevel1 = true, holdIndex = false;
+  /** @type {(() => void)[]} */ const heldIndex = [];
   const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1,
     beforeGoto: async (c) => {
       await routeUniverseFixture(c);
@@ -7755,6 +7756,7 @@ await scenario('universe map: the tiled Earth: first open asks for no tile; clos
       await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
         const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
         if (holdLevel1 && /^earth\/color\/1\//.test(rel)) await new Promise((resolve) => held.push(resolve));
+        if (holdIndex && rel === 'earth/index.json') await new Promise((resolve) => heldIndex.push(resolve));
         try {
           await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: rel.endsWith('.json') ? 'application/json' : 'image/jpeg' });
         } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
@@ -7791,10 +7793,11 @@ await scenario('universe map: the tiled Earth: first open asks for no tile; clos
       for (let i = 0; i < 160; i++) { t = await tiles(); if (ok(t)) return t; await page.waitForTimeout(125); }
       throw new Error(`${what}: ${JSON.stringify(t)}`);
     };
-    // Earth's radius on screen is proportional to 1 / distance: measure once, then place the eye by radius.
-    await set(20 * R);
+    // Earth's radius on screen is proportional to 1 / distance: measure once (far, a few px: nothing asked for), then
+    // place the eye by radius.
+    await set(200 * R);
     d = await debug();
-    const k = d.earth.r * 20 * R;
+    const k = d.earth.r * 200 * R;
     const at = (px) => k / px;                                       // by the layer's own measure, radius / distance
     const atTrue = (px) => R * Math.sqrt(1 + (k / R / px) ** 2);     // by the globe's true outline on screen
     const shots = process.env.EARTH_TILES_SHOTS;
@@ -7828,11 +7831,16 @@ await scenario('universe map: the tiled Earth: first open asks for no tile; clos
     await set(at(25));
     const far = await read();
     await shoot('far', far);
-    // Just under the threshold: the far picture, still no tile.
+    // Just under the close view's threshold (v169: a small whole globe asks for its index and coarse levels, bodystream.js
+    // tileMode 'coarse'): with the index held back, the far picture alone is drawn, the sharpness reference.
+    holdIndex = true;
     await set(at(370));
+    for (let i = 0; i < 40 && !heldIndex.length; i++) await page.waitForTimeout(100);
     const pictureImg = await read();
     const centre = (await debug()).earth;
-    assert(tileRequests.length === 0, `no tile below ${370} px: ${tileRequests.join(', ')}`);
+    assert(tileRequests.length === 1 && heldIndex.length === 1 && (await tiles()).frame.patches === 0, `below 400 px only the index, held: the far picture: ${tileRequests.join(', ')}`);
+    holdIndex = false;
+    for (const r of heldIndex.splice(0)) r();
     // Past 400 px: the index and the tiles. The level-1 tiles are held back: their level-0 parents stand in.
     await set(at(480));
     let t = await until('the level-0 parents stand in for the held level-1 tiles', (x) => x.bodies.earth === 'ready' && x.frame.patches > 0 &&
@@ -7892,7 +7900,7 @@ await scenario('universe map: the tiled Earth: first open asks for no tile; clos
     assert(!tileRequests.some((p) => /\/color\/[2-9]\//.test(p)), 'no level the index does not hold');
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally {
-    for (const r of held.splice(0)) r();
+    for (const r of [...held.splice(0), ...heldIndex.splice(0)]) r();
     await ctx.close();
   }
 });
@@ -8401,18 +8409,23 @@ await scenario('universe map: Earth\'s atmosphere: a blue rim outside the solid 
   const DATE = '2025-03-20T18:00:00Z', R = 6378137, RP = 6356752;
   const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
   const entry = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles[0];
+  // Without the fixture's clouds (their own scenario): since v169 the whole Earth 360 px in radius is drawn from its
+  // coarse tiles, clouds included, and a cloud field would stand where the ground's haze is measured.
+  const noClouds = JSON.parse((await readFile(path.join(tilesDir, 'earth/index.json'))).toString('utf8'));
+  delete noClouds.channels.clouds;
+  const noCloudsBody = Buffer.from(JSON.stringify(noClouds));
   const W = 1000, H = 1000;
   const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: W, height: H }, deviceScaleFactor: 1,
     beforeGoto: async (c) => {
       await routeUniverseFixture(c);
       const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
-      meta.tiles = [entry];
+      meta.tiles = [{ ...entry, bytes: noCloudsBody.length, sha256: createHash('sha256').update(noCloudsBody).digest('hex') }];
       const metaBody = JSON.stringify(meta);
       await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
       await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
         const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
         const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.png') ? 'image/png' : 'image/jpeg';
-        try { await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: type }); } catch { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+        try { await route.fulfill({ body: rel === 'earth/index.json' ? noCloudsBody : await readFile(path.join(tilesDir, rel)), contentType: type }); } catch { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
       });
     } });
   const shots = process.env.ATMO_SHOTS;
@@ -10713,6 +10726,206 @@ await scenario('universe map: the moons\' places as this engine computes them ag
     assert(!/to verify/.test(r.card), `nothing left to verify on Mimas's card: ${r.card}`);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { await ctx.close(); }
+});
+
+// The small whole Earth (STATUS "Next items" 3; bodystream.js tileMode, coarseShare; shaders/bodies.js uOver,
+// TILE_TAPS_CHUNK). Below the close view's gate (TILE_START_PX) a whole Earth from COARSE_START_PX in radius streams
+// its coarse levels (0-1) of colour, night lights and clouds, on the Earth tile fixture (tests/fixtures/universe-tiles/
+// earth: make_earth.py's MADE-UP lights round real places, make_clouds.py's MADE-UP cloud discs; NOT real data). Read
+// from the drawing buffer (universeReadPixels). At 19:00 UTC on 20 March 2025 (the Sun over 105 W), looking down on
+// 10 E 25 N: a whole Earth 280 px across shows the fixture's DAY cloud disc (45 W 10 N, drifted) bright over the sea
+// and the lights round Cairo on the night side, where the far picture (the index held back) shows neither; "Real data
+// only" drops the lights the mask flags simulated (the Sahara cluster) and keeps Cairo's and the clouds; at the lower
+// gate the tiles' share is 0 (the far picture), so crossing it changes the picture by less than a stated tolerance; at
+// the upper gate (400 px) the coarse and the close view of one size differ by less than a stated tolerance; nothing is
+// asked for while Earth is under the lower gate (first open included). Desktop (1200 x 900) and a phone (390 x 844,
+// 3 device px a CSS px, touch: the phone tier). SMALL_EARTH_SHOTS=<folder> writes the pictures.
+await scenario('universe map: the small whole Earth: from 60 px across its coarse tiles show the clouds by day and the night lights, faded in from the far picture with no pop at either gate; nothing asked for while Earth is smaller; Real data only drops the simulated lights', async () => {
+  const DATE = '2025-03-20T19:00:00Z', R = 6378137, rad = Math.PI / 180, Q = 6356752.3 / 6378136.6;
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  const entry = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles[0];
+  const CENTRE = [10, 25], DAY_DISC = [-45, 10], CAIRO = [31.2, 30.0], SIM = [10.0, 23.0];
+  const { COARSE_START_PX, COARSE_STOP_PX } = await import('../../js/universe/bodystream.js');
+  const shots = process.env.SMALL_EARTH_SHOTS;
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    const raw = Buffer.alloc((img.w * 3 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) for (let k = 0; k < 3; k++) raw[y * (img.w * 3 + 1) + 1 + 3 * x + k] = img.data[4 * (y * img.w + x) + k];
+    const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8); b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    await mkdir(shots, { recursive: true });
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(path.join(shots, `small-earth-${name}-${ENGINE}.png`), Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+  };
+  const dirBody = (lon, lat) => [Math.cos(lat * rad) * Math.cos(lon * rad), Math.cos(lat * rad) * Math.sin(lon * rad), Math.sin(lat * rad)];
+  for (const device of ['desktop', 'phone']) {
+    const phone = device === 'phone';
+    const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: phone ? { width: 390, height: 844 } : { width: 1200, height: 900 },
+      deviceScaleFactor: phone ? 3 : 1, ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+    /** @type {string[]} */ const tileRequests = [];
+    const ctl = { holdIndex: false, /** @type {(() => void)[]} */ held: [] };
+    try {
+      await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+      await routeUniverseFixture(ctx);
+      const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+      meta.tiles = [entry];
+      const metaBody = JSON.stringify(meta);
+      await ctx.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+      ctx.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
+      await ctx.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+        const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+        if (ctl.holdIndex && rel === 'earth/index.json') await new Promise((resolve) => ctl.held.push(resolve));
+        const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        try { await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: type }); } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+      });
+      const page = await ctx.newPage();
+      lastPage = page;
+      page.__errors = [];
+      page.on('pageerror', (e) => page.__errors.push(e.message));
+      await page.goto(`${baseURL}/map-lab.html`);
+      await page.evaluate(async () => { window.__map = await import('./js/universe/mode.js'); await window.__map.setUniverseMap(true); });
+      const debug = () => page.evaluate(() => window.__map.universeDebug());
+      for (let i = 0; i < 80 && !(await debug()).data?.totalBytes; i++) await page.waitForTimeout(125);
+      await page.waitForTimeout(1000);
+      assert(tileRequests.length === 0, `${device}: first open asks for no tile: ${tileRequests.join(', ')}`);
+      const tiles = async () => (await debug()).layers.bodies.tiles;
+      const until = async (what, ok) => {
+        let t;
+        for (let i = 0; i < 240; i++) { t = await tiles(); if (ok(t)) { await page.waitForTimeout(300); return tiles(); } await page.waitForTimeout(125); }
+        throw new Error(`${device}: ${what}: ${JSON.stringify(t)}`);
+      };
+      const settled = (mode) => (x) => x.bodies.earth === 'ready' && x.frame.modes?.earth === mode && x.frame.patches > 0 && x.frame.own === x.frame.patches &&
+        x.frame.fading === 0 && x.inFlight === 0 && x.frame.clouds > 0 && x.frame.cloudsOwn === x.frame.clouds && x.frame.earthx > 0 && x.frame.earthxOwn === x.frame.earthx;
+      const read = async () => {
+        const r = await page.evaluate(() => window.__map.universeReadPixels(null));
+        return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+      };
+      const g = await page.evaluate(async (t) => {
+        (await import('./js/clock.js')).setAppTime(new Date(t));
+        const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t));
+        const L = await import('./js/universe/layers/bodies.js');
+        return { earth: ss.positionsM.earth, rot: ss.rotations.earth, drift: L.cloudDriftRad(Date.parse(t), L.snapshotTimeMs('2025-03-20'), false) / (Math.PI / 180) };
+      }, DATE);
+      const toW = (v) => [0, 1, 2].map((i) => g.rot[i] * v[0] + g.rot[3 + i] * v[1] + g.rot[6 + i] * v[2]);
+      const e = toW(dirBody(...CENTRE));
+      const set = async (dist) => {
+        await page.evaluate((v) => window.__map.universeSetView(v), { focus: g.earth, logD: Math.log10(dist), yaw: Math.atan2(e[1], e[0]), pitch: Math.asin(e[2]) });
+        await page.waitForTimeout(400);
+      };
+      // Earth's radius on screen is proportional to 1 / distance: measured once from far (a few px: nothing asked for).
+      await set(200 * R);
+      const k = (await debug()).earth.r * 200 * R;
+      const atPx = (px) => set(k / px);
+      let dpr = 1;   // drawing-buffer px a CSS px (the renderer caps a phone's 3), from the first picture read
+      const where = async (lon, lat) => {
+        const n = dirBody(lon, lat), p = await page.evaluate((q) => window.__map.universeProject(q), toW([n[0], n[1], n[2] * Q]).map((x, i) => g.earth[i] + R * x));
+        return { x: p.x * dpr, y: p.y * dpr };
+      };
+      const lumAt = (img, x, y) => { const q = (Math.round(y) * img.w + Math.round(x)) * 4; return 0.2126 * img.data[q] + 0.7152 * img.data[q + 1] + 0.0722 * img.data[q + 2]; };
+      const mean = (img, p, h) => { let s = 0, n = 0; for (let y = -h; y <= h; y++) for (let x = -h; x <= h; x++) { s += lumAt(img, p.x + x, p.y + y); n++; } return s / n; };
+      const peak = (img, p, h) => { let m = 0; for (let y = -h; y <= h; y++) for (let x = -h; x <= h; x++) m = Math.max(m, lumAt(img, p.x + x, p.y + y)); return m; };
+      // Under the lower gate (a dot on the screen and a little more): nothing asked for.
+      await atPx(20);
+      await page.waitForTimeout(800);
+      assert(tileRequests.length === 0, `${device}: nothing under ${COARSE_START_PX} px: ${tileRequests.join(', ')}`);
+      // 140 px in radius (280 px across), the index held back: the far picture alone (the "before").
+      ctl.holdIndex = true;
+      await atPx(140);
+      for (let i = 0; i < 40 && !ctl.held.length; i++) await page.waitForTimeout(100);
+      assert(ctl.held.length === 1 && tileRequests.length === 1, `${device}: at 140 px the index is asked for: ${tileRequests.join(', ')}`);
+      assert((await tiles()).frame.patches === 0, `${device}: the far picture while the index loads`);
+      const before = await read();
+      dpr = before.w / (phone ? 390 : 1200);
+      await shoot(`${device}-before`, before);
+      // The coarse tiles: index, colour, lights, clouds of levels 0-1 only (no relief), every one its own, faded in.
+      const t0 = Date.now();
+      ctl.holdIndex = false;
+      for (const r of ctl.held.splice(0)) r();
+      let t = await until('the coarse tiles at 140 px', settled('coarse'));
+      const asked = tileRequests.slice();
+      let bytes = 0;
+      for (const p2 of asked) bytes += (await readFile(path.join(tilesDir, p2.slice('/universe/tiles/'.length)))).length;
+      console.log(`      ${device}: whole Earth 280 px across, cold: ${asked.length} requests (${(bytes / 1024).toFixed(0)} KB of the fixture) settled in ${Date.now() - t0} ms; ` +
+        `slots ${t.resident} of ${t.capacity}, GPU ${(t.bytes / 2 ** 20).toFixed(0)} MB (estimate); frame ${JSON.stringify({ patches: t.frame.patches, finest: t.frame.finest, earthx: t.frame.earthx, clouds: t.frame.clouds, over: t.frame.over })}`);
+      assert(asked.every((p2) => /^\/universe\/tiles\/earth\/(index\.json|(color|earthx|clouds)\/[01]\/)/.test(p2)), `${device}: only the coarse colour, lights and clouds: ${asked.filter((p2) => !/\/[01]\//.test(p2))}`);
+      assert(t.frame.over.earth === 1 && t.frame.relief === 0 && t.frame.finest <= 1, `${device}: the tiles in full at 140 px`);
+      const after = await read();
+      await shoot(`${device}-after`, after);
+      // The DAY cloud disc over the sea (where the drift has it): bright and white with the tiles; the far picture has none.
+      const cloud = await where(DAY_DISC[0] + g.drift, DAY_DISC[1]);
+      const cA = mean(after, cloud, dpr), cB = mean(before, cloud, dpr);
+      const q = (Math.round(cloud.y) * after.w + Math.round(cloud.x)) * 4, rgb = [...after.data.subarray(q, q + 3)];
+      // Cairo's lights on the night side (a 2 px glow at this size): the tiles show them, the far picture does not.
+      const cairo = await where(...CAIRO), sim = await where(...SIM);
+      const lA = peak(after, cairo, 3 * dpr), lB = peak(before, cairo, 3 * dpr), sA = peak(after, sim, 3 * dpr), sB = peak(before, sim, 3 * dpr);
+      console.log(`      ${device}: DAY cloud ${cA.toFixed(0)} (far picture ${cB.toFixed(0)}), rgb ${rgb}; Cairo's lights ${lA.toFixed(0)} (far picture ${lB.toFixed(0)}); the simulated Sahara cluster ${sA.toFixed(0)} (${sB.toFixed(0)})`);
+      assert(cA > cB + 40, `${device}: the cloud shows by day on the small globe: ${cA} against ${cB}`);
+      assert(Math.max(...rgb) - Math.min(...rgb) < 0.2 * Math.max(...rgb), `${device}: a white cloud: ${rgb}`);
+      assert(lA > lB + 25, `${device}: city lights on the night side of the small globe: ${lA} against ${lB}`);
+      assert(sA > sB + 25, `${device}: the simulated cluster is lit while simulated data are shown: ${sA} against ${sB}`);
+      // Real data only: the lights the mask flags simulated go; Cairo's and the clouds stay.
+      await page.evaluate(() => window.__map.universeSetRealOnly(true));
+      await page.waitForTimeout(400);
+      const real = await read();
+      await shoot(`${device}-realonly`, real);
+      const cR = mean(real, await where(DAY_DISC[0], DAY_DISC[1]), dpr), lR = peak(real, cairo, 3 * dpr), sR = peak(real, sim, 3 * dpr);
+      console.log(`      ${device}: Real data only: the cloud at its snapshot's place ${cR.toFixed(0)}, Cairo ${lR.toFixed(0)}, the simulated cluster ${sR.toFixed(0)}`);
+      assert(cR > cB + 40 && lR > lB + 25, `${device}: Real data only keeps the real clouds and lights: ${cR}, ${lR}`);
+      assert(sR < sB + 8, `${device}: Real data only drops the simulated lights: ${sR} against ${sB}`);
+      await page.evaluate(() => window.__map.universeSetRealOnly(false));
+      if (!phone) {
+        // The lower gate: just above its stop, coming from above (tiles on, their share 0) against the same size from below
+        // (tiles off: the far picture): the same picture within the tolerance.
+        const diff = (a, b, c, r) => {
+          let s = 0, m = 0, n = 0;
+          for (let y = Math.round(c.y - r); y <= c.y + r; y++) for (let x = Math.round(c.x - r); x <= c.x + r; x++) {
+            if ((x - c.x) ** 2 + (y - c.y) ** 2 > r * r) continue;
+            const v = Math.abs(lumAt(a, x, y) - lumAt(b, x, y));
+            s += v; m = Math.max(m, v); n++;
+          }
+          return { mean: s / n, max: m };
+        };
+        const LOW = (COARSE_STOP_PX + COARSE_START_PX) / 2;
+        await atPx(LOW);
+        t = await until('just above the stop, from above', settled('coarse'));
+        assert(t.frame.over.earth === 0, `the tiles' share at ${LOW} px is 0: ${t.frame.over.earth}`);
+        const lowTiles = await read();
+        const c = await page.evaluate((p2) => window.__map.universeProject(p2), g.earth);
+        const r = (await debug()).earth.r;
+        await atPx(15);
+        await atPx(LOW);
+        t = await tiles();
+        assert(t.frame.patches === 0 && !t.frame.modes.earth, `from below at ${LOW} px: the far picture: ${JSON.stringify(t.frame.modes)}`);
+        const lowFar = await read();
+        const dLow = diff(lowTiles, lowFar, c, r - 1);
+        // The upper gate: 380 px in radius on the coarse tiles, then the same view after the close view (still on: it stops under 340 px).
+        await atPx(380);
+        await until('380 px, coarse', settled('coarse'));
+        const upCoarse = await read();
+        await atPx(430);
+        await until('430 px, the close view', settled('full'));
+        await atPx(380);
+        await until('380 px, the close view', settled('full'));
+        const upFull = await read();
+        const cu = await page.evaluate((p2) => window.__map.universeProject(p2), g.earth);
+        const dUp = diff(upCoarse, upFull, cu, 0.9 * (await debug()).earth.r);
+        console.log(`      crossing the lower gate (${LOW} px): mean |change| ${dLow.mean.toFixed(2)} of 255, largest ${dLow.max.toFixed(0)}; the upper gate (380 px, coarse against close): mean ${dUp.mean.toFixed(2)}, largest ${dUp.max.toFixed(0)}`);
+        assert(dLow.mean < 2 && dLow.max < 40, `no pop at the lower gate: ${JSON.stringify(dLow)}`);
+        assert(dUp.mean < 2 && dUp.max < 60, `no pop at the upper gate: ${JSON.stringify(dUp)}`);
+        await shoot('desktop-gate-low-tiles', lowTiles);
+        await shoot('desktop-gate-low-far', lowFar);
+      }
+      // Back under the stop: nothing more is asked for.
+      await atPx(15);
+      const n = tileRequests.length;
+      await page.waitForTimeout(1000);
+      assert(tileRequests.length === n && (await tiles()).frame.patches === 0, `${device}: nothing asked for under ${COARSE_STOP_PX} px`);
+      assert(page.__errors.length === 0, `${device}: page errors: ${page.__errors.join('; ')}`);
+    } finally {
+      for (const r of ctl.held.splice(0)) r();
+      await ctx.close();
+    }
+  }
 });
 
 // ---------------------------------------------------------------- done ---

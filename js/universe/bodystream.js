@@ -5,8 +5,9 @@
 //  · only a body meta.json names in its `tiles` list is streamed (setSources,
 //    from data.js tileSources): the index is fetched from the URL meta.json
 //    gives, checked against its sha256, and only once the body is more than
-//    TILE_START_PX in radius on screen, so the first open of the map does not
-//    grow (no request, no byte); a body it does not name is never asked for;
+//    COARSE_START_PX in radius on screen (its coarse levels only, up to
+//    TILE_START_PX: tileMode), so the first open of the map does not grow (no
+//    request, no byte); a body it does not name is never asked for;
 //  · the tiles are beside the index, in its folder (FORMATS.md section 6);
 //  · a fetch queue, at most `fetches` tiles at once (4 on a phone, 8 on a
 //    desktop), coarse levels first, decoded off the main thread by
@@ -62,6 +63,37 @@ const MB = 1024 * 1024;
 /** A body's tiles are wanted from this radius on screen (CSS px), and dropped below TILE_STOP_PX (hysteresis). */
 export const TILE_START_PX = 400;
 export const TILE_STOP_PX = 340;
+/**
+ * Below TILE_START_PX a whole globe is small, but not a dot: from COARSE_START_PX in radius on screen (CSS px; 60 px
+ * across; dropped under COARSE_STOP_PX) a body's COARSE levels stream, 0 to COARSE_MAX_LEVEL only (6 + 24 tiles a
+ * channel at most, its visible half about 5 + 14), colour, night lights and clouds (not relief: a small globe shows
+ * none), so a small whole Earth shows its real clouds and lights, the same data the close view starts from (no pop
+ * at TILE_START_PX). Nothing below COARSE_STOP_PX: the overview and first open of the map ask for nothing. The
+ * tiles' share over the far picture (coarseShare) rises from 0 at COARSE_START_PX to 1 at COARSE_FULL_PX, so the
+ * clouds and lights fade in with the globe's size, never pop in at the gate.
+ */
+export const COARSE_START_PX = 30;
+export const COARSE_STOP_PX = 26;
+export const COARSE_FULL_PX = 45;
+export const COARSE_MAX_LEVEL = 1;
+
+/**
+ * What a body's tiles do at radius `px` on screen (CSS px), given what they did last frame: 'full' (the close view,
+ * every level), 'coarse' (levels 0 to COARSE_MAX_LEVEL) or 'off' (nothing asked for). Hysteresis at both gates.
+ * @param {number} px @param {'off' | 'coarse' | 'full'} [prev] @returns {'off' | 'coarse' | 'full'}
+ */
+export function tileMode(px, prev = 'off') {
+  if (px >= TILE_START_PX || (prev === 'full' && px >= TILE_STOP_PX)) return 'full';
+  if (px >= COARSE_START_PX || (prev !== 'off' && px >= COARSE_STOP_PX)) return 'coarse';
+  return 'off';
+}
+
+/** The tiles' share over the far picture at radius `px` (0..1, smooth): 0 up to COARSE_START_PX, 1 from COARSE_FULL_PX. @param {number} px */
+export function coarseShare(px) {
+  const t = Math.min(1, Math.max(0, (px - COARSE_START_PX) / (COARSE_FULL_PX - COARSE_START_PX)));
+  return t * t * (3 - 2 * t);
+}
+
 /** A tile fades in from what stood in for it over this long (ms): no pop. */
 export const TILE_FADE_MS = 250;
 /** Bytes a slot holds on the GPU: one 256 x 256 RGBA8 layer, no mipmaps. */
@@ -309,7 +341,9 @@ export function createFetchQueue({ limit, load, onSettle = () => {} }) {
 
 /**
  * TEXTURE_2D_ARRAYs of SLOTS_PER_ARRAY 256 x 256 RGBA8 layers, made through the renderer as the pool grows.
- * Linear filtering, no mipmaps (the level of detail keeps a texel near a pixel); clamped at the edges.
+ * Linear filtering, no mipmaps (the level of detail keeps a texel near a pixel; below level 0's own size, a small
+ * globe, the tile programs average the pixel's footprint themselves: shaders/bodies.js TILE_TAPS_CHUNK, no GPU
+ * memory for mip chains); clamped at the edges.
  * @param {import('../types/map-engine.js').Renderer} renderer
  * @returns {TileGpu}
  */
@@ -600,17 +634,19 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     },
 
     /**
-     * The tiles to draw for a body (createTileSelector), with the tier's pixel target.
+     * The tiles to draw for a body (createTileSelector), with the tier's pixel target, never finer than `levelCap`
+     * (COARSE_MAX_LEVEL for a small globe, tileMode 'coarse').
      * @param {string} id
      * @param {Omit<import('./bodytiles.js').SelectParams, 'pixelTarget' | 'maxLevel'>} params
+     * @param {number} [levelCap]
      */
-    select(id, params) {
+    select(id, params, levelCap = Infinity) {
       const b = bodyOf(id);
       inView.add(id);
       // Until the far colour is known, the level-0 tiles of the far side too (six tiles at most, once), after this
       // frame's drawn colour and before any data channel: meanColour needs every face.
       if (b.state === 'ready' && !b.mean) for (let f = 0; f < 6; f++) if (!b.means.has(f)) want(id, 0, f, 0, 0, MEAN_PRIORITY + f);
-      return b.selector.select({ ...params, pixelTarget: budget.pixelTarget, maxLevel: Math.max(0, b.maxLevel) });
+      return b.selector.select({ ...params, pixelTarget: budget.pixelTarget, maxLevel: Math.max(0, Math.min(b.maxLevel, levelCap)) });
     },
 
     /**
@@ -618,13 +654,14 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
      * stays valid), down to the channel's finest level. Params as select(), in that layer's own frame.
      * @param {string} id @param {string} channel
      * @param {Omit<import('./bodytiles.js').SelectParams, 'pixelTarget' | 'maxLevel'>} params
+     * @param {number} [levelCap]  as select()'s
      */
-    selectChannel(id, channel, params) {
+    selectChannel(id, channel, params, levelCap = Infinity) {
       const key = `${id}:${channel}`;
       let sel = channelSelectors.get(key);
       if (!sel) { sel = createTileSelector(); channelSelectors.set(key, sel); }
       const max = bodies.get(id)?.extra[channel]?.max ?? 0;
-      return sel.select({ ...params, pixelTarget: budget.pixelTarget, maxLevel: Math.max(0, max) });
+      return sel.select({ ...params, pixelTarget: budget.pixelTarget, maxLevel: Math.max(0, Math.min(max, levelCap)) });
     },
 
     /**

@@ -491,6 +491,41 @@ vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float 
 // ---------------------------------------------------------------- the tiled globe's fragment programs
 
 /**
+ * A tile read over this pixel's footprint (the tile programs and the clouds'; needs `in vec2 vPQ`). The tile arrays
+ * have no mipmaps (bodystream.js createTileArrays): while a texel covers a pixel or more, which the level of detail
+ * aims at, the read is one bilinear tap, as before; on a small globe drawn from level 0 (coarse tiles below
+ * TILE_START_PX, bodystream.js tileMode) a texel can be a fraction of a pixel, and an n x n grid of taps (n the
+ * footprint in texels, at most TILE_TAPS_MAX) spread over the footprint averages it, so the coarse tiles of a small
+ * globe do not shimmer (a box filter, as a mip level would be, without its GPU memory). sq 1: R is a square-root
+ * code (earthx's lights, relative radiance R^2): the radiances are averaged, the light kept, and the code of the
+ * mean returned. gPQx, gPQy: dFdx, dFdy of vPQ, set at the top of main (derivatives in uniform control flow).
+ */
+export const TILE_TAPS_MAX = 4;
+const TILE_TAPS_CHUNK = `
+vec2 gPQx, gPQy;
+vec3 tileTaps(sampler2DArray t, vec4 w, float sq) {
+  vec2 uv = w.zw + w.y * vPQ, ex = w.y * gPQx, ey = w.y * gPQy;
+  float span = max(length(ex), length(ey)) * 256.0;
+  if (span <= 1.0) return textureLod(t, vec3(uv, w.x), 0.0).rgb;
+  int n = int(min(ceil(span), ${f(TILE_TAPS_MAX)}));
+  vec3 s = vec3(0.0);
+  for (int j = 0; j < ${TILE_TAPS_MAX}; j++) {
+    if (j >= n) break;
+    for (int i = 0; i < ${TILE_TAPS_MAX}; i++) {
+      if (i >= n) break;
+      vec2 o = ((float(i) + 0.5) / float(n) - 0.5) * ex + ((float(j) + 0.5) / float(n) - 0.5) * ey;
+      vec3 c = textureLod(t, vec3(uv + o, w.x), 0.0).rgb;
+      c.r = mix(c.r, c.r * c.r, sq);
+      s += c;
+    }
+  }
+  s /= float(n * n);
+  s.r = mix(s.r, sqrt(s.r), sq);
+  return s;
+}
+`;
+
+/**
  * The fragment program of a tiled globe, by what its index lists (layers/bodies.js picks one per body):
  *  - neither relief nor earthx: TILE_FRAGMENT, the colour lit by the Sun in world axes;
  *  - relief (aux, RELIEF_CHUNK): normals from the aux tile, light worked out in the BODY frame (the sphere normal is
@@ -529,6 +564,7 @@ uniform vec4 uSrcWin;           // layer, scale, offsetS, offsetT (bodytiles.js 
 uniform vec4 uUnderWin;
 uniform float uFade;            // 0..1: src over under
 uniform float uUnderPicture;    // 1: under is the body's small picture (or its tint without one)
+uniform float uOver;            // 0..1: the tiles' share over the far picture (bodystream.js coarseShare; 1 close up)
 uniform sampler2D uMap;
 uniform float uMapped;
 uniform vec3 uTint;
@@ -544,10 +580,8 @@ uniform float uHoleGrey;        // the grey an unimaged texel is shown in (bodys
 ` : ''}out vec4 outColour;
 const float PI = 3.14159265;
 ${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}${TERMINATOR_CHUNK}
-${relief ? RELIEF_CHUNK : ''}${earthx ? EARTHX_CHUNK : ''}
-vec3 tileColour(sampler2DArray t, vec4 w) {
-  return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
-}
+${relief ? RELIEF_CHUNK : ''}${earthx ? EARTHX_CHUNK : ''}${TILE_TAPS_CHUNK}
+vec3 tileColour(sampler2DArray t, vec4 w) { return tileTaps(t, w, 0.0); }
 ${holes ? `// How much of this point is unimaged (0..1): black texels (bodystream.js UNIMAGED_MAX) averaged over nine taps up to
 // four texels apart, so the hole's edge is soft rather than a hard black line (and next to it nothing is darker than the grey).
 float holeAt(sampler2DArray t, vec4 w, vec2 o) {
@@ -561,6 +595,7 @@ float holeMask(sampler2DArray t, vec4 w) {
     holeAt(t, w, vec2(-g, -g))) / 10.0;
 }
 ` : ''}void main() {
+  gPQx = dFdx(vPQ); gPQy = dFdy(vPQ);
 ${bodyFrame ? '' : `  vec3 n = normalize(vNormal);
   float day = terminatorDay(dot(n, uSunDir));
 `}  // The picture is read in every fragment (derivatives must be taken in uniform control flow).
@@ -572,7 +607,9 @@ ${holes ? `  float holeU = uUnderPicture < 0.5 && uHoles.y > 0.5 ? holeMask(uUnd
   float hole = uFade > 0.0 ? mix(holeU, holeS, uFade) : holeU;
   // Near a hole nothing is darker than the grey: the resampled texels at its edge (dark, not black) draw no black line.
   surface = max(mix(surface, vec3(uHoleGrey), hole), vec3(uHoleGrey) * smoothstep(0.0, 0.2, hole));
-` : ''}${bodyFrame ? `  vec3 d = normalize(vBody);                       // the direction the colour texel was found from
+` : ''}  // A small globe (coarse tiles): the far picture until the globe has grown past the gate, the tiles over it as it grows.
+  surface = mix(far, surface, uOver);
+${bodyFrame ? `  vec3 d = normalize(vBody);                       // the direction the colour texel was found from
   vec3 dS = normalize(d / (uShape * uShape));      // the smooth spheroid's normal where d meets it
   vec3 toEye = normalize(uEyeBody - d * spheroidScale(d));
 ${relief ? `  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAuxUnder, uAuxUnderWin)) : vec3(0.0, 0.0, 1.0);
@@ -585,9 +622,10 @@ ${relief ? `  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAux
   vec3 inv = vec3(1.0, 1.0, 1.0 / uShape.z), pS = normalize(normalize(vBody) * inv);
   vec3 sunTint = atmSunlight(pS, uSunBody);
   vec3 colour = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day * sunTint);
-${earthx ? `  vec3 xUnder = uEarthxUnderOn > 0.5 ? tileColour(uEarthxUnder, uEarthxUnderWin) : vec3(0.0);
-  vec3 x = uEarthxFade > 0.0 ? mix(xUnder, tileColour(uEarthxSrc, uEarthxWin), uEarthxFade) : xUnder;
-  colour = earthNightAndGlint(colour, x, dS, uSunBody, toEye, uRealOnly, sunTint);
+${earthx ? `  vec3 xUnder = uEarthxUnderOn > 0.5 ? tileTaps(uEarthxUnder, uEarthxUnderWin, 1.0) : vec3(0.0);
+  vec3 x = uEarthxFade > 0.0 ? mix(xUnder, tileTaps(uEarthxSrc, uEarthxWin, 1.0), uEarthxFade) : xUnder;
+  // The lights and the glint come in with the tiles' share (none on the far picture).
+  colour = mix(colour, earthNightAndGlint(colour, x, dS, uSunBody, toEye, uRealOnly, sunTint), uOver);
 ` : ''}  // (Clouds and their shadows, BODIES-PLAN 9, go here: over the lit ground, under the haze.)
   colour = atmAerial(colour, pS, uEyeBody * inv, uSunBody);
   outColour = vec4(colour, 1.0);
@@ -698,18 +736,27 @@ uniform vec4 uUnderWin;
 uniform float uFade;            // 0: nothing loaded; 1: the tile
 uniform float uUnderOn;         // 1: uUnder holds clouds; 0: clear sky under
 uniform float uShadow;          // 1: the shadow pass
+uniform float uOver;            // 0..1: the tiles' share over the far picture (bodystream.js coarseShare; 1 close up)
+uniform float uHeight;          // the cloud shell's height, units of a (the limb's sliver, below)
 out vec4 outColour;
-${ATMOSPHERE_CHUNK}const float SUNSET_MU0 = ${f(+CLOUD_SUNSET_MU0.toFixed(6))};
+${ATMOSPHERE_CHUNK}${TILE_TAPS_CHUNK}const float SUNSET_MU0 = ${f(+CLOUD_SUNSET_MU0.toFixed(6))};
 const vec3 TWILIGHT = ${v3(C.twilight)};
-float cover(sampler2DArray t, vec4 w) { return texture(t, vec3(w.zw + w.y * vPQ, w.x)).r; }
+float cover(sampler2DArray t, vec4 w) { return tileTaps(t, w, 0.0).r; }
 ${TERMINATOR_CHUNK}vec3 cloudShade(float mu0) {
   float day = terminatorDay(min((mu0 - SUNSET_MU0) / (1.0 - SUNSET_MU0), 1.0));
   float w = smoothstep(SUNSET_MU0, ${f(CLOUD_WHITE_MU0)}, mu0);
   return mix(TWILIGHT, vec3(1.0), w) * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day);
 }
 void main() {
+  gPQx = dFdx(vPQ); gPQy = dFdy(vPQ);
+  // The shell's sliver beyond the ground's limb (where the eye's ray grazes it: mu under sqrt(2 h)) is a fraction of a
+  // pixel on a small globe and broke into bright specks; it fades out over that band and two pixels' worth of mu
+  // (a few pixels close up, where the sliver is resolved, so the close view barely changes).
+  vec3 invS = vec3(1.0, 1.0, 1.0 / uShape.z);
+  float muE = dot(normalize(vCloud * invS), normalize(uEyeBody - vCloud));
+  float limb = smoothstep(0.0, sqrt(2.0 * uHeight) + 2.0 * fwidth(muE), muE);
   float under = uUnderOn > 0.5 ? cover(uUnder, uUnderWin) : 0.0;
-  float c = uFade > 0.0 ? mix(under, cover(uSrc, uSrcWin), uFade) : under;
+  float c = (uFade > 0.0 ? mix(under, cover(uSrc, uSrcWin), uFade) : under) * uOver * limb;
   if (uShadow > 0.5) {
     outColour = vec4(0.0, 0.0, 0.0, c * ${f(C.shadow)} * smoothstep(0.0, ${f(CLOUD_SHADOW_FADE_MU0)}, vMu0));
   } else {

@@ -32,7 +32,13 @@
 //   only" a map meta.json calls simulated is not drawn), once more than
 //   TILE_START_PX in radius on screen, are drawn from their surface tiles
 //   (tiles1): one patch per tile the selector picks by screen-space error,
-//   each from the shared grid (geometry.js tileGrid) with its own origin.
+//   each from the shared grid (geometry.js tileGrid) with its own origin;
+//   a SMALL whole globe (COARSE_START_PX to TILE_START_PX in radius,
+//   bodystream.js tileMode 'coarse') from its coarse levels only (0 to
+//   COARSE_MAX_LEVEL; colour, earthx, clouds; no relief), the tiles' share
+//   over the far picture rising with its size (coarseShare: uOver), so a
+//   small Earth shows its real clouds and night lights, faded in, never
+//   popped in; below COARSE_START_PX (a dot, the overview) nothing is asked.
 //   A patch whose tile is still loading shows its nearest loaded ancestor,
 //   or the small picture; a tile fades in over what stood in for it. Far
 //   away (and in the depth-only pass) the globe is the sphere and picture.
@@ -95,8 +101,9 @@
 //   chosen in the shell's own frame (bodystream.js selectChannel). The
 //   governor drops the shadows with relief and earthx (RELIEF_DROP_SCALE),
 //   the clouds one step later (CLOUD_DROP_SCALE). No clouds channel in the
-//   index: nothing of this, Earth as before. The far Earth (the small globe
-//   below TILE_START_PX) has no clouds.
+//   index: nothing of this, Earth as before. The small whole Earth (coarse
+//   tiles, from COARSE_START_PX) has them too, from the same tiles' coarse
+//   levels; under COARSE_START_PX (its picture alone) none.
 // The fragment program of a tiled globe is chosen per body from what its
 // index lists (tileVariant: relief, earthx), made the first time it is used.
 // - Atmospheres (js/universe/atmosphere.js; Earth, and Mars, Venus and the
@@ -133,7 +140,8 @@ import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT, TILE_VERTEX, 
   tileFragment, SEA_GLINT, CLOUD_VERTEX, CLOUD_FRAGMENT } from '../shaders/bodies.js';
 import { LUNAR_PHOTOMETRY, DISPLAY_EXAGGERATION } from '../relief.js';
 import { unitSphere, tileGrid, TILE_GRID } from '../geometry.js';
-import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, SLOTS_PER_ARRAY, UNIMAGED_GREY } from '../bodystream.js';
+import { createTileStream, createTileArrays, TILED_BODIES, SLOTS_PER_ARRAY, UNIMAGED_GREY, tileMode, coarseShare,
+  COARSE_MAX_LEVEL } from '../bodystream.js';
 import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bodytiles.js';
 import { detectTier } from '../tiers.js';
 import { sizePx, project } from '../camera.js';
@@ -432,7 +440,10 @@ export function createBodiesLayer(opts = {}) {
   let governorScale = 1;
   /** The bodies meta.json names tiles for (data.js tileSources). @type {readonly import('../../types/providers.js').TileSource[]} */
   let tileSources = [];
-  /** @type {Set<string>} */ const tilesOn = new Set();
+  /** What each tiled body's tiles do (bodystream.js tileMode: 'coarse' for a small globe, 'full' close up); absent: off. */
+  /** @type {Map<string, 'coarse' | 'full'>} */ const tileModes = new Map();
+  /** Each drawn tiled body's tiles' share over its far picture this frame (bodystream.js coarseShare; 1 when 'full'). */
+  /** @type {Map<string, number>} */ let overs = new Map();
   // The atmospheres: a LUT and the parameters in units of a, by body, made when first drawn; the rim's program.
   /** @type {Map<string, {texture: WebGLTexture, units: import('../atmosphere.js').AtmosphereUnits, tDown: number[]}>} */
   const airs = new Map();
@@ -464,9 +475,10 @@ export function createBodiesLayer(opts = {}) {
     // earthx, earthxOwn, earthxAncestor, earthxNone: the same for Earth's lights and water (none: no lights, no glint).
     // clouds, cloudsOwn, cloudsAncestor, cloudsNone: the cloud patches (their own frame); cloudShadows: their shadows drawn; cloudDriftDeg.
     // holes: patches drawn where the index gives the tile (or the one standing in) unimaged texels.
+    // modes: each drawn body's tile mode ('coarse' or 'full'); over: the tiles' share over its far picture.
     return { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1, holes: 0, relief: 0, reliefOwn: 0, reliefAncestor: 0, reliefNone: 0,
       earthx: 0, earthxOwn: 0, earthxAncestor: 0, earthxNone: 0, clouds: 0, cloudsOwn: 0, cloudsAncestor: 0, cloudsNone: 0,
-      cloudShadows: false, cloudDriftDeg: 0 };
+      cloudShadows: false, cloudDriftDeg: 0, modes: /** @type {Record<string, string>} */ ({}), over: /** @type {Record<string, number>} */ ({}) };
   }
 
   function freeOrbits() {
@@ -1154,6 +1166,7 @@ export function createBodiesLayer(opts = {}) {
   function prepareTiles(fs) {
     patches = new Map();
     cloudPatches = new Map();
+    overs = new Map();
     tileFrame = newTileFrame();
     if (!stream || !state || !fs.eye || !stream.beginFrame()) return false;
     // Under frame-rate pressure the data channels go first (RELIEF_DROP_SCALE): no aux nor earthx is asked for, their slots are
@@ -1165,24 +1178,31 @@ export function createBodiesLayer(opts = {}) {
       const at = state.positionsM[id], b = BODIES.find((x) => x.id === id), src = stream.source(id);
       // Only a body meta.json names; "Real data only" leaves a map it calls simulated undrawn (the picture stays);
       // Venus's tiles only while its card's switch shows the surface (its clouds: nothing asked for).
-      if (!at || !b || !src || (realOnly && src.simulated) || !tilesWanted(id)) { tilesOn.delete(id); continue; }
+      if (!at || !b || !src || (realOnly && src.simulated) || !tilesWanted(id)) { tileModes.delete(id); continue; }
       const aM = b.equatorialRadiusKm * M_PER_KM;
       const rel = [fs.eye[0] - at[0], fs.eye[1] - at[1], fs.eye[2] - at[2]];
       const dist = Math.hypot(rel[0], rel[1], rel[2]);
       // The radius on screen as seen from the eye (wherever the centre is in the view).
       const px = dist > aM ? sizePx(fs, aM, dist / fs.d) : Infinity;
-      if (px >= TILE_START_PX) tilesOn.add(id);
-      else if (px < TILE_STOP_PX) tilesOn.delete(id);
-      if (!tilesOn.has(id)) continue;
+      // Close up every level; a small whole globe its coarse levels (no relief), the tiles fading in over the far
+      // picture with its size; nothing while it is smaller still (bodystream.js tileMode).
+      const mode = tileMode(px, tileModes.get(id));
+      if (mode === 'off') { tileModes.delete(id); continue; }
+      tileModes.set(id, mode);
+      const coarse = mode === 'coarse', cap = coarse ? COARSE_MAX_LEVEL : Infinity;
       active = true;
       if (stream.activate(id) !== 'ready') continue;
       // The eye and the view direction in the body's frame (rotation body -> world, column-major).
       const m = state.rotations?.[id] ?? IDENTITY;
       const toBody = (/** @type {readonly number[]} */ v) => [0, 1, 2].map((i) => m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2]);
       const list = stream.select(id, { radius: aM, eye: toBody(rel), forward: toBody(fs.forward), fovY: 2 * Math.atan(1 / fs.fy),
-        aspect: fs.cssW / fs.cssH, viewportPx: fs.cssH * fs.dpr, governorScale });
+        aspect: fs.cssW / fs.cssH, viewportPx: fs.cssH * fs.dpr, governorScale }, cap);
       /** @type {Patch[]} */ const out = [];
-      const relief = reliefDrawn(id), night = earthxDrawn(id);
+      const relief = !coarse && reliefDrawn(id), night = earthxDrawn(id);
+      const over = coarse ? coarseShare(px) : 1;
+      overs.set(id, over);
+      tileFrame.modes[id] = mode;
+      tileFrame.over[id] = over;
       const auxMax = stream.reliefInfo(id)?.maxLevel ?? 0, xMax = stream.channelInfo(id, 'earthx')?.maxLevel ?? 0;
       for (let i = 0; i < list.count; i++) {
         const level = list.level[i], face = list.face[i], x = list.x[i], y = list.y[i];
@@ -1214,7 +1234,7 @@ export function createBodiesLayer(opts = {}) {
         const toCloud = (/** @type {number[]} */ v) => [c * v[0] + s * v[1], -s * v[0] + c * v[1], v[2]];
         const cl = stream.selectChannel(id, 'clouds', { radius: aM * (1 + EARTH_CLOUDS.heightKm / b.equatorialRadiusKm),
           eye: toCloud(toBody(rel)), forward: toCloud(toBody(fs.forward)), fovY: 2 * Math.atan(1 / fs.fy), aspect: fs.cssW / fs.cssH,
-          viewportPx: fs.cssH * fs.dpr, governorScale });
+          viewportPx: fs.cssH * fs.dpr, governorScale }, cap);
         const cMax = stream.channelInfo(id, 'clouds')?.maxLevel ?? 0;
         const shadows = governorScale <= RELIEF_DROP_SCALE;
         /** @type {{level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw}[]} */ const cList = [];
@@ -1273,6 +1293,7 @@ export function createBodiesLayer(opts = {}) {
     gl.uniformMatrix3fv(u.uBodyRot, false, mc);
     gl.uniform3f(u.uSunCloud, sunC[0], sunC[1], sunC[2]);
     gl.uniform1f(u.uHeight, hA);
+    gl.uniform1f(u.uOver, overs.get(id) ?? 1);
     // The air between the clouds and the eye, in the cloud frame (shaders/bodies.js CLOUD_FRAGMENT: atmAerial).
     bindAir(u, id, fs, at, aM, mc, d);
     gl.uniform1i(u.uSrc, 0);
@@ -1357,6 +1378,7 @@ export function createBodiesLayer(opts = {}) {
       gl.uniform1i(u.uEarthxUnder, 7);
     }
     if (holes) gl.uniform1f(u.uHoleGrey, UNIMAGED_GREY);
+    gl.uniform1f(u.uOver, overs.get(id) ?? 1);
     for (const p of list) {
       tileBounds(p.level, p.x, p.y, bounds);
       gl.uniformMatrix3fv(u.uFace, false, FACE[p.face]);

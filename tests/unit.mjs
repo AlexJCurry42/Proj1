@@ -6170,10 +6170,11 @@ await test('bodystream: the patch grid is 33 x 33 with a skirt round it; the til
   layer.setState({ positionsM: { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0] }, orbitsAu: {} });
   const R = 6378137;
   const fsAt = (dist) => ({ eye: [dist, 0, 0], d: dist, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 });
-  // At 3e7 m (the Earth rung) Earth is about 200 px in radius: nothing.
+  // Far (Earth under COARSE_STOP_PX in radius, as in the overview and at first open): nothing. (Until v168 the Earth
+  // rung, 3e7 m, about 200 px in radius, asked for nothing either; it now asks for the coarse levels: the test at the end.)
   const px = (dist) => R / dist * (1 / Math.tan(0.4)) * 900 / 2;
-  assert.ok(px(3e7) < BS.TILE_START_PX);
-  layer.prepare(fsAt(3e7));
+  assert.ok(px(4e8) < BS.COARSE_STOP_PX);
+  layer.prepare(fsAt(4e8));
   await settle();
   assert.deepEqual(asked, [], 'first open: no request');
   assert.equal(withoutAir(layer.cardNote('earth')), null);
@@ -8678,6 +8679,149 @@ await test('universe/moons: every moon within its card\'s bound of JPL Horizons 
 });
 
 // ------------------------------------------------------------- summary ---
+
+// The small whole Earth (STATUS "Next items" 3): below the close view's gate (TILE_START_PX) and from COARSE_START_PX in
+// radius, a tiled body streams its coarse levels (0 to COARSE_MAX_LEVEL) of colour, night lights and clouds (no relief),
+// the tiles' share over the far picture rising with its size (uOver), so clouds and lights fade in, never pop; nothing
+// while it is smaller (the overview, first open); the tile programs average a minified pixel's footprint (no mipmaps).
+await test('small whole Earth: from COARSE_START_PX its coarse levels (colour, lights, clouds; no relief) stream and fade in over the far picture with its size; nothing below; Real data only honoured; the tile programs filter a minified footprint', async () => {
+  const { COARSE_START_PX, COARSE_STOP_PX, COARSE_FULL_PX, COARSE_MAX_LEVEL, TILE_START_PX, TILE_STOP_PX, tileMode, coarseShare } = BS;
+  assert.ok(COARSE_STOP_PX < COARSE_START_PX && COARSE_START_PX < COARSE_FULL_PX && COARSE_FULL_PX < TILE_STOP_PX && TILE_STOP_PX < TILE_START_PX);
+  assert.equal(COARSE_MAX_LEVEL, 1, '6 + 24 tiles a channel at most');
+  assert.equal(COARSE_START_PX, 30, '60 px across');
+  // The gates and their hysteresis.
+  assert.equal(tileMode(0), 'off');
+  assert.equal(tileMode(COARSE_START_PX - 0.1), 'off');
+  assert.equal(tileMode(COARSE_START_PX), 'coarse');
+  assert.equal(tileMode(COARSE_STOP_PX + 0.1, 'coarse'), 'coarse');
+  assert.equal(tileMode(COARSE_STOP_PX - 0.1, 'coarse'), 'off');
+  assert.equal(tileMode(TILE_START_PX - 1, 'coarse'), 'coarse');
+  assert.equal(tileMode(TILE_START_PX, 'coarse'), 'full');
+  assert.equal(tileMode(TILE_STOP_PX + 1, 'full'), 'full');
+  assert.equal(tileMode(TILE_STOP_PX - 1, 'full'), 'coarse');
+  assert.equal(tileMode(10, 'full'), 'off');
+  assert.equal(tileMode(Infinity), 'full');
+  // The tiles' share: none at the gate (the far picture alone, so crossing it changes nothing), all from COARSE_FULL_PX, smooth.
+  assert.equal(coarseShare(COARSE_STOP_PX), 0);
+  assert.equal(coarseShare(COARSE_START_PX), 0);
+  assert.equal(coarseShare(COARSE_FULL_PX), 1);
+  assert.equal(coarseShare(150), 1);
+  let prev = 0;
+  for (let px = COARSE_START_PX; px <= COARSE_FULL_PX; px += 0.5) {
+    const v = coarseShare(px);
+    assert.ok(v >= prev && v - prev < 0.06, `smooth at ${px}: ${v}`);
+    prev = v;
+  }
+  // The layer on a fake GL, recording the uniforms it sets.
+  const { createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+  const noop = () => {};
+  /** @type {any[][]} */ const calls = [];
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false
+    : k === 'uniform1f' ? (u, v) => calls.push([u, v]) : noop) });
+  const uniforms = new Proxy({}, { get: (t, k) => k });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms }), vertexArray: () => ({}), buffer: () => ({}),
+    free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop });
+  const index = (simulated = false) => {
+    const j = earthxIndex('earth', 3, 3);
+    j.channels.clouds = cloudsIndex('earth', 3, 3).channels.clouds;
+    j.channels.aux = auxIndex('earth', 3, 3).channels.aux;
+    if (simulated) j.simulated = true;
+    return j;
+  };
+  const R = 6378137, fy = 1 / Math.tan(0.4);
+  const at = (px) => R * fy * 900 / 2 / px;   // the eye's distance for Earth px in radius (CSS px, 900 px high)
+  const fsAt = (px, dpr = 1) => ({ eye: [at(px), 0, 0], d: at(px), forward: [-1, 0, 0], fy, cssW: 1200, cssH: 900, dpr, time: Date.UTC(2025, 2, 20) });
+  const run = async (tier, dpr) => {
+    /** @type {string[]} */ const asked = [];
+    const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier, gpu: fakeGpu(),
+      fetchJson: async (url) => { asked.push(url); return index(); }, fetchImage: async (url) => { asked.push(url); return {}; } } }));
+    layer.init(renderer);
+    layer.setTileSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64), simulated: false, license: null, credits: [] }]);
+    layer.setState({ positionsM: { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0] }, orbitsAu: {} });
+    const frames = async (px, n = 40) => { for (let i = 0; i < n; i++) { layer.prepare(fsAt(px, dpr)); await settle(); } };
+    return { layer, asked, frames };
+  };
+  // Desktop: a dot (20 px) asks for nothing; a whole Earth 150 px in radius (300 px across) its coarse levels.
+  {
+    const { layer, asked, frames } = await run('desktop', 1);
+    await frames(20, 5);
+    assert.deepEqual(asked, [], 'nothing while Earth is under COARSE_START_PX');
+    await frames(150);
+    const tiles = asked.filter((u) => /\.(jpg|png)$/.test(u));
+    const ch = (c) => tiles.filter((u) => u.startsWith(`T/earth/${c}/`));
+    assert.equal(asked.filter((u) => u.endsWith('index.json')).length, 1);
+    assert.ok(ch('color').length > 0 && ch('earthx').length > 0 && ch('clouds').length > 0, `colour, lights and clouds: ${tiles.length}`);
+    assert.equal(ch('aux').length, 0, 'no relief on a small globe');
+    assert.ok(tiles.every((u) => /\/[01]\/\d\//.test(u)), `only levels 0-1: ${tiles.filter((u) => !/\/[01]\/\d\//.test(u))}`);
+    for (const c of ['color', 'earthx', 'clouds']) assert.ok(ch(c).length <= 30, `${c}: ${ch(c).length}`);
+    let st = layer.tiles();
+    assert.equal(st.frame.modes.earth, 'coarse');
+    assert.equal(st.frame.over.earth, 1);
+    assert.ok(st.frame.earthx > 0 && st.frame.clouds > 0 && st.frame.relief === 0 && st.frame.picture === 0);
+    // Drawn: the patches and the clouds take uOver.
+    calls.length = 0;
+    const f150 = fsAt(150);
+    layer.prepare(f150);
+    layer.opaque(f150, { kind: 'opaque', depthOnly: false });
+    layer.lines(f150);
+    assert.ok(calls.some(([u, v]) => u === 'uOver' && v === 1), 'uOver set on the patches and clouds');
+    // Just above the lower stop, after the coarse band: still the tiles (hysteresis), their share 0 (the far picture): no pop at the gate.
+    await frames(28, 3);
+    st = layer.tiles();
+    assert.equal(st.frame.modes.earth, 'coarse');
+    assert.equal(st.frame.over.earth, 0);
+    calls.length = 0;
+    const f28 = fsAt(28);
+    layer.prepare(f28);
+    layer.opaque(f28, { kind: 'opaque', depthOnly: false });
+    assert.ok(calls.some(([u, v]) => u === 'uOver' && v === 0));
+    // Under the stop: nothing drawn from tiles, nothing more asked.
+    const n = asked.length;
+    await frames(20, 5);
+    assert.equal(layer.tiles().frame.patches, 0);
+    assert.equal(asked.length, n, 'no request under COARSE_STOP_PX');
+    // Close up (480 px): every level again, relief too.
+    await frames(480);
+    assert.ok(asked.some((u) => /\/color\/[23]\//.test(u)) && asked.some((u) => /\/aux\//.test(u)), 'close up: finer levels and relief');
+    layer.dispose();
+  }
+  // Phone (dpr 3): the same whole Earth (125 px in radius, 250 across) takes at most levels 0-1, well inside the pool.
+  {
+    const { layer, asked, frames } = await run('phone', 3);
+    await frames(125, 60);
+    const st = layer.tiles();
+    const tiles = asked.filter((u) => /\.(jpg|png)$/.test(u));
+    console.log(`      phone, Earth 250 px across: ${tiles.length} tiles asked (colour ${tiles.filter((u) => /\/color\//.test(u)).length}, lights ${tiles.filter((u) => /\/earthx\//.test(u)).length}, clouds ${tiles.filter((u) => /\/clouds\//.test(u)).length}); slots ${st.resident} of ${st.capacity}, finest level ${st.frame.finest}`);
+    assert.ok(tiles.every((u) => /\/[01]\/\d\//.test(u)) && st.frame.finest <= 1);
+    assert.ok(st.resident <= 90 && st.resident < st.capacity, `slots ${st.resident} of ${st.capacity}`);
+    assert.ok(st.peak <= BS.TILE_BUDGETS.phone.fetches);
+    layer.dispose();
+  }
+  // Real data only: a map meta.json calls simulated is not asked for on a small globe either.
+  {
+    /** @type {string[]} */ const asked = [];
+    const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(),
+      fetchJson: async (url) => { asked.push(url); return index(); }, fetchImage: async (url) => { asked.push(url); return {}; } } }));
+    layer.init(renderer);
+    layer.setTileSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64), simulated: true, license: null, credits: [] }]);
+    layer.setState({ positionsM: { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0] }, orbitsAu: {} });
+    layer.setRealOnly(true);
+    for (let i = 0; i < 5; i++) { layer.prepare(fsAt(150)); await settle(); }
+    assert.deepEqual(asked, []);
+    layer.dispose();
+  }
+  // The programs: the tiles' share over the far picture, lights and glint with it, clouds' cover times it; a minified
+  // footprint averaged by at most TILE_TAPS_MAX^2 taps, the lights' radiance (not its square-root code) averaged.
+  const SH = await import('../js/universe/shaders/bodies.js');
+  for (const F of [SH.TILE_FRAGMENT, SH.TILE_EARTHX_FRAGMENT, SH.TILE_RELIEF_FRAGMENT, SH.tileFragment({ holes: true })]) {
+    assert.ok(F.includes('uniform float uOver;') && F.includes('surface = mix(far, surface, uOver);') && F.includes('return tileTaps(t, w, 0.0);'));
+    assert.ok(F.includes('gPQx = dFdx(vPQ); gPQy = dFdy(vPQ);') && F.includes('if (span <= 1.0) return textureLod(t, vec3(uv, w.x), 0.0).rgb;'));
+  }
+  assert.equal(SH.TILE_TAPS_MAX, 4);
+  assert.ok(SH.TILE_EARTHX_FRAGMENT.includes('tileTaps(uEarthxSrc, uEarthxWin, 1.0)') &&
+    SH.TILE_EARTHX_FRAGMENT.includes('colour = mix(colour, earthNightAndGlint(colour, x, dS, uSunBody, toEye, uRealOnly, sunTint), uOver);'));
+  assert.ok(SH.CLOUD_FRAGMENT.includes('uniform float uOver;') && SH.CLOUD_FRAGMENT.includes(': under) * uOver * limb;'));
+});
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
 if (failures.length) {
