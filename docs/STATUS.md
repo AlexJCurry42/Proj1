@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v162**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v165**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143, on the owner's word (chat 4). Nothing goes live without green Checks AND the owner's word.
@@ -17,12 +17,17 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   sheet prints them (`rings.py --check-uranus` passes on run 47538642556: all 9 radii found).
 - Not real, flagged: Saturn, Uranus, Neptune globes (no free map found); Venus radar found, NOT pinned (centred
   near 60 E; needs a surface switch); Saturn ring profile illustrative; haze and granulation constants.
-- KNOWN LOOKS TO FIX (engineer running): Sun's real disc mismatched at the right limb; a hard band past the
-  terminator on night sides; clouds by day (load order, Antarctic ice reads as cloud, seam near the N pole).
-- Checks: WebKit 4/4 failed twice on "planets from their tiles: far globe" (read before the frame; the test now
-  waits, 174f9d2). LIVE CHECK: full-sequence WebKit green; 12 first visits, 0 crashes; cause still unknown.
-- Running: real-data polish (sun.js, layers/bodies.js, shaders, bodystream.js); moons first half (moons.js NEW:
-  add to sw.js SHELL + jsconfig.json; `solsys_moons_check.py` to run on a runner).
+- v163 real Sun limb, night-side band, early clouds; v164 Saturn's rings from the REAL Cassini profile (RSS Rev 7
+  X band, CORSS_8001; trial run 47548170491 all six checks PASS; publish dispatched with --sha256 f76db804...);
+  v165 MOONS (20; moons.js). MOON CHECKS (logs in scratch): poles agree for all 31 bodies; ELEMENTS FAIL (126
+  lines: M and node tens of degrees off JPL's sep table, places up to 177 deg from Horizons; distances fine):
+  NEXT ENGINEER ITEM: set every element from JPL's table as read on the runner, verify against Horizons.
+  Radii: 10 moons not found by the check's parser (Tethys 531 vs 536.3).
+- CLOUDS rebuilt and published (build u-20261205-a257271, 16.6 MB, smoothed 3x3 to fit): one day from Terra,
+  Aqua, NOAA-20; glint bands by median; ice only on snow-white land and polar seas; gaps filled, flagged.
+  Known losses: Namibia cloud deck removed as glint; two-day ice cloud in polar zones taken for ice.
+- Checks: far-Jupiter WebKit read fixed (174f9d2). LIVE CHECK: full-sequence WebKit green; crash cause unknown.
+- Running: Venus (radar surface + switch; bodytiles.py, layers/bodies.js...); Milky Way phone pass (galaxyglow).
 - Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
   ends its turn mid-run is messaged to carry on. Sandbox cannot reach artifact storage, NASA/PDS or Commons:
   read runs through job logs. One universe-dev.yml run at a time (a new dispatch cancels the running one).
