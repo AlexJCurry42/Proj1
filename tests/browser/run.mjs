@@ -9255,10 +9255,16 @@ await scenario('universe map: planets from their tiles: Jupiter\'s marks land on
       const disc = (im, cx, cy, h) => { const s = [0, 0, 0]; let n = 0; for (let y = cy - h; y <= cy + h; y++) for (let x = cx - h; x <= cx + h; x++) { const p = px(im, x, y); s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; n++; } return s.map((v) => v / n); };
       const near = disc(img, Math.round(c.x), Math.round(c.y), 40);
       await look(found, eye, 400 * A);
-      const fimg = await read();
-      await shoot('jupiter-far', fimg);
-      const fc = await project(found.at), far = disc(fimg, Math.round(fc.x), Math.round(fc.y), 1);
       const lum = (v) => 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+      // WebKit on the CI machine has read this before the far globe's frame was drawn (the sky's colour, twice):
+      // read again, for up to 5 s, until the globe is there; a globe that never comes still fails below.
+      let fimg = await read(), fc = await project(found.at), far = disc(fimg, Math.round(fc.x), Math.round(fc.y), 1);
+      for (let tries = 0; tries < 25 && lum(far) < 0.3 * lum(near); tries++) {
+        await page.waitForTimeout(200);
+        fimg = await read(); fc = await project(found.at); far = disc(fimg, Math.round(fc.x), Math.round(fc.y), 1);
+      }
+      await shoot('jupiter-far', fimg);
+      assert(lum(far) >= 0.3 * lum(near), `the far globe is drawn at its projected place: read ${far.map((v) => v.toFixed(0))} there`);
       console.log(`      Jupiter tiled centre ${near.map((v) => v.toFixed(0))}, far globe ${far.map((v) => v.toFixed(0))}`);
       assert(far.every((v, i) => Math.abs(v / lum(far) - near[i] / lum(near)) < 0.08), 'the far globe has the tiled map\'s colour');
       assert(Math.abs(lum(far) / lum(near) - 1) < 0.15, 'and its brightness');
