@@ -23,9 +23,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - CHECKS ARE RED ON WEBKIT (since about v163; Chromium green): (1) living Sun + real-data fixes: the disc reads
   255 where the law gives 237 / 214 (saturated on CI's WebKit); (2) planets from tiles: "the far globe has the
   tiled map's colour"; (3) Saturn's shadows / Earth unchanged. NEXT ENGINEER ITEM, before anything else.
-- CLOUD DEFECTS (engineer resumed on the same item): hard white wedges over southern Africa and a straight band
-  in the South Atlantic at Terra's swath gaps; Namibia deck removed as glint (glint zone 12%).
-- Running: cloud engineer (bodyclouds.py); Milky Way phone pass (galaxyglow.js, shaders/galaxymodel.js).
+- Running: cloud engineer (bodyclouds.py: white wedges over southern Africa at Terra's swath gaps, Namibia deck
+  lost as glint); Milky Way phone pass (galaxyglow.js, shaders/galaxymodel.js).
 - Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
   ends its turn mid-run is messaged to carry on. Sandbox cannot reach artifact storage, NASA/PDS or Commons:
   read runs through job logs. One universe-dev.yml run at a time (a new dispatch cancels the running one).
@@ -38,5 +37,4 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 
 ## Waiting on the owner
 - Looks: v156-v169 sheets. Data cap: raise 300 MB, or choose what to leave out.
-- Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete branch
-  `data-refresh/47274451659-1`. iPhone checks. `main`: keep as is.
+- Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete `data-refresh/47274451659-1`.
