@@ -298,14 +298,16 @@ def test_fetch_gibs_derives_fills_and_counts(tmp_path, monkeypatch):
     assert _at(cover, -40, 67) == 0.0                 # the ice sheet: cyan in 7-2-1, not cloud
     assert _at(cover, -40, 72) == 1.0                 # a cloud over the ice: white in 7-2-1, kept (others defer)
     assert _at(cover, 0, -85) == 0.0                  # deep in the polar night: clear
-    assert _at(cover, 0, 89.9) > 0.9                  # the pole cap: interpolated from the cloud round it
+    assert _at(cover, 0, 89.9) == 0.0                 # the pole cap in the ice zone: clear 2 degrees in (no veil)
+    assert _at(cover, 0, 86.8) > 0.8                  # (fading from the cloud round it)
     assert extra["combined_changed_percent"] == pytest.approx(100 * 10 / 360 * 0.5, abs=0.15)
     assert extra["ice_masked_percent"] == pytest.approx(
         100 * (20 * _zone(65, 80) - 10 * _zone(70, 75)) / 100 / 360, abs=0.05)
     assert extra["same_day_filled_percent"] == pytest.approx(20 / 360 * (100 - _zone(87, 90) - _zone(-70, -90)), abs=0.3)
     assert extra["filled_percent"] == 0                # the others saw all Terra missed
-    assert extra["nodata_percent"] == pytest.approx(_zone(-74.5, -90), abs=0.4)
-    assert extra["interpolated_percent"] == pytest.approx(_zone(-70, -74.5) + _zone(87, 90), abs=0.4)
+    # in the ice zone unseen places fade to clear within 2 degrees (outside it within 6)
+    assert extra["nodata_percent"] == pytest.approx(_zone(-71, -90) + _zone(88, 90), abs=0.4)
+    assert extra["interpolated_percent"] == pytest.approx(_zone(-70, -71) + _zone(87, 88), abs=0.4)
     assert extra["derived"] is True and extra["rule"] == bc.COVER_RULE and extra["fill_date"] == PREV
     assert extra["ice_rule"] == bc.ICE_RULE_SWIR and extra["glint_rule"] == bc.GLINT_RULE
     assert extra["gap_rule"] == bc.GAP_RULE and extra["companions"] == [AQUA, NOAA20]
@@ -459,7 +461,8 @@ def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
     text = "\n".join(lines)
     names = [line.split()[1] for line in lines if line.startswith("BEGIN-BASE64 ")]
     assert names == [f"clouds_trial_{v}_{DAY}.jpg" for v in ("map", "southern_africa", "atlantic", "pacific",
-                                                                     "antarctica", "northpole")]
+                                                                     "south_polar", "northpole", "strip_satlantic",
+                                                                     "strip_pacific")]
     for name in names:                                 # each a JPEG under the size the log can carry
         a = lines.index(next(line for line in lines if line.startswith(f"BEGIN-BASE64 {name}")))
         b = lines.index(f"END-BASE64 {name}")
@@ -471,7 +474,10 @@ def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
                   "4 gaps: interpolated", "trial GLOBAL mean cover: old", "measured, not tuned", "+60 .. +30",
                   "trial size proxy", f"{B721} {DAY}: ", f"{NOAA20} {DAY}: ", "trial size estimate: the channel's",
                   "about", "trial pixels", "Ross Sea ice", "glint zone", "ice zone", "colour-map ice mask",
-                  "trial ice by 5-degree band", "+70 .. +65"):
+                  "trial ice by 5-degree band", "+70 .. +65", "old -> v171 (published) -> new",
+                  "trial south by 2-degree band", "-62 .. -64", "largest step between", "S Atlantic strip",
+                  "S Pacific strip", "sea-ice ring", "plateau veil", "cloud kept over ice", "as a power",
+                  "kept over ice | glint"):
         assert words in text, words
     # a companion layer that does not exist: said, left out, the trial goes on; a refusal stops it
     lines.clear()
@@ -679,6 +685,7 @@ def test_the_ice_zone_is_polar_seas_and_snow_white_land():
     assert z[row(40), 0] == 0 and z[row(-45), 0] == 0 and z[row(0), 0] == 0
     assert z[row(70), 0] == 1 and z[row(-65), 0] == 1
     assert 0 < z[row(64.5), 0] < 1 and 0 < z[row(-57.5), 0] < 1          # ramps, no hard latitude edge
+    assert 0 < z[row(61), 0] < 0.2 and 0 < z[row(-53), 0] < 0.2          # wide ones (v171: 55-60 S, a ring's edge)
     assert z[row(25), 2 * 265] > 0.9 and z[row(25), 2 * 200] == 0        # the white mountain, not its plain
     assert np.abs(np.diff(z[:, 0])).max() < 0.15
 
@@ -698,7 +705,7 @@ def test_a_cyan_ice_cloud_at_low_latitude_stays_cloud():
     assert _at(cover, -130, -25) == 1.0 and st["two_day"][int((90 + 25) * 2), int((180 - 130) * 2)] > 0.5
     assert _at(cover, 0, -75) == 0.0                                       # the sea ice in the zone: ice
     assert info["ice_masked_percent"] == pytest.approx(_zone(-65, -90), abs=0.3)
-    assert info["ice_zone_percent"] == pytest.approx(_zone(-57.5, -90) + _zone(64.5, 90), abs=0.3)
+    assert info["ice_zone_percent"] == pytest.approx(_zone(-57, -90) + _zone(64, 90), abs=0.3)
 
 
 def test_terra_gaps_over_land_are_filled_from_the_others_without_a_straight_edge():
@@ -717,7 +724,8 @@ def test_terra_gaps_over_land_are_filled_from_the_others_without_a_straight_edge
     assert np.abs(np.diff(row)).max() < 0.03                        # no step at the gap's edges (was 0.29)
     assert abs(_at(cover, 25, -5) - _at(cover, 10, -5)) < 0.03      # the gap as bright as round about
     assert _at(cover, 25, -20) > 0.6                                # the others' cloud in the gap: kept
-    assert info["gap_bias_mean"] == pytest.approx(-0.29, abs=0.03) and info["glint_zone_percent"] == 0
+    assert info["gap_match"] == "power" and info["glint_zone_percent"] == 0
+    assert info["gap_match_mean"] == pytest.approx(np.log(0.305) / np.log(0.597), abs=0.1)   # 0.597 ** g = 0.305
 
 
 def test_a_deck_that_thins_by_afternoon_is_not_glint_but_a_glint_band_is():
@@ -732,3 +740,112 @@ def test_a_deck_that_thins_by_afternoon_is_not_glint_but_a_glint_band_is():
     assert _at(cover, 7, -18) == 1.0 and st["glint"][int((90 + 18) * 2), int((180 + 7) * 2)] == 0.0
     assert _at(cover, -35, 0) == 0.0 and st["glint"][180, 290] == 1.0
     assert info["glint_zone_percent"] == pytest.approx(100 * 10 / 360 * np.sin(np.radians(25)), abs=0.6)
+
+
+# ---------------------------------------------------------------- round 5: v171's ring, veil and strips
+
+def _ring_scene(texture=True):
+    """Sea ice south of 64 S (white in true colour, deep cyan in 7-2-1 on both days) and clouds from 45 to 78 S, over
+    the open sea and the ice, that moved: on the day Terra's clouds lie in bands at one place, the day before and in
+    the afternoon elsewhere; the clouds are cyan in 7-2-1 too (icy, like the trial's low-sun clouds) but bright at
+    2.1 um (r 150)."""
+    lon, lat = _grid(720, 360)
+    sea_ice = lat < -64
+    terra, aqua, prev = _rgba(), _rgba(), _rgba()
+    swir, swir_prev = _rgba(fill=(5, 5, 20)), _rgba(fill=(5, 5, 20))
+    for pic in (terra, aqua, prev):
+        pic[sea_ice] = (215, 220, 225, 255)
+    for pic in (swir, swir_prev):
+        pic[sea_ice] = (27, 190, 212, 255)
+    wave = lambda shift: np.sin(np.radians(6 * (lon + shift)) + np.radians(9 * lat)) > 0.3     # noqa: E731
+    for pic, s721, shift in ((terra, swir, 0), (aqua, None, 8), (prev, swir_prev, 25)):
+        cloud = (lat < -45) & (lat > -78) & wave(shift)
+        pic[cloud] = (*WHITE, 255) if texture else (215, 220, 225, 255)
+        if s721 is not None:
+            s721[cloud] = (150, 205, 215, 255)
+    return lon, lat, terra, aqua, prev, swir, swir_prev
+
+
+def test_cloud_that_moved_over_sea_ice_is_kept_and_there_is_no_ring():
+    # v171: from about 62 to 77 S the cover was 0.00 at every longitude with a hard outer edge: the clouds over the
+    # sea ice were cyan on both days like the ice, so all were taken for ice
+    _, lat, terra, aqua, prev, swir, swir_prev = _ring_scene()
+    args = (terra, prev, [aqua], swir, swir_prev)
+    before, _, _ = bc.derive_clean(*args, published=True)
+    cover, info, _ = bc.derive_clean(*args)
+    ring = (lat[:, 0] < -65) & (lat[:, 0] > -76)
+    cloud = ring[:, None] & (terra[..., 0] == WHITE[0])
+    assert before[..., 0][ring].max() == 0.0                         # v171: the ring, all clear
+    assert cover[..., 0][cloud].mean() > 0.7                         # now: Terra's clouds over the ice are kept
+    assert (cover[..., 0][ring[:, None] & ~cloud & (np.abs(lat) > 64)] < 0.35).mean() > 0.8  # the ice: mostly clear
+    assert info["cloud_over_ice_percent"] > 1
+    # no hard circular edge: down a meridian the zonal mean changes smoothly
+    zonal = cover[..., 0].mean(1)
+    rows = (lat[:, 0] < -47) & (lat[:, 0] > -76)                     # (the made-up clouds: 45 to 78 S)
+    assert np.abs(np.diff(zonal[rows])).max() < 0.12
+    # the kept cloud has Terra's own texture (2.1 um brightness), not the blur of the evidence
+    row = cover[np.argmin(np.abs(lat[:, 0] + 68)), :, 0]
+    assert np.ptp(row) > 0.8
+
+
+def test_ice_that_does_not_move_stays_ice_and_cloud_dark_at_2um_is_not_restored():
+    _, lat, terra, aqua, prev, swir, swir_prev = _ring_scene()
+    swir[...] = swir_prev[...] = (27, 190, 212, 255)                 # nothing bright at 2.1 um: all ice-like
+    cover, _, _ = bc.derive_clean(terra, prev, [aqua], swir, swir_prev)
+    assert cover[..., 0][lat < -64].max() < 0.05                     # movement alone does not bring back cloud
+    same = _ring_scene(texture=False)                                # over the ice nothing moved in true colour,
+    _, lat, terra, aqua, prev, swir, swir_prev = same                # nor at 2.1 um
+    swir_prev[...] = swir
+    cover2, _, st2 = bc.derive_clean(terra, prev, [aqua], swir, swir_prev, stages=True)
+    far = lat < -67                                                  # (3 degrees from the clouds over the sea)
+    assert float(st2["kept"][far].max()) < 0.05 and cover2[..., 0][far].max() < 0.05
+    assert bc.moved(terra, [terra.copy()]).max() == 0.0                # a picture against itself: nothing moved
+
+
+def test_no_veil_over_the_plateau_where_nothing_saw():
+    # v171: the no-data cap round the pole (the polar night's edge) was filled from the cover round about and faded
+    # over 3-6 degrees: a uniform 0.2-0.37 grey veil round 86 S over the ice
+    lon, lat = _grid(720, 360)
+    terra, aqua = _rgba(fill=(250, 250, 250)), _rgba(fill=(250, 250, 250))
+    swir, swir_prev = _rgba(fill=(27, 190, 212)), _rgba(fill=(27, 190, 212))
+    for pic in (terra, aqua, swir, swir_prev):
+        pic[lat < -50] = (250, 250, 250, 255) if pic is terra or pic is aqua else (27, 190, 212, 255)
+        pic[lat > -50] = (*OCEAN, 255) if pic is terra or pic is aqua else (5, 5, 20, 255)
+    patch = (lat < -78) & (lat > -84) & (np.sin(np.radians(4 * lon)) > 0.6)
+    terra[patch] = (*WHITE, 255)
+    swir[patch] = (*WHITE, 255)                                      # cloud near the gap, bright at 2.1 um
+    for pic in (terra, aqua, swir, swir_prev):
+        pic[lat < -84] = 0                                           # nothing saw south of 84 S
+    before, _, _ = bc.derive_clean(terra, None, [aqua], swir, swir_prev, published=True)
+    cover, _, _ = bc.derive_clean(terra, None, [aqua], swir, swir_prev)
+    veil = (lat[:, 0] < -86) & (lat[:, 0] > -87)
+    assert before[veil, :, 0].mean() > 0.1                           # v171: the veil
+    assert cover[lat[:, 0] < -86, :, 0].max() == 0.0                 # now: clear 2 degrees in
+    col = cover[:, 0, 0]                                             # down the meridian of a cloud patch
+    rows = (lat[:, 0] < -76) & (lat[:, 0] > -90)
+    assert np.abs(np.diff(col[rows])).max() < 0.6                    # faded, not cut: the cloud at 84 S was 1
+
+
+def test_terra_gap_fill_keeps_the_others_texture_and_clear_sea():
+    # v171: where Terra read brighter round its gap than the others (+0.30 near 6 E 20-31 S and 112-121 W), the
+    # offset made the clear sea in the gap a featureless grey strip with straight edges
+    lon, lat = _grid(720, 360)
+    terra, aqua, noaa = _rgba(), _rgba(), _rgba()
+    cells = (np.sin(np.radians(40 * lon)) * np.sin(np.radians(40 * lat)) > -0.2) & (lat < 0) & (lat > -55)
+    terra[cells] = (*WHITE, 255)                                      # Terra: bright cells
+    aqua[cells] = noaa[cells] = (150, 150, 150, 255)                  # the others: the same cells, read dimmer
+    gap = (lon > 0) & (lon < 10) & (lat < -15) & (lat > -35)
+    terra[gap] = 0
+    colour = colour_map(720, 360)
+    before, _, _ = bc.derive_clean(terra, None, [aqua, noaa], colour=colour, published=True)
+    cover, info, st = bc.derive_clean(terra, None, [aqua, noaa], colour=colour, stages=True)
+    inner = gap & (lon > 3) & (lon < 7) & (lat < -20) & (lat > -30)
+    clear, cloudy = inner & ~cells, inner & cells
+    assert before[..., 0][clear].mean() > 0.1                         # v171: the grey strip over the clear sea
+    assert cover[..., 0][clear].max() < 0.02                          # now: clear stays clear
+    raw = bc.cover_from_truecolour(aqua)[cloudy].mean()               # (0.39)
+    assert cover[..., 0][cloudy].mean() > raw + 0.08                  # and the cells brightened towards Terra's
+    assert info["gap_match"] == "power" and st["bias"][inner].mean() < 1  # brighter round about: gamma below 1
+    row = cover[np.argmin(np.abs(lat[:, 0] + 25)), :, 0]
+    assert np.ptp(row[(lon[0] > 3) & (lon[0] < 7)]) > 0.5             # the others' texture, not a flat grey
+    assert np.ptp(before[np.argmin(np.abs(lat[:, 0] + 25)), (lon[0] > 3) & (lon[0] < 7), 0]) > 0.3
