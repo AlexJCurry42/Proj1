@@ -73,9 +73,9 @@
   },
   "satellites_tle.txt": {
    "bytes": 152,
-   "refreshed": "2026-12-03T23:18:51+00:00",
-   "run": "47221317973",
-   "sha256": "3e529878e5835aaac5cc3d4f68d99f55ef081d34c3c5a6e41c07beeb34293512",
+   "refreshed": "2026-12-05T13:42:06+00:00",
+   "run": "47526405986",
+   "sha256": "9482eabadfb38637da18ba992dd123c36af54ad1176fb2411e884d163e7c8420",
    "source": "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=tle"
   }
  }
