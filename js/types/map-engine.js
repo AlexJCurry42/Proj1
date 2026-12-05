@@ -229,7 +229,11 @@
  *           Put the Solar System at `date` (the app clock); returns the Sun's position, for the
  *           frame state's heliocentre, and the bodies' markers.
  * @property {(layer: string, image: TexImageSource) => boolean} addPicture
- *           A body's picture (earth_color, moon_color); false for a layer it does not draw.
+ *           A body's picture (earth_color, moon_color, saturn_color); false for a layer it does not draw.
+ * @property {(layer: string) => boolean} approachOpen
+ *           For a picture fetched only near its body (scene.js SCENE_APPROACH_LAYERS): true once it is approached.
+ * @property {(markerId: string) => string[]} cardNotes
+ *           Lines the card adds about how a body is drawn (what is real, what illustrative or simulated).
  * @property {(fs: FrameState) => boolean} solarSystemInView
  *           True while the Solar System is part of the view (the eye within the belts' fade, rule H4).
  * @property {(file: import('../universe/sbf.js').SbfFile) => void} addSmallBodies
@@ -238,7 +242,7 @@
  *           A decoded UPC1 file (parseUPC's result) for its point layer; false for a layer the scene
  *           does not draw. Throws when a galaxy model's header says what the drawing cannot honour.
  * @property {(on: boolean) => void} setRealOnly
- *           "Real data only": simulated points are not drawn.
+ *           "Real data only": simulated points (and Saturn's illustrative stand-in) are not drawn.
  * @property {(fs: FrameState) => string[]} galaxyLegend
  *           The legend's lines for the galaxy models loaded and in view.
  * @property {(on: boolean) => void} setSlice     the thin focal slab for reading walls and filaments (exposure.js SLABS)

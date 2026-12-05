@@ -37,7 +37,9 @@
 //
 // COLOURS are illustrative, not measured: a flat tint so a planet reads as
 // itself. The card says "Size and position real; surface not drawn"
-// (JOURNEY.md, ruling 5). Earth and the Moon get real imagery in their own step.
+// (JOURNEY.md, ruling 5). Earth and the Moon get real imagery in their own step;
+// Saturn a Cassini map (saturn_color, when published) and, until then and where
+// the map has no data, an illustrative stand-in (GIANT_LOOK below), flagged on its card.
 //
 // POSITIONS come from js/planets.js at the app clock (geocentric, J2000).
 
@@ -127,6 +129,67 @@ export const BODIES = deepFreeze(/** @type {Body[]} */ ([
  * magnitudes; the difference is not corrected.
  */
 export const SUN_ABS_MAG = 4.74;
+
+/**
+ * A gas giant's look (Saturn's for now): ILLUSTRATIVE, every number chosen by
+ * eye against Cassini pictures, none measured. Colours are linear RGB.
+ * - Light: a Minnaert law (brightness mu0^k mu^(k-1), mu0 and mu the cosines
+ *   of the Sun's and the eye's angle from the normal), k > 1 darkens the limb;
+ *   the terminator is softened by letting the light wrap `terminatorWrap` past it.
+ * - Haze: toward the limb the colour turns to a pale haze, (1 - mu)^hazePower.
+ * - The stand-in surface (shaders/bodies.js saturnStandIn), drawn until a real
+ *   map is published and where a map has no data: zonal bands by planetographic
+ *   latitude, fine streaks, small storms, a bright wavy ribbon near
+ *   `ribbonLatDeg` N, a blue-grey north polar region with the hexagon and a
+ *   central vortex. Band latitudes and colours are NOT measured; the card says so.
+ */
+export const GIANT_LOOK = deepFreeze({
+  minnaertK: 1.2, terminatorWrap: 0.1, hazePower: 3, hazeStrength: 0.5, hazeColour: [0.62, 0.66, 0.72],
+  ribbonLatDeg: 42,
+  cream: [0.86, 0.75, 0.58], butterscotch: [0.84, 0.66, 0.45], pale: [0.93, 0.88, 0.78], greyCream: [0.8, 0.77, 0.7],
+  polarBlue: [0.42, 0.52, 0.64], hexBlue: [0.24, 0.36, 0.52]
+});
+
+/**
+ * Saturn's north polar hexagon: a six-sided jet stream about 78 degrees N, found
+ * in Voyager pictures (Godfrey 1988) and seen again by Cassini.
+ * Its sides and latitude are well known; its turn about the pole here
+ * (rotationRad, in the body's System III frame) is illustrative.
+ */
+export const SATURN_HEXAGON = deepFreeze({ sides: 6, latDeg: 78, rotationRad: 0.5 });
+
+/**
+ * Planetographic latitude (of the surface normal) at a point of a spheroid
+ * with polar/equatorial ratio q = c / a, from its planetocentric direction.
+ * @param {readonly number[]} dir  the direction from the centre, body frame (any length)
+ * @param {number} q
+ */
+export function planetographicLatDeg(dir, q) {
+  const [x, y, z] = dir, nz = z / (q * q);
+  return Math.atan2(nz, Math.hypot(x, y)) * 180 / Math.PI;
+}
+
+/**
+ * A giant's day-side light, as the shader's giantLight (Minnaert, softened terminator).
+ * @param {number} mu0  cosine of the Sun's angle from the normal
+ * @param {number} mu   cosine of the eye's angle from the normal
+ */
+export function giantLight(mu0, mu) {
+  const w = GIANT_LOOK.terminatorWrap, k = GIANT_LOOK.minnaertK;
+  let m = Math.min(1, Math.max(0, (mu0 + w) / (1 + w)));
+  m = m * m * (3 - 2 * m) * 0.35 + m * 0.65;
+  return m ** k * Math.max(mu, 0.02) ** (k - 1);
+}
+
+/**
+ * Whether a point lies inside the hexagon (planetographic latitude and longitude, degrees).
+ * @param {number} latDeg @param {number} lonDeg
+ */
+export function insideHexagon(latDeg, lonDeg) {
+  const sector = 2 * Math.PI / SATURN_HEXAGON.sides;
+  const t = ((lonDeg * Math.PI / 180 - SATURN_HEXAGON.rotationRad) % sector + sector) % sector;
+  return (90 - latDeg) * Math.cos(t - sector / 2) < 90 - SATURN_HEXAGON.latDeg;
+}
 
 /** @param {string} id */
 export const bodyById = (id) => BODIES.find((b) => b.id === id);

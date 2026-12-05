@@ -54,6 +54,7 @@ class Layer:
 LAYERS = {layer.id: layer for layer in (
     Layer('earth_color',    'image', None,  'geocentre',   False, None,       True),
     Layer('moon_color',     'image', None,  'geocentre',   False, None,       False),
+    Layer('saturn_color',   'image', None,  'geocentre',   False, None,       False),
     Layer('smallbodies',    'sbf1',  'AU',  'heliocentre', False, None,       True),
     Layer('spacecraft',     'json',  'AU',  'heliocentre', False, None,       True),
     Layer('stars_near',     'upc1',  'pc',  'SSB',         False, 'priority', True),

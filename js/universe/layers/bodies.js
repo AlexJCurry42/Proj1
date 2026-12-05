@@ -14,6 +14,13 @@
 // - Each globe is its true spheroid (equatorial and polar radii), and
 //   Saturn's takes the rings' shadow from their profile (the built-in
 //   illustrative one until setRingProfile gives rings.py's).
+// - Saturn is drawn as a gas giant (bodies.js GIANT_LOOK, all illustrative):
+//   limb darkening, a haze rim, a soft terminator; its surface is its Cassini
+//   map (saturn_color, loaded only once Saturn is approached: SATURN_MAP_APPROACH_PX)
+//   and an illustrative stand-in (bands, streaks, storms, the ribbon, the polar
+//   hexagon) where there is no map or the map has no data. "Real data only"
+//   drops the stand-in: the flat tint, or the map alone. The card says which
+//   (saturnCardNote).
 //
 // The scene positions everything through setTime(date), called by the mode
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
@@ -22,7 +29,7 @@ import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT } from '../sha
 import { unitSphere } from '../geometry.js';
 import { sizePx, project } from '../camera.js';
 import { sizeWindowAlpha } from '../handover.js';
-import { BODIES } from '../bodies.js';
+import { BODIES, SATURN_HEXAGON } from '../bodies.js';
 import { AU_M, M_PER_KM } from '../units.js';
 import { profileTexture, illustrativeProfile, RING_INNER_KM, RING_OUTER_KM } from './rings.js';
 
@@ -47,9 +54,27 @@ const ORBIT_COLOUR = [0.55, 0.65, 0.85], ORBIT_ALPHA = 0.35;
  */
 const IDENTITY = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
+/** The gas giants drawn with a giant's light (and, for Saturn, the stand-in). */
+export const GIANT_IDS = Object.freeze(['saturn']);
+/** Saturn's map is fetched once its radius on screen reaches this (CSS px): first open does not grow. */
+export const SATURN_MAP_APPROACH_PX = 40;
+
+/**
+ * What Saturn's card says about its globe.
+ * @param {{mapped: boolean, realOnly: boolean}} s
+ */
+export function saturnCardNote({ mapped, realOnly }) {
+  const look = 'Limb darkening and haze are illustrative.';
+  if (mapped && realOnly) return `Globe: colour from a Cassini map; where the map has no data it is left dark (Real data only). ${look}`;
+  if (mapped) return `Globe: colour from a Cassini map; where the map has no data (near the poles) an illustrative stand-in fills it: simulated, not measured. ${look}`;
+  if (realOnly) return `Globe: shape real; surface not drawn (a flat illustrative tint). ${look}`;
+  return `Globe: shape real; its bands, streaks, storms and polar colours are an illustrative stand-in until a Cassini map is loaded: simulated, not measured. The north polar hexagon's ${SATURN_HEXAGON.sides} sides and latitude (about ${SATURN_HEXAGON.latDeg} N) are real. ${look}`;
+}
+
 /** @returns {Layer & {setState: (state: SolarSystemState) => void, setPicture: (id: string, image: TexImageSource) => void,
  *            pictureCount: () => number, screenOf: (id: string) => ({x: number, y: number, w: number} | null),
- *            setRingProfile: (image: TexImageSource) => void}} */
+ *            setRingProfile: (image: TexImageSource) => void, setRealOnly: (on: boolean) => void,
+ *            apparentPx: (id: string) => number, cardNote: (id: string) => string | null, illustrative: (id: string) => boolean}} */
 export function createBodiesLayer() {
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
@@ -66,6 +91,7 @@ export function createBodiesLayer() {
   let drawn = 0;
   /** @type {WebGLTexture | null} */ let ringProfile = null;
   let ringBytes = 0;
+  let realOnly = false;
 
   function freeOrbits() {
     for (const o of orbits) { renderer.free(o.buffer); renderer.free(o.vao); bytes -= o.count * 12; }
@@ -80,7 +106,7 @@ export function createBodiesLayer() {
       gl = r.gl;
       bodyProgram = r.program(BODY_VERTEX, BODY_FRAGMENT);
       orbitProgram = r.program(ORBIT_VERTEX, ORBIT_FRAGMENT);
-      const mesh = unitSphere(64, 32);
+      const mesh = unitSphere(128, 64);   // a smooth limb close up (8,385 vertices, 16-bit indices)
       sphereVao = r.vertexArray();
       gl.bindVertexArray(sphereVao);
       const positions = r.buffer(gl.ARRAY_BUFFER, mesh.positions);
@@ -124,6 +150,23 @@ export function createBodiesLayer() {
     },
 
     pictureCount: () => pictures.size,
+
+    /** "Real data only": Saturn's illustrative stand-in is not drawn. */
+    setRealOnly(on) { realOnly = !!on; },
+
+    /** A body's radius on screen in the last prepared frame (CSS px; 0 behind the eye or unknown). @param {string} id */
+    apparentPx(id) {
+      const at = state?.positionsM[id], b = BODIES.find((x) => x.id === id);
+      if (!at || !b || !prepared) return 0;
+      const p = project(prepared.fs, at);
+      return p && p.w > 0 ? sizePx(prepared.fs, b.equatorialRadiusKm * M_PER_KM, p.w) : 0;
+    },
+
+    /** The card's line about a body's globe, or null when it has none to add. @param {string} id */
+    cardNote: (id) => (id === 'saturn' ? saturnCardNote({ mapped: pictures.has(id), realOnly }) : null),
+
+    /** Whether a body's globe shows something illustrative (Saturn's stand-in). @param {string} id */
+    illustrative: (id) => id === 'saturn' && !realOnly,
 
     /** New positions and orbits (from the app clock). Orbits are rebuilt only when given. */
     setState(next) {
@@ -183,6 +226,10 @@ export function createBodiesLayer() {
         renderer.bindLocal(bodyProgram, fs, at, aKm * M_PER_KM);
         gl.uniform3f(u.uShape, 1, 1, (b.polarRadiusKm ?? aKm) / aKm);
         gl.uniform1f(u.uRings, b.id === 'saturn' ? 1 : 0);
+        const giant = GIANT_IDS.includes(b.id);
+        gl.uniform1f(u.uGiant, giant ? 1 : 0);
+        gl.uniform1f(u.uFill, giant && !realOnly ? 1 : 0);
+        gl.uniform1f(u.uPolarFlat, (aKm / (b.polarRadiusKm ?? aKm)) ** 2);
         if (b.id === 'saturn') gl.uniform2f(u.uRingRange, RING_INNER_KM / aKm, RING_OUTER_KM / aKm);
         const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(...d) || 1;
         gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);

@@ -44,7 +44,7 @@ import { raDecToVec } from '../astro.js';
 import { cachedObserver } from '../observer.js';
 import { createRenderer } from './gl.js';
 import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan, earthButton, atEarthView, diveTarget, flyHereShown } from './camera.js';
-import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
+import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SCENE_APPROACH_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
 import { META_URL, readMeta, planFiles, createLoadSession, isMilkyWayRegionJob, WEB_FILL, WEB_REAL } from './data.js';
@@ -299,7 +299,8 @@ function openCard(marker) {
   cardBody.replaceChildren(line(c.what, 'card-what'), ...c.distance.map((t) => line(t, 'card-distance')),
     ...(c.redshift ? [line(c.redshift, 'card-distance')] : []), ...(c.size ? [line(c.size, 'card-size')] : []),
     ...(c.measuredBy ? [line(c.measuredBy, 'card-measured-by')] : []),
-    status, ...(c.accuracy ? [line(c.accuracy, 'card-accuracy')] : []));
+    status, ...(c.accuracy ? [line(c.accuracy, 'card-accuracy')] : []),
+    ...(scene?.cardNotes(marker.id) ?? []).map((t) => line(t, 'card-accuracy')));
   cardSky.hidden = !c.inSky;
   card.style.transform = '';
   card.style.opacity = '';
@@ -560,14 +561,16 @@ async function startData() {
   try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
   metaAccuracy = meta.accuracy && typeof meta.accuracy === 'object' ? /** @type {Record<string, string>} */ (meta.accuracy) : null;
   metaManifest = meta;
-  const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...SCENE_OTHER_LAYERS, ...MARKER_LAYERS];
+  const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...SCENE_OTHER_LAYERS, ...MARKER_LAYERS, ...SCENE_APPROACH_LAYERS];
   const wanted = new Set(order);
   const { jobs } = planFiles(meta, { metaUrl, tier, layerOrder: order });
   // Loading in stages (decision 36): every layer's first step comes with the map; the web's further
   // tiers wait until the view needs them (refineWanted, judged each frame in webDemand) and fit.
   // The Milky Way's region tiers (data.js) wait until its model is in view, then come a tier at a time while they fit.
+  // A globe's picture in SCENE_APPROACH_LAYERS waits until its body is approached (first open does not grow).
   const gate = (/** @type {import('../types/providers.js').FileJob} */ job) => (isMilkyWayRegionJob(job) ? galaxyOpen(job)
-    : job.chain !== 'web' || job.step === 0 || refineOpen(job));
+    : SCENE_APPROACH_LAYERS.includes(job.layer) ? !!scene?.approachOpen(job.layer)
+      : job.chain !== 'web' || job.step === 0 || refineOpen(job));
   // The decode workers exist while there is something to decode: made on demand, ended when the load is done and with the session.
   const decodePool = () => (renderer === mine && typeof Worker === 'function' ? (pool ||= createDecodePool()) : null);
   const mineJobs = jobs.filter((j) => wanted.has(j.layer));

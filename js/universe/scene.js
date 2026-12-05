@@ -16,6 +16,7 @@ import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
 import { markersFromEnvelope } from './markers.js';
 import { createBodiesLayer } from './layers/bodies.js';
 import { createRingsLayer } from './layers/rings.js';
+import { SATURN_MAP_APPROACH_PX } from './layers/bodies.js';
 import { solarSystemAt } from './solarsystem.js';
 import { SUN_ABS_MAG } from './bodies.js';
 import { CLS_SOURCE_SHIFT } from './data.js';
@@ -60,9 +61,11 @@ export const SMALLBODIES = 'smallbodies', SPACECRAFT = 'spacecraft';
 /** JSON layers the scene itself turns into drawing (the rest are markers only). */
 export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED, SPACECRAFT]);
 /** The bodies' pictures: image layer -> body id (equirectangular maps, centred on longitude 0). */
-const PICTURE_LAYERS = Object.freeze({ earth_color: 'earth', moon_color: 'moon' });
-/** Other files the scene draws (SBF1 small bodies, the globes' pictures). */
-export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES, ...Object.keys(PICTURE_LAYERS)]);
+const PICTURE_LAYERS = Object.freeze({ earth_color: 'earth', moon_color: 'moon', saturn_color: 'saturn' });
+/** Pictures fetched only once their body is approached (approachOpen): not part of the first open. */
+export const SCENE_APPROACH_LAYERS = Object.freeze(['saturn_color']);
+/** Other files the scene draws (SBF1 small bodies, the globes' pictures loaded with the map). */
+export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES, ...Object.keys(PICTURE_LAYERS).filter((l) => !SCENE_APPROACH_LAYERS.includes(l))]);
 // Rule H4 for the belts of small bodies, anchored on the Sun wherever the
 // clock puts it: they fade in as the eye leaves the inner planets (from
 // 10^11.4 to 10^11.9 m from the Sun, so the Earth and Moon views are not
@@ -156,6 +159,12 @@ export function createScene(renderer) {
     setRealOnly(on) {
       realOnly = !!on;
       for (const id of POINT_LAYERS) /** @type {any} */ (layers.get(id))?.setRealOnly?.(realOnly);
+      bodies.setRealOnly(realOnly);
+    },
+    approachOpen: (layer) => layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX,
+    cardNotes(markerId) {
+      if (markerId !== 'body:saturn') return [];
+      return [bodies.cardNote('saturn'), rings.cardNote()].filter((x) => typeof x === 'string');
     },
     galaxyLegend: (fs) => galaxyLegendLines(fs, modelsLoaded, realOnly),
     setTime(date) {

@@ -5632,6 +5632,43 @@ await test('universe/layers/rings (2nd pass): the rings\' shadow on the globe, t
   assert.ok(/optical depth real/.test(layer.cardNote()) && /colour illustrative/.test(layer.cardNote()) && /simulated/.test(layer.cardNote()));
 });
 
+// Saturn's globe makeover: the giant's light, planetographic latitude, the hexagon, the card's flags, and the
+// map fetched only on approach (first open does not grow).
+await test('Saturn\'s globe: Minnaert limb darkening and a soft terminator, planetographic latitude, the hexagon, flagged illustrative', async () => {
+  const B = await import('../js/universe/bodies.js');
+  const L = await import('../js/universe/layers/bodies.js');
+  const S = await import('../js/universe/scene.js');
+  // Light: full at the sub-solar point seen face on, darker toward the limb (k > 1), and still a little past the terminator.
+  near(B.giantLight(1, 1), 1, 1e-12, 'face on, Sun overhead');
+  assert.ok(B.GIANT_LOOK.minnaertK > 1, 'k > 1: limb darkening');
+  assert.ok(B.giantLight(1, 0.1) < 0.75 * B.giantLight(1, 1), 'the limb is darker than the centre');
+  assert.ok(B.giantLight(-0.05, 1) > 0 && B.giantLight(-0.2, 1) === 0, 'the light wraps a little past the terminator, then stops');
+  for (let m = -0.2; m < 1; m += 0.05) assert.ok(B.giantLight(m + 0.05, 0.7) >= B.giantLight(m, 0.7), 'brighter as the Sun climbs');
+  // Planetographic latitude: on Saturn's spheroid the normal leans poleward of the direction from the centre.
+  const sat = B.bodyById('saturn'), q = sat.polarRadiusKm / sat.equatorialRadiusKm;
+  near(B.planetographicLatDeg([1, 0, 0], q), 0, 1e-12, 'equator');
+  near(B.planetographicLatDeg([0, 0, 1], q), 90, 1e-12, 'pole');
+  const c = 45 * Math.PI / 180, g = B.planetographicLatDeg([Math.cos(c), 0, Math.sin(c)], q);
+  near(Math.tan(g * Math.PI / 180), Math.tan(c) / (q * q), 1e-9, 'tan(graphic) = tan(centric) (a/c)^2');
+  assert.ok(g > 50 && g < 52, `45 degrees centric is about 51 graphic on Saturn: ${g}`);
+  // The hexagon: six sides, flat sides at its latitude, corners reaching further from the pole.
+  assert.equal(B.SATURN_HEXAGON.sides, 6);
+  const mid = (B.SATURN_HEXAGON.rotationRad * 180 / Math.PI) + 30;   // a side's middle
+  assert.ok(B.insideHexagon(B.SATURN_HEXAGON.latDeg + 0.2, mid) && !B.insideHexagon(B.SATURN_HEXAGON.latDeg - 0.2, mid), 'a side lies at 78 N');
+  const corner = B.SATURN_HEXAGON.rotationRad * 180 / Math.PI;
+  assert.ok(B.insideHexagon(B.SATURN_HEXAGON.latDeg - 1, corner), 'a corner reaches beyond 78 N');
+  for (let k = 0; k < 6; k++) assert.ok(B.insideHexagon(B.SATURN_HEXAGON.latDeg - 1, corner + 60 * k) && !B.insideHexagon(B.SATURN_HEXAGON.latDeg - 1, mid + 60 * k), `six-fold, side ${k}`);
+  // The card: the stand-in says simulated/illustrative and never "measured"; Real data only says the surface is not drawn.
+  const standIn = L.saturnCardNote({ mapped: false, realOnly: false });
+  assert.ok(/illustrative/.test(standIn) && /simulated, not measured/.test(standIn) && /hexagon/.test(standIn), standIn);
+  assert.ok(/not drawn/.test(L.saturnCardNote({ mapped: false, realOnly: true })) && !/stand-in/.test(L.saturnCardNote({ mapped: false, realOnly: true })));
+  assert.ok(/Cassini map/.test(L.saturnCardNote({ mapped: true, realOnly: false })) && /simulated/.test(L.saturnCardNote({ mapped: true, realOnly: false })));
+  // The map waits for Saturn to be approached: never in the first-open layers.
+  assert.ok(S.SCENE_APPROACH_LAYERS.includes('saturn_color') && !S.SCENE_OTHER_LAYERS.includes('saturn_color'));
+  assert.ok(S.SCENE_OTHER_LAYERS.includes('earth_color') && S.SCENE_OTHER_LAYERS.includes('moon_color'));
+  assert.ok(L.SATURN_MAP_APPROACH_PX > 0);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

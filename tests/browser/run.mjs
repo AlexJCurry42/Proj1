@@ -7202,6 +7202,169 @@ await scenario('universe map: card extras: "Measured by" from the manifest\'s cr
   } finally { await ctx.close(); }
 });
 
+// Saturn's globe (js/universe/shaders/bodies.js saturnStandIn, giantLight, giantHaze): until a Cassini map is
+// published, an illustrative stand-in (flagged on the card) with bands by planetographic latitude and a blue-grey
+// north polar region; a gas giant's limb darkening; the rings' shadow still on the globe; "Real data only"
+// drops the stand-in. Read from the drawing buffer at 1 Oct 2017 (the Sun 26 degrees above the rings' north face).
+// SATURN_SHOTS=<folder> also writes the owner's pictures (1280 x 800 at 2x): north, lit, limb.
+await scenario('universe map: Saturn\'s globe: bands by latitude, a bluer north polar region, a darker limb, the rings\' shadow, flagged illustrative', async () => {
+  const DATE = '2017-10-01T00:00:00Z', A = 60268e3, Q = 54364 / 60268;
+  const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const open = async (viewport, deviceScaleFactor) => {
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport, deviceScaleFactor, beforeGoto: routeUniverseFixture });
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(async (d) => (await import('./js/clock.js')).setAppTime(new Date(d)), DATE);
+    const g = await page.evaluate(async (d) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(d));
+      return { sat: ss.positionsM.saturn, sun: ss.positionsM.sun, rot: ss.rotations.saturn };
+    }, DATE);
+    const n = [g.rot[6], g.rot[7], g.rot[8]], s = unit(sub(g.sun, g.sat)), sn = dot(s, n);
+    const e1 = unit(s.map((x, k) => x - sn * n[k])), e2 = cross(n, e1), nLit = n.map((x) => x * Math.sign(sn));
+    const dirOf = (el, az) => {
+      const a = el * Math.PI / 180, z = az * Math.PI / 180;
+      return [0, 1, 2].map((k) => Math.cos(a) * (Math.cos(z) * e1[k] + Math.sin(z) * e2[k]) + Math.sin(a) * nLit[k]);
+    };
+    const view = (el, az, logD, focus = g.sat) => { const b = dirOf(el, az); return { focus, logD, yaw: Math.atan2(b[1], b[0]), pitch: Math.asin(b[2]) }; };
+    const set = async (v) => {
+      await page.evaluate(async (x) => (await import('./js/universe/mode.js')).universeSetView(x), v);
+      await page.waitForTimeout(400);
+    };
+    const read = async () => {
+      const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const onPage = (posM) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), posM);
+    const rot = g.rot;
+    const toW = (v) => [0, 1, 2].map((i) => rot[i] * v[0] + rot[3 + i] * v[1] + rot[6 + i] * v[2]);
+    const toB = (v) => [0, 1, 2].map((i) => rot[3 * i] * v[0] + rot[3 * i + 1] * v[1] + rot[3 * i + 2] * v[2]);
+    // The surface point of planetographic latitude `lat` on the meridian facing direction `dir` (+ dLon), world metres.
+    const surface = (lat, dir, dLon = 0) => {
+      const eb = toB(dir), lon = Math.atan2(eb[1], eb[0]) + dLon * Math.PI / 180, p = lat * Math.PI / 180;
+      const nb = [Math.cos(p) * Math.cos(lon), Math.cos(p) * Math.sin(lon), Math.sin(p)];
+      const k = 1 / Math.sqrt(nb[0] ** 2 + nb[1] ** 2 + (Q * nb[2]) ** 2);
+      return g.sat.map((x, i) => x + A * toW([nb[0] * k, nb[1] * k, Q * Q * nb[2] * k])[i]);
+    };
+    return { ctx, page, g, n, nLit, dirOf, view, set, read, onPage, toW, toB, surface };
+  };
+  const rgbAt = (img, p, dpr = 1) => {
+    let r = 0, gg = 0, b = 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const k = ((Math.round(p.y * dpr) + dy) * img.w + Math.round(p.x * dpr) + dx) * 4;
+      r += img.data[k]; gg += img.data[k + 1]; b += img.data[k + 2];
+    }
+    return [r / 9, gg / 9, b / 9];
+  };
+  const sum = (c) => c[0] + c[1] + c[2];
+
+  // The owner's pictures first (they are wanted even when a check below fails).
+  const shots = process.env.SATURN_SHOTS;
+  if (shots) {
+    await mkdir(shots, { recursive: true });
+    const p = await open({ width: 1280, height: 800 }, 2);
+    const limbSide = unit(cross(p.dirOf(12, 35), p.n));   // the limb on the Sun's side
+    const views = {
+      north: p.view(52, 20, Math.log10(1.9 * A), p.g.sat.map((x, k) => x + 0.35 * A * p.nLit[k])),
+      lit: p.view(22, 25, Math.log10(5.5 * A)),
+      limb: p.view(12, 35, Math.log10(0.45 * A), p.g.sat.map((x, k) => x + 0.92 * A * limbSide[k]))
+    };
+    const crc = (buf) => { const b = Buffer.alloc(4); b.writeUInt32BE(zlib.crc32(buf) >>> 0); return b; };
+    const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+    for (const [name, v] of Object.entries(views)) {
+      await p.set(v);
+      const img = await p.read();
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+      const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+      for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+      for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+      const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+      await (await import('node:fs/promises')).writeFile(path.join(shots, `saturn-globe-${name}-${ENGINE}.png`), png);
+    }
+    await p.ctx.close();
+  }
+
+  const m = await open({ width: 800, height: 600 }, 1);
+  // 1. The lit face, 25 degrees above the rings, 20 degrees round from the Sun.
+  const litDir = m.dirOf(25, 20);
+  await m.set(m.view(25, 20, Math.log10(5 * A)));
+  const lit = await m.read();
+  // Bands: along the meridian facing the eye, the colour (a ratio, not the light) rises and falls with latitude.
+  const ratios = [];
+  for (let lat = 0; lat <= 40; lat += 1) {
+    const c = rgbAt(lit, await m.onPage(m.surface(lat, litDir)));
+    ratios.push((c[0] - c[2]) / (sum(c) + 1));
+  }
+  // A turn: the colour going back by at least 0.008 from its last extreme (noise between neighbours does not count).
+  let turns = 0, dir = 0, ext = ratios[0];
+  for (const v of ratios) {
+    if (!dir) { if (Math.abs(v - ext) >= 0.008) { dir = Math.sign(v - ext); ext = v; } continue; }
+    if ((v - ext) * dir > 0) ext = v;
+    else if (Math.abs(v - ext) >= 0.008) { turns++; dir = -dir; ext = v; }
+  }
+  const spread = Math.max(...ratios) - Math.min(...ratios);
+  console.log(`      bands: colour ratio spread ${spread.toFixed(3)}, ${turns} turns over 0-40 N`);
+  assert(spread > 0.04 && turns >= 3, `the globe's colour varies in bands with latitude: spread ${spread.toFixed(3)}, ${turns} turns`);
+  // The limb darker than the centre: the disc's centre against a point 96% of the way to its edge, across the equator.
+  const side = unit(cross(m.n, litDir));
+  const lc = sum(rgbAt(lit, await m.onPage(m.g.sat))), le = sum(rgbAt(lit, await m.onPage(m.g.sat.map((x, k) => x + 0.96 * A * side[k]))));
+  console.log(`      limb: centre ${lc.toFixed(0)}, 96% out ${le.toFixed(0)}`);
+  assert(lc > 150 && le < 0.75 * lc && le > 0.1 * lc, `the limb (${le.toFixed(0)}) is darker than the centre (${lc.toFixed(0)}) yet still lit`);
+  // 2. From high in the north (as the Cassini pictures): the polar region is bluer than the mid-latitudes.
+  const northDir = m.dirOf(60, 15);
+  await m.set(m.view(60, 15, Math.log10(4 * A)));
+  const north = await m.read();
+  const blue = (c) => c[2] / (c[0] + 1);
+  const pole = rgbAt(north, await m.onPage(m.surface(84, northDir))), mid = rgbAt(north, await m.onPage(m.surface(20, northDir)));
+  console.log(`      pole ${pole.map(Math.round)}, 20 N ${mid.map(Math.round)}`);
+  assert(blue(pole) > 1.25 * blue(mid) && pole[2] > 25, `the north polar region (${pole.map(Math.round)}) is bluer than 20 N (${mid.map(Math.round)})`);
+  // "Real data only" drops the illustrative stand-in: the flat tint, the pole no bluer than 20 N.
+  await m.page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));
+  await m.page.waitForTimeout(300);
+  const real = await m.read();
+  const pole2 = rgbAt(real, await m.onPage(m.surface(84, northDir))), mid2 = rgbAt(real, await m.onPage(m.surface(20, northDir)));
+  assert(blue(pole2) < 1.1 * blue(mid2), `with Real data only the stand-in is gone: pole ${pole2.map(Math.round)}, 20 N ${mid2.map(Math.round)}`);
+  await m.page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(false));
+  // 3. The rings' shadow still falls on the globe: from 20 degrees below the rings (their own draw skipped, so the
+  // globe shows), a point whose way to the Sun crosses the B ring is dark beside one crossing the Cassini Division.
+  await m.page.evaluate(() => {
+    const proto = WebGL2RenderingContext.prototype, draw = proto.drawElements;
+    proto.drawElements = function (...args) {
+      const p = this.getParameter(this.CURRENT_PROGRAM);
+      if (p && this.getUniformLocation(p, 'uFlat')) return;
+      return draw.apply(this, args);
+    };
+  });
+  await m.set(m.view(-20, 40, Math.log10(3.6 * A)));
+  const under = await m.read();
+  const sb = m.toB(unit(sub(m.g.sun, m.g.sat))), eb = m.toB(m.dirOf(-20, 40));
+  const globeAt = (rCross, phiOff) => {
+    const phi = Math.atan2(eb[1], eb[0]) + phiOff;
+    for (let lat = -0.001; lat > -1.5; lat -= 0.0005) {
+      const pt = [Math.cos(lat) * Math.cos(phi), Math.cos(lat) * Math.sin(phi), Q * Math.sin(lat)], t = -pt[2] / sb[2];
+      if (Math.hypot(pt[0] + t * sb[0], pt[1] + t * sb[1]) >= rCross) return pt;
+    }
+    return null;
+  };
+  let pairs = 0;
+  for (const off of [-0.4, -0.2, 0, 0.2]) {
+    const pB = globeAt(1.65, off), pC = globeAt((117580 + 122170) / 2 / 60268 + 0.01, off);
+    if (!pB || !pC) continue;
+    const b0 = sum(rgbAt(under, await m.onPage(m.g.sat.map((x, k) => x + A * m.toW(pB)[k]))));
+    const c0 = sum(rgbAt(under, await m.onPage(m.g.sat.map((x, k) => x + A * m.toW(pC)[k]))));
+    if (c0 < 60) continue;
+    console.log(`      ring shadow at ${off}: under B ${b0.toFixed(0)}, under the Cassini Division ${c0.toFixed(0)}`);
+    assert(b0 < 0.5 * c0, `the B ring's shadow on the globe (${b0.toFixed(0)}) is dark beside the Cassini Division's (${c0.toFixed(0)})`);
+    pairs++;
+  }
+  assert(pairs >= 1, 'a pair of globe points under the rings\' shadow was in view');
+  assert(m.page.__errors.length === 0, `page errors: ${m.page.__errors.join('; ')}`);
+  await m.ctx.close();
+
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();
