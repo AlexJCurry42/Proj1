@@ -163,7 +163,7 @@ export function createScene(renderer) {
       if (GALAXY_MODEL_LAYERS.includes(job.layer)) modelsLoaded.add(job.layer);
       if (job.layer === MILKYWAY_STARS) {
         milkyWayGlow.addMeasured(data.points, { centre: data.header.lattice.center, step: data.header.lattice.step },
-          data.attrs?.abs_g ?? null, data.header.attr_scales?.abs_g ?? null);
+          data.attrs?.abs_g ?? null, data.header.attr_scales?.abs_g ?? null, data.attrs?.bp_rp ?? null, data.header.attr_scales?.bp_rp ?? null);
       }
       if (job.layer === MILKYWAY_SIM) milkyWayGlow.setSimLoaded(true);
       return true;
@@ -175,7 +175,7 @@ export function createScene(renderer) {
       milkyWayGlow.setRealOnly(realOnly);
     },
     setTiles: (list) => bodies.setTileSources(list),
-    setGovernorScale: (scale) => bodies.setGovernorScale(scale),
+    setGovernorScale: (scale) => { bodies.setGovernorScale(scale); milkyWayGlow.setGovernorScale(scale); },
     approachOpen: (layer) => (layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX) ||
       (layer === SUN_DISC_LAYER && bodies.apparentPx('sun') >= SUN_DISC_APPROACH_PX),
     cardNotes(markerId) {

@@ -1,55 +1,82 @@
 // Map of the universe: the Milky Way's glow (galaxymodel.js GLOW, ILLUSTRATIVE).
-// One square in the Galactic plane about the centre, drawn through the
-// body-local path (bindLocal) in the screen's light pass, added: a continuous
-// disc under the simulated stars, which stay on top as sparkle. It is drawn
-// only while the simulated stars are loaded (the legend's simulated line is up
-// then), fades with them (milkyWayFade), and "Real data only" removes it.
-// Where Gaia's stars are measured it gives way to them: the measured stars'
-// cover of the plane (galaxymodel.js addToCover, coverBytes) is a small
-// texture made once as their files arrive. Seen from galaxy scale the measured
-// stars are dimmed (galaxymodel.js measuredStarDim) and the glow gives way to
-// them by the same factor; `measuredDim` hands that factor to their layer.
+// A slab about the Galactic plane, drawn through the body-local path
+// (bindLocal) in the screen's light pass, added, its far faces only: a
+// continuous disc under the simulated stars, which stay on top as sparkle.
+// Seen from above it is the plane's picture; seen edge-on it is marched
+// through the slab (a thin disc with a dust lane). It is drawn only while the
+// simulated stars are loaded (the legend's simulated line is up then), fades
+// with them (milkyWayFade), and "Real data only" removes it.
+// Where Gaia's stars are measured it gives way to them: a grid of their counts
+// by absolute magnitude in the plane about the Sun (galaxymodel.js newCover,
+// addToCover, coverTextures), made as their files arrive, tells the shader the
+// light they add at each pixel, and the glow subtracts it (measuredLight), so
+// the hand-over is seamless in brightness and colour. Seen from galaxy scale
+// the measured stars are dimmed (galaxymodel.js measuredStarDim); `measuredDim`
+// hands that factor to their layer, and the glow subtracts their dimmed light.
 //
-// Cost: two triangles; one fragment a pixel of the disc's footprint (four
-// arms, two 4-octave noises and three single ones, one texture read); no
-// download (the cover is made from stars already loaded).
+// Cost: 12 triangles; one fragment a pixel of the slab's footprint: from above,
+// five arms, four 4-octave noises and three single ones, and where the measured
+// stars are four texture reads and twelve bins; edge-on, the march (tiers.js
+// tier: 12 samples on a phone, 16 a tablet, 24 a desktop) of the same arms
+// without noise. The governor drops the knots, then the dust's fine detail and
+// half the march (galaxymodel.js glowDetail). No download: the grid is made from
+// stars already loaded (three 128 x 128 RGBA half-float textures and one of bytes).
 
-import { GLOW_VERTEX, GLOW_FRAGMENT } from '../shaders/galaxymodel.js';
-import { GLOW, COVER, GALACTOCENTRIC, glowWeight, glowExposure, coverTakeover, measuredStarDim, addToCover, coverBytes, icrsToGalactocentric } from '../galaxymodel.js';
+import { GLOW_VERTEX, GLOW_FRAGMENT, GLOW_BOX } from '../shaders/galaxymodel.js';
+import { GLOW, COVER, GALACTOCENTRIC, glowWeight, glowExposure, glowVolume, glowDetail, measuredStarDim, MEASURED_DIM, newCover, addToCover, coverTextures, icrsToGalactocentric } from '../galaxymodel.js';
+import { magLimit } from '../handover.js';
+import { detectTier } from '../tiers.js';
 import { PC_M } from '../units.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
 /** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
 /** @typedef {import('../../types/map-engine.js').Program} Program */
 /** @typedef {import('../../types/map-engine.js').FrameState} FrameState */
+/** @typedef {{min: number, max: number, max_bin: number, missing?: number}} AttrScale */
 
 const SUN_G = icrsToGalactocentric([0, 0, 0]);
 
 /**
- * @param {{id?: string}} [options]
- * @returns {Layer & {setSimLoaded: (on: boolean) => void, setRealOnly: (on: boolean) => void, measuredDim: (fs: FrameState) => number,
- *   addMeasured: (points: ArrayLike<number>, lattice: {centre: readonly number[], step: number}, absBins: ArrayLike<number> | null,
- *     absScale: {min: number, max: number, max_bin: number, missing?: number} | null) => void}}
+ * A test hook (the browser suite's seam check): factors on the measured stars' light, the glow's giving way to it, and
+ * the glow's own light; and a tier and governor scale to draw at (null: the device's and the governor's). 1, 1, 1, null,
+ * null in the app; the suite sets measured 0 and takeover 0 to read the glow alone.
+ * @type {{measured: number, takeover: number, glow: number, tier: string | null, governorScale: number | null}}
  */
-export function createGalaxyGlowLayer({ id = 'milkyway_glow' } = {}) {
+export const glowProbe = { measured: 1, takeover: 1, glow: 1, tier: null, governorScale: null };
+
+/**
+ * @param {{id?: string, tier?: string}} [options]  tier: tiers.js's (default: this device's)
+ * @returns {Layer & {setSimLoaded: (on: boolean) => void, setRealOnly: (on: boolean) => void, setGovernorScale: (scale: number) => void,
+ *   measuredDim: (fs: FrameState) => number,
+ *   addMeasured: (points: ArrayLike<number>, lattice: {centre: readonly number[], step: number}, absBins: ArrayLike<number> | null,
+ *     absScale: AttrScale | null, colourBins?: ArrayLike<number> | null, colourScale?: AttrScale | null) => void}}
+ */
+export function createGalaxyGlowLayer({ id = 'milkyway_glow', tier: tierOption } = {}) {
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
   /** @type {Program} */ let program;
   /** @type {WebGLVertexArrayObject} */ let vao;
   /** @type {WebGLBuffer} */ let corners;
-  /** @type {WebGLTexture} */ let cover;
-  const coverSum = new Float64Array(COVER.cells * COVER.cells);
-  let coverDirty = false, realOnly = false, simLoaded = false, drawn = 0;
+  /** @type {WebGLTexture[]} */ let textures = [];
+  const cover = newCover();
+  let coverDirty = false, realOnly = false, simLoaded = false, drawn = 0, governorScale = 1;
+  let tier = tierOption ?? 'desktop';
   /** @type {{fs: FrameState, weight: number} | null} */ let prepared = null;
-  const bytes = 4 * 2 * 4 + COVER.cells * COVER.cells;
+  const n = COVER.cells;
+  const bytes = 4 * GLOW_BOX.length + 3 * n * n * 8 + n * n * 4;
 
-  /** @param {Uint8Array} data */
-  const upload = (data) => {
-    gl.bindTexture(gl.TEXTURE_2D, cover);
+  /** @param {WebGLTexture} tex @param {number} internal @param {number} type @param {ArrayBufferView} data */
+  const upload = (tex, internal, type, data) => {
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, COVER.cells, COVER.cells, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, n, n, 0, gl.RGBA, type, data);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.bindTexture(gl.TEXTURE_2D, null);
+  };
+  const uploadCover = () => {
+    const t = coverTextures(cover);
+    t.counts.forEach((c, i) => upload(textures[i], gl.RGBA16F, gl.FLOAT, c));
+    upload(textures[3], gl.RGBA8, gl.UNSIGNED_BYTE, t.colour);
   };
 
   return {
@@ -58,36 +85,42 @@ export function createGalaxyGlowLayer({ id = 'milkyway_glow' } = {}) {
     init(r) {
       renderer = r;
       gl = r.gl;
+      if (!tierOption && typeof globalThis.window?.matchMedia === 'function') tier = detectTier();
       program = r.program(GLOW_VERTEX, GLOW_FRAGMENT);
       vao = r.vertexArray();
       gl.bindVertexArray(vao);
-      corners = r.buffer(gl.ARRAY_BUFFER, Float32Array.of(-1, -1, 1, -1, -1, 1, 1, 1));
+      corners = r.buffer(gl.ARRAY_BUFFER, GLOW_BOX);
       gl.enableVertexAttribArray(program.attributes.aPos);
-      gl.vertexAttribPointer(program.attributes.aPos, 2, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribPointer(program.attributes.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindVertexArray(null);
-      cover = r.texture();
-      gl.bindTexture(gl.TEXTURE_2D, cover);
-      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
-      upload(new Uint8Array(COVER.cells * COVER.cells));
-      coverDirty = coverSum.some((x) => x > 0);
+      textures = [0, 1, 2, 3].map(() => {
+        const t = r.texture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+        return t;
+      });
+      uploadCover();
+      coverDirty = false;
     },
 
     /** The simulated stars have loaded: the glow may be drawn (the legend flags it with them). */
     setSimLoaded(on) { simLoaded = !!on; },
     setRealOnly(on) { realOnly = !!on; },
+    /** The frame-rate governor's scale (>= 1, as layers/bodies.js's): past GLOW_DROP the knots go, then the fine dust. */
+    setGovernorScale(scale) { governorScale = scale >= 1 ? scale : 1; },
 
     /** The factor the measured stars' light is drawn with this frame (galaxymodel.js measuredStarDim): 1 while the glow is not drawn. */
-    measuredDim: (fs) => measuredStarDim(fs.logD, simLoaded && !realOnly),
+    measuredDim: (fs) => glowProbe.measured * measuredStarDim(fs.logD, simLoaded && !realOnly),
 
-    /** Measured stars (milkyway_stars) as they load: their cover of the plane, which the glow gives way to. */
-    addMeasured(points, lattice, absBins, absScale) {
-      addToCover(coverSum, points, lattice, absBins, absScale);
+    /** Measured stars (milkyway_stars) as they load: their counts by magnitude and colour in the plane, which the glow gives way to. */
+    addMeasured(points, lattice, absBins, absScale, colourBins = null, colourScale = null) {
+      addToCover(cover, points, lattice, absBins, absScale, colourBins, colourScale);
       coverDirty = true;
     },
 
     prepare(fs) {
       drawn = 0;
-      if (coverDirty && gl) { upload(coverBytes(coverSum)); coverDirty = false; }
+      if (coverDirty && gl) { uploadCover(); coverDirty = false; }
       const weight = glowWeight(fs, { realOnly, simLoaded });
       prepared = weight > 0 ? { fs, weight } : null;
       return { want: 0, bytes };
@@ -100,23 +133,40 @@ export function createGalaxyGlowLayer({ id = 'milkyway_glow' } = {}) {
       const ssb = fs.origins.SSB, c = GALACTOCENTRIC.centrePc;
       renderer.bindLocal(program, fs, [0, 1, 2].map((k) => ssb[k] + c[k] * PC_M), GLOW.halfSizePc * PC_M);
       const eye = icrsToGalactocentric([0, 1, 2].map((k) => (fs.eye[k] - ssb[k]) / PC_M));
-      const u = program.uniforms;
+      const u = program.uniforms, short = Math.min(fs.cssW, fs.cssH);
+      const detail = glowDetail(glowProbe.tier ?? tier, glowProbe.governorScale ?? governorScale);
       gl.uniform3f(u.uEyeG, eye[0], eye[1], eye[2]);
       gl.uniform2f(u.uSunG, SUN_G[0], SUN_G[1]);
-      gl.uniform1f(u.uLight, GLOW.gain * prepared.weight * glowExposure(fs.logD, Math.min(fs.cssW, fs.cssH)));
-      // The glow gives way to the measured stars only as far as they are drawn (dimmed at galaxy scale by the same factor).
-      gl.uniform1f(u.uTakeover, coverTakeover(fs.logD, Math.min(fs.cssW, fs.cssH)) * measuredStarDim(fs.logD, true));
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, cover);
-      gl.uniform1i(u.uCover, 0);
+      gl.uniform1f(u.uLight, glowProbe.glow * GLOW.gain * prepared.weight * glowExposure(fs.logD, short));
+      gl.uniform1f(u.uTakeover, glowProbe.takeover);
+      gl.uniform1f(u.uVolume, glowVolume(fs.logD));
+      gl.uniform1i(u.uSteps, detail.steps);
+      gl.uniform2f(u.uDetail, detail.knots ? 1 : 0, detail.detail ? 1 : 0);
+      // The measured stars' light as their layer draws it: rule H8's limit, their dimming and the model's fade.
+      gl.uniform1f(u.uStarLimit, magLimit(fs.d));
+      const dim = measuredStarDim(fs.logD, true);
+      gl.uniform1f(u.uStarDim, glowProbe.measured * dim * prepared.weight);
+      gl.uniform1f(u.uStarFollow, (1 - dim) / (1 - MEASURED_DIM.light));
+      gl.uniform1f(u.uFocalCss, fs.fy * fs.cssH / 2);
+      ['uCover0', 'uCover1', 'uCover2', 'uCoverColour'].forEach((name, i) => {
+        gl.activeTexture(gl.TEXTURE0 + i);
+        gl.bindTexture(gl.TEXTURE_2D, textures[i]);
+        gl.uniform1i(u[name], i);
+      });
       gl.bindVertexArray(vao);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      gl.bindTexture(gl.TEXTURE_2D, null);
+      // The far faces only: each pixel once, whether the eye is outside the slab or in it.
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.FRONT);
+      gl.drawArrays(gl.TRIANGLES, 0, GLOW_BOX.length / 3);
+      gl.disable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+      for (let i = 3; i >= 0; i--) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null); }
       drawn = 1;
     },
 
     dispose() {
-      for (const o of [corners, vao, cover, program]) renderer.free(o);
+      for (const o of [corners, vao, ...textures, program]) renderer.free(o);
+      textures = [];
       prepared = null;
     },
 

@@ -18,6 +18,7 @@
 import { M_PER_KM, AU_M, LY_M, MPC_M, C_M_PER_S, JULIAN_YEAR_S, EARTH_RADIUS_M, EDGE_RADIUS_M, unitMetres } from './units.js';
 import { bodyById } from './bodies.js';
 import { EARTH_FOCUS_M } from './camera.js';
+import { MILKY_WAY_OUTSIDE } from './galaxymodel.js';
 
 const MILLION = 1e6, BILLION = 1e9;
 
@@ -402,7 +403,8 @@ export function objectCard(marker, info, { posM, cosmology = undefined, accuracy
   } else if (kind === 'galaxy') {
     statusLine = 'Measured: the direction and distance of its centre. Its shape on this map is drawn from a model; '
       + 'the spiral arms, bar and dust lanes of its simulated stars, and the glow of its disc, are illustrative, not measured. '
-      + 'Zoomed out to the whole Galaxy, its measured stars are dimmed to sit within the illustrative glow; "Real data only" shows them at full brightness.';
+      + 'Zoomed out to the whole Galaxy, its measured stars are dimmed to sit within the illustrative glow; "Real data only" shows them at full brightness. '
+      + MILKY_WAY_OUTSIDE;
     layer = '';
   } else if (kind === 'localvolume') {
     statusLine = 'Measured: its distance comes from its own stars, not from its redshift.';
