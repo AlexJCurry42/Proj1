@@ -7591,6 +7591,217 @@ await test('sun: the layer draws the Sun with its own programs (the disc in the 
   layer.dispose();
 });
 
+// ------------------------------------------------------------- planets from their tiles (BODIES-PLAN 11, 12) ---
+// bodystream.js TILED_BODIES, unimaged, meanColour, eviction across bodies; layers/bodies.js spheroidScale, cards,
+// far tint; shaders/bodies.js on the spheroid; the fixtures tests/fixtures/universe-tiles/make_planets.py.
+
+await test('planets from tiles: every body but the Sun and Saturn can be tiled; a planetocentric texel lands on the spheroid where its direction meets it, lit by the spheroid normal (Jupiter, Mars); the shaders place and light it so', async () => {
+  const { BODIES } = await import('../js/universe/bodies.js');
+  const { spheroidScale } = await import('../js/universe/layers/bodies.js');
+  const SH = await import('../js/universe/shaders/bodies.js');
+  assert.deepEqual([...BS.TILED_BODIES].sort(), ['earth', 'jupiter', 'mars', 'mercury', 'moon', 'neptune', 'pluto', 'uranus', 'venus']);
+  for (const id of ['jupiter', 'mars']) {
+    const b = BODIES.find((x) => x.id === id), q = b.polarRadiusKm / b.equatorialRadiusKm;
+    for (const latDeg of [-80, -45, -20, 0, 30, 60, 89]) {
+      const lat = latDeg * Math.PI / 180, lon = 1.1;
+      const d = [Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)];
+      const k = spheroidScale(d, q), p = d.map((v) => v * k);
+      assert.ok(Math.abs(p[0] ** 2 + p[1] ** 2 + (p[2] / q) ** 2 - 1) < 1e-12, `${id} ${latDeg}: on the spheroid`);
+      const latC = Math.atan2(p[2], Math.hypot(p[0], p[1])) * 180 / Math.PI;
+      assert.ok(Math.abs(latC - latDeg) < 1e-9, `${id} ${latDeg}: planetocentric latitude kept (${latC})`);
+      // The old placement (d scaled by (1, 1, q)) put it off by atan(q tan lat) - lat: up to 1.9 degrees on Jupiter.
+      const old = Math.atan2(d[2] * q, Math.hypot(d[0], d[1])) * 180 / Math.PI;
+      if (id === 'jupiter' && latDeg === 45) assert.ok(Math.abs(old - latDeg) > 1.8, `the old placement was ${old}`);
+      // The normal (x, y, z / q^2) is the gradient of x^2 + y^2 + z^2 / q^2: perpendicular to the surface's tangent along the meridian.
+      const n = [p[0], p[1], p[2] / q / q], e = 1e-6, d2 = [Math.cos(lat + e) * Math.cos(lon), Math.cos(lat + e) * Math.sin(lon), Math.sin(lat + e)];
+      const p2 = d2.map((v) => v * spheroidScale(d2, q)), t = p2.map((v, i) => v - p[i]);
+      assert.ok(Math.abs(n[0] * t[0] + n[1] * t[1] + n[2] * t[2]) / (Math.hypot(...n) * Math.hypot(...t)) < 1e-5, `${id} ${latDeg}: normal`);
+    }
+  }
+  assert.ok(Math.abs(1 - BODIES.find((x) => x.id === 'jupiter').polarRadiusKm / 71492 - 0.0649) < 1e-3, 'Jupiter 6.5% flatter at the poles');
+  // The GLSL: the vertex at d * spheroidScale(d), the normal d / shape^2; the fragments' air point and normal alike.
+  assert.match(SH.TILE_VERTEX, /vec3 s = d \* spheroidScale\(d\) \* \(1\.0 - aPos\.z \* uSkirt\);/);
+  assert.match(SH.TILE_VERTEX, /vNormal = uBodyRot \* normalize\(d \/ \(uShape \* uShape\)\);/);
+  assert.doesNotMatch(SH.TILE_VERTEX, /d \* uShape/);
+  for (const fs of [SH.TILE_RELIEF_FRAGMENT, SH.TILE_EARTHX_FRAGMENT, SH.tileFragment({ holes: true }), SH.TILE_FRAGMENT]) {
+    assert.match(fs, /pS = normalize\(normalize\(vBody\) \* inv\)/);
+    assert.doesNotMatch(fs, /d \* uShape\)/);
+  }
+  assert.match(SH.TILE_RELIEF_FRAGMENT, /dS = normalize\(d \/ \(uShape \* uShape\)\)/);
+  assert.match(SH.CLOUD_VERTEX, /d \* spheroidScale\(d\) \* \(1\.0 \+ uHeight \+ uLift\)/);
+  // The far globe reads its picture by the planetocentric direction, as the tiles are.
+  assert.match(SH.BODY_FRAGMENT, /picture\(normalize\(vSurface\)\)/);
+  // Holes: only in the variant that asks for them.
+  assert.doesNotMatch(SH.TILE_FRAGMENT, /uHoles/);
+  assert.match(SH.tileFragment({ holes: true }), /surface = max\(mix\(surface, vec3\(uHoleGrey\), hole\), vec3\(uHoleGrey\) \* smoothstep\(0\.0, 0\.2, hole\)\);/);
+});
+
+await test('planets from tiles: the fixtures (make_planets.py) are valid indexes named by their meta entries; Pluto\'s unimaged south is read per tile, Jupiter has none', async () => {
+  const { createHash } = await import('node:crypto');
+  const entries = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/meta-tiles-planets.json', import.meta.url), 'utf8')).tiles;
+  assert.deepEqual(entries.map((e) => e.body), ['jupiter', 'pluto']);
+  /** @type {Record<string, any>} */ const idx = {};
+  for (const e of entries) {
+    const bytes = readFileSync(new URL(`./fixtures/universe-tiles/${e.path.slice('tiles/'.length)}`, import.meta.url));
+    assert.equal(e.sha256, createHash('sha256').update(bytes).digest('hex'), `${e.body}: the entry names its index`);
+    idx[e.body] = JSON.parse(bytes.toString('utf8'));
+    assert.equal(BT.parseIndex(idx[e.body]).maxLevel('color'), 1);
+    assert.equal(e.simulated, false);
+  }
+  assert.equal(idx.jupiter.coverage.latitude_source, 'planetographic');
+  assert.equal(idx.jupiter.coverage.longitude_source, 'west_centre_0');
+  assert.equal(idx.jupiter.channels.color.unimaged_fraction ?? null, null);
+  assert.ok(idx.pluto.coverage.unimaged_percent > 20 && idx.pluto.coverage.unimaged_percent < 27, `${idx.pluto.coverage.unimaged_percent}`);
+  const s = BS.createTileStream({ tier: 'phone', gpu: fakeGpu(), fetchJson: async (url) => idx[url.split('/')[1]], fetchImage: () => new Promise(() => {}) });
+  s.setSources(entries.map((e) => ({ body: e.body, url: `T/${e.body}/index.json`, sha256: e.sha256, simulated: false, license: 'test picture', credits: [] })));
+  s.activate('jupiter'); s.activate('pluto');
+  for (let i = 0; i < 4; i++) await settle();
+  assert.equal(s.hasHoles('jupiter'), false);
+  assert.equal(s.hasHoles('pluto'), true);
+  // Face 5 (-Z, the south pole) is all unimaged; face 4 (+Z, north) none; the side faces' southern halves part.
+  assert.equal(s.unimaged('pluto', 0, 5, 0, 0), 1);
+  assert.equal(s.unimaged('pluto', 0, 4, 0, 0), 0);
+  assert.equal(s.unimaged('pluto', 1, 0, 0, 0), 0, 'face 0, the northern tiles: none');
+  assert.ok(s.unimaged('pluto', 1, 0, 0, 1) > 0.1, 'face 0, a southern tile: some');
+  assert.equal(s.unimaged('pluto', 3, 5, 6, 2), 1, 'below the finest level given: its ancestor\'s share');
+  assert.equal(s.info('pluto')?.coverage?.unimaged_percent, idx.pluto.coverage.unimaged_percent);
+  s.dispose();
+});
+
+await test('planets from tiles: the far colour is the mean of the level-0 tiles once all are in (unimaged black counted as the grey shown), kept after eviction; a full phone pool gives up a body not in view first and stays inside its budget', async () => {
+  const B = (id) => ({ body: id, url: `T/${id}/index.json`, sha256: '0'.repeat(64), simulated: false, license: null, credits: [] });
+  const holesIndex = (body) => {
+    const j = fullIndex(body, 1);
+    // Level 0: face 5 all unimaged; level 1 its four tiles.
+    j.channels.color.unimaged_fraction = { 0: Buffer.from([0, 0, 0, 0, 0, 255]).toString('base64'),
+      1: Buffer.from([...Array(20).fill(0), 255, 255, 255, 255]).toString('base64') };
+    return j;
+  };
+  assert.deepEqual(BS.measurePixels([255, 0, 0, 255, 0, 0, 0, 255, 3, 4, 6, 255]), { sum: [1, 0, 0], n: 1, black: 2 });
+  // Every tile reads as (0.5, 0.25, 0.75) where imaged; face 5's are all black.
+  const measure = (im) => (im.face === 5 ? { sum: [0, 0, 0], n: 0, black: 256 } : { sum: [128, 64, 192], n: 256, black: 0 });
+  const s = BS.createTileStream({ tier: 'phone', gpu: fakeGpu(), measure, fetchJson: async (url) => (url.includes('pluto') ? holesIndex('pluto') : fullIndex('mars', 1)),
+    fetchImage: async (url) => ({ face: Number(url.split('/')[4]) }) });
+  s.setSources([B('mars'), B('pluto')]);
+  s.activate('mars'); s.activate('pluto');
+  for (let i = 0; i < 4; i++) await settle();
+  const frame = (id, level) => {
+    s.beginFrame();
+    s.select(id, { radius: 1, eye: [3, 0, 0], forward: [-1, 0, 0], fovY: 1, aspect: 1, viewportPx: 900, governorScale: 1 });
+    const t = 2 ** level;
+    let o = 0;
+    for (let f = 0; f < 6; f++) for (let y = 0; y < t; y++) for (let x = 0; x < t; x++) s.resolve(id, level, f, x, y, o++);
+    s.endFrame();
+  };
+  for (let i = 0; i < 12 && !s.meanColour('pluto'); i++) { frame('pluto', 0); await settle(); }
+  const g = BS.UNIMAGED_GREY, m = s.meanColour('pluto');
+  assert.ok(m, 'the mean, once the six level-0 tiles are in');
+  assert.deepEqual(m.map((v) => +v.toFixed(6)), [(5 * 0.5 + g) / 6, (5 * 0.25 + g) / 6, (5 * 0.75 + g) / 6].map((v) => +v.toFixed(6)));
+  assert.equal(s.meanColour('mars'), null, 'Mars: none of its tiles yet');
+  // A phone pool (36 MB estimate, 128 slots) shared by two bodies: fill it with Pluto, then draw Mars only.
+  const cap = s.pool.capacity;
+  assert.equal(cap * BS.SLOT_BYTES <= BS.TILE_BUDGETS.phone.gpuBytesEstimate, true);
+  // Level 1 is 24 tiles a body; levels 0..1 of both fit, so squeeze: hold the pool at Pluto's tiles plus fakes.
+  for (let i = 0; i < 40; i++) { frame('pluto', 1); await settle(); }
+  const keysOf = (id) => s.pool.keys().filter((k) => k.startsWith(`${id}/`)).length;
+  const plutoHeld = keysOf('pluto');
+  assert.ok(plutoHeld >= 20, `${plutoHeld}`);
+  // Fill the rest of the pool with another body's (never drawn again) keys, older than Pluto's.
+  for (let i = 0; s.pool.size() < cap; i++) s.pool.acquire(`venus/9/0/${i}_0`, 0);
+  // Now Mars: its 30 tiles must take slots: the never-drawn body's go, and Pluto's (drawn more recently) too, but none of Mars's own.
+  for (let i = 0; i < 20; i++) { frame('mars', 1); await settle(); }
+  assert.equal(keysOf('mars'), plutoHeld, 'Mars has all its tiles (the same view)');
+  assert.ok(s.pool.size() <= cap && s.bytes() <= BS.TILE_BUDGETS.phone.gpuBytesEstimate, `inside the phone budget: ${s.bytes()}`);
+  assert.equal(keysOf('pluto'), plutoHeld, 'the body not in view whose slots were least recent went first (the stale ones), Pluto kept');
+  // The pool's preference: a body not in view gives way before the drawn body's own older tiles.
+  const p = BS.createSlotPool(3);
+  p.acquire('mars/1/0/0_0', 1); p.acquire('pluto/1/0/0_0', 2); p.acquire('mars/1/0/1_0', 3);
+  assert.equal(p.acquire('mars/1/0/2_0', 4, (k) => !k.startsWith('mars/'))?.evicted, 'pluto/1/0/0_0');
+  const p2 = BS.createSlotPool(3);
+  p2.acquire('mars/1/0/0_0', 1); p2.acquire('pluto/1/0/0_0', 2); p2.acquire('mars/1/0/1_0', 3);
+  assert.equal(p2.acquire('mars/1/0/2_0', 4)?.evicted, 'mars/1/0/0_0', 'without it, least recently used alone');
+  assert.match(readFileSync(new URL('../js/universe/bodystream.js', import.meta.url), 'utf8'), /pool\.acquire\(key, stamp, notInView\)/);
+  // The mean stays after Pluto's tiles are all gone.
+  for (const k of s.pool.keys().filter((x) => x.startsWith('pluto/'))) s.pool.release(k);
+  assert.ok(s.meanColour('pluto'));
+  s.dispose();
+});
+
+await test('planets from tiles: the cards: source, credit, date and accuracy from the published indexes (Mercury not what an eye would see, Jupiter of December 2000 and its clouds changed, Mars of the Viking era); real maps not called simulated; the unimaged share said; without tiles the surface is "not drawn"', async () => {
+  const { tileCardNote, untiledCardNote, unimagedLine, createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+  const { BODIES } = await import('../js/universe/bodies.js');
+  const pub = (id) => {
+    const j = JSON.parse(readFileSync(new URL(`../universe/tiles/${id}/index.json`, import.meta.url), 'utf8'));
+    return { source: j.source, simulated: false, maxLevel: BT.parseIndex(j).maxLevel('color'), coverage: j.coverage ?? null,
+      entry: { simulated: false, license: j.source.license, credits: [j.source.credit.short] } };
+  };
+  const r = (id) => BODIES.find((b) => b.id === id).equatorialRadiusKm;
+  const mercury = tileCardNote(pub('mercury'), r('mercury'));
+  assert.match(mercury, /^Surface: Mercury: NASA\/Johns Hopkins .*MESSENGER/);
+  assert.match(mercury, /\(2011-2015\)/);
+  assert.match(mercury, /Not what an eye would see/);
+  const jupiter = tileCardNote(pub('jupiter'), r('jupiter'));
+  assert.match(jupiter, /December 2000/);
+  assert.match(jupiter, /clouds change within days/);
+  const mars = tileCardNote(pub('mars'), r('mars'));
+  assert.match(mars, /Viking/);
+  assert.match(mars, /1976-1980/);
+  for (const t of [jupiter, mars]) assert.doesNotMatch(t, /never been imaged/);
+  for (const t of [mercury, jupiter, mars]) {
+    assert.doesNotMatch(t, /simulated|not drawn|illustrative tint/, t);
+    assert.match(t, /Licence: U\.S\. Government work/);
+  }
+  // The published Pluto: real, 21.1% never imaged, said once in the card's words (the builder's own sentence replaced).
+  const plutoPub = tileCardNote(pub('pluto'), r('pluto'));
+  assert.match(plutoPub, /New Horizons/);
+  assert.match(plutoPub, / 21\.1% of the surface has never been imaged: shown blank \(a plain dark grey\), not invented\./);
+  assert.doesNotMatch(plutoPub, /simulated|no data in the source/);
+  // Pluto's fixture: the same.
+  const pj = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/pluto/index.json', import.meta.url), 'utf8'));
+  const pluto = tileCardNote({ source: { ...pj.source, accuracy: `${pj.source.accuracy} Unimaged: 24.3% of the surface has no data in the source (left as it is, not painted).` },
+    simulated: false, maxLevel: 1, coverage: pj.coverage }, 1188.3);
+  assert.match(pluto, / 24\.3% of the surface has never been imaged: shown blank \(a plain dark grey\), not invented\./);
+  assert.doesNotMatch(pluto, /no data in the source/, 'the builder\'s own sentence is not said twice');
+  assert.doesNotMatch(pluto, /simulated/);
+  assert.equal(unimagedLine({ unimaged_percent: 0 }, null), null, 'none: nothing said');
+  assert.match(mercury, / 0\.09% of the surface has never been imaged: shown blank/, 'Mercury\'s few holes, said');
+  assert.match(tileCardNote({ source: { title: 'v' }, simulated: false, maxLevel: 0, coverage: { label: 'radar' } }, 6051.8), / It is a radar map\./);
+  assert.equal(untiledCardNote({ named: false, simulated: false, credits: [], mean: false }), 'Globe: shape real; surface not drawn (a flat illustrative tint).');
+  assert.match(untiledCardNote({ named: true, simulated: false, credits: ['NASA'], mean: false }), /^Surface: a real map \(NASA\) is drawn in tiles as you come closer/);
+  // The layer: Venus, Uranus, Neptune (no tiles) keep "not drawn"; Mars named but far: the map to come; Earth, the Moon unchanged.
+  const noop = () => {};
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false : noop) });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms: {} }), vertexArray: () => ({}), buffer: () => ({}),
+    free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop });
+  const asked = [];
+  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'phone', gpu: fakeGpu(), fetchJson: async (u) => { asked.push(u); return fullIndex('mars', 1); },
+    fetchImage: async (u) => { asked.push(u); return {}; }, measure: () => ({ sum: [0.4 * 256, 0.3 * 256, 0.2 * 256], n: 256, black: 0 }) } }));
+  layer.init(renderer);
+  layer.setTileSources(['mars', 'mercury', 'jupiter', 'pluto'].map((id) => ({ body: id, url: `T/${id}/index.json`, sha256: '0'.repeat(64), simulated: false, license: 'PD', credits: ['NASA'] })));
+  const at = { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0], mars: [8e10, 0, 0], mercury: [1e11, 1e10, 0], jupiter: [6e11, 0, 0], pluto: [5e12, 0, 0] };
+  layer.setState({ positionsM: at, orbitsAu: {} });
+  const fs = (id, dist) => ({ eye: [at[id][0] + dist, at[id][1], at[id][2]], d: dist, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 });
+  layer.prepare(fs('earth', 3e7));
+  await settle();
+  assert.deepEqual(asked, [], 'first open: no request, with four planets named');
+  for (const id of ['venus', 'uranus', 'neptune']) assert.match(layer.cardNote(id) ?? '', /^Globe: shape real; surface not drawn \(a flat illustrative tint\)\./, id);
+  assert.match(layer.cardNote('mars'), /^Surface: a real map \(NASA\) is drawn in tiles as you come closer; far away the globe is one flat colour \(illustrative until the map has loaded\)\./);
+  assert.doesNotMatch(layer.cardNote('mars'), /not drawn/);
+  assert.equal(layer.cardNote('moon'), null);
+  assert.deepEqual(layer.farTint('mars'), BODIES.find((b) => b.id === 'mars').tint);
+  // Close to Mars: its index and tiles; once level 0 is in, the far colour is its mean, and the card is the map's.
+  const R = 3396190;
+  for (let i = 0; i < 30 && !layer.cardNote('mars')?.startsWith('Surface: A test map'); i++) { layer.prepare(fs('mars', 2 * R)); await settle(); }
+  for (let i = 0; i < 10; i++) { layer.prepare(fs('mars', 2 * R)); await settle(); }
+  assert.ok(asked.every((u) => u.startsWith('T/mars/')), `only Mars's: ${asked.slice(0, 3)}`);
+  assert.deepEqual(layer.farTint('mars').map((v) => +v.toFixed(6)), [0.4, 0.3, 0.2]);
+  assert.match(layer.cardNote('mars'), /^Surface: A test map \(2002\)\./);
+  assert.doesNotMatch(layer.cardNote('mars'), /not drawn|simulated/);
+  assert.ok(layer.stats().tiles.frame.patches > 0 && layer.stats().tiles.bodies.mars === 'ready');
+  assert.equal(layer.stats().tiles.bodies.jupiter, undefined, 'Jupiter, not approached: never asked for');
+  layer.dispose();
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

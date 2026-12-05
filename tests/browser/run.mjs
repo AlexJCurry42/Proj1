@@ -9104,6 +9104,198 @@ await scenario('universe map: the living Sun: a limb darkened by the stated law,
   }
 });
 
+// Planets from their tiles (BODIES-PLAN items 11, 12: bodystream.js TILED_BODIES, layers/bodies.js, shaders/bodies.js),
+// on the fixtures tests/fixtures/universe-tiles/make_planets.py (MADE-UP pictures cut by the real builder, NOT maps):
+// Jupiter as the Cassini map comes (west longitude, planetographic latitude) with coloured discs placed by
+// planetocentric latitude, and Pluto with everything south of 30 S black (unimaged). Read from the drawing buffer
+// (universeReadPixels). First open asks for no tile. Jupiter: each disc's centre is where universeProject puts its
+// planetocentric point on the spheroid (within 2.5 px), not where the old placement (the direction scaled by (1, 1, c/a))
+// would (up to 2 degrees off); the prime meridian and the pole follow the IAU frame (bodies.js) the projection uses.
+// Pluto (at a date when its south is lit): the unimaged south a neutral grey, not black, with no black line at its edge,
+// the same under "Real data only". Far away each globe is one flat colour close to the tiled globe's own.
+// PLANET_TILES_SHOTS=<folder> writes the pictures.
+await scenario('universe map: planets from their tiles: Jupiter\'s marks land on its spheroid where universeProject puts them; Pluto\'s unimaged south is a soft neutral grey (also under Real data only); no tile at first open; the far globe keeps the map\'s colour', async () => {
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  /** @type {string[]} */ const tileRequests = [];
+  const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1 });
+  try {
+    await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+    await routeUniverseFixture(ctx);
+    const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+    meta.tiles = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles-planets.json'), 'utf8')).tiles;
+    const metaBody = JSON.stringify(meta);
+    await ctx.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+    ctx.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
+    await ctx.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+      const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+      try {
+        await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: rel.endsWith('.json') ? 'application/json' : 'image/jpeg' });
+      } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+    });
+    const page = await ctx.newPage();
+    lastPage = page;
+    page.__errors = [];
+    page.on('pageerror', (e) => page.__errors.push(e.message));
+    await page.goto(`${baseURL}/map-lab.html`);
+    await page.evaluate(async () => { window.__map = await import('./js/universe/mode.js'); await window.__map.setUniverseMap(true); });
+    const debug = () => page.evaluate(() => window.__map.universeDebug());
+    for (let i = 0; i < 80 && !(await debug()).data?.totalBytes; i++) await page.waitForTimeout(125);
+    await page.waitForTimeout(1000);
+    assert(tileRequests.length === 0, `first open asks for no tile: ${tileRequests.join(', ')}`);
+    const tiles = async () => (await debug()).layers.bodies.tiles;
+    const until = async (what, ok) => {
+      let t;
+      for (let i = 0; i < 200; i++) { t = await tiles(); if (ok(t)) return t; await page.waitForTimeout(125); }
+      throw new Error(`${what}: ${JSON.stringify(t)}`);
+    };
+    const settled = (id) => (x) => x.bodies[id] === 'ready' && x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 && x.inFlight === 0;
+    const read = async () => {
+      const r = await page.evaluate(() => window.__map.universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const px = (img, x, y) => { const q = (Math.round(y) * img.w + Math.round(x)) * 4; return [img.data[q], img.data[q + 1], img.data[q + 2]]; };
+    const shots = process.env.PLANET_TILES_SHOTS;
+    const shoot = async (name, img) => {
+      if (!shots) return;
+      const raw = Buffer.alloc((img.w * 3 + 1) * img.h);
+      for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) for (let k = 0; k < 3; k++) raw[y * (img.w * 3 + 1) + 1 + 3 * x + k] = img.data[4 * (y * img.w + x) + k];
+      const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8); b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+      const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 2;
+      await mkdir(shots, { recursive: true });
+      const { writeFile } = await import('node:fs/promises');
+      await writeFile(path.join(shots, `planet-${name}-${ENGINE}.png`), Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+    };
+    const dirBody = (lon, lat) => { const a = lon * Math.PI / 180, b = lat * Math.PI / 180; return [Math.cos(b) * Math.cos(a), Math.cos(b) * Math.sin(a), Math.sin(b)]; };
+    // A time when the Sun stands at least minElev degrees above a body-frame direction (the scene's own frame and Sun).
+    const litAt = (id, d, minElev, startMs, stepMs, n) => page.evaluate(async ({ id, d, minElev, startMs, stepMs, n }) => {
+      const { solarSystemAt } = await import('./js/universe/solarsystem.js');
+      for (let k = 0; k < n; k++) {
+        const date = new Date(startMs + k * stepMs), ss = solarSystemAt(date), m = ss.rotations[id], at = ss.positionsM[id], sun = ss.positionsM.sun;
+        const w = [0, 1, 2].map((i) => m[i] * d[0] + m[3 + i] * d[1] + m[6 + i] * d[2]);
+        const s = [0, 1, 2].map((i) => sun[i] - at[i]), nn = Math.hypot(...s);
+        const elev = Math.asin((w[0] * s[0] + w[1] * s[1] + w[2] * s[2]) / nn) * 180 / Math.PI;
+        if (elev > minElev) return { date: date.toISOString(), elev, at, rot: Array.from(m) };
+      }
+      return null;
+    }, { id, d, minElev, startMs, stepMs, n });
+    const toW = (rot, v) => [0, 1, 2].map((i) => rot[i] * v[0] + rot[3 + i] * v[1] + rot[6 + i] * v[2]);
+    const project = (p) => page.evaluate((q) => window.__map.universeProject(q), p);
+    const look = async (found, eyeDir, dist) => {
+      await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(t)), found.date);
+      await page.evaluate((v) => window.__map.universeSetView(v), { focus: found.at, logD: Math.log10(dist), yaw: Math.atan2(eyeDir[1], eyeDir[0]), pitch: Math.asin(eyeDir[2]) });
+      await page.waitForTimeout(300);
+    };
+
+    // 1. Jupiter: each mark where its planetocentric point meets the spheroid.
+    const A = 71492e3, Q = 66854 / 71492;
+    const MARKS = { red: { lon: -60, lat: -20, is: ([r, g, b]) => r > 90 && r > 2 * g && r > 2 * b },
+      green: { lon: 30, lat: 45, is: ([r, g, b]) => g > 80 && g > 1.6 * r && g > 1.6 * b },
+      blue: { lon: 0, lat: 0, is: ([r, g, b]) => b > 80 && b > 1.6 * r && b > 1.3 * g },
+      white: { lon: 120, lat: -60, is: ([r, g, b]) => r > 50 && b > 0.93 * r && g > 0.93 * r } };
+    const T0 = Date.UTC(2025, 2, 20);
+    for (const [name, mk] of Object.entries(MARKS)) {
+      const d = dirBody(mk.lon, mk.lat);
+      const found = await litAt('jupiter', d, Math.min(50, 80 - Math.abs(mk.lat)), T0, 10 * 60e3, 6 * 24 * 3);
+      assert(found, `a time with the Sun high over the ${name} mark`);
+      const dW = toW(found.rot, d);
+      await look(found, dW, 2.4 * A);
+      await until(`Jupiter's tiles for the ${name} mark`, settled('jupiter'));
+      const img = await read();
+      if (name === 'green') await shoot('jupiter-close', img);
+      const k = 1 / Math.hypot(d[0], d[1], d[2] / Q);
+      const P = await project(toW(found.rot, d.map((v) => v * k * A)).map((x, i) => found.at[i] + x));
+      const O = await project(toW(found.rot, [d[0] * A, d[1] * A, d[2] * Q * A]).map((x, i) => found.at[i] + x));
+      let sx = 0, sy = 0, n = 0;
+      for (let y = Math.round(P.y - 90); y <= P.y + 90; y++) for (let x = Math.round(P.x - 90); x <= P.x + 90; x++) {
+        if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
+        if (mk.is(px(img, x, y))) { sx += x; sy += y; n++; }
+      }
+      assert(n > 200, `the ${name} mark is drawn near where it should be: ${n} px`);
+      const cx = sx / n, cy = sy / n, off = Math.hypot(cx - P.x, cy - P.y), old = Math.hypot(O.x - P.x, O.y - P.y);
+      console.log(`      Jupiter ${name} mark (${mk.lon} E, ${mk.lat} planetocentric): ${n} px, centre ${off.toFixed(2)} px from universeProject's point; the old placement ${old.toFixed(1)} px away`);
+      assert(off < 2.5, `the ${name} mark sits on its planetocentric point: ${off.toFixed(2)} px off`);
+      if (Math.abs(mk.lat) >= 45) assert(old > 3 * off + 4, `the old placement would be visibly off: ${old.toFixed(1)} px`);
+    }
+    // Whole Jupiter, flattened: its outline's polar half-axis is c / a of the equatorial one (projected).
+    {
+      // Over longitude 180 on the equator (no mark there), at a time the Sun is near overhead there: the whole disc lit.
+      const found = await litAt('jupiter', [-1, 0, 0], 80, T0, 5 * 60e3, 12 * 24 * 3);
+      assert(found, 'a time with the Sun over 180 E');
+      const pole = toW(found.rot, [0, 0, 1]), eye = toW(found.rot, [-1, 0, 0]);
+      await look(found, eye, 3 * A);
+      await until('whole Jupiter', settled('jupiter'));
+      const img = await read();
+      await shoot('jupiter-whole', img);
+      const c = await project(found.at);
+      // Walk out from the centre along the projected pole and along the equator until the sky.
+      const proj = async (v) => project(v.map((x, i) => found.at[i] + x * A));
+      const up = await proj(pole), side = await proj(toW(found.rot, [0, 1, 0]));
+      const edge = async (to) => {
+        const ux = to.x - c.x, uy = to.y - c.y, ul = Math.hypot(ux, uy);
+        // The sky: its colour at the corner (the scene's dark blue), within a few levels.
+        const sky = px(img, 4, 4);
+        for (let s = 0; s < 2 * ul; s += 0.25) { const p = px(img, c.x + ux / ul * s, c.y + uy / ul * s); if (p.every((v, i) => Math.abs(v - sky[i]) <= 4)) return s; }
+        return NaN;
+      };
+      const rPole = await edge(up), rEq = await edge(side);
+      console.log(`      whole Jupiter: polar half-axis ${rPole.toFixed(1)} px, equatorial ${rEq.toFixed(1)} px, ratio ${(rPole / rEq).toFixed(4)} (c / a ${Q.toFixed(4)})`);
+      assert(Math.abs(rPole / rEq - Q) < 0.015, `the globe is flattened as Jupiter: ${(rPole / rEq).toFixed(4)}`);
+      // Far away: one flat colour, close to the tiled globe's own at the same lighting.
+      const disc = (im, cx, cy, h) => { const s = [0, 0, 0]; let n = 0; for (let y = cy - h; y <= cy + h; y++) for (let x = cx - h; x <= cx + h; x++) { const p = px(im, x, y); s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; n++; } return s.map((v) => v / n); };
+      const near = disc(img, Math.round(c.x), Math.round(c.y), 40);
+      await look(found, eye, 400 * A);
+      const fimg = await read();
+      await shoot('jupiter-far', fimg);
+      const fc = await project(found.at), far = disc(fimg, Math.round(fc.x), Math.round(fc.y), 1);
+      const lum = (v) => 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+      console.log(`      Jupiter tiled centre ${near.map((v) => v.toFixed(0))}, far globe ${far.map((v) => v.toFixed(0))}`);
+      assert(far.every((v, i) => Math.abs(v / lum(far) - near[i] / lum(near)) < 0.08), 'the far globe has the tiled map\'s colour');
+      assert(Math.abs(lum(far) / lum(near) - 1) < 0.15, 'and its brightness');
+    }
+
+    // 2. Pluto, at a date when its south is lit (about its 1988 equinox): the unimaged south a soft neutral grey.
+    const RP = 1188.3e3;
+    const dHole = dirBody(0, -35);
+    const pf = await litAt('pluto', dHole, 40, Date.UTC(1988, 0, 1), 3 * 3600e3, 8 * 60);
+    assert(pf, 'a time with Pluto\'s south lit');
+    const pW = toW(pf.rot, dHole);
+    await look(pf, pW, 2.4 * RP);
+    await until('Pluto\'s tiles', settled('pluto'));
+    let img = await read();
+    await shoot('pluto-close', img);
+    const at = async (lon, lat) => { const p = await project(toW(pf.rot, dirBody(lon, lat)).map((x, i) => pf.at[i] + x * RP)); return p; };
+    const lumOf = (p) => 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    const holeP = await at(0, -55), landP = await at(10, -10);
+    const hole = px(img, holeP.x, holeP.y), land = px(img, landP.x, landP.y);
+    // Along the meridian across the edge (30 S): no black line.
+    const profile = [];
+    for (let lat = -20; lat >= -45; lat -= 0.5) { const p = await at(5, lat); profile.push(lumOf(px(img, p.x, p.y))); }
+    const t = await tiles();
+    console.log(`      Pluto: unimaged south ${hole}, imaged ground ${land}; across the edge ${profile.map((v) => v.toFixed(0)).join(' ')}; patches with holes ${t.frame.holes}`);
+    assert(t.frame.holes > 0, 'the tiles with holes are drawn as such');
+    assert(Math.max(...hole) - Math.min(...hole) <= 10, `the unimaged area is neutral grey: ${hole}`);
+    assert(lumOf(hole) > 12, `not black: ${hole}`);
+    assert(lumOf(land) > lumOf(hole) * 1.5, 'the imaged ground is brighter than the grey');
+    const floor = Math.min(...profile.slice(-10));
+    assert(Math.min(...profile) >= 0.95 * floor,`no black line at the edge: ${Math.min(...profile).toFixed(0)} against ${floor.toFixed(0)}`);
+    // "Real data only": the same (absence of data, not simulated data).
+    await page.evaluate(() => window.__map.universeSetRealOnly(true));
+    await page.waitForTimeout(300);
+    img = await read();
+    const hole2 = px(img, holeP.x, holeP.y);
+    assert(hole2.every((v, i) => Math.abs(v - hole[i]) <= 2), `Real data only keeps the grey: ${hole2} against ${hole}`);
+    await page.evaluate(() => window.__map.universeSetRealOnly(false));
+    await look(pf, pW, 60 * RP);
+    await shoot('pluto-far', await read());
+    // Only the two bodies meta.json names were asked for, each index once; inside the desktop budget with both resident.
+    const s = await tiles();
+    assert(tileRequests.every((p) => /^\/universe\/tiles\/(jupiter|pluto)\//.test(p)), 'only the named bodies\' tiles');
+    for (const id of ['jupiter', 'pluto']) assert(tileRequests.filter((p) => p === `/universe/tiles/${id}/index.json`).length === 1, `${id}'s index once`);
+    assert(s.bytes <= 160 * 2 ** 20 && s.resident <= s.capacity, `inside the budget: ${s.bytes}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await ctx.close(); }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

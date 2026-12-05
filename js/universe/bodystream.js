@@ -38,12 +38,23 @@
 //    that turns about the body's axis (layers/bodies.js), so its tiles are
 //    chosen in the shell's own frame: selectChannel(id, 'clouds', ...) runs a
 //    selector of its own, down to the channel's finest level, and
-//    resolveExtra gives each of those tiles, behind the colour like the rest.
+//    resolveExtra gives each of those tiles, behind the colour like the rest;
+//  · several tiled bodies share the one pool: when it is full, the tiles of a
+//    body not drawn this frame go first (least recently used among them), and
+//    only then the drawn body's own older tiles (BODIES-PLAN items 11, 12);
+//  · each body's level-0 colour tiles are measured once as they are uploaded
+//    (meanColour): the far, small globe takes that mean colour instead of its
+//    flat tint, so it matches the map it gives way to; unimaged texels (the
+//    index's unimaged_fraction: a source's black holes, never painted) count as
+//    the neutral grey the tiled globe shows them in (UNIMAGED_GREY);
+//  · unimaged(id, level, face, x, y): the share of a tile the index says has no
+//    data in the source (0 when it says nothing).
 //
 // The GPU side is a small interface (createTileArrays), so the pool, the
 // queue and the stream are unit-tested without a GL context.
 
 import { tilePath, parseIndex, createTileSelector, TILE_PX } from './bodytiles.js';
+import { BODIES } from './bodies.js';
 
 const MB = 1024 * 1024;
 
@@ -56,8 +67,19 @@ export const TILE_FADE_MS = 250;
 export const SLOT_BYTES = TILE_PX * TILE_PX * 4;
 /** Layers per TEXTURE_2D_ARRAY (WebGL2 guarantees 256; small arrays let the pool grow in 8 MB steps). */
 export const SLOTS_PER_ARRAY = 32;
-/** The bodies the app can draw from tiles (their frames are known), when meta.json names their tiles. Giants keep their own globe. */
-export const TILED_BODIES = Object.freeze(['earth', 'moon']);
+/**
+ * The bodies the app can draw from tiles, when meta.json names their tiles: every body of bodies.js (each has its
+ * IAU frame and its spheroid), but the Sun (its own painter, sun.js) and Saturn (its own globe: the rings' shadow and
+ * the flagged stand-in are drawn on its sphere, not on tiles yet). A body meta.json does not name keeps its globe.
+ */
+export const TILED_BODIES = Object.freeze(BODIES.filter((b) => b.kind !== 'star' && b.id !== 'saturn').map((b) => b.id));
+/**
+ * The colour an unimaged texel is shown in (tile texel units, as the JPEG's bytes / 255): a neutral dark grey, not
+ * terrain (shaders/bodies.js draws it with a soft edge). A texel counts as unimaged in a tile the index says has holes
+ * when its brightest channel is at most UNIMAGED_MAX (the builder's rule: bodytiles.py NODATA_BLACK = 6 of 255).
+ */
+export const UNIMAGED_GREY = 0.24;
+export const UNIMAGED_MAX = 6 / 255;
 
 /**
  * Per device tier. ESTIMATES, not measurements (BODIES-PLAN item 15 measures them on an iPhone):
@@ -94,6 +116,8 @@ export const isAuxKey = (key) => key.includes(':aux/');
 export const isExtraKey = (key) => /:[a-z]+\//.test(key);
 /** Data loads rank after every colour load of the frame (colour priorities are level * 1e6 + order). */
 export const AUX_PRIORITY = 1e9;
+/** The far side's level-0 colour tiles, for the far colour (meanColour): after the frame's drawn colour, before data. */
+export const MEAN_PRIORITY = 0.9e9;
 
 // ---------------------------------------------------------------- slot pool
 
@@ -124,18 +148,23 @@ export function createSlotPool(capacity) {
     },
     /**
      * A slot for `key`, marked used at `stamp`: its own, a free one, or the least recently used one (whose key
-     * is returned as `evicted`). Null when every slot is used at `stamp` (the frame needs them all).
-     * @param {string} key @param {number} stamp
+     * is returned as `evicted`). Null when every slot is used at `stamp` (the frame needs them all). `prefer`: when a
+     * slot must be taken, the least recently used one whose key passes it goes first (a body not drawn now), then any.
+     * @param {string} key @param {number} stamp @param {(key: string) => boolean} [prefer]
      * @returns {{slot: number, evicted: string | null} | null}
      */
-    acquire(key, stamp) {
+    acquire(key, stamp, prefer) {
       const own = slotOf.get(key);
       if (own !== undefined) { used[own] = Math.max(used[own], stamp); return { slot: own, evicted: null }; }
       let s = free.length ? /** @type {number} */ (free.pop()) : next < capacity ? next++ : -1;
       /** @type {string | null} */ let evicted = null;
       if (s < 0) {
         let best = -1;
-        for (let i = 0; i < next; i++) if (used[i] < stamp && (best < 0 || used[i] < used[best])) best = i;
+        if (prefer) for (let i = 0; i < next; i++) {
+          const k = keyOf[i];
+          if (used[i] < stamp && k !== null && prefer(k) && (best < 0 || used[i] < used[best])) best = i;
+        }
+        if (best < 0) for (let i = 0; i < next; i++) if (used[i] < stamp && (best < 0 || used[i] < used[best])) best = i;
         if (best < 0) return null;
         s = best;
         evicted = keyOf[s];
@@ -318,9 +347,50 @@ export function createTileArrays(renderer) {
 
 /** @typedef {{state: 'off'|'index'|'ready'|'none', index: import('./bodytiles.js').TileIndex | null, json: any,
  *             selector: ReturnType<typeof createTileSelector>, maxLevel: number, ext: string, folder: string,
- *             extra: Record<string, {max: number, ext: string}>}} BodyTiles
+ *             extra: Record<string, {max: number, ext: string}>, holes: Uint8Array[] | null,
+ *             means: Map<number, number[]>, mean: number[] | null}} BodyTiles
  *          folder: the URL of the index's folder (ends in "/"), where its tiles are; extra: per data channel, its
- *          finest level (-1: not in the index) and extension */
+ *          finest level (-1: not in the index) and extension; holes: the colour's unimaged_fraction per level (0..255 a
+ *          tile, null: none); means: the level-0 colour tiles measured, by face; mean: their average once all are */
+
+/**
+ * What a decoded tile holds, for the far globe's colour: the sum of its colour texels (0..1 a channel) that are not
+ * black, how many those are, and how many black ones (brightest channel <= UNIMAGED_MAX). Null: cannot be measured.
+ * @typedef {{sum: number[], n: number, black: number}} TileMeasure
+ */
+
+/**
+ * The default measure: the tile drawn down to 16 x 16 px on an OffscreenCanvas (once per level-0 colour tile, six a
+ * body). Null where there is no OffscreenCanvas (the far globe keeps its tint).
+ * @param {any} image @returns {TileMeasure | null}
+ */
+export function measureTile(image) {
+  if (typeof OffscreenCanvas !== 'function' || !image) return null;
+  try {
+    const c = new OffscreenCanvas(16, 16), g = c.getContext('2d', { willReadFrequently: true });
+    if (!g) return null;
+    // Inside the 1 px border (the neighbours' texels).
+    g.drawImage(image, 1, 1, TILE_PX - 2, TILE_PX - 2, 0, 0, 16, 16);
+    return measurePixels(g.getImageData(0, 0, 16, 16).data);
+  } catch { return null; }
+}
+
+/** measureTile's sum over RGBA bytes. @param {ArrayLike<number>} rgba @returns {TileMeasure} */
+export function measurePixels(rgba) {
+  const sum = [0, 0, 0], max = Math.round(UNIMAGED_MAX * 255);
+  let n = 0, black = 0;
+  for (let i = 0; i + 3 < rgba.length; i += 4) {
+    if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) <= max) { black++; continue; }
+    sum[0] += rgba[i] / 255; sum[1] += rgba[i + 1] / 255; sum[2] += rgba[i + 2] / 255; n++;
+  }
+  return { sum, n, black };
+}
+
+/** Base64 to bytes (atob: browsers and Node). @param {unknown} s */
+function bytesOf(s) {
+  if (typeof s !== 'string' || typeof atob !== 'function') return null;
+  try { return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); } catch { return null; }
+}
 
 /** @typedef {Pick<import('../types/providers.js').TileSource, 'body' | 'url' | 'sha256'> & Partial<import('../types/providers.js').TileSource>} StreamSource */
 
@@ -328,11 +398,12 @@ export function createTileArrays(renderer) {
  * @param {{tier: string, gpu: TileGpu, now?: () => number,
  *          fetchJson?: (url: string, sha256: string) => Promise<any>,
  *          fetchImage?: (url: string, signal: AbortSignal, kind?: 'colour' | 'data') => Promise<any>,
- *          closeImage?: (image: any) => void, onChange?: () => void}} opts
- *        fetchJson: the index, checked against the sha256 meta.json gives
+ *          closeImage?: (image: any) => void, onChange?: () => void, measure?: (image: any) => (TileMeasure | null)}} opts
+ *        fetchJson: the index, checked against the sha256 meta.json gives; measure: a level-0 colour tile's texels, for
+ *        the far globe's colour (default measureTile)
  */
 export function createTileStream({ tier, gpu, now = () => performance.now(),
-  fetchJson = defaultFetchJson, fetchImage = defaultFetchImage, closeImage = (im) => im?.close?.(), onChange = () => {} }) {
+  fetchJson = defaultFetchJson, fetchImage = defaultFetchImage, closeImage = (im) => im?.close?.(), onChange = () => {}, measure = measureTile }) {
   const budget = TILE_BUDGETS[/** @type {keyof typeof TILE_BUDGETS} */ (tier)];
   if (!budget) throw new Error(`unknown tier "${tier}"`);
   const pool = createSlotPool(tileSlots(tier));
@@ -347,12 +418,17 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
   /** @type {Set<string>} */ const off = new Set();   // data channels set aside (setExtras)
   /** @type {Map<string, ReturnType<typeof createTileSelector>>} */ const channelSelectors = new Map();
   /** @type {TileDraw[]} */ let extraDraws = [];   // this frame's data draws, in case a slot one reads gives way to colour
+  /** @type {Set<string>} */ let inView = new Set();  // the bodies whose tiles this frame draws (their slots are taken last)
+  /** The body a pool key belongs to. @param {string} key */
+  const bodyOfKey = (key) => key.slice(0, key.indexOf('/')).split(':')[0];
+  const notInView = (/** @type {string} */ key) => !inView.has(bodyOfKey(key));
 
   /** @param {string} id @returns {BodyTiles} */
   function bodyOf(id) {
     let b = bodies.get(id);
     if (!b) {
-      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg', folder: '', extra: {} };
+      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg', folder: '', extra: {},
+        holes: null, means: new Map(), mean: null };
       bodies.set(id, b);
     }
     return b;
@@ -407,6 +483,17 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         b.maxLevel = index.maxLevel('color');
         b.ext = /** @type {string} */ (index.extension('color'));
         for (const ch of EXTRA_CHANNELS) b.extra[ch] = { max: index.maxLevel(ch), ext: index.extension(ch) ?? 'png' };
+        // The colour's unimaged share per tile (bodytiles.py: one byte a tile, face-major, 255 = all of it), when given.
+        const uf = json.channels?.color?.unimaged_fraction;
+        if (uf && typeof uf === 'object') {
+          const levels = [];
+          for (let l = 0; l <= b.maxLevel; l++) {
+            const bytes = bytesOf(uf[String(l)]);
+            if (!bytes || bytes.length !== 6 * 4 ** l) break;
+            levels.push(bytes);
+          }
+          b.holes = levels.length ? levels : null;
+        }
         b.state = 'ready';
       }).catch(() => { b.state = 'none'; }).finally(onChange);
       return b.state;
@@ -415,18 +502,40 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     state: (id) => bodies.get(id)?.state ?? 'off',
     /**
      * What the loaded index says about the map (for the card), else null: its `source` (title, credit, size,
-     * accuracy), whether parts of it are simulated, its finest level; and what meta.json's entry says: the
-     * whole map simulated, its licence and credits.
+     * accuracy), whether parts of it are simulated, its finest level; what meta.json's entry says: the whole map
+     * simulated, its licence and credits; and the index's coverage.
      * @param {string} id
-     * @returns {{source: any, simulated: boolean, maxLevel: number, entry: {simulated: boolean, license: string | null, credits: readonly string[]}} | null}
+     * @returns {{source: any, simulated: boolean, maxLevel: number, entry: {simulated: boolean, license: string | null, credits: readonly string[]},
+     *            coverage: any} | null}  coverage: the index's `coverage` (unimaged share, label), or null
      */
     info(id) {
       const b = bodies.get(id), src = sources.get(id);
       if (b?.state !== 'ready' || !b.index) return null;
       const sim = b.json?.channels?.color?.simulated_fraction;
+      const cov = b.json?.coverage && typeof b.json.coverage === 'object' ? b.json.coverage : null;
       return { source: b.json.source ?? null, simulated: b.index.simulated || (sim !== null && sim !== undefined), maxLevel: b.maxLevel,
-        entry: { simulated: !!src?.simulated, license: src?.license ?? null, credits: src?.credits ?? [] } };
+        entry: { simulated: !!src?.simulated, license: src?.license ?? null, credits: src?.credits ?? [] }, coverage: cov };
     },
+    /**
+     * The share (0..1) of tile (level, face, x, y) the index says has no data in the source (unimaged_fraction), at
+     * the finest level it gives at or above `level` (that tile's ancestor's); 0 when it says nothing.
+     * @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y
+     */
+    unimaged(id, level, face, x, y) {
+      const h = bodies.get(id)?.holes;
+      if (!h) return 0;
+      const l = Math.min(level, h.length - 1), k = level - l, t = 2 ** l;
+      return (h[l][face * t * t + (y >> k) * t + (x >> k)] ?? 0) / 255;
+    },
+    /** Whether the index gives any tile unimaged texels. @param {string} id */
+    hasHoles: (id) => !!bodies.get(id)?.holes?.some((lv) => lv.some((v) => v > 0)),
+    /**
+     * The mean colour (tile texel units, 0..1) of a body's map, from its level-0 colour tiles once every one the index
+     * holds was uploaded and measured (unimaged texels counted as UNIMAGED_GREY), else null. Kept while the session
+     * lasts, whatever is evicted: the far globe's colour.
+     * @param {string} id
+     */
+    meanColour: (id) => bodies.get(id)?.mean ?? null,
     /** @param {string} id */
     maxLevel: (id) => bodies.get(id)?.maxLevel ?? -1,
     /** Whether a body's loaded index lists a data channel (EXTRA_CHANNELS). @param {string} id @param {string} channel */
@@ -469,6 +578,7 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       fading = false;
       wanted = new Map();
       extraDraws = [];
+      inView = new Set();
       if (gpu.lost()) {
         if (pool.highWater() > 0 || readyAt.size) { pool.drop(); readyAt.clear(); gpu.reset(); lostCount++; }
         return false;
@@ -483,6 +593,10 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
      */
     select(id, params) {
       const b = bodyOf(id);
+      inView.add(id);
+      // Until the far colour is known, the level-0 tiles of the far side too (six tiles at most, once), after this
+      // frame's drawn colour and before any data channel: meanColour needs every face.
+      if (b.state === 'ready' && !b.mean) for (let f = 0; f < 6; f++) if (!b.means.has(f)) want(id, 0, f, 0, 0, MEAN_PRIORITY + f);
       return b.selector.select({ ...params, pixelTarget: budget.pixelTarget, maxLevel: Math.max(0, b.maxLevel) });
     },
 
@@ -577,7 +691,8 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       for (const key of arrived) {
         if (!wanted.has(key)) { closeImage(queue.take(key)); continue; }
         if (n >= budget.uploadsPerFrame) continue;
-        let got = pool.acquire(key, stamp);
+        // A full pool gives up a body not drawn now first (several tiled bodies share it), then this body's oldest.
+        let got = pool.acquire(key, stamp, notInView);
         // Every slot drawn this frame: a colour tile takes a data slot (relief, lights give way); else it waits.
         if (!got && !isExtraKey(key)) {
           const freed = pool.releaseOldest(isExtraKey);
@@ -596,6 +711,7 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         const image = queue.take(key);
         gpu.ensure(pool.highWater());
         gpu.upload(got.slot, image);
+        noteMean(key, image);
         closeImage(image);
         readyAt.set(key, now());
         fading = true;
@@ -639,6 +755,27 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       gpu.dispose();
     }
   };
+
+  /**
+   * A level-0 colour tile just uploaded: measured (once per face) for the far globe's colour; when every level-0 tile
+   * the index holds is measured, their mean is kept (texels of unimaged black as UNIMAGED_GREY in a tile with holes).
+   * @param {string} key @param {any} image
+   */
+  function noteMean(key, image) {
+    if (isExtraKey(key)) return;
+    const m = /^([a-z0-9]+)\/0\/(\d)\//.exec(key);
+    const b = m ? bodies.get(m[1]) : null;
+    if (!m || !b?.index || b.mean || b.means.has(Number(m[2]))) return;
+    const face = Number(m[2]), r = measure(image);
+    if (!r || r.n + r.black === 0) return;
+    const holes = (b.holes?.[0]?.[face] ?? 0) > 0;
+    const g = holes ? UNIMAGED_GREY * r.black : 0, all = r.n + r.black;
+    b.means.set(face, [(r.sum[0] + g) / all, (r.sum[1] + g) / all, (r.sum[2] + g) / all]);
+    const faces = [0, 1, 2, 3, 4, 5].filter((f) => b.index?.has('color', 0, f, 0, 0));
+    if (faces.length && faces.every((f) => b.means.has(f))) {
+      b.mean = [0, 1, 2].map((c) => faces.reduce((acc, f) => acc + /** @type {number[]} */ (b.means.get(f))[c], 0) / faces.length);
+    }
+  }
 
   /** @param {string} id @param {string} channel */
   function hasChannel(id, channel) {

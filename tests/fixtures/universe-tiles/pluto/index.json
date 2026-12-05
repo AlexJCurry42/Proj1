@@ -1,0 +1,67 @@
+{
+ "format": "tiles1",
+ "body": "pluto",
+ "frame": "body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 1,
+ "simulated": false,
+ "source": {
+  "title": "pluto.png",
+  "sha256": "71395d52e64dea837f755de0a08fa13f4c8ff58aa808ba170146a70d31172643",
+  "bytes": 105720,
+  "license": "test picture",
+  "credit_id": null,
+  "size": "2048 x 1024",
+  "unimaged_percent": 24.29,
+  "accuracy": "A FIXTURE: made-up surface; everything south of 30 S is black, as unimaged."
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 12493,
+    "1": 37221
+   },
+   "simulated_fraction": null,
+   "unimaged_fraction": {
+    "0": "ICAgIAD/",
+    "1": "AAA/PwAAPz8AAD8/AAA/PwAAAAD/////"
+   }
+  }
+ },
+ "coverage": {
+  "note": "a local test picture",
+  "unimaged_percent": 24.29,
+  "unimaged_rule": "black (brightest channel <= 6), in 8 x 8 px blocks at least 90% such pixels; left as in the source (not painted)",
+  "longitude_source": "east_centre_180",
+  "latitude_source": "planetocentric",
+  "budget_bytes": 6000000
+ },
+ "tiles_sha256": "23b7f474b5c94d628e40b30113318f9a0bac928ce9837234d01d50fbdc9919d4"
+}

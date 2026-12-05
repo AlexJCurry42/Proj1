@@ -1,0 +1,64 @@
+{
+ "format": "tiles1",
+ "body": "jupiter",
+ "frame": "body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 1,
+ "simulated": false,
+ "source": {
+  "title": "jupiter.png",
+  "sha256": "0d324c1b4519a401a8cf20d7ea8b32b7a531fb910750e4d2e8372a1102a6adc1",
+  "bytes": 11194,
+  "license": "test picture",
+  "credit_id": null,
+  "size": "2048 x 1024",
+  "unimaged_percent": 0.0,
+  "accuracy": "A FIXTURE: made-up bands and marks, west longitude and planetographic latitude like the Cassini map."
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 16715,
+    "1": 49510
+   },
+   "simulated_fraction": null,
+   "unimaged_fraction": null
+  }
+ },
+ "coverage": {
+  "note": "a local test picture",
+  "unimaged_percent": 0.0,
+  "unimaged_rule": "black (brightest channel <= 6), in 8 x 8 px blocks at least 90% such pixels; left as in the source (not painted)",
+  "longitude_source": "west_centre_0",
+  "latitude_source": "planetographic",
+  "budget_bytes": 6000000
+ },
+ "tiles_sha256": "5060c139ee498a881290081fcc545b080778f6c0f75ea7e416fbe1e8044a0329"
+}

@@ -22,16 +22,33 @@
 //   drops the stand-in: the flat tint, or the map alone. The card says which
 //   (saturnCardNote).
 //
-// - Earth and the Moon (bodystream.js TILED_BODIES), when meta.json names
-//   their tiles (setTileSources; a body it does not name keeps its picture
-//   and asks for nothing; under "Real data only" a map meta.json calls
-//   simulated is not drawn), once more than
+// - Every body bodystream.js TILED_BODIES lists (all but the Sun and Saturn:
+//   Earth, the Moon, Mercury, Venus, Mars, Jupiter, Uranus, Neptune, Pluto),
+//   when meta.json names its tiles (setTileSources; a body it does not name
+//   keeps its picture or its flat tint and asks for nothing; under "Real data
+//   only" a map meta.json calls simulated is not drawn), once more than
 //   TILE_START_PX in radius on screen, are drawn from their surface tiles
 //   (tiles1): one patch per tile the selector picks by screen-space error,
 //   each from the shared grid (geometry.js tileGrid) with its own origin.
 //   A patch whose tile is still loading shows its nearest loaded ancestor,
 //   or the small picture; a tile fades in over what stood in for it. Far
 //   away (and in the depth-only pass) the globe is the sphere and picture.
+//   ON THE SPHEROID: a tile texel's direction is planetocentric (the builder
+//   turns every map so: east-positive, centred on 0, in the body's IAU frame,
+//   bodies.js), so each grid point lies where that direction from the centre
+//   meets the spheroid (spheroidScale), lit by the spheroid's normal there;
+//   Jupiter's poles are 6.5% closer than its equator, Mars's 0.6%.
+//   A body without a picture (Mars, Mercury, Jupiter, Pluto) is a flat tint far
+//   away; once its level-0 tiles have loaded, the tint is their mean colour
+//   (bodystream.js meanColour), so the small globe matches the map it gives
+//   way to. Its card names the map's source, credit, date and accuracy from
+//   the index (tileCardNote); without tiles it says the surface is not drawn.
+// - Unimaged areas (a map's black holes, e.g. Pluto's south, dark in 2015):
+//   where the index gives a tile an unimaged_fraction, its black texels are
+//   drawn as a neutral dark grey (bodystream.js UNIMAGED_GREY) with a soft
+//   edge (shaders/bodies.js tileFragment holes), lit like the ground, nothing
+//   invented on them; the card says what share has never been imaged. The
+//   same under "Real data only" (absence of data, not simulated data).
 // - Relief: when a tiled body's index lists an `aux` channel (relief.js),
 //   its aux tiles stream with the colour (bodystream.js resolveAux: behind
 //   every colour tile, the same pool and budget) and the globe is drawn by
@@ -93,7 +110,7 @@ import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT, TILE_VERTEX, 
   tileFragment, SEA_GLINT, CLOUD_VERTEX, CLOUD_FRAGMENT } from '../shaders/bodies.js';
 import { LUNAR_PHOTOMETRY, DISPLAY_EXAGGERATION } from '../relief.js';
 import { unitSphere, tileGrid, TILE_GRID } from '../geometry.js';
-import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, SLOTS_PER_ARRAY } from '../bodystream.js';
+import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, SLOTS_PER_ARRAY, UNIMAGED_GREY } from '../bodystream.js';
 import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bodytiles.js';
 import { detectTier } from '../tiers.js';
 import { sizePx, project } from '../camera.js';
@@ -147,15 +164,37 @@ export function saturnCardNote({ mapped, realOnly }) {
 /** "A", "A and B", "A, B and C". @param {readonly string[]} list */
 const andList = (list) => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
 
+/** Where a direction from a spheroid's centre meets it: its distance in units of a (q = c / a). @param {ArrayLike<number>} d  unit @param {number} q */
+export const spheroidScale = (d, q) => 1 / Math.hypot(d[0], d[1], d[2] / q);
+
+/** The builder's own sentence about holes (bodytiles.py planet_tiles), replaced on the card by unimagedLine. */
+const BUILDER_UNIMAGED = / ?Unimaged: [\d.]+% of the surface has no data in the source \(left as it is, not painted\)\./;
+
 /**
- * What a tiled body's card says about its surface: from the tile index (source, credit, date) and meta.json's
- * tiles entry (licence, credits, simulated), never typed here. A map the entry calls simulated credits
- * nobody's measurement (as the card's "Measured by" line, scale.js measuredByLine).
- * @param {{source: any, simulated: boolean, maxLevel: number,
+ * What the card says of a map's unimaged share (the index's coverage.unimaged_percent, else source.unimaged_percent):
+ * null when it is none (under 1%, two decimals: Mercury's 0.09% is said too, since its few holes are drawn grey).
+ * @param {any} coverage @param {any} source
+ */
+export function unimagedLine(coverage, source) {
+  const c = coverage && typeof coverage === 'object' ? coverage : {}, s = source && typeof source === 'object' ? source : {};
+  const pct = typeof c.unimaged_percent === 'number' ? c.unimaged_percent : typeof s.unimaged_percent === 'number' ? s.unimaged_percent : NaN;
+  return Number.isFinite(pct) && pct > 0
+    ? `${pct.toFixed(pct < 1 ? 2 : 1)}% of the surface has never been imaged: shown blank (a plain dark grey), not invented.` : null;
+}
+
+/**
+ * What a tiled body's card says about its surface: from the tile index (source, credit, date, accuracy, coverage) and
+ * meta.json's tiles entry (licence, credits, simulated), never typed here. A map the entry calls simulated credits
+ * nobody's measurement (as the card's "Measured by" line, scale.js measuredByLine). A real map is not called
+ * simulated; its unimaged share is said (unimagedLine), and the kind of map the index labels (coverage.label: radar).
+ * @param {{source: any, simulated: boolean, maxLevel: number, coverage?: any,
  *          entry?: {simulated: boolean, license: string | null, credits: readonly string[]}}} info @param {number} radiusKm
  */
-export function tileCardNote({ source, simulated, maxLevel, entry }, radiusKm) {
+export function tileCardNote({ source, simulated, maxLevel, entry, coverage }, radiusKm) {
   const s = source && typeof source === 'object' ? source : {};
+  const holes = unimagedLine(coverage, s);
+  const accuracy = typeof s.accuracy === 'string' ? (holes ? s.accuracy.replace(BUILDER_UNIMAGED, '') : s.accuracy) : null;
+  const label = coverage && typeof coverage.label === 'string' && /^[a-z ]{1,24}$/.test(coverage.label) ? ` It is a ${coverage.label} map.` : '';
   const what = typeof s.credit?.text === 'string' ? s.credit.text
     : `${typeof s.title === 'string' ? s.title : 'a map without a stated source'}${typeof s.license === 'string' ? ` (${s.license})` : ''}.`;
   const km = texelAngle(maxLevel) * radiusKm;
@@ -164,8 +203,21 @@ export function tileCardNote({ source, simulated, maxLevel, entry }, radiusKm) {
     ? ` This map is simulated, not measured${entry.credits.length ? `; made by ${andList(entry.credits)}` : ''}.${lic}`
     : entry.credits.length || lic ? `${entry.credits.length ? ` Map measured by ${andList(entry.credits)}.` : ''}${lic}` : '';
   return `Surface: ${what}${typeof s.size === 'string' ? ` Source picture ${s.size} px.` : ''} Shown in tiles as you come closer, ` +
-    `down to about ${km < 10 ? km.toFixed(1) : Math.round(km)} km a texel.` +
-    `${typeof s.accuracy === 'string' ? ` ${s.accuracy}` : ''}${credit}${simulated && !entry?.simulated ? ' Parts of this map are simulated, not measured.' : ''}`;
+    `down to about ${km < 10 ? km.toFixed(1) : Math.round(km)} km a texel.${label}` +
+    `${accuracy ? ` ${accuracy}` : ''}${holes ? ` ${holes}` : ''}${credit}${simulated && !entry?.simulated ? ' Parts of this map are simulated, not measured.' : ''}`;
+}
+
+/**
+ * What the card of a planet or dwarf planet says about its globe when no tile index is loaded: a map meta.json names
+ * (drawn as one comes closer; until then a flat colour), or no map (the flat illustrative tint, as before).
+ * @param {{named: boolean, simulated: boolean, credits: readonly string[], mean: boolean}} s
+ *        named: meta.json names its tiles; mean: the far colour is already the map's mean
+ */
+export function untiledCardNote({ named, simulated, credits, mean }) {
+  if (!named) return 'Globe: shape real; surface not drawn (a flat illustrative tint).';
+  const by = credits.length ? ` (${andList(credits)})` : '';
+  return `Surface: a ${simulated ? 'simulated' : 'real'} map${by} is drawn in tiles as you come closer; far away the globe is one flat ` +
+    `colour${mean ? ', the map\'s mean' : ' (illustrative until the map has loaded)'}.`;
 }
 
 /** Relief (aux) is dropped as soon as the governor's tile scale passes this (1: at its first step down). */
@@ -280,7 +332,7 @@ export function cloudsCardNote(channel, { realOnly, shadows, dropped }) {
  *            pictureCount: () => number, screenOf: (id: string) => ({x: number, y: number, w: number} | null),
  *            setRingProfile: (image: TexImageSource) => void, setRealOnly: (on: boolean) => void,
  *            apparentPx: (id: string) => number, cardNote: (id: string) => string | null, illustrative: (id: string) => boolean,
- *            setGovernorScale: (scale: number) => void, tiles: () => (object | null),
+ *            setGovernorScale: (scale: number) => void, tiles: () => (object | null), farTint: (id: string) => (readonly number[] | null),
  *            setTileSources: (list: readonly import('../../types/providers.js').TileSource[]) => void,
  *            setSunDisc: (image: TexImageSource | null, description: import('../sun.js').SunDisc | null) => (Promise<void> | undefined)}} */
 export function createBodiesLayer(opts = {}) {
@@ -343,7 +395,8 @@ export function createBodiesLayer(opts = {}) {
     // relief: patches drawn with relief; reliefOwn / reliefAncestor: from their own aux tile or an ancestor's; reliefNone: the smooth sphere.
     // earthx, earthxOwn, earthxAncestor, earthxNone: the same for Earth's lights and water (none: no lights, no glint).
     // clouds, cloudsOwn, cloudsAncestor, cloudsNone: the cloud patches (their own frame); cloudShadows: their shadows drawn; cloudDriftDeg.
-    return { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1, relief: 0, reliefOwn: 0, reliefAncestor: 0, reliefNone: 0,
+    // holes: patches drawn where the index gives the tile (or the one standing in) unimaged texels.
+    return { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1, holes: 0, relief: 0, reliefOwn: 0, reliefAncestor: 0, reliefNone: 0,
       earthx: 0, earthxOwn: 0, earthxAncestor: 0, earthxNone: 0, clouds: 0, cloudsOwn: 0, cloudsAncestor: 0, cloudsNone: 0,
       cloudShadows: false, cloudDriftDeg: 0 };
   }
@@ -446,8 +499,15 @@ export function createBodiesLayer(opts = {}) {
       if (id === 'saturn') return saturnCardNote({ mapped: pictures.has(id), realOnly });
       const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
       const air = atmosphereCardNote(id, { hazeDropped: !atmosphereLevel(tier, governorScale).haze, realOnly });
-      // Not drawn under "Real data only" (prepareTiles): nothing to say but the air.
-      if (!info || !b || (realOnly && info.entry.simulated)) return air;
+      // Not drawn under "Real data only" (prepareTiles): the globe's tint, and the air.
+      if (!info || !b || (realOnly && info.entry.simulated)) {
+        // Earth and the Moon have their pictures (their own card lines); the planets and Pluto say what their globe is.
+        if (!b || (b.kind !== 'planet' && b.kind !== 'dwarf_planet') || id === 'earth' || pictures.has(id)) return air;
+        const src = stream?.source(id);
+        const named = !!src && TILED_BODIES.includes(id) && !(realOnly && src.simulated);
+        const globe = untiledCardNote({ named, simulated: !!src?.simulated, credits: src?.credits ?? [], mean: !!stream?.meanColour(id) });
+        return [globe, air].filter(Boolean).join(' ');
+      }
       const note = tileCardNote(info, b.equatorialRadiusKm);
       const relief = reliefDrawn(id) ? stream?.reliefInfo(id) : null;
       const night = earthxDrawn(id) ? earthxCardNote(stream?.channelJson(id, 'earthx'),
@@ -470,8 +530,11 @@ export function createBodiesLayer(opts = {}) {
     /** The tile stream's counters (for the debug hook and tests). */
     tiles: () => (stream ? { ...stream.stats(), frame: tileFrame } : null),
 
-    /** Whether a body's globe shows something illustrative (Saturn's stand-in). @param {string} id */
+    /** Whether a body's globe shows something illustrative (Saturn's stand-in). A real map's unimaged grey is not. @param {string} id */
     illustrative: (id) => id === 'saturn' && !realOnly,
+
+    /** The flat colour a body's far globe is drawn in (its map's mean once loaded, else bodies.js tint). @param {string} id */
+    farTint: (id) => { const b = BODIES.find((x) => x.id === id); return b ? farTint(b) : null; },
 
     /** New positions and orbits (from the app clock). Orbits are rebuilt only when given. */
     setState(next) {
@@ -543,7 +606,7 @@ export function createBodiesLayer(opts = {}) {
         if (b.id === 'saturn') gl.uniform2f(u.uRingRange, RING_INNER_KM / aKm, RING_OUTER_KM / aKm);
         const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(...d) || 1;
         gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
-        gl.uniform3fv(u.uTint, b.tint);
+        gl.uniform3fv(u.uTint, farTint(b));
         gl.uniform1f(u.uGlow, b.kind === 'star' ? 1 : 0);
         gl.uniformMatrix3fv(u.uBodyRot, false, state.rotations?.[b.id] ?? IDENTITY);
         bindAir(u, b.id, fs, at, aKm * M_PER_KM, state.rotations?.[b.id] ?? IDENTITY, d);
@@ -623,6 +686,18 @@ export function createBodiesLayer(opts = {}) {
 
   /** GPU bytes of the atmospheres' LUTs (RGBA16F). */
   function airBytes() { return airs.size * LUT_W * LUT_H * 8; }
+
+  /**
+   * The flat colour of a body's globe without a picture: its tiled map's mean colour once its level-0 tiles are in
+   * (bodystream.js meanColour; never for a map not drawn under "Real data only"), else bodies.js tint. It changes only
+   * while the body is drawn from tiles (the level-0 tiles cover it), so the far globe never pops.
+   * @param {typeof BODIES[number]} b
+   */
+  function farTint(b) {
+    if (!stream || !TILED_BODIES.includes(b.id)) return b.tint;
+    const src = stream.source(b.id);
+    return (src && !(realOnly && src.simulated) && stream.meanColour(b.id)) || b.tint;
+  }
 
   /**
    * A body's air: its LUT and units, made the first time (null: no air drawn for it).
@@ -790,14 +865,15 @@ export function createBodiesLayer(opts = {}) {
   function earthxDrawn(id) { return !!stream?.hasChannel(id, 'earthx'); }
 
   /**
-   * The program and VAO of a tiled globe drawn with relief and/or earthx (tileFragment), made the first time.
-   * @param {boolean} relief @param {boolean} earthx
+   * The program and VAO of a tiled globe drawn with relief, earthx and/or unimaged holes (tileFragment), made the first time.
+   * @param {boolean} relief @param {boolean} earthx @param {boolean} [holes]
    */
-  function tileVariant(relief, earthx) {
-    const key = `${relief ? 'relief' : ''}+${earthx ? 'earthx' : ''}`;
+  function tileVariant(relief, earthx, holes = false) {
+    const key = `${relief ? 'relief' : ''}+${earthx ? 'earthx' : ''}${holes ? '+holes' : ''}`;
     let v = variants.get(key);
     if (!v) {
-      const fs = relief && !earthx ? TILE_RELIEF_FRAGMENT : earthx && !relief ? TILE_EARTHX_FRAGMENT : tileFragment({ relief, earthx });
+      const fs = holes ? tileFragment({ relief, earthx, holes })
+        : relief && !earthx ? TILE_RELIEF_FRAGMENT : earthx && !relief ? TILE_EARTHX_FRAGMENT : tileFragment({ relief, earthx });
       const program = renderer.program(TILE_VERTEX, fs);
       const vao = renderer.vertexArray();
       gl.bindVertexArray(vao);
@@ -970,8 +1046,9 @@ export function createBodiesLayer(opts = {}) {
         gl.uniformMatrix3fv(u.uFace, false, FACE[p.face]);
         gl.uniform4f(u.uBounds, bounds.a0, bounds.a1, bounds.b0, bounds.b1);
         faceToDir(p.face, (bounds.a0 + bounds.a1) / 2, (bounds.b0 + bounds.b1) / 2, centre);
-        const r = 1 + hA;
-        const o = [centre[0] * r, centre[1] * r, centre[2] * q * r];
+        // The tile's centre direction where it meets the spheroid (as CLOUD_VERTEX places the grid), the shell above it.
+        const r = (1 + hA) * spheroidScale(centre, q);
+        const o = [centre[0] * r, centre[1] * r, centre[2] * r];
         gl.uniform3f(u.uOrigin, o[0], o[1], o[2]);
         const w = [0, 1, 2].map((i) => mc[i] * o[0] + mc[3 + i] * o[1] + mc[6 + i] * o[2]);
         renderer.bindLocal(program, fs, [at[0] + aM * w[0], at[1] + aM * w[1], at[2] + aM * w[2]], aM);
@@ -1006,9 +1083,10 @@ export function createBodiesLayer(opts = {}) {
     const sun = /** @type {Vec3} */ (state?.positionsM.sun);
     const m = state?.rotations?.[id] ?? IDENTITY;
     const aM = b.equatorialRadiusKm * M_PER_KM, q = (b.polarRadiusKm ?? b.equatorialRadiusKm) / b.equatorialRadiusKm;
-    // With relief or earthx, its own program (a body with neither keeps TILE_FRAGMENT and every uniform as before).
+    // With relief, earthx or unimaged holes, its own program (a body with none keeps TILE_FRAGMENT and every uniform as before).
     const relief = list.length > 0 && list[0].aux !== null, night = list.length > 0 && list[0].earthx !== null;
-    const v = relief || night ? tileVariant(relief, night) : null;
+    const holes = !!stream?.hasHoles(id);
+    const v = relief || night || holes ? tileVariant(relief, night, holes) : null;
     const program = v ? v.program : tileProgram;
     const u = program.uniforms;
     gl.useProgram(program.handle);
@@ -1018,7 +1096,7 @@ export function createBodiesLayer(opts = {}) {
     gl.uniformMatrix3fv(u.uBodyRot, false, m);
     const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(d[0], d[1], d[2]) || 1;
     gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
-    gl.uniform3fv(u.uTint, b.tint);
+    gl.uniform3fv(u.uTint, farTint(b));
     const picture = pictures.get(id);
     gl.uniform1f(u.uMapped, picture ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
@@ -1038,12 +1116,15 @@ export function createBodiesLayer(opts = {}) {
       gl.uniform1i(u.uEarthxSrc, 6);
       gl.uniform1i(u.uEarthxUnder, 7);
     }
+    if (holes) gl.uniform1f(u.uHoleGrey, UNIMAGED_GREY);
     for (const p of list) {
       tileBounds(p.level, p.x, p.y, bounds);
       gl.uniformMatrix3fv(u.uFace, false, FACE[p.face]);
       gl.uniform4f(u.uBounds, bounds.a0, bounds.a1, bounds.b0, bounds.b1);
       faceToDir(p.face, (bounds.a0 + bounds.a1) / 2, (bounds.b0 + bounds.b1) / 2, centre);
-      centre[2] *= q;
+      // The patch origin: the tile's centre direction where it meets the spheroid (as TILE_VERTEX places the grid).
+      const k = spheroidScale(centre, q);
+      centre[0] *= k; centre[1] *= k; centre[2] *= k;
       gl.uniform3f(u.uOrigin, centre[0], centre[1], centre[2]);
       const w = [0, 1, 2].map((i) => m[i] * centre[0] + m[3 + i] * centre[1] + m[6 + i] * centre[2]);
       renderer.bindLocal(program, fs, [at[0] + aM * w[0], at[1] + aM * w[1], at[2] + aM * w[2]], aM);
@@ -1065,6 +1146,13 @@ export function createBodiesLayer(opts = {}) {
         gl.uniform4f(u.uUnderWin, dr.under % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
       }
       gl.uniform1f(u.uUnderPicture, dr.under >= 0 ? 0 : 1);
+      // Unimaged texels are looked for only in tiles the index says have some (here or in the tile standing in).
+      if (holes) {
+        const hs = dr.src >= 0 && stream ? stream.unimaged(id, dr.srcLevel, p.face, p.x >> (p.level - dr.srcLevel), p.y >> (p.level - dr.srcLevel)) : 0;
+        const hu = dr.under >= 0 && stream ? stream.unimaged(id, dr.underLevel, p.face, p.x >> (p.level - dr.underLevel), p.y >> (p.level - dr.underLevel)) : 0;
+        gl.uniform2f(u.uHoles, hs > 0 ? 1 : 0, hu > 0 ? 1 : 0);
+        if (hs > 0 || hu > 0) tileFrame.holes++;
+      }
       if (p.aux) {
         gl.uniform3fv(u.uFaceRight, FACE[p.face].subarray(3, 6));
         bindExtra(u, 'Aux', p.aux, p, 4);

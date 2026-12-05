@@ -1,0 +1,34 @@
+{
+ "tiles": [
+  {
+   "id": "jupiter_tiles",
+   "layer": "jupiter_tiles",
+   "body": "jupiter",
+   "format": "tiles1",
+   "path": "tiles/jupiter/index.json",
+   "bytes": 1457,
+   "sha256": "300987da0fc44143ec5dfcc7c17fb9b5ecdf9c6e0c3ad09f2f542979d77f8cb8",
+   "count": 30,
+   "tile_bytes": 66225,
+   "tiles_sha256": "5060c139ee498a881290081fcc545b080778f6c0f75ea7e416fbe1e8044a0329",
+   "simulated": false,
+   "license": "test picture",
+   "credit_ids": []
+  },
+  {
+   "id": "pluto_tiles",
+   "layer": "pluto_tiles",
+   "body": "pluto",
+   "format": "tiles1",
+   "path": "tiles/pluto/index.json",
+   "bytes": 1502,
+   "sha256": "96301e3803ec92a847d8a2dc41d8543cba395457c628c155d4620d04153ae2c4",
+   "count": 30,
+   "tile_bytes": 49714,
+   "tiles_sha256": "23b7f474b5c94d628e40b30113318f9a0bac928ce9837234d01d50fbdc9919d4",
+   "simulated": false,
+   "license": "test picture",
+   "credit_ids": []
+  }
+ ]
+}

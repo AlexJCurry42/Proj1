@@ -37,7 +37,13 @@
 //
 // COLOURS are illustrative, not measured: a flat tint so a planet reads as
 // itself. The card says "Size and position real; surface not drawn"
-// (JOURNEY.md, ruling 5). Earth and the Moon get real imagery in their own step;
+// (JOURNEY.md, ruling 5). Mercury's, Mars's, Jupiter's and Pluto's tints are
+// the mean of their published maps' level-0 tiles (builds u-20261205-929064d
+// and, Pluto, u-20261205-59cbd44; in tile texel units, as the tiled globe
+// draws them; Pluto's unimaged south counted as the grey it is shown in,
+// bodystream.js UNIMAGED_GREY), so the far globe matches the
+// map it gives way to before the map has loaded; once it has, the far globe
+// takes the loaded tiles' own mean (layers/bodies.js farTint). Earth and the Moon get real imagery in their own step;
 // Saturn a Cassini map (saturn_color, when published) and, until then and where
 // the map has no data, an illustrative stand-in (GIANT_LOOK below), flagged on its card.
 //
@@ -85,7 +91,7 @@ export const BODIES = deepFreeze(/** @type {Body[]} */ ([
   { id: 'sun', name: 'Sun', kind: 'star', radiusKm: 695700, horizonsId: '10', tint: [1, 0.93, 0.8],
     equatorialRadiusKm: 695700, polarRadiusKm: 695700,
     rotation: { alpha0: [286.13, 0], delta0: [63.87, 0], w: [84.176, 14.1844] } },
-  { id: 'mercury', name: 'Mercury', kind: 'planet', radiusKm: 2439.4, horizonsId: '199', tint: [0.55, 0.53, 0.5],
+  { id: 'mercury', name: 'Mercury', kind: 'planet', radiusKm: 2439.4, horizonsId: '199', tint: [0.4, 0.4, 0.4],
     equatorialRadiusKm: 2440.53, polarRadiusKm: 2438.26,
     rotation: { alpha0: [281.0103, -0.0328], delta0: [61.4155, -0.0049], w: [329.5988, 6.1385108] } },
   { id: 'venus', name: 'Venus', kind: 'planet', radiusKm: 6051.8, horizonsId: '299', tint: [0.9, 0.82, 0.62],
@@ -96,13 +102,13 @@ export const BODIES = deepFreeze(/** @type {Body[]} */ ([
     rotation: { alpha0: [0, -0.641], delta0: [90, -0.557], w: [190.147, 360.9856235] } },
   { id: 'moon', name: 'Moon', kind: 'moon', radiusKm: 1737.4, horizonsId: '301', tint: [0.6, 0.59, 0.57],
     equatorialRadiusKm: 1737.4, polarRadiusKm: 1737.4, rotation: null },
-  { id: 'mars', name: 'Mars', kind: 'planet', radiusKm: 3389.5, horizonsId: '499', tint: [0.75, 0.4, 0.25],
+  { id: 'mars', name: 'Mars', kind: 'planet', radiusKm: 3389.5, horizonsId: '499', tint: [0.47, 0.37, 0.36],
     equatorialRadiusKm: 3396.19, polarRadiusKm: 3376.20,
     rotation: {
       alpha0: [317.269202, -0.10927547], delta0: [54.432516, -0.05827105], w: [176.049863, 350.891982443297],
       periodic: { alpha0: [[0.419057, 79.398797, 0.5042615]], delta0: [[1.591274, 166.325722, 0.5042615]], w: [[0.584542, 95.391654, 0.5042615]] }
     } },
-  { id: 'jupiter', name: 'Jupiter', kind: 'planet', radiusKm: 69911, horizonsId: '599', tint: [0.82, 0.72, 0.58],
+  { id: 'jupiter', name: 'Jupiter', kind: 'planet', radiusKm: 69911, horizonsId: '599', tint: [0.63, 0.61, 0.58],
     equatorialRadiusKm: 71492, polarRadiusKm: 66854,
     rotation: { alpha0: [268.056595, -0.006499], delta0: [64.495303, 0.002413], w: [284.95, 870.536] } },
   { id: 'saturn', name: 'Saturn', kind: 'planet', radiusKm: 58232, horizonsId: '699', tint: [0.88, 0.8, 0.6],
@@ -117,7 +123,7 @@ export const BODIES = deepFreeze(/** @type {Body[]} */ ([
       alpha0: [299.36, 0], delta0: [43.46, 0], w: [249.978, 541.1397757],
       periodic: { alpha0: [[0.70, 357.85, 52.316]], delta0: [[-0.51, 357.85, 52.316]], w: [[-0.48, 357.85, 52.316]] }
     } },
-  { id: 'pluto', name: 'Pluto', kind: 'dwarf_planet', radiusKm: 1188.3, horizonsId: '999', tint: [0.7, 0.62, 0.52],
+  { id: 'pluto', name: 'Pluto', kind: 'dwarf_planet', radiusKm: 1188.3, horizonsId: '999', tint: [0.44, 0.37, 0.35],
     equatorialRadiusKm: 1188.3, polarRadiusKm: 1188.3,
     rotation: { alpha0: [132.993, 0], delta0: [-6.163, 0], w: [302.695, 56.3625225] } }
 ]));

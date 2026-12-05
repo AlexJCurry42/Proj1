@@ -10,6 +10,7 @@
 // (LATTICE_CHUNK): the exact path, so it stays on the body even close up.
 
 import { GIANT_LOOK, SATURN_HEXAGON, EARTH_CLOUDS } from '../bodies.js';
+import { UNIMAGED_MAX } from '../bodystream.js';
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK, LOCAL_CHUNK } from './chunks.js';
 import { RELIEF_CHUNK } from './relief.js';
 import { ATMOSPHERE_CHUNK } from './atmosphere.js';
@@ -266,8 +267,8 @@ void main() {
     day = giantLight(mu0, mu);
   }
   if (uRings > 0.5) day *= ringShadow();
-  // A giant's map is read by planetocentric latitude (the direction from the centre); the others' as before.
-  vec3 surface = uMapped > 0.5 ? picture(uGiant > 0.5 ? normalize(vSurface) : normalize(vBody)) : uTint;
+  // A picture is read by planetocentric latitude (the direction from the centre to this point), as the tiles are.
+  vec3 surface = uMapped > 0.5 ? picture(normalize(vSurface)) : uTint;
   if (uGiant > 0.5 && uFill > 0.5) {
     // The stand-in: everywhere without a map; with one, only where it has no data (black).
     float w = uMapped > 0.5 ? 1.0 - smoothstep(0.015, 0.05, max(surface.r, max(surface.g, surface.b))) : 1.0;
@@ -301,13 +302,18 @@ void main() { outColour = uColour; }
  * cracks between neighbours of different levels. Each patch is placed from its own origin, the tile's
  * centre on the surface (bindLocal in float64), so its vertices stay small numbers close up.
  */
+/** Where the direction d (unit, body frame) from the centre meets the spheroid uShape, in units of a (layers/bodies.js spheroidScale). */
+const SPHEROID_CHUNK = `
+float spheroidScale(vec3 d) { return inversesqrt(dot(d / uShape, d / uShape)); }
+`;
+
 export const TILE_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
 in vec3 aPos;           // the patch grid, body-local: (p, q, skirt): p from the tile's left, q from its top, 0..1; skirt 1 on the hanging edge
 uniform mat3 uBodyRot;  // body frame -> world axes
 uniform vec3 uShape;    // (1, 1, c / a)
-uniform mat3 uFace;     // the face's centre, right and up axes (columns), body frame
+${SPHEROID_CHUNK}uniform mat3 uFace;     // the face's centre, right and up axes (columns), body frame
 uniform vec4 uBounds;   // a0, a1, b0, b1 of the tile
-uniform vec3 uOrigin;   // the patch origin: the tile's centre on the spheroid, body frame, units of a
+uniform vec3 uOrigin;   // the patch origin: the tile's centre direction where it meets the spheroid, body frame, units of a
 uniform float uSkirt;   // how far the skirt hangs, units of a
 out vec2 vPQ;
 out vec3 vNormal;
@@ -315,10 +321,12 @@ out vec3 vBody;
 void main() {
   float a = mix(uBounds.x, uBounds.y, aPos.x), b = mix(uBounds.w, uBounds.z, aPos.y);
   vec3 d = normalize(uFace[0] + tan(0.78539816 * a) * uFace[1] + tan(0.78539816 * b) * uFace[2]);
-  vec3 s = d * uShape * (1.0 - aPos.z * uSkirt);
+  // d is the texel's PLANETOCENTRIC direction (the tiles' convention): the point is where it meets the spheroid
+  // (x^2 + y^2 + (z a / c)^2 = 1), and the light takes the spheroid's normal there, (x, y, z (a / c)^2).
+  vec3 s = d * spheroidScale(d) * (1.0 - aPos.z * uSkirt);
   vPQ = aPos.xy;
   vBody = d;
-  vNormal = uBodyRot * (d / uShape);
+  vNormal = uBodyRot * normalize(d / (uShape * uShape));
   gl_Position = projectEye(localToEye(uBodyRot * (s - uOrigin)));
 }
 `;
@@ -437,9 +445,13 @@ vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float 
  * uAtmOn: the sunlight through the air on the day term (and the glint), then the haze between the ground and the
  * eye (atmAerial) last. Clouds (BODIES-PLAN 9) are one more channel here and one more name in bodystream.js
  * EXTRA_CHANNELS; they are drawn on their own over the globe (CLOUD_*, below), not hazed by atmAerial yet.
- * @param {{relief?: boolean, earthx?: boolean}} [opts]
+ * holes: a map with unimaged areas (the index's unimaged_fraction): in a tile that has some (uHoles), its black texels
+ * (brightest channel <= UNIMAGED_MAX) are drawn as uHoleGrey, a neutral dark grey, over a soft edge (a 9-tap mask a few
+ * texels wide), then lit like the ground. Nothing is invented on them.
+ * The point is where the texel's planetocentric direction meets the spheroid; the light uses the spheroid's normal.
+ * @param {{relief?: boolean, earthx?: boolean, holes?: boolean}} [opts]
  */
-export function tileFragment({ relief = false, earthx = false } = {}) {
+export function tileFragment({ relief = false, earthx = false, holes = false } = {}) {
   const bodyFrame = relief || earthx;
   const extra = (/** @type {string} */ x, /** @type {string} */ what) => `uniform sampler2DArray u${x}Src;   // ${what} (or the ancestor standing in for it)
 uniform sampler2DArray u${x}Under; // what it fades in over
@@ -463,12 +475,14 @@ uniform sampler2D uMap;
 uniform float uMapped;
 uniform vec3 uTint;
 uniform vec3 uShape;            // (1, 1, c / a): the spheroid, as the vertex shader's
-uniform vec3 uSunBody;          // toward the Sun, body frame, unit
+${SPHEROID_CHUNK}uniform vec3 uSunBody;          // toward the Sun, body frame, unit
 uniform vec3 uEyeBody;          // the eye, body frame, units of the equatorial radius, from the body's centre
 ${bodyFrame ? '' : `uniform vec3 uSunDir;
 `}${relief ? `${extra('Aux', 'the aux tile')}uniform vec3 uFaceRight;        // the patch's cube face's right axis (bodytiles.js faceAxes(face).r), body frame
 uniform float uLunar;           // 1: the illustrative airless-body light (the Moon)
 ` : ''}${earthx ? `${extra('Earthx', 'the earthx tile')}uniform float uRealOnly;        // 1: "Real data only": lights and water the data flag simulated are left out
+` : ''}${holes ? `uniform vec2 uHoles;            // 1 where the index gives the tile (x: src, y: under) unimaged texels
+uniform float uHoleGrey;        // the grey an unimaged texel is shown in (bodystream.js UNIMAGED_GREY)
 ` : ''}out vec4 outColour;
 const float PI = 3.14159265;
 ${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}
@@ -476,24 +490,41 @@ ${relief ? RELIEF_CHUNK : ''}${earthx ? EARTHX_CHUNK : ''}
 vec3 tileColour(sampler2DArray t, vec4 w) {
   return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
 }
-void main() {
+${holes ? `// How much of this point is unimaged (0..1): black texels (bodystream.js UNIMAGED_MAX) averaged over nine taps up to
+// four texels apart, so the hole's edge is soft rather than a hard black line (and next to it nothing is darker than the grey).
+float holeAt(sampler2DArray t, vec4 w, vec2 o) {
+  vec3 c = texture(t, vec3(w.zw + w.y * vPQ + o, w.x)).rgb;
+  return 1.0 - smoothstep(${f(+(UNIMAGED_MAX).toFixed(5))}, ${f(+(UNIMAGED_MAX * 3).toFixed(5))}, max(c.r, max(c.g, c.b)));
+}
+float holeMask(sampler2DArray t, vec4 w) {
+  const float e = 2.0 / 256.0, g = 4.0 / 256.0;
+  return (holeAt(t, w, vec2(0.0)) * 2.0 + holeAt(t, w, vec2(e, 0.0)) + holeAt(t, w, vec2(-e, 0.0)) + holeAt(t, w, vec2(0.0, e)) +
+    holeAt(t, w, vec2(0.0, -e)) + holeAt(t, w, vec2(g, g)) + holeAt(t, w, vec2(-g, g)) + holeAt(t, w, vec2(g, -g)) +
+    holeAt(t, w, vec2(-g, -g))) / 10.0;
+}
+` : ''}void main() {
 ${bodyFrame ? '' : `  vec3 n = normalize(vNormal);
   float day = max(dot(n, uSunDir), 0.0);
 `}  // The picture is read in every fragment (derivatives must be taken in uniform control flow).
   vec3 far = uMapped > 0.5 ? picture(normalize(vBody)) : uTint;
   vec3 under = uUnderPicture > 0.5 ? far : tileColour(uUnder, uUnderWin);
   vec3 surface = uFade > 0.0 ? mix(under, tileColour(uSrc, uSrcWin), uFade) : under;
-${bodyFrame ? `  vec3 d = normalize(vBody);                       // the direction the colour texel was found from
-  vec3 dS = normalize(d / uShape);                 // the smooth spheroid's normal
-  vec3 toEye = normalize(uEyeBody - d * uShape);
+${holes ? `  float holeU = uUnderPicture < 0.5 && uHoles.y > 0.5 ? holeMask(uUnder, uUnderWin) : 0.0;
+  float holeS = uFade > 0.0 && uHoles.x > 0.5 ? holeMask(uSrc, uSrcWin) : 0.0;
+  float hole = uFade > 0.0 ? mix(holeU, holeS, uFade) : holeU;
+  // Near a hole nothing is darker than the grey: the resampled texels at its edge (dark, not black) draw no black line.
+  surface = max(mix(surface, vec3(uHoleGrey), hole), vec3(uHoleGrey) * smoothstep(0.0, 0.2, hole));
+` : ''}${bodyFrame ? `  vec3 d = normalize(vBody);                       // the direction the colour texel was found from
+  vec3 dS = normalize(d / (uShape * uShape));      // the smooth spheroid's normal where d meets it
+  vec3 toEye = normalize(uEyeBody - d * spheroidScale(d));
 ${relief ? `  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAuxUnder, uAuxUnderWin)) : vec3(0.0, 0.0, 1.0);
   vec3 nts = uAuxFade > 0.0 ? normalize(mix(ntsUnder, reliefNormalTS(tileColour(uAuxSrc, uAuxWin)), uAuxFade)) : ntsUnder;
   vec3 nB = reliefToBody(d, uFaceRight, nts);     // the writer's frame: N = d (bodyrelief.py)
   float day = uLunar > 0.5 ? reliefLunarLight(nB, dS, uSunBody, toEye)
     : max(dot(nB, uSunBody), 0.0) * smoothstep(-RELIEF_TERMINATOR_SOFTNESS, RELIEF_TERMINATOR_SOFTNESS, dot(dS, uSunBody));
 ` : `  float day = max(dot(dS, uSunBody), 0.0);
-`}` : ''}  // The air: sphere space (z over c / a) makes the ground the unit sphere, where this point is the direction it was found from.
-  vec3 pS = normalize(vBody), inv = vec3(1.0, 1.0, 1.0 / uShape.z);
+`}` : ''}  // The air: sphere space (z over c / a) makes the ground the unit sphere; this point (d where it meets the spheroid) is there.
+  vec3 inv = vec3(1.0, 1.0, 1.0 / uShape.z), pS = normalize(normalize(vBody) * inv);
   vec3 sunTint = atmSunlight(pS, uSunBody);
   vec3 colour = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day * sunTint);
 ${earthx ? `  vec3 xUnder = uEarthxUnderOn > 0.5 ? tileColour(uEarthxUnder, uEarthxUnderWin) : vec3(0.0);
@@ -564,7 +595,7 @@ export const CLOUD_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
 in vec3 aPos;           // the patch grid (p, q, skirt); the skirt is not used
 uniform mat3 uBodyRot;  // cloud frame -> world axes
 uniform vec3 uShape;    // (1, 1, c / a)
-uniform mat3 uFace;
+${SPHEROID_CHUNK}uniform mat3 uFace;
 uniform vec4 uBounds;
 uniform vec3 uOrigin;   // the patch origin, cloud frame, units of a
 uniform vec3 uSunCloud; // toward the Sun, cloud frame, unit
@@ -576,11 +607,13 @@ out float vMu0;
 void main() {
   float a = mix(uBounds.x, uBounds.y, aPos.x), b = mix(uBounds.w, uBounds.z, aPos.y);
   vec3 d = normalize(uFace[0] + tan(0.78539816 * a) * uFace[1] + tan(0.78539816 * b) * uFace[2]);
-  float mu0 = dot(normalize(d / uShape), uSunCloud);
-  vec3 p = d * uShape * (1.0 + uHeight + uLift);
+  // d is planetocentric (the tiles' convention): the ground point is where it meets the spheroid, its normal the spheroid's.
+  float mu0 = dot(normalize(d / (uShape * uShape)), uSunCloud);
+  vec3 p = d * spheroidScale(d) * (1.0 + uHeight + uLift);
   if (uShadow > 0.5) {
-    vec3 g = d * uShape * (1.0 + uHeight) - uSunCloud * (uHeight / max(mu0, ${f(CLOUD_SHADOW_MIN_MU0)}));
-    p = normalize(g / uShape) * uShape * (1.0 + uLift);
+    vec3 g = d * spheroidScale(d) * (1.0 + uHeight) - uSunCloud * (uHeight / max(mu0, ${f(CLOUD_SHADOW_MIN_MU0)}));
+    vec3 gd = normalize(g);
+    p = gd * spheroidScale(gd) * (1.0 + uLift);
   }
   vPQ = aPos.xy;
   vMu0 = mu0;
