@@ -21,12 +21,11 @@ Updated: 5 December 2026 (end of chat 6). Development: `claude/universe-map-v119
   v169 small whole Earth with clouds and lights; v170 WebKit: texture readbacks (white Sun, grey far Jupiter
   on an older WebKit; real Safari unconfirmed); v171 cloud drift bounded to a 2 deg sway (was 114 deg off);
   v172 Milky Way on a phone (core keeps detail; hand-over ray reduced, not gone).
-- Not real, flagged: Saturn, Uranus, Neptune globes; Venus cloud deck; haze, granulation, ring colours.
-- Checks: Chromium in four shards, 55-minute limit. Flaky, each seen once, now self-reporting: coordinate grid,
+- Not real, flagged: Saturn, Uranus, Neptune globes; Venus cloud deck; haze, granulation, ring colours. Checks:
+  Chromium in four shards, 55-minute limit. Flaky, each seen once, now self-reporting: coordinate grid,
   navigation Back/Forward; also service-worker update (webkit 2/4); unit "meta.json tiles sha256" under load.
-- No engineer is running; wip/ is empty. Manager scripts: `docs/handoff/notes/chat6-tools/`.
-- Engineers cannot commit (manager reviews, commits, says so) and do not dispatch workflows; worktrees start
-  on an OLD commit. Sandbox cannot reach artifact storage, NASA/PDS or Commons: read runs through job logs.
+- No engineer is running; wip/ is empty. Manager scripts: `docs/handoff/notes/chat6-tools/`. Engineers cannot
+  commit or dispatch; worktrees start on an OLD commit. Sandbox cannot reach artifact storage, NASA or Commons.
 
 ## Next items, in order (detail in docs/handoff/NEXT-CHAT.md; two engineers at a time)
 1. Read Checks on the development tip; fix a Milky Way scenario if one fails on the merged code.
@@ -38,5 +37,4 @@ Updated: 5 December 2026 (end of chat 6). Development: `claude/universe-map-v119
 
 ## Waiting on the owner
 - Data cap: raise 300 MB, or choose what to leave out (asked twice). Whether v172 goes live once green.
-- iPhone: white Sun (v170)? clouds and atmosphere cost; the Milky Way core.
-- Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete `data-refresh/47274451659-1`.
+- iPhone: white Sun (v170)? cloud and atmosphere cost; Milky Way core. Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete `data-refresh/47274451659-1`.
