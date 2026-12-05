@@ -25,7 +25,7 @@ jobs:
           read -r RUN NAME < .github/keep-artifact.txt
           [[ "$RUN" =~ ^[0-9]+$ && "$NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad keep-artifact.txt"; exit 2; }
           echo "run=$RUN" >> "$GITHUB_OUTPUT"; echo "name=$NAME" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ steps.which.outputs.name }}
           run-id: ${{ steps.which.outputs.run }}
