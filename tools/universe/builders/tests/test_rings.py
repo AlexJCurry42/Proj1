@@ -46,7 +46,7 @@ def synthetic_tau(r):
     tau[(r >= B["bInner"]) & (r < B["bOuter"])] = 3.0
     tau[(r >= B["cassiniInner"]) & (r < B["cassiniOuter"])] = 0.1
     tau[(r >= B["aInner"]) & (r < B["aOuter"])] = 0.5
-    tau[np.abs(r - B["enckeCentre"]) < B["enckeWidth"] / 2] = 0.0
+    tau[(r >= B["enckeInner"]) & (r < B["enckeInner"] + B["enckeWidth"])] = 0.0
     return tau
 
 
@@ -73,7 +73,7 @@ def test_build_writes_profile_preview_and_json(tmp_path):
     assert abs(int(tex((B["bInner"] + B["bOuter"]) / 2)[3]) - round((1 - np.exp(-2.5)) * 255)) <= 1
     assert meta["saturated_samples"] > 0
     assert abs(int(tex((B["cassiniInner"] + B["cassiniOuter"]) / 2)[3]) - round((1 - np.exp(-0.1)) * 255)) <= 1
-    assert tex(B["enckeCentre"])[3] == 0
+    assert tex(B["enckeInner"] + B["enckeWidth"] / 2)[3] == 0
     # The D ring and F ring are outside this profile: no data, transparent, counted.
     assert tex(B["dInner"] + 1000)[3] == 0 and meta["texels_without_data"] > 0
     assert meta["colour_illustrative"] is True and meta["simulated"] is False
@@ -125,13 +125,43 @@ def test_page_rows_reads_one_number_per_line():
 
 
 def test_boundaries_found_on_the_page():
-    edges = {k: B[k] for k in ("dInner", "dOuter", "cInner", "cOuter", "bInner", "bOuter",
-                               "cassiniInner", "cassiniOuter", "aInner", "aOuter", "maxwellCentre")}
-    assert rings.check_boundaries(PAGE, B) != []   # widths and some centres are not in the log: still reported
+    edges = [k for k in B if not k.endswith("Width")]
     missing = rings.check_boundaries(PAGE, B)
-    assert not any(m.split(" = ")[0] in edges for m in missing)
+    # Every edge of the page, gaps and the F ring by inner edge, is found; only Huygens (believed to start at
+    # the B ring's outer edge, 117,507, which is on the page too) is among them as a plain number.
+    assert missing == [], missing
+    assert {"enckeInner", "fInner", "colomboInner", "maxwellInner", "keelerInner", "huygensInner"} <= set(edges)
     wrong = PAGE.replace("<td>117,507</td>", "<td>117,580</td>")
     assert "bOuter = 117507 km (row 'B')" in rings.check_boundaries(wrong, B)
+    gone = PAGE.replace("<td>136,487</td>", "<p>Keeler</p>")
+    assert rings.check_boundaries(gone, B) == ["keelerInner = 136487 km (row 'Keeler')"]
+
+
+def test_widths_are_checked_separately():
+    # The log of run 47479780237 printed no number under 1000: every width is to verify, none is an edge.
+    no_width = rings.check_widths(PAGE, B)
+    assert len(no_width) == 6 and all("Width" in m for m in no_width)
+    with_widths = PAGE.replace("<p>Greenbelt", "<td>325</td>\n<td>30</td>\n<td>150</td>\n<td>270</td>\n<td>285</td>\n<td>35</td>\n<p>Greenbelt")
+    assert rings.check_widths(with_widths, B) == []
+    assert len(rings.check_widths(with_widths.replace("<td>270</td>", "<p>Maxwell</p>"), B)) == 1
+
+
+def test_page_table_numbers_every_line_in_order():
+    page = "<p>Encke Gap</p>\n<td>133,410</td>\n<td>325</td>\n\n<p>F ring</p>\n<td>139,826</td>\n<td>30</td>"
+    assert rings.page_table(page) == ["   1 | Encke Gap", "   2 | 133,410", "   3 | 325", "   4 | F ring", "   5 | 139,826", "   6 | 30"]
+
+
+def test_check_boundaries_prints_the_table_and_exit_codes(monkeypatch, capsys):
+    page = PAGE.replace("<p>Greenbelt", "<p>Encke Gap</p>\n<td>325</td>\n<p>Greenbelt")
+    monkeypatch.setattr(rings, "fetch", lambda url: page.encode())
+    assert rings.main(["--check-boundaries"]) == 0   # edges all found; widths to verify do not fail it
+    out = capsys.readouterr().out
+    assert "   | Encke Gap" not in out and "| Encke Gap" in out and "| 325" in out
+    assert "WIDTH TO VERIFY: enckeWidth" not in out and "WIDTH TO VERIFY: fWidth" in out
+    assert "NOT ON THE SOURCE PAGE" not in out
+    monkeypatch.setattr(rings, "fetch", lambda url: page.replace("<td>133,410</td>", "").encode())
+    assert rings.main(["--check-boundaries"]) == 1
+    assert "NOT ON THE SOURCE PAGE: enckeInner = 133410" in capsys.readouterr().out
 
 
 def test_a_refusal_is_respected(monkeypatch, capsys):

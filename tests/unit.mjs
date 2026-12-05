@@ -5404,7 +5404,7 @@ await test('universe/layers/rings: the ring plane is Saturn\'s equator (its IAU 
   assert.ok(Math.max(...mesh.indices) < mesh.positions.length / 2);
   // Boundaries ordered, and every one of them written in the header with its source.
   const K = R.RING_BOUNDARIES_KM;
-  const order = [K.dInner, K.dOuter, K.cInner, K.cOuter, K.bOuter, K.cassiniOuter, K.enckeCentre, K.aOuter, K.fCentre];
+  const order = [K.dInner, K.dOuter, K.cInner, K.cOuter, K.bOuter, K.cassiniOuter, K.enckeInner, K.aOuter, K.fInner];
   for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `boundary ${i} in order`);
   assert.equal(K.cOuter, K.bInner); assert.equal(K.bOuter, K.cassiniInner); assert.equal(K.cassiniOuter, K.aInner);
   // The edges as the NSSDC fact sheet prints them (run 47466862095's log; to verify until the re-run passes).
@@ -5465,10 +5465,10 @@ await test('universe/layers/rings: the ILLUSTRATIVE profile: depths by region, t
   near(meanTau(K.bInner, K.bOuter), 1.8, 0.4, 'B ring');
   near(meanTau(K.cassiniInner + 300, K.cassiniOuter), 0.12, 0.04, 'Cassini Division');
   near(meanTau(K.cInner, K.cOuter), 0.1, 0.03, 'C ring');
-  near(meanTau(K.aInner, K.enckeCentre - 200), 0.6, 0.15, 'A ring');
-  assert.equal(tau(K.enckeCentre), 0, 'the Encke gap is empty at full resolution');
-  assert.equal(tau((K.aOuter + K.fCentre) / 2), 0, 'nothing between the A and F rings');
-  const f = tau(K.fCentre);
+  near(meanTau(K.aInner, K.enckeInner - 200), 0.6, 0.15, 'A ring');
+  assert.equal(tau(K.enckeInner + K.enckeWidth / 2), 0, 'the Encke gap is empty at full resolution');
+  assert.equal(tau((K.aOuter + K.fInner) / 2), 0, 'nothing between the A and F rings');
+  const f = tau(K.fInner + K.fWidth / 2);
   assert.ok(f > 0.03 && f <= 0.31, `the 30 km F ring is drawn, not missing: ${f}`);
   assert.equal(tau(K.dInner - 1), 0); assert.equal(tau(R.RING_OUTER_KM + 1), 0);
   const mips = R.profileMips(p);
@@ -5479,7 +5479,7 @@ await test('universe/layers/rings: the ILLUSTRATIVE profile: depths by region, t
   mips.forEach((m, k) => near(meanA(m), meanA(p), 0.5 * k + 0.01, `level ${k} mean opacity`));
   // A footprint wider than the Encke gap sees it as a dimming of the A ring, not as a hole that comes and goes.
   const lvl = mips[6];   // 64 texels, about 570 km
-  const enc = tau(K.enckeCentre, lvl), aRing = tau(K.aInner + 4000, lvl);
+  const enc = tau(K.enckeInner + K.enckeWidth / 2, lvl), aRing = tau(K.aInner + 4000, lvl);
   assert.ok(enc > 0.2 && enc < aRing, `Encke at 570 km footprint: ${enc} against ${aRing}`);
   // Colour is weighted by opacity: an empty texel beside the B ring does not grey it.
   const bTex = 2 * Math.floor(((K.bInner + K.bOuter) / 2 - R.RING_INNER_KM) / (R.RING_OUTER_KM - R.RING_INNER_KM) * R.ILLUSTRATIVE_WIDTH / 2);
@@ -5556,7 +5556,11 @@ await test('universe/layers/rings (2nd pass): a 9 km profile with ringlets, the 
     assert.equal(R.tauAt(p, (g.fromKm + g.toKm) / 2), 0, `the ${g.name} gap is empty at its centre`);
     assert.equal(R.regionAt((g.fromKm + g.toKm) / 2), null);
   }
-  for (const k of ['keelerCentre', 'maxwellCentre', 'colomboCentre', 'huygensCentre']) assert.ok(K[k] > K.dOuter && K[k] < K.aOuter, k);
+  for (const k of ['keelerInner', 'maxwellInner', 'colomboInner', 'huygensInner']) assert.ok(K[k] > K.dOuter && K[k] < K.aOuter, k);
+  for (const g of R.RING_GAPS) {
+    assert.equal(g.fromKm, K[`${g.name}Inner`], `${g.name} gap starts at its inner edge`);
+    assert.equal(g.toKm, K[`${g.name}Inner`] + K[`${g.name}Width`], `${g.name} gap ends at inner + width`);
+  }
   // Ringlets: the B ring's depth rises and falls many times across it (a flat region would have none).
   let turns = 0, prev = 0, prevSign = 0;
   for (let r = K.bInner + 50; r < K.bOuter - 50; r += 9) {

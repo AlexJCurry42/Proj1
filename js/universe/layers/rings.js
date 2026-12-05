@@ -19,15 +19,15 @@
 //   B ring          91,975 to 117,507     NSSDC fact sheet
 //   Cassini Div.   117,507 to 122,340     NSSDC fact sheet
 //   A ring         122,340 to 136,780     NSSDC fact sheet
-//   Encke gap      centre 133,589, 325 km wide   NSSDC fact sheet
-//   F ring         centre 140,180, 30 km wide (the low end of the sheet's 30 to 500 km)   NSSDC fact sheet
+//   Encke gap      inner edge 133,410 (NSSDC page, run 47479780237); 325 km wide TO VERIFY
+//   F ring         inner edge 139,826 (NSSDC page); 30 km wide (the low end of the sheet's 30 to 500 km) TO VERIFY
 // The named gaps the owner asked for, TO VERIFY ON THE RUNNER the same way
 // (the same check covers them; one the NSSDC page does not give fails it and
 // must go, and the gap with it):
-//   Colombo gap    centre 77,870, 150 km wide    TO VERIFY (NSSDC fact sheet)
-//   Maxwell gap    centre 87,491, 270 km wide    TO VERIFY (NSSDC fact sheet)
-//   Huygens gap    centre 117,680, 285 km wide (the low end of 285 to 440 km)   TO VERIFY (NSSDC fact sheet)
-//   Keeler gap     centre 136,505, 35 km wide    TO VERIFY (NSSDC fact sheet)
+//   Colombo gap    inner edge 77,871 (NSSDC page); 150 km wide TO VERIFY
+//   Maxwell gap    inner edge 87,491 (NSSDC page); 270 km wide TO VERIFY
+//   Huygens gap    inner edge 117,507 (the B ring's outer edge; TO VERIFY as the gap's own row); 285 km wide (low end of 285 to 440) TO VERIFY
+//   Keeler gap     inner edge 136,487 (NSSDC page); 35 km wide TO VERIFY
 // The optical depths, the ringlet structure inside each region and the
 // colours (ILLUSTRATIVE_PROFILE, ringletModulation) are NOT measured: they
 // only make each region read as itself, at the resolution of a photograph.
@@ -78,22 +78,25 @@ export const RING_BOUNDARIES_KM = Object.freeze({
   bInner: 91975, bOuter: 117507,
   cassiniInner: 117507, cassiniOuter: 122340,
   aInner: 122340, aOuter: 136780,
-  enckeCentre: 133589, enckeWidth: 325,
-  fCentre: 140180, fWidth: 30,
-  colomboCentre: 77870, colomboWidth: 150,
-  maxwellCentre: 87491, maxwellWidth: 270,
-  huygensCentre: 117680, huygensWidth: 285,
-  keelerCentre: 136505, keelerWidth: 35
+  // The gaps and the F ring as the NSSDC fact sheet lists them: INNER EDGE radius + width. The inner edges
+  // are the page's numbers (run 47479780237); Huygens' 117507 is the B ring's outer edge, TO VERIFY as the
+  // gap's own row. The widths could not be read from that log: TO VERIFY ON A RUNNER (rings.py --check-boundaries).
+  enckeInner: 133410, enckeWidth: 325,
+  fInner: 139826, fWidth: 30,
+  colomboInner: 77871, colomboWidth: 150,
+  maxwellInner: 87491, maxwellWidth: 270,
+  huygensInner: 117507, huygensWidth: 285,
+  keelerInner: 136487, keelerWidth: 35
 });
 const K = RING_BOUNDARIES_KM;
 /** The profile's radial range, km: the D ring's inner edge to the F ring's outer edge. Texel i covers [i, i+1] / width of it. */
 export const RING_INNER_KM = K.dInner;
-export const RING_OUTER_KM = K.fCentre + K.fWidth / 2;
+export const RING_OUTER_KM = K.fInner + K.fWidth;
 
 /** The named gaps, [inner, outer] km: empty in the illustrative profile. */
 export const RING_GAPS = Object.freeze(['encke', 'colombo', 'maxwell', 'huygens', 'keeler'].map((g) => {
-  const c = /** @type {Record<string, number>} */ (K)[`${g}Centre`], w = /** @type {Record<string, number>} */ (K)[`${g}Width`];
-  return Object.freeze({ name: g, fromKm: c - w / 2, toKm: c + w / 2 });
+  const a = /** @type {Record<string, number>} */ (K)[`${g}Inner`], w = /** @type {Record<string, number>} */ (K)[`${g}Width`];
+  return Object.freeze({ name: g, fromKm: a, toKm: a + w });
 }));
 
 /**
@@ -110,7 +113,7 @@ export const ILLUSTRATIVE_PROFILE = Object.freeze([
   { name: 'B', fromKm: K.bInner, toKm: K.bOuter, tau: 2.6, structure: 0.75, ramp: 0, colour: [0.93, 0.80, 0.60] },
   { name: 'Cassini Division', fromKm: K.cassiniInner, toKm: K.cassiniOuter, tau: 0.12, structure: 0.6, ramp: 1, colour: [0.56, 0.55, 0.54] },
   { name: 'A', fromKm: K.aInner, toKm: K.aOuter, tau: 0.6, structure: 0.35, ramp: 0, colour: [0.86, 0.76, 0.61] },
-  { name: 'F', fromKm: K.fCentre - K.fWidth / 2, toKm: K.fCentre + K.fWidth / 2, tau: 0.3, structure: 0, ramp: 0, colour: [0.80, 0.80, 0.80] }
+  { name: 'F', fromKm: K.fInner, toKm: K.fInner + K.fWidth, tau: 0.3, structure: 0, ramp: 0, colour: [0.80, 0.80, 0.80] }
 ].map((r) => Object.freeze(r)));
 
 /**

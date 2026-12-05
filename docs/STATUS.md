@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v149**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 5). Development: `claude/universe-map-v119` (**v150**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -8,9 +8,9 @@ Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v1
   OWNER: keep v143 live; the WebKit first-visit crash is the NEXT engineer item.
 - SATURN'S GLOBE v145 (third pass, a middle ground): OWNER 5 Dec: "Saturn looks good". Simulated, flagged.
   Real map NOT pinned (globes.py --probe). The owner's reference pictures were in chat 4 only.
-- RING EDGES (v146): set to the NSSDC page (91,975 / 117,507 / 122,340 / 136,780), "to verify" until rings.py
-  --check-boundaries passes on a runner; old edges LIVE in v143. Gap centres differ from the page (lists inner
-  edges): open. Live check now logs a heartbeat + crash report (exit 3): dispatch right after the next deploy.
+- RING EDGES: main edges VERIFIED on the NSSDC page (run 47479780237). v150: gaps and F ring stored as inner
+  edge + width (inner edges = the page; Huygens 117,507 and the six WIDTHS to verify: read the boundary run
+  dispatched after v150, it prints the whole page). Old edges LIVE in v143. Live check: dispatch after a deploy.
 - PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. v149: tile stream + tiled globe (bodystream.js; Earth
   proven on a FIXTURE; expects universe/tiles/<body>/). REAL TILES NOT PUBLISHED: bodytiles.py writes no
   manifest fragment and publish/gather have no tiles1 path: next item. Open: governor not wired (mode.js one

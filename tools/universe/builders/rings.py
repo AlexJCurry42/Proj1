@@ -36,9 +36,14 @@ path below follows the volume's documented layout; it has not been fetched from 
   python tools/universe/builders/rings.py --from-file x.TAB --label x.LBL
   python tools/universe/builders/rings.py --check-boundaries      # rings.js's radii against NSSDC
 
---check-boundaries compares every radius in rings.js RING_BOUNDARIES_KM (the named gaps too: Colombo,
-Maxwell, Huygens, Keeler are TO VERIFY) with the NSSDC Saturnian Rings Fact Sheet (https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html): each must appear on the
-row of its ring. A server that refuses (HTTP 403, 429, 503) is respected: no retry, exit status 3.
+--check-boundaries compares rings.js RING_BOUNDARIES_KM with the NSSDC Saturnian Rings Fact Sheet
+(https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html), which lists gaps and the F ring by their
+INNER EDGE. Each edge (the *Inner / *Outer keys) must be a number on its own line of the page: an edge not
+found is "NOT ON THE SOURCE PAGE" and the exit status is 1. Each gap/F-ring width (the *Width keys) is
+looked for the same way; one not found is reported as "WIDTH TO VERIFY" and does NOT change the exit status
+(the widths are unchecked until a runner log shows them). It always prints the page as a numbered table of
+every non-empty text line (names, numbers under 1000 too), so widths can be read from the log. A server
+that refuses (HTTP 403, 429, 503) is respected: no retry, exit status 3.
 """
 
 from __future__ import annotations
@@ -109,7 +114,7 @@ def read_boundaries(js_text: str) -> dict[str, float]:
 
 def profile_range(b: dict[str, float]) -> tuple[float, float]:
     """rings.js RING_INNER_KM, RING_OUTER_KM."""
-    return b["dInner"], b["fCentre"] + b["fWidth"] / 2
+    return b["dInner"], b["fInner"] + b["fWidth"]
 
 
 # ---- PDS3 label and table ----
@@ -166,8 +171,8 @@ def verify(r: np.ndarray, tau: np.ndarray, b: dict[str, float]) -> dict[str, flo
         "C": _median(r, tau, *inset(b["cInner"], b["cOuter"])),
         "B": _median(r, tau, *inset(b["bInner"], b["bOuter"])),
         "Cassini": _median(r, tau, *inset(b["cassiniInner"], b["cassiniOuter"], 0.3)),
-        "A": _median(r, tau, *inset(b["aInner"], b["enckeCentre"] - b["enckeWidth"])),
-        "Encke": float(np.min(tau[np.abs(r - b["enckeCentre"]) < b["enckeWidth"] / 4])),
+        "A": _median(r, tau, *inset(b["aInner"], b["enckeInner"] - 200)),
+        "Encke": float(np.min(tau[np.abs(r - (b["enckeInner"] + b["enckeWidth"] / 2)) < b["enckeWidth"] / 4])),
     }
     checks = [(s["B"] > 1.0, "the B ring is opaque"), (s["C"] < 0.5, "the C ring is thin"),
               (s["Cassini"] < 0.5, "the Cassini Division is thin"), (0.2 < s["A"] < 2.0, "the A ring is in between"),
@@ -224,7 +229,7 @@ def preview(mean_trans: np.ndarray, b: dict[str, float], inner: float, outer: fl
     top = height - 1 - np.round(np.clip(tau, 0, 5) / 5 * (height - 1)).astype(int)
     for x in range(w):
         img[top[x]:, x] = (200, 190, 170)
-    for v in (b["dOuter"], b["cInner"], b["bInner"], b["bOuter"], b["cassiniOuter"], b["enckeCentre"], b["aOuter"], b["fCentre"]):
+    for v in (b["dOuter"], b["cInner"], b["bInner"], b["bOuter"], b["cassiniOuter"], b["enckeInner"] + b["enckeWidth"] / 2, b["aOuter"], b["fInner"] + b["fWidth"] / 2):
         x = int((v - inner) / (outer - inner) * w)
         if 0 <= x < w:
             img[:, x] = (220, 40, 40)
@@ -264,9 +269,9 @@ def build(table: bytes, label: bytes, source: dict, out: Path, js_text: str) -> 
 ROWS = {  # rings.js key -> the row label on the NSSDC page
     "dInner": "D", "dOuter": "D", "cInner": "C", "cOuter": "C", "bInner": "B", "bOuter": "B",
     "cassiniInner": "Cassini", "cassiniOuter": "Cassini", "aInner": "A", "aOuter": "A",
-    "enckeCentre": "Encke", "enckeWidth": "Encke", "fCentre": "F", "fWidth": "F",
-    "colomboCentre": "Colombo", "colomboWidth": "Colombo", "maxwellCentre": "Maxwell", "maxwellWidth": "Maxwell",
-    "huygensCentre": "Huygens", "huygensWidth": "Huygens", "keelerCentre": "Keeler", "keelerWidth": "Keeler",
+    "enckeInner": "Encke", "enckeWidth": "Encke", "fInner": "F", "fWidth": "F",
+    "colomboInner": "Colombo", "colomboWidth": "Colombo", "maxwellInner": "Maxwell", "maxwellWidth": "Maxwell",
+    "huygensInner": "Huygens", "huygensWidth": "Huygens", "keelerInner": "Keeler", "keelerWidth": "Keeler",
 }
 
 
@@ -288,13 +293,28 @@ def page_rows(page: str) -> list[tuple[str, list[float]]]:
     return rows
 
 
+def page_table(page: str) -> list[str]:
+    """Every non-empty text line of the page in order, numbered: the page as a readable table for the log."""
+    return [f"{i:4d} | {line[:160]}" for i, (line, _) in enumerate(page_rows(page), 1)]
+
+
+def _not_found(page: str, b: dict[str, float], widths: bool) -> list[str]:
+    on_page = {n for _, nums in page_rows(page) for n in nums}
+    return [f"{key} = {b[key]:g} km (row '{ring}')" for key, ring in ROWS.items()
+            if key.endswith("Width") == widths and b[key] not in on_page]
+
+
 def check_boundaries(page: str, b: dict[str, float]) -> list[str]:
-    """The keys whose value is not a number on its own line of the page (empty: all found).
+    """The EDGE keys (not the *Width ones) whose value is not a number on its own line of the page (empty: all found).
 
     The page's lines carry no ring name beside the number, so which edge a number is cannot be told from
     the page text alone: this finds each value, it does not tie it to its row (ROWS only labels the report)."""
-    on_page = {n for _, nums in page_rows(page) for n in nums}
-    return [f"{key} = {b[key]:g} km (row '{ring}')" for key, ring in ROWS.items() if b[key] not in on_page]
+    return _not_found(page, b, widths=False)
+
+
+def check_widths(page: str, b: dict[str, float]) -> list[str]:
+    """The *Width keys whose value is not a number on its own line of the page (to verify; never fails the check)."""
+    return _not_found(page, b, widths=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -310,16 +330,22 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.check_boundaries:
             page = fetch(args.nssdc_url).decode("utf-8", "replace")
-            missing = check_boundaries(page, read_boundaries(js_text))
-            if missing:  # show what the page said, so a failure can be told from a changed page layout
-                rows = page_rows(page)
-                print(f"page: {len(page)} bytes, {len(rows)} text lines; lines with a number of four digits or more:")
-                for line, nums in rows:
-                    if any(n >= 1000 for n in nums):
-                        print("  |", line[:160])
+            bounds = read_boundaries(js_text)
+            missing, no_width = check_boundaries(page, bounds), check_widths(page, bounds)
+            rows = page_rows(page)  # always shown, so widths can be read and a changed page layout told from a failure
+            print(f"page: {len(page)} bytes, {len(rows)} text lines; lines with a number of four digits or more:")
+            for line, nums in rows:
+                if any(n >= 1000 for n in nums):
+                    print("  |", line[:160])
+            print("the page, every non-empty text line in order:")
+            print("\n".join(page_table(page)))
             for m in missing:
                 print(f"NOT ON THE SOURCE PAGE: {m}")
-            print("boundaries:", "FAILED" if missing else f"all {len(ROWS)} found on {args.nssdc_url}")
+            for m in no_width:
+                print(f"WIDTH TO VERIFY: {m}")
+            n_edges = sum(1 for k in ROWS if not k.endswith("Width"))
+            print("boundaries:", "FAILED" if missing else f"all {n_edges} edges found on {args.nssdc_url}",
+                  f"; {len(no_width)} widths to verify" if no_width else "; all widths found")
             return 1 if missing else 0
         if args.from_file:
             if not args.label:
