@@ -305,7 +305,14 @@ def main(argv: list[str] | None = None) -> int:
     js_text = RINGS_JS.read_text()
     try:
         if args.check_boundaries:
-            missing = check_boundaries(fetch(args.nssdc_url).decode("utf-8", "replace"), read_boundaries(js_text))
+            page = fetch(args.nssdc_url).decode("utf-8", "replace")
+            missing = check_boundaries(page, read_boundaries(js_text))
+            if missing:  # show what the page said, so a failure can be told from a changed page layout
+                rows = page_rows(page)
+                print(f"page: {len(page)} bytes, {len(rows)} text lines; lines with a number of four digits or more:")
+                for line, nums in rows:
+                    if any(n >= 1000 for n in nums):
+                        print("  |", line[:160])
             for m in missing:
                 print(f"NOT ON THE SOURCE PAGE: {m}")
             print("boundaries:", "FAILED" if missing else f"all {len(ROWS)} found on {args.nssdc_url}")
