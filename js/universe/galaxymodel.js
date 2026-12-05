@@ -118,8 +118,8 @@ export function andromedaDepthLine(depthPc) {
 /** The legend's line for each galaxy, real and simulated (shown while its model is loaded and in view). */
 export const GALAXY_LEGEND = Object.freeze({
   [MILKYWAY_STARS]: 'Milky Way: real stars where Gaia measured their distances.',
-  [MILKYWAY_SIM]: 'Grey-violet stars in the Milky Way are simulated from a model of the Galaxy, where no star is measured; '
-    + 'their spiral arms, bar and dust lanes are illustrative, not measured. Not real stars.',
+  [MILKYWAY_SIM]: 'Grey-violet stars in the Milky Way are simulated from a model of the Galaxy, where no star is measured, '
+    + 'and the glow of its disc is painted from the same model; their spiral arms, bar and dust lanes are illustrative, not measured. Not real stars.',
   [ANDROMEDA_STARS]: 'Andromeda: real stars at their measured places on the sky; how far each lies in front of or behind the disc is modelled.',
   [ANDROMEDA_SIM]: 'Grey-violet stars in Andromeda are simulated from a model of it. Not real stars.'
 });
@@ -185,7 +185,7 @@ export const SPIRAL = Object.freeze({
   coreRadiusPc: 700, coreLight: 0.05, barFloor: 0.03, barGain: 1.4, heightPc: 700,
   // How much brighter the simulated disc is drawn than its magnitudes give, so that it reads beside the
   // measured stars near the Sun (a display gain on simulated light only, like SIMULATED_LIGHT itself).
-  displayGain: 8
+  displayGain: 3
 });
 
 const TAU = 2 * Math.PI;
@@ -278,6 +278,192 @@ export function spiralSamples(radii) {
     }
   }
   return { arm, gap };
+}
+
+// ---- The Milky Way's glow (ILLUSTRATIVE) ---------------------------------------
+//
+// Points alone leave the disc a scatter of dots with dark gaps between them; a
+// picture of a spiral galaxy is a continuous glow. So under the simulated
+// stars, which stay as sparkle, the scene paints one diffuse layer in the
+// Galactic plane (layers/galaxyglow.js, shaders/galaxymodel.js GLOW_FRAGMENT):
+// a bulge and core seen through their depth, the bar, an exponential disc
+// lit along the same four arms as SPIRAL (edges broken by noise), dust lanes
+// on the arms' inner edges, pink star-forming knots along the arms, colour by
+// region, and a faint blue halo. Every number in GLOW is a display choice, not
+// a measurement. It is drawn only while the simulated stars are loaded (so the
+// legend's simulated line is up), it fades with them, and "Real data only"
+// removes it.
+//
+// Where Gaia's stars are measured the illustration gives way to them: the
+// glow is dimmed by the measured stars' own cover (measuredCover, a grid of
+// their display light in the plane about the Sun, smoothed), so the real stars
+// fill the place the glow leaves and no patch edge shows around the Sun.
+
+/** The glow's display choices. Lengths in pc. */
+export const GLOW = Object.freeze({
+  // The disc layer is a square of this half-size about the centre; every term below is zero before its edge.
+  halfSizePc: 30000,
+  // The disc: exponential in radius, tapered to nothing from discEdgePc[0] to discEdgePc[1].
+  discScalePc: 5000, discEdgePc: Object.freeze([12000, 20500]),
+  // The arms (SPIRAL's phases and pitch): their half-width, a noise wobble of their centre line, light on and between them.
+  armHalfWidthPc: 560, wobblePc: 300, armGain: 2.4, interArm: 0.25,
+  // Dust lanes on each arm's inner edge, and a fine dust that mottles the inner disc: optical depths face-on.
+  dustOffsetPc: 360, dustHalfWidthPc: 150, dustDepth: 1.0, mottleDepth: 0.35,
+  // The bulge and core, seen through their depth (a flattened Gaussian along each line of sight), and the bar.
+  coreSigmaPc: 420, coreLight: 1.6, bulgeSigmaPc: 1300, bulgeLight: 0.45, bulgeFlat: 0.6, barLight: 1.2,
+  // Pink star-forming knots on the arms: at most one in each cell of this size (this share of cells), a Gaussian of this radius.
+  knotCellPc: 200, knotShare: 0.45, knotRadiusPc: 45, knotLight: 3.2,
+  // Inside the arms, a warm lens about the bar fills the disc (its light at the centre, its scale).
+  lensLight: 0.7, lensScalePc: 2400,
+  // The halo: faint and blue, out to haloEdgePc.
+  haloScalePc: 8000, haloLight: 0.12, haloEdgePc: Object.freeze([16000, 28000]),
+  // The light the whole glow is drawn with, in display units (the screen's 0..1, added).
+  gain: 0.85, exposureSlope: 0.9, exposureShortSidePx: 800, exposureScreen: 1.6,
+  // An inclined disc is seen through more of its depth: up to this many times its face-on light.
+  pathMax: 3
+});
+
+/** The measured stars' cover: a grid about the Sun in the Galactic plane (display choices). */
+export const COVER = Object.freeze({
+  halfSizePc: 4000, cells: 128,
+  // A measured star counts with its display light at the Milky Way rung: (refAbsMag - abs_g) / 8, clamped to 0..1, plus a floor.
+  refAbsMag: 1, floor: 0.02,
+  // The smoothing, in cells (Gaussian sigma), and the share of the peak cell's display light that hands the glow over
+  // entirely...
+  blurCells: 2.5, fullAt: 0.35,
+  // ...but never below this display light per cell (the published build's peak is about 38 on a phone, 96 on a desktop):
+  // a sparse catalogue covers little, and the glow stays whole under it.
+  fullAtLeast: 10,
+  // How much of the glow the measured stars take over where their cover is full: at the Milky Way rung (10^20.9 m)
+  // and nearer (10^20.15 m), where each star is drawn fainter against the glow (glowExposure), so the glow stays under them.
+  takeover: 0.75, takeoverNear: 0.3, takeoverMax: 0.97
+});
+
+const TAN_GLOW = TAN_PITCH, SIN_GLOW = SIN_PITCH;
+
+/**
+ * The glow's arms at Galactocentric (x, y) pc in the plane, without the noise
+ * the shader adds: the summed strength of the four arms (0 between them, the
+ * arm's strength on its centre line) and the dust lanes' face-on optical depth.
+ * Mirrored in GLSL by shaders/galaxymodel.js GLOW_FRAGMENT.
+ * @param {number} x @param {number} y
+ */
+export function glowArms(x, y) {
+  const r = Math.max(Math.hypot(x, y), 1), phi = Math.atan2(y, x);
+  const wind = Math.log(r / SPIRAL.armStartPc) / TAN_GLOW;
+  let arms = 0, dust = 0;
+  for (const [deg, strength] of SPIRAL.arms) {
+    const s = r * SIN_GLOW * wrapPi(phi - BAR_PHI - deg * Math.PI / 180 - wind);   // across the arm, + inwards
+    arms += strength * Math.exp(-0.5 * (s / GLOW.armHalfWidthPc) ** 2);
+    dust += GLOW.dustDepth * strength * Math.exp(-0.5 * ((s - GLOW.dustOffsetPc) / GLOW.dustHalfWidthPc) ** 2);
+  }
+  const ring = smoothstep(0.7 * SPIRAL.armStartPc, 1.05 * SPIRAL.armStartPc, r);
+  return { arms: arms * ring, dust: dust * ring };
+}
+
+/** The bar's surface light (face-on, before the gain) at Galactocentric (x, y) pc. @param {number} x @param {number} y */
+export function glowBar(x, y) {
+  const u = (x * Math.cos(BAR_PHI) + y * Math.sin(BAR_PHI)) / SPIRAL.barHalfLengthPc;
+  const v = (-x * Math.sin(BAR_PHI) + y * Math.cos(BAR_PHI)) / SPIRAL.barHalfWidthPc;
+  return GLOW.barLight * Math.exp(-0.5 * (u * u * u * u + v * v));
+}
+
+/**
+ * The disc's surface light face-on (before the gain, without noise, knots or the bulge) at Galactocentric (x, y) pc:
+ * exponential, lit on the arms, dimmed by the dust lanes, tapered to nothing at its edge.
+ * @param {number} x @param {number} y
+ */
+export function glowDisc(x, y) {
+  const r = Math.hypot(x, y), { arms, dust } = glowArms(x, y);
+  const taper = 1 - smoothstep(GLOW.discEdgePc[0], GLOW.discEdgePc[1], r);
+  return Math.exp(-r / GLOW.discScalePc) * taper * (GLOW.interArm + GLOW.armGain * arms) * Math.exp(-dust);
+}
+
+/**
+ * The glow's exposure. The measured stars are drawn as dots of a fixed size in pixels, so their light per area of
+ * the screen grows with the camera's distance (rule H8's limiting magnitude), about as d^0.9 at the Milky Way's
+ * scales, and as the screen's short side shrinks, nearly as its -1.85th power (both measured on the drawn map:
+ * 10^20.15 to 10^20.9 m; 1200 x 800, 600 x 400 and 390 x 844 CSS px). The glow follows both so that it meets the
+ * real stars at about the same brightness (the screen's part as its -1.6th power, so that a phone's disc keeps its colours): 1 at the Milky Way rung on an 800 px short side, the distance held between
+ * 10^19.8 and 10^21.1 m and the screen's part between 0.3 and 2.2.
+ * @param {number} logD @param {number} [shortSidePx]  the view's short side, CSS px
+ */
+export const glowExposure = (logD, shortSidePx = GLOW.exposureShortSidePx) => 10 ** (GLOW.exposureSlope * (Math.min(21.1, Math.max(19.8, logD)) - 20.9))
+  * Math.min(2.2, Math.max(0.3, (GLOW.exposureShortSidePx / Math.max(1, shortSidePx)) ** GLOW.exposureScreen));
+
+/**
+ * How much of the glow the measured stars take over where their cover is full, at camera distance 10^logD m, on a
+ * view whose short side is shortSidePx CSS px: more on a small screen, where the stars are drawn brighter per area
+ * than the glow follows (glowExposure's screen part is capped), at most COVER.takeoverMax.
+ * @param {number} logD @param {number} [shortSidePx]
+ */
+export const coverTakeover = (logD, shortSidePx = GLOW.exposureShortSidePx) => Math.min(COVER.takeoverMax,
+  (COVER.takeoverNear + (COVER.takeover - COVER.takeoverNear) * smoothstep(20.15, 20.9, logD))
+  * Math.max(1, GLOW.exposureShortSidePx / Math.max(1, shortSidePx)) ** 0.5);
+
+/**
+ * The glow's weight this frame: the model's fade, and 0 with "Real data only" or before the simulated stars load
+ * (the legend flags the glow with them).
+ * @param {FrameState} fs @param {{realOnly: boolean, simLoaded: boolean}} state
+ */
+export const glowWeight = (fs, { realOnly, simLoaded }) => (realOnly || !simLoaded ? 0 : milkyWayFade(fs));
+
+/**
+ * The measured stars' cover of the plane about the Sun, as a grid of COVER.cells^2 (row-major, x fastest,
+ * from the corner at -halfSizePc about the Sun), 0 to 1. Adds the given stars to `sum` (their display light per
+ * cell) and returns the smoothed, normalised cover. The grid's border is kept at 0, so the glow is whole beyond it.
+ * @param {Float64Array} sum  COVER.cells^2, accumulated across calls
+ * @param {ArrayLike<number>} points  lattice x, y, z, cls per point
+ * @param {{centre: readonly number[], step: number}} lattice  pc about the SSB
+ * @param {ArrayLike<number> | null} absBins  abs_g bins, or null
+ * @param {{min: number, max: number, max_bin: number, missing?: number} | null} absScale
+ */
+export function addToCover(sum, points, lattice, absBins, absScale) {
+  const n = COVER.cells, cell = 2 * COVER.halfSizePc / n, sun = icrsToGalactocentric([0, 0, 0]);
+  const { x: X, y: Y } = GALACTOCENTRIC, c = GALACTOCENTRIC.centrePc;
+  for (let i = 0; i < points.length / 4; i++) {
+    const d0 = lattice.centre[0] + lattice.step * points[4 * i] - c[0];
+    const d1 = lattice.centre[1] + lattice.step * points[4 * i + 1] - c[1];
+    const d2 = lattice.centre[2] + lattice.step * points[4 * i + 2] - c[2];
+    const gx = X[0] * d0 + X[1] * d1 + X[2] * d2 - sun[0], gy = Y[0] * d0 + Y[1] * d1 + Y[2] * d2 - sun[1];
+    const ix = Math.floor(gx / cell + n / 2), iy = Math.floor(gy / cell + n / 2);
+    if (ix < 0 || iy < 0 || ix >= n || iy >= n) continue;
+    const bin = absBins ? absBins[i] : null;
+    const abs = absScale && bin != null && bin !== absScale.missing ? absScale.min + bin * (absScale.max - absScale.min) / absScale.max_bin : 15;
+    sum[iy * n + ix] += COVER.floor + Math.min(1, Math.max(0, (COVER.refAbsMag - abs) / 8));
+  }
+}
+
+/**
+ * The cover from the summed grid: smoothed (a separable Gaussian, bounded), scaled so that COVER.fullAt of its peak
+ * cell's density (or COVER.fullAtLeast, if more) reads 1, clamped, border zero. Returns bytes (0..255) for an R8 texture.
+ * @param {Float64Array} sum
+ */
+export function coverBytes(sum) {
+  const n = COVER.cells, R = Math.ceil(3 * COVER.blurCells);
+  const k = Array.from({ length: 2 * R + 1 }, (_, j) => Math.exp(-0.5 * ((j - R) / COVER.blurCells) ** 2));
+  const kSum = k.reduce((a, b) => a + b, 0);
+  const tmp = new Float64Array(n * n), out = new Float64Array(n * n);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let a = 0;
+    for (let j = -R; j <= R; j++) { const xx = x + j; if (xx >= 0 && xx < n) a += k[j + R] * sum[y * n + xx]; }
+    tmp[y * n + x] = a / kSum;
+  }
+  let peak = 0;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let a = 0;
+    for (let j = -R; j <= R; j++) { const yy = y + j; if (yy >= 0 && yy < n) a += k[j + R] * tmp[yy * n + x]; }
+    out[y * n + x] = a / kSum;
+    peak = Math.max(peak, a / kSum);
+  }
+  const bytes = new Uint8Array(n * n);
+  if (!(peak > 0)) return bytes;
+  for (let y = 1; y < n - 1; y++) for (let x = 1; x < n - 1; x++) {
+    // An edge fade over the outer eighth of the grid: no step where the grid ends.
+    const edge = Math.min(x, y, n - 1 - x, n - 1 - y) / (n / 8);
+    bytes[y * n + x] = Math.round(255 * Math.min(1, out[y * n + x] / Math.max(COVER.fullAtLeast, COVER.fullAt * peak)) * Math.min(1, edge));
+  }
+  return bytes;
 }
 
 /** Metres in a parsec (units.js PC_M; repeated so this module stays free of imports beyond handover.js). */

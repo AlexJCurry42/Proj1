@@ -5711,7 +5711,7 @@ await test('universe/galaxymodel: the simulated Milky Way\'s light lies on an il
   // Flagged: the legend and the Milky Way's card call the pattern illustrative.
   assert.match(G.GALAXY_LEGEND[G.MILKYWAY_SIM], /simulated .*spiral arms, bar and dust lanes are illustrative, not measured\. Not real stars\./);
   const card = objectCard({ id: 'galaxy:milky-way', name: 'Milky Way', kind: 'galaxy', origin: 'SSB', posM: [0, 0, 0] }, null, { posM: [2.5e20, 0, 0] });
-  assert.match(card.statusLine, /spiral arms, bar and dust lanes of its simulated stars are illustrative, not measured/);
+  assert.match(card.statusLine, /spiral arms, bar and dust lanes of its simulated stars, and the glow of its disc, are illustrative, not measured/);
 });
 
 // Saturn's globe, third pass: soft bands, a few eddies and storm spots (shaders/bodies.js saturnStandIn), still flagged, the hexagon still real.
@@ -5740,6 +5740,71 @@ await test('Saturn\'s globe, third pass: a few eddies and storm spots flagged il
   const loops = BODY_FRAGMENT.match(/for \([^)]*\)/g) || [];
   assert.ok(loops.length >= 1 && loops.every((l) => /for \(int i = 0; i < \d+; i\+\+\)/.test(l)), loops.join('; '));
   for (const k of ['eddyCellDeg', 'eddyShare', 'bandShear', 'polarTwist', 'stretch', 'edgeWarpDeg', 'stirMid']) assert.ok(Number.isFinite(B.GIANT_LOOK[k]), k);
+});
+
+await test('universe/galaxymodel: the Milky Way\'s illustrative glow: arms on the simulated stars\' arms, dust on their inner edges, a bar, a disc with no edge, given over to the measured stars near the Sun, flagged, gone with real data only', async () => {
+  const G = await import('../js/universe/galaxymodel.js');
+  const { GLOW_VERTEX, GLOW_FRAGMENT } = await import('../js/universe/shaders/galaxymodel.js');
+  const { createGalaxyGlowLayer } = await import('../js/universe/layers/galaxyglow.js');
+  // The arms lie where the simulated stars' light does (spiralSamples' ridges), with little light between them.
+  const radii = [5000, 6500, 8000, 9500, 11000, 12500];
+  const s = G.spiralSamples(radii);
+  s.arm.forEach((a, i) => {
+    assert.ok(G.glowArms(a[0], a[1]).arms > 0.6, `arm at ${a}: ${G.glowArms(a[0], a[1]).arms}`);
+    assert.ok(G.glowDisc(a[0], a[1]) > (radii[i >> 1] > 6000 ? 3 : 1.5) * G.glowDisc(s.gap[i][0], s.gap[i][1]), `arm ${a} vs gap ${s.gap[i]}`);
+  });
+  // Continuous along an arm: no point of a strong arm's centre line from 4.5 to 14 kpc is dark against its neighbours.
+  const pitch = G.SPIRAL.pitchDeg * Math.PI / 180;
+  const ridge = (r) => { const a = G.BAR_PHI + Math.log(r / G.SPIRAL.armStartPc) / Math.tan(pitch); return [r * Math.cos(a), r * Math.sin(a)]; };
+  for (let r = 4500; r < 14000; r += 100) {
+    const here = G.glowDisc(...ridge(r)), next = G.glowDisc(...ridge(r + 100));
+    assert.ok(next > 0.9 * here * Math.exp(-100 / G.GLOW.discScalePc) - 1e-12 && G.glowArms(...ridge(r)).arms > 0.9, `the arm is whole at ${r} pc`);
+  }
+  // Dust on the inner edge: darker just inside the ridge than on it and than its outer flank.
+  const across = (r, sPc) => { const a = G.BAR_PHI + Math.log(r / G.SPIRAL.armStartPc) / Math.tan(pitch) + sPc / (r * Math.sin(pitch)); return G.glowDisc(r * Math.cos(a), r * Math.sin(a)); };
+  for (const r of [6000, 9000]) {
+    assert.ok(across(r, G.GLOW.dustOffsetPc) < 0.6 * across(r, 0) && across(r, G.GLOW.dustOffsetPc) < across(r, -G.GLOW.dustOffsetPc), `dust at ${r}`);
+  }
+  // The bar lies along BAR_PHI.
+  assert.ok(G.glowBar(2500 * Math.cos(G.BAR_PHI), 2500 * Math.sin(G.BAR_PHI)) > 10 * G.glowBar(-2500 * Math.sin(G.BAR_PHI), 2500 * Math.cos(G.BAR_PHI)));
+  // No edge: the disc fades to nothing well inside the layer's square, the halo too (the shader's own taper).
+  assert.equal(G.glowDisc(G.GLOW.discEdgePc[1] + 1, 0), 0);
+  assert.ok(G.GLOW.discEdgePc[1] < G.GLOW.halfSizePc && G.GLOW.haloEdgePc[1] < G.GLOW.halfSizePc);
+  // The glow follows the camera's exposure as the stars do, within bounds.
+  assert.ok(G.glowExposure(20.15) < G.glowExposure(20.9) && G.glowExposure(30) === G.glowExposure(22) && G.glowExposure(0) > 0);
+  assert.ok(G.glowExposure(20.9, 400) > 2 * G.glowExposure(20.9, 800) && G.glowExposure(20.9, 1e9) > 0 && G.glowExposure(20.9) === 1);
+  assert.ok(G.coverTakeover(20.15) < G.coverTakeover(20.9) && G.coverTakeover(20.9, 390) > G.coverTakeover(20.9) && G.coverTakeover(20.9, 100) < 1);
+  // The measured stars' cover: highest about the Sun, nothing at the grid's border or beyond the stars.
+  const n = G.COVER.cells, sum = new Float64Array(n * n), sun = G.icrsToGalactocentric([0, 0, 0]);
+  const pts = [], bins = [];
+  for (let i = 0; i < 20000; i++) {
+    const rr = 600 * Math.sqrt(-2 * Math.log(1 - (i + 0.5) / 20000)), a = i * 2.399963;
+    const icrs = G.galactocentricToIcrs([sun[0] + rr * Math.cos(a), sun[1] + rr * Math.sin(a), 0]);
+    pts.push(...icrs.map((v) => Math.round(v)), 0);
+    bins.push(i % 32);
+  }
+  G.addToCover(sum, pts, { centre: [0, 0, 0], step: 1 }, bins, { min: -10, max: 15, max_bin: 255 });
+  const cover = G.coverBytes(sum);
+  assert.equal(cover[(n / 2) * n + n / 2], 255);
+  assert.ok(cover.slice(0, n).every((x) => x === 0) && cover[(n / 2) * n + n - 2] === 0, 'border zero');
+  assert.ok(cover[(n / 2) * n + n / 2 + Math.round(2500 / (2 * G.COVER.halfSizePc / n))] < 40, 'little cover 2.5 kpc out');
+  // A sparse catalogue (a twentieth of the stars) covers little: the glow stays under it.
+  const sparse = new Float64Array(n * n);
+  G.addToCover(sparse, pts.filter((_, j) => (j >> 2) % 20 === 0), { centre: [0, 0, 0], step: 1 }, bins.filter((_, j) => j % 20 === 0), { min: -10, max: 15, max_bin: 255 });
+  assert.ok(G.coverBytes(sparse)[(n / 2) * n + n / 2] < 128, 'a sparse catalogue covers little');
+  // Honest: drawn only with the simulated stars loaded and real data only off; the legend names the glow as illustrative.
+  const fs = { eye: [0, 0, 1e21], d: 1e21, origins: { SSB: [0, 0, 0] } };
+  assert.ok(G.glowWeight(/** @type {any} */ (fs), { realOnly: false, simLoaded: true }) > 0);
+  assert.equal(G.glowWeight(/** @type {any} */ (fs), { realOnly: true, simLoaded: true }), 0);
+  assert.equal(G.glowWeight(/** @type {any} */ (fs), { realOnly: false, simLoaded: false }), 0);
+  assert.match(G.GALAXY_LEGEND[G.MILKYWAY_SIM], /glow of its disc is painted from the same model; .*illustrative, not measured\. Not real stars\./);
+  const shown = G.galaxyLegendLines(/** @type {any} */ (fs), new Set([G.MILKYWAY_STARS, G.MILKYWAY_SIM]), true);
+  assert.ok(shown.length && !shown.some((l) => /glow|simulated/.test(l)), 'real data only: no simulated or glow line');
+  // The layer: a real-only switch that draws nothing, and a shader whose loops are bounded and that reads no float world position.
+  const layer = createGalaxyGlowLayer();
+  assert.equal(typeof layer.setRealOnly, 'function');
+  assert.ok(GLOW_VERTEX.includes('localToEye(') && !/uniform vec3 uEye[^G]/.test(GLOW_VERTEX));
+  assert.deepEqual([...GLOW_FRAGMENT.matchAll(/for \(int i = 0; i < (\d+); i\+\+\)/g)].map((m) => m[1]), ['4']);
 });
 
 // ------------------------------------------------------------- summary ---

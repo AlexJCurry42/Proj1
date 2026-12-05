@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v146**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v147**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -15,9 +15,10 @@ Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v1
 - WebKit trap (Aladin wasm): cause unknown; suite retries it; watchdog toast wording not yet approved by the owner.
 - PHOTOREAL BODIES (owner: "now"): rulings, architecture, item list in `docs/handoff/BODIES-PLAN.md`.
   Done: items 1, 2, 3, 6. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB built (47458055840), NOT published.
-- Milky Way fix (v139): the rung now looks from 50 degrees above the disc; all star tiers load at that rung
-  within a per-device budget (phone 0.5M, tablet 1.2M, desktop 3M points); first open unchanged. Pictures sent.
-  Still reads as a bulge plus stars near the Sun, not a spiral: the simulated disc is dim (0.4 light factor).
+- MILKY WAY (v147, second pass): a continuous illustrative glow under the stars (layers/galaxyglow.js: arms,
+  bar, dust, knots, colour by radius), giving way to the measured stars near the Sun; flagged; Real data only
+  removes it. Pictures sent, verdict awaited. Short: the Sun's patch still shows as a dotted cluster (phone
+  1.72x brighter), arms too even, disc flat edge-on, phone cost unmeasured. WebKit "region tiers" flaked once.
 - OWNER'S VERDICTS (5 Dec): Saturn's globe must look like the Cassini north-pole views (bands, ribbon, blue
   hexagon, soft limb); MOONS for every planet; Milky Way: see Next items 2;
   arcsecond positions in the BACKLOG.

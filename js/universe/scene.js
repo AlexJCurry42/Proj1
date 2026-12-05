@@ -21,8 +21,9 @@ import { solarSystemAt } from './solarsystem.js';
 import { SUN_ABS_MAG } from './bodies.js';
 import { CLS_SOURCE_SHIFT } from './data.js';
 import { latticeOf } from './layer.js';
-import { GALAXY_MODEL_LAYERS, MILKY_WAY_LAYERS, ANDROMEDA_STARS, ANDROMEDA_GLOW_IDS, milkyWayFade, andromedaFade,
+import { GALAXY_MODEL_LAYERS, MILKY_WAY_LAYERS, ANDROMEDA_STARS, ANDROMEDA_GLOW_IDS, MILKYWAY_STARS, MILKYWAY_SIM, milkyWayFade, andromedaFade,
   andromedaGlowWeight, headerProblem, galaxyLegendLines, milkyWayUniforms } from './galaxymodel.js';
+import { createGalaxyGlowLayer } from './layers/galaxyglow.js';
 import { MILKY_WAY_APPEARANCE, ANDROMEDA_APPEARANCE } from './shaders/galaxymodel.js';
 
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
@@ -135,6 +136,9 @@ export function createScene(renderer) {
     fade: (fs) => andromedaGlowWeight(fs.d, modelsLoaded.has(ANDROMEDA_STARS)),
     uniforms: (fs) => ({ uCensus: censusWeight(fs.d), uCensusLight: webCensusLight(fs) }) });
   layers.add(andromedaGlow);
+  // The Milky Way's illustrative glow under its simulated stars (galaxymodel.js GLOW), giving way to the measured ones.
+  const milkyWayGlow = createGalaxyGlowLayer();
+  layers.add(milkyWayGlow);
   // The galaxy models (galaxymodel.js): stars as stars (H1 to H9), the simulated ones in the simulated style.
   for (const id of GALAXY_MODEL_LAYERS) {
     const milkyWay = MILKY_WAY_LAYERS.includes(id);
@@ -154,12 +158,18 @@ export function createScene(renderer) {
       layer.addPoints({ points: data.points, lattice: latticeOf(data.header), simulated: job.simulated,
         attrs: data.attrs, attrScales: data.header.attr_scales || null, chunks: data.chunks || null });
       if (GALAXY_MODEL_LAYERS.includes(job.layer)) modelsLoaded.add(job.layer);
+      if (job.layer === MILKYWAY_STARS) {
+        milkyWayGlow.addMeasured(data.points, { centre: data.header.lattice.center, step: data.header.lattice.step },
+          data.attrs?.abs_g ?? null, data.header.attr_scales?.abs_g ?? null);
+      }
+      if (job.layer === MILKYWAY_SIM) milkyWayGlow.setSimLoaded(true);
       return true;
     },
     setRealOnly(on) {
       realOnly = !!on;
       for (const id of POINT_LAYERS) /** @type {any} */ (layers.get(id))?.setRealOnly?.(realOnly);
       bodies.setRealOnly(realOnly);
+      milkyWayGlow.setRealOnly(realOnly);
     },
     approachOpen: (layer) => layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX,
     cardNotes(markerId) {

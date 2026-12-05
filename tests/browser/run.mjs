@@ -7562,6 +7562,137 @@ await scenario('universe map: Saturn\'s globe, third pass: the balance: rougher 
   } finally { await ctx.close(); }
 });
 
+await scenario('universe map: the Milky Way disc is one continuous illustrative glow: arms without gaps, no seam around the measured stars near the Sun, flagged, and gone with real data only', async () => {
+  // The map alone (no sky engine) on the published build in the repository (universe/), or UNIVERSE_DATA_DIR's.
+  // MILKYWAY_PICS=<dir> also writes the views read here as PNGs (from universeReadPixels, never a screenshot).
+  const pics = process.env.MILKYWAY_PICS;
+  const phone = ENGINE === 'chromium' ? DEVICES.phone : { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 };
+  const devices = pics ? [['desktop', { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 }], ['phone', phone]] : [['phone', phone]];
+  /** A PNG of universeReadPixels' rows (RGBA, top first). */
+  const writePng = async (file, img) => {
+    const rgba = Buffer.from(img.data, 'base64'), raw = Buffer.alloc((img.w * 3 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) for (let k = 0; k < 3; k++) raw[y * (img.w * 3 + 1) + 1 + 3 * x + k] = rgba[4 * (y * img.w + x) + k];
+    const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8); b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    await mkdir(path.dirname(file), { recursive: true });
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+  };
+  for (const [device, opts] of devices) {
+    const ctx = await browser.newContext({ serviceWorkers: 'block', ...opts });
+    await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+    await routeUniverseFixtureAt('universe')(ctx);
+    const page = await ctx.newPage();
+    lastPage = page;
+    page.__errors = [];
+    page.on('pageerror', (e) => page.__errors.push(e.message));
+    try {
+      await page.goto(`${baseURL}/map-lab.html`);
+      await page.evaluate(async () => { window.__map = await import('./js/universe/mode.js'); await window.__map.setUniverseMap(true); });
+      // The views: the Milky Way rung (Earth in focus, 50 degrees above the disc), the Sun's neighbourhood
+      // from the same side, and the disc face-on about the Galactic centre.
+      const views = await page.evaluate(async () => {
+        const { SCALE_RUNGS } = await import('./js/universe/scale.js');
+        const G = await import('./js/universe/galaxymodel.js');
+        const { PC_M } = await import('./js/universe/units.js');
+        const r = SCALE_RUNGS.find((x) => x.id === 'milky-way'), n = G.GALACTOCENTRIC.z;
+        return {
+          rung: { focus: [0, 0, 0], logD: r.logD, yaw: r.yaw, pitch: r.pitch },
+          sun: { focus: [0, 0, 0], logD: 20.15, yaw: r.yaw, pitch: r.pitch },
+          face: { focus: G.GALACTOCENTRIC.centrePc.map((v) => v * PC_M), logD: 20.95, yaw: Math.atan2(n[1], n[0]), pitch: Math.asin(n[2]) }
+        };
+      });
+      const settle = async (view) => {
+        await page.evaluate((v) => window.__map.universeSetView(v), view);
+        let d;
+        for (let i = 0; i < 240; i++) {
+          d = await page.evaluate(() => window.__map.universeDebug());
+          if (['milkyway_stars', 'milkyway_sim'].every((l) => d.data?.layers?.[l]?.state === 'ready') && !d.data.waiting && !d.workers) break;
+          await page.waitForTimeout(250);
+        }
+        return d;
+      };
+      // The light along both strong arms' ridges (3 px boxes every 250 pc from 4.5 to 13 kpc), and around the Sun
+      // in the plane: within 1.1 kpc (where the measured stars are dense) and from 2.2 to 3.4 kpc (where few are).
+      const read = (name) => page.evaluate(async (name) => {
+        const m = window.__map, G = await import('./js/universe/galaxymodel.js');
+        const { PC_M } = await import('./js/universe/units.js');
+        const t0 = performance.now();
+        const img = m.universeReadPixels(null);
+        const ms = performance.now() - t0;
+        const px = atob(img.data), scale = img.w / innerWidth;
+        const box = (g, half) => {
+          const p = m.universeProject(G.galactocentricToIcrs(g).map((v) => v * PC_M));
+          if (!p || p.x < half || p.y < half || p.x > innerWidth - half || p.y > innerHeight - half) return null;
+          const c = [0, 0, 0]; let k = 0;
+          for (let j = Math.round((p.y - half) * scale); j < Math.round((p.y + half) * scale); j++) {
+            for (let i = Math.round((p.x - half) * scale); i < Math.round((p.x + half) * scale); i++, k++) {
+              for (let ch = 0; ch < 3; ch++) c[ch] += px.charCodeAt(4 * (j * img.w + i) + ch);
+            }
+          }
+          return c.map((v) => v / k);
+        };
+        const radii = []; for (let r = 4500; r <= 13000; r += 250) radii.push(r);
+        const ridge = G.spiralSamples(radii).arm.map((g) => box(g, 1.5)).filter(Boolean).map((c) => c[0] + c[1] + c[2]);
+        const sorted = [...ridge].sort((a, b) => a - b), median = sorted[Math.floor(sorted.length / 2)] || 0;
+        const sun = G.icrsToGalactocentric([0, 0, 0]);
+        const ring = (r0, r1) => {
+          const c = [0, 0, 0]; let k = 0;
+          for (let r = r0; r <= r1; r += (r1 - r0) / 4) for (let a = 0; a < 36; a++) {
+            const b = box([sun[0] + r * Math.cos(a * Math.PI / 18), sun[1] + r * Math.sin(a * Math.PI / 18), 0], 2);
+            if (b) { for (let ch = 0; ch < 3; ch++) c[ch] += b[ch]; k++; }
+          }
+          const s = c[0] + c[1] + c[2];
+          return { light: s / Math.max(1, k), red: s ? c[0] / s : 0, blue: s ? c[2] / s : 0, n: k };
+        };
+        const L = m.universeDebug().layers;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const legend = [...document.querySelectorAll('#cosmos-legend p')].filter((p) => !p.hidden).map((p) => p.textContent).join(' | ');
+        return { name, ms, img, ridge: { n: ridge.length, median, gaps: ridge.filter((v) => v < 0.4 * median).length },
+          inner: ring(150, 1100), outer: ring(2200, 3400), sim: L.milkyway_sim.drawn, real: L.milkyway_stars.drawn, glow: L.milkyway_glow?.drawn ?? null, legend };
+      }, name);
+      const out = {};
+      for (const [name, view] of Object.entries(views)) {
+        await settle(view);
+        for (const realOnly of [false, true]) {
+          await page.evaluate((on) => window.__map.universeSetRealOnly(on), realOnly);
+          const r = await read(name);
+          const key = `${name}${realOnly ? '-real' : ''}`;
+          out[key] = r;
+          if (pics) await writePng(path.join(pics, `${key}-${device}.png`), r.img);
+          const f = (x) => x.toFixed(2);
+          console.log(`      ${device} ${key}: ${r.ms.toFixed(1)} ms; ridge ${r.ridge.n} boxes, median ${f(r.ridge.median)}, ${r.ridge.gaps} gaps; ` +
+            `near the Sun ${f(r.inner.light)} (red ${f(r.inner.red)}, blue ${f(r.inner.blue)}), beyond ${f(r.outer.light)} (red ${f(r.outer.red)}, blue ${f(r.outer.blue)}); drawn sim ${r.sim} real ${r.real} glow ${r.glow}`);
+        }
+        await page.evaluate(() => window.__map.universeSetRealOnly(false));
+      }
+      // The arms are whole: few 3 px boxes on their ridges are dark against the ridge's median (v143's points alone
+      // left 17 of 70 dark face-on on a desktop, 26 of 64 at the rung on a phone).
+      for (const k of ['rung', 'face']) {
+        const { n, gaps } = out[k].ridge;
+        assert(n >= 30 && gaps <= 0.1 * n, `${device} ${k}: the arms are continuous: ${gaps} dark boxes of ${n}`);
+        assert(out[k].glow === 1 && out[k].sim > 0 && out[k].real > 0, `${device} ${k}: glow, simulated and measured stars all draw: ${JSON.stringify({ glow: out[k].glow, sim: out[k].sim, real: out[k].real })}`);
+      }
+      // No seam around the measured stars: at the rung, the light and colour within 1.1 kpc of the Sun (where Gaia's stars
+      // are dense) against 2.2 to 3.4 kpc out (where few are). v143 failed: 4.9 times the light on a phone, red 0.39 against 0.32 on a desktop.
+      // (A phone's measured stars are drawn brighter per area than its glow can follow without washing out: about 1.7 times remains.)
+      const { inner, outer } = out.rung;
+      console.log(`      ${device}: across the measured stars' edge at the rung: light ${(inner.light / outer.light).toFixed(2)} times, red ${(inner.red - outer.red).toFixed(3)}, blue ${(inner.blue - outer.blue).toFixed(3)}`);
+      assert(inner.n > 100 && outer.n > 100, `${device}: the Sun's neighbourhood is on screen: ${inner.n}, ${outer.n}`);
+      assert(inner.light < 2 * outer.light && inner.light > 0.5 * outer.light, `${device}: no brightness step around the measured stars: ${inner.light} against ${outer.light}`);
+      assert(Math.abs(inner.red - outer.red) < 0.05 && Math.abs(inner.blue - outer.blue) < 0.05, `${device}: no colour step around the measured stars: ${JSON.stringify({ inner, outer })}`);
+      // Flagged while drawn; real data only removes the glow and the simulated stars, keeping every measured star.
+      assert(/glow of its disc is painted from the same model; .*spiral arms, bar and dust lanes are illustrative, not measured/.test(out.rung.legend), `${device}: the legend flags the glow: ${out.rung.legend}`);
+      for (const k of ['rung-real', 'face-real', 'sun-real']) {
+        assert(out[k].glow === 0 && out[k].sim === 0 && out[k].real > 0, `${device} ${k}: real data only draws measured stars alone: ${JSON.stringify({ glow: out[k].glow, sim: out[k].sim, real: out[k].real })}`);
+        assert(!/simulated|illustrative|glow of its disc/.test(out[k].legend), `${device} ${k}: no simulated line: ${out[k].legend}`);
+      }
+      assert(out['face-real'].ridge.median < 0.25 * out.face.ridge.median, `${device}: the arms go with real data only: ${out['face-real'].ridge.median} against ${out.face.ridge.median}`);
+      assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    } finally { await ctx.close(); }
+  }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();
