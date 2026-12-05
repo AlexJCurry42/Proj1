@@ -89,18 +89,25 @@ PROBE_DATE = "2025-06-21"  # the probe's default day (June solstice: the Antarct
 CLOUDS: dict = {
     # Every None is TO VERIFY ON A RUNNER: until layer, date and licence are set the body is not publishable
     # (bodytiles.py --clouds --clouds-date D builds it for a look, with "pinned": false).
-    "layer": None,              # one of GIBS_LAYERS, read from a probe
-    "date": None,               # the UTC day, YYYY-MM-DD
+    # PINNED 5 Dec 2026 from runner reads: probe 47531315799 (the layer exists, GetMap answers, GIBS's
+    # acknowledgement wording) and trial 47531627645 (the rule looked at on 2025-06-21: storms and decks read
+    # as cloud, deserts and sea do not; the summer Arctic's sea ice reads as cloud). The date is the September
+    # equinox: both poles lit, and near the Arctic's yearly sea-ice minimum.
+    "layer": "MODIS_Terra_CorrectedReflectance_TrueColor",
+    "date": "2025-09-22",
     "fill_from_previous_day": True,
     "mosaic_sha1": None,        # printed by the build (sha1 of the decoded RGBA mosaic): a change is a warning only
-    "license": None,            # the probe reads GIBS's wording; e.g. "NASA open data, no restrictions; credit requested"
+    # NASA's media usage guidelines (read on run 47514557317): NASA content "generally are not subject to
+    # copyright in the United States"; GIBS asks for the acknowledgement in the credit text below.
+    "license": "Not subject to copyright in the United States (NASA media usage guidelines); acknowledgement asked",
     "credit_id": "nasa_gibs_clouds",
     "credit": {
         "short": "NASA EOSDIS GIBS",
-        # TO VERIFY against the wording the probe reads from GIBS's documentation (GIBS_DOCS).
-        "text": "Clouds: derived from NASA EOSDIS Global Imagery Browse Services (GIBS) corrected-reflectance "
-                "true-colour imagery, part of NASA's Earth Science Data and Information System (ESDIS).",
-        "url": "https://www.earthdata.nasa.gov/engage/open-data-services-software/earthdata-developer-portal/gibs-api",
+        # The second sentence is GIBS's own acknowledgement, as the probe read it (run 47531315799).
+        "text": "Clouds: derived from MODIS Terra corrected-reflectance true-colour imagery. We acknowledge the use "
+                "of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's "
+                "Earth Science Data and Information System (ESDIS).",
+        "url": "https://gibs.earthdata.nasa.gov/",
     },
 }
 

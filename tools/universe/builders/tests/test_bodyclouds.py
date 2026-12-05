@@ -147,9 +147,12 @@ class Report:
             raise SystemExit(f"refused: {self.failed}")
 
 
-def test_source_is_not_pinned_until_a_probe_is_read():
-    # Nothing is chosen before a person has read a probe: no layer, no day, no licence; the build asks nothing.
-    assert not bc.pinned(bc.CLOUDS) and bc.CLOUDS["date"] is None and bc.CLOUDS["license"] is None
+def test_source_is_pinned_from_runner_reads(monkeypatch):
+    # Pinned on 5 Dec 2026 from a probe and a trial read on runners: the layer, the day, the terms.
+    assert bc.pinned(bc.CLOUDS) and bc.CLOUDS["date"] == "2025-09-22" and "NASA" in bc.CLOUDS["license"]
+    assert bc.CLOUDS["layer"] in bc.GIBS_LAYERS
+    # An unpinned table asks nothing:
+    monkeypatch.setattr(bc, "CLOUDS", {**bc.CLOUDS, "layer": None, "date": None, "license": None})
     assert bc.CLOUDS["credit_id"] and "GIBS" in bc.CLOUDS["credit"]["text"]
     assert not bc.pinned(bc.COMMONS_CLOUDS) and any("Blue Marble" in s for s in bc.CANDIDATES["searches"])
     assert "File:Cloud combined 2048.jpg" not in bc.CANDIDATES["titles"]      # asked in run 47518983264: absent

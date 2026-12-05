@@ -108,7 +108,7 @@ def test_dates_and_hosts():
     sd.check_url("https://sdo.gsfc.nasa.gov/assets/img/browse/2025/06/21/20250621_000000_4096_HMII.jpg")
     with pytest.raises(SystemExit):
         sd.check_url("https://example.com/sun.jpg")
-    assert not sd.pinned(sd.SUN)        # nothing is chosen before a person has read a probe
+    assert sd.pinned(sd.SUN) and sd.SUN["sha1"].startswith("b0d52837")   # pinned from a probe read on a runner
 
 
 def test_from_file_writes_no_fragment(tmp_path):

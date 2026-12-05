@@ -84,16 +84,21 @@ COMMONS_SEARCHES = ("SDO HMI continuum full disk", "HMI intensitygram Sun", "Sun
 # The picture, pinned once a probe has been read. Every None is TO VERIFY ON A RUNNER; until all are set the build
 # writes the picture and a report but no manifest fragment (not publishable).
 SUN: dict = {
-    "url": None,                # e.g. https://sdo.gsfc.nasa.gov/assets/img/browse/2025/06/21/20250621_000000_4096_HMII.jpg
-    "date": None,               # ISO 8601 UTC, e.g. "2025-06-21T00:00:00Z" (from the file name: the observation time)
-    "sha1": None,               # of the file as fetched, from the probe
-    "north": None,              # what the probe read about orientation, e.g. "SDO browse pictures: solar north up"
-    "license": None,            # SDO's data-use wording read by the probe, e.g. "NASA/SDO data: free to use; credit"
+    # PINNED 5 Dec 2026 from the probe read on a runner (run 47531491510): the file exists, is grey and
+    # limb-darkened (I(0.3)/I(1) = 0.38), its disc is whole and round (edge rms 3.3 px of 1843).
+    "url": "https://sdo.gsfc.nasa.gov/assets/img/browse/2025/06/21/20250621_001038_4096_HMII.jpg",
+    "date": "2025-06-21T00:10:38Z",     # from the file name: the observation time
+    "sha1": "b0d52837a087802adc133b7828403ee3425de7b3",
+    "north": "solar north up (Helioviewer's header for HMI continuum reads CROTA2 = 0; SDO browse pictures)",
+    # SDO's data page asks that use "properly attributes the source of the images or data as" the credit below;
+    # NASA's media usage guidelines: "generally are not subject to copyright in the United States".
+    "license": "Not subject to copyright in the United States (NASA media usage guidelines); attribution asked",
     "max_source_bytes": 40_000_000,
     "credit_id": "nasa_sdo_hmi",
     "credit": {
         "short": "NASA/SDO and the HMI science team",
-        "text": "Sun: courtesy of NASA/SDO and the HMI science team, HMI continuum intensitygram.",   # TO VERIFY wording
+        # SDO's own wording, as the probe read it.
+        "text": "Sun: HMI continuum intensitygram. Courtesy of NASA/SDO and the AIA, EVE, and HMI science teams.",
         "url": "https://sdo.gsfc.nasa.gov/data/rules.php",
     },
 }
