@@ -19,9 +19,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   near 60 E; needs a surface switch); Saturn ring profile illustrative; haze and granulation constants.
 - KNOWN LOOKS TO FIX (engineer running): Sun's real disc mismatched at the right limb; a hard band past the
   terminator on night sides; clouds by day (load order, Antarctic ice reads as cloud, seam near the N pole).
-- Checks: WebKit 4/4 failed twice on "planets from their tiles: far globe" (read before the frame; test now
-  waits, 174f9d2) and once on navigation Back (timed out, console shows a refused outside server: flake?).
-- LIVE CHECK: full-sequence WebKit run green; 12 fresh first visits, 0 crashes. Crash cause still unknown.
+- Checks: WebKit 4/4 failed twice on "planets from their tiles: far globe" (read before the frame; the test now
+  waits, 174f9d2). LIVE CHECK: full-sequence WebKit green; 12 first visits, 0 crashes; cause still unknown.
 - Running: real-data polish (sun.js, layers/bodies.js, shaders, bodystream.js); moons first half (moons.js NEW:
   add to sw.js SHELL + jsconfig.json; `solsys_moons_check.py` to run on a runner).
 - Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
@@ -37,6 +36,6 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 5. Lift-off flight; sky -> card link; Andromeda streaming; arcsecond positions; `docs/handoff/ADDITIONAL-ITEMS.txt`.
 
 ## Waiting on the owner
-- Looks: v156-v161 picture sheets. Data cap: raise 300 MB, or choose what to leave out.
+- Looks: v156-v161 sheets. Data cap: raise 300 MB, or choose what to leave out.
 - Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete branch
   `data-refresh/47274451659-1`. iPhone checks. `main`: keep as is.
