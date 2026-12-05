@@ -14,7 +14,7 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - v156 Earth's atmosphere; v157 clouds; v158 living Sun (sun.js); v159 the app draws every published planet
   from its tiles (spheroids, unimaged grey); v160 Milky Way second pass; v161 Saturn's shadows with penumbra,
   Uranus's nine rings, limb haze (Mars, Venus, giants; illustrative); v162 Uranus ring numbers as the NSSDC
-  sheet prints them (read on run 47534697339; `rings.py --check-uranus` re-run dispatched).
+  sheet prints them (`rings.py --check-uranus` passes on run 47538642556: all 9 radii found).
 - Not real, flagged: Saturn, Uranus, Neptune globes (no free map found); Venus radar found, NOT pinned (centred
   near 60 E; needs a surface switch); Saturn ring profile illustrative; haze and granulation constants.
 - KNOWN LOOKS TO FIX (engineer running): Sun's real disc mismatched at the right limb; a hard band past the
@@ -24,10 +24,9 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - LIVE CHECK: full-sequence WebKit run green; 12 fresh first visits, 0 crashes. Crash cause still unknown.
 - Running: real-data polish (sun.js, layers/bodies.js, shaders, bodystream.js); moons first half (moons.js NEW:
   add to sw.js SHELL + jsconfig.json; `solsys_moons_check.py` to run on a runner).
-- Engineers cannot commit: the manager reviews, commits, says so. Worktrees start on an OLD commit. Engineers
-  sometimes end their turn while a browser run is going: message them to carry on to item.patch.
-- Sandbox cannot reach GitHub artifact storage, NASA/PDS hosts or Commons: read runs through job logs only.
-  One universe-dev.yml run at a time (a new dispatch cancels the running one).
+- Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
+  ends its turn mid-run is messaged to carry on. Sandbox cannot reach artifact storage, NASA/PDS or Commons:
+  read runs through job logs. One universe-dev.yml run at a time (a new dispatch cancels the running one).
 
 ## Next items, in order (two engineers at a time; layers/bodies.js work is one at a time)
 1. Moon surface maps (Commons: Triton, Titania, Oberon, Ariel, Umbriel, Miranda, Iapetus, Enceladus; probe the
