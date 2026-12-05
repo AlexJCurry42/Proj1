@@ -8279,8 +8279,9 @@ await test('universe/moons: Kepler by hand, the reference plane\'s axes, periods
   const ax = M.planeAxes(0, 90);
   assert.ok(Math.hypot(ax.N[0], ax.N[1] - 1, ax.N[2]) < 1e-12 && Math.hypot(ax.Q[0] + 1, ax.Q[1], ax.Q[2]) < 1e-12 && Math.abs(ax.P[2] - 1) < 1e-12);
   // A made-up orbit in that plane, by hand: a = 1000 km, e = 0.5, periapsis along the node (+Y) at the epoch.
-  const toy = { id: 'toy', parent: 'x', plane: { raDeg: 0, decDeg: 90, kind: 'laplace' }, aKm: 1000, e: 0.5, periDeg: 0, meanAnomalyDeg: 0,
-    incDeg: 0, nodeDeg: 0, nDegPerDay: 90, periodDays: 4, apsidePeriodYr: null, nodePeriodYr: null, source: 'x', verified: false };
+  const toy = { id: 'toy', parent: 'x', plane: { raDeg: 0, decDeg: 90, from: 'x' }, aKm: 1000, e: 0.5, periDeg: 0, meanAnomalyDeg: 0,
+    incDeg: 0, nodeDeg: 0, meanMotionDegPerDay: 90, nodeRateDegPerDay: 0, periRateDegPerDay: 0, worstDeg: 1, source: 'x', verified: false,
+    table: /** @type {any} */ ({ a: 1000, P: 4 }) };
   const epoch = new Date(Date.UTC(2000, 0, 1, 12) - 69184);
   const at = (days) => M.moonOffsetM(toy, new Date(epoch.getTime() + days * 86400000));
   const near = (p, q, tol = 1e-6) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < tol;
@@ -8294,9 +8295,12 @@ await test('universe/moons: Kepler by hand, the reference plane\'s axes, periods
   const date = new Date('2026-12-05T00:00:00Z');
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   for (const el of M.MOON_ELEMENTS) {
-    assert.equal(el.verified, false, `${el.id}: typed from memory, not verified`);
-    assert.ok(Math.abs(360 / el.nDegPerDay / el.periodDays - 1) < 3e-3, `${el.id}: P ${el.periodDays} vs 360 / n ${360 / el.nDegPerDay}`);
-    const p0 = M.moonOffsetM(el, date), p1 = M.moonOffsetM(el, new Date(date.getTime() + 360 / el.nDegPerDay * 86400000));
+    assert.equal(el.verified, true, `${el.id}: fitted to and measured against Horizons (run ${M.MOON_FIT_RUN})`);
+    // The mean longitude's period against JPL's printed P: Saturn's, Uranus's and Charon's agree to 1e-6; Mars's, Jupiter's and
+    // Triton's P are printed otherwise (Io 1.762732 for its 1.769138 days: the mean anomaly's period with Io's fast apsides).
+    const lam = el.meanMotionDegPerDay + el.periRateDegPerDay + el.nodeRateDegPerDay;
+    assert.ok(Math.abs(360 / lam / el.table.P - 1) < 8e-3, `${el.id}: P ${el.table.P} vs 360 / mean longitude rate ${360 / lam}`);
+    const p0 = M.moonOffsetM(el, date), p1 = M.moonOffsetM(el, new Date(date.getTime() + 360 / lam * 86400000));
     const turn = Math.acos(Math.min(1, dot(p0, p1) / Math.hypot(...p0) / Math.hypot(...p1))) * 180 / Math.PI;
     // (Precession moves the ellipse a little in one turn: under a degree even for Phobos, whose periapsis turns once in 1.1 years.)
     assert.ok(turn < 1, `${el.id}: back in one period (${turn.toFixed(4)} degrees)`);
@@ -8345,31 +8349,36 @@ await test('universe/moons: synchronous frames face the parent about the IAU pol
       assert.ok(Math.abs(dot(y, to) / n) < 1e-9 && dot(x, to) / n > 0.99, `${b.id}: longitude 0 faces ${b.parent} (${(Math.acos(dot(x, to) / n) / r).toFixed(2)} degrees)`);
       // Synchronous: the IAU's W turns at the mean motion (backwards about IAU north for Uranus's moons and Triton).
       const el = M.moonElementsById(b.id);
-      assert.ok(Math.abs(Math.abs(b.rotation.w[1]) / el.nDegPerDay - 1) < 1e-5, `${b.id}: W rate ${b.rotation.w[1]}, n ${el.nDegPerDay}`);
+      // (Independent: the IAU's W rate, pck00011, against the mean longitude's rate fitted to Horizons: within 3e-6, Triton 5e-5.)
+      const lam = el.meanMotionDegPerDay + el.periRateDegPerDay + el.nodeRateDegPerDay;
+      assert.ok(Math.abs(Math.abs(b.rotation.w[1]) / lam - 1) < 1e-4, `${b.id}: W rate ${b.rotation.w[1]}, mean longitude rate ${lam}`);
       assert.ok(Math.sign(b.rotation.w[1]) === Math.sign(dot(M.orbitPole(el, date), z)), `${b.id}: spins the way it orbits`);
     }
   }
-  // The cross-check of the two memories (moons.js header): where the IAU's W puts the parent (the moon's own +X) against the
-  // moon's place from the elements. Within 8 degrees where they agree; the others are the ones flagged phaseDoubt.
-  const date = new Date('2026-12-05T00:00:00Z'), ss = SS.solarSystemAt(date);
-  for (const b of MOON_BODIES) {
-    const el = M.moonElementsById(b.id), iauX = SS.iauRotation(b.rotation, date).slice(0, 3);
-    const at = ss.positionsM[b.id], par = ss.positionsM[b.parent], to = par.map((v, k) => v - at[k]), n = Math.hypot(...to);
-    const off = Math.acos(Math.max(-1, Math.min(1, dot(iauX, to) / n))) * 180 / Math.PI;
-    if (el.phaseDoubt) assert.ok(off > 10, `${b.id} is flagged phaseDoubt but agrees (${off.toFixed(1)} degrees): unflag it`);
-    else assert.ok(off < 8, `${b.id}: the elements and the IAU W disagree by ${off.toFixed(1)} degrees`);
+  // A cross-check of two independent sources: where the IAU's W (pck00011, verified) puts the parent (the moon's own +X)
+  // against the moon's place from the elements fitted to Horizons. Within 8 degrees for every moon at 1990, 2000, 2026 and 2050,
+  // but Mimas: its 2:1 resonance with Tethys swings it about 44 degrees along its orbit (the elements' libration term),
+  // which the W kept in bodies.js leaves out.
+  let ss = SS.solarSystemAt(new Date('2026-12-05T00:00:00Z'));
+  for (const iso of ['1990-01-01T00:00:00Z', '2000-01-01T12:00:00Z', '2049-12-31T00:00:00Z', '2026-12-05T00:00:00Z']) {
+    const date = new Date(iso);
+    ss = SS.solarSystemAt(date);
+    for (const b of MOON_BODIES) {
+      const iauX = SS.iauRotation(b.rotation, date).slice(0, 3);
+      const at = ss.positionsM[b.id], par = ss.positionsM[b.parent], to = par.map((v, k) => v - at[k]), n = Math.hypot(...to);
+      const off = Math.acos(Math.max(-1, Math.min(1, dot(iauX, to) / n))) * 180 / Math.PI;
+      assert.ok(off < (b.id === 'mimas' ? 60 : 8), `${b.id} ${iso}: the elements and the IAU W disagree by ${off.toFixed(1)} degrees`);
+    }
   }
-  assert.deepEqual(M.MOON_ELEMENTS.filter((e) => e.phaseDoubt).map((e) => e.id).sort(),
-    ['ariel', 'deimos', 'iapetus', 'miranda', 'oberon', 'phobos', 'titania', 'umbriel']);
-  // Charon sits exactly on Pluto's prime meridian (the IAU's definition), at its distance.
+  // Charon: within 2 degrees of Pluto's prime meridian (which by the IAU's definition faces it), at its distance.
   const plutoX = ss.rotations.pluto.slice(0, 3), ch = ss.positionsM.charon.map((v, k) => v - ss.positionsM.pluto[k]);
-  assert.ok(dot(plutoX, ch) / Math.hypot(...ch) > 1 - 1e-9 && Math.abs(Math.hypot(...ch) / 19591e3 - 1) < 1e-9);
+  assert.ok(dot(plutoX, ch) / Math.hypot(...ch) > Math.cos(2 * Math.PI / 180) && Math.abs(Math.hypot(...ch) / 19596e3 - 1) < 1e-3);
   // The physical table: 20 moons, three radii a >= b >= c with the mean radius between, a parent that is a body.
   assert.equal(MOON_BODIES.length, 20);
   for (const b of MOON_BODIES) {
     const [a, bb, c] = b.shapeKm;
     assert.ok(a >= bb && bb >= c && b.radiusKm <= a * 1.0001 && b.radiusKm >= c * 0.9999 && b.equatorialRadiusKm === a && b.polarRadiusKm === c, b.id);
-    assert.ok(b.kind === 'moon' && b.synchronous && b.verified === false && BODIES.some((x) => x.id === b.parent), b.id);
+    assert.ok(b.kind === 'moon' && b.synchronous && b.verified === true && BODIES.some((x) => x.id === b.parent), b.id);
     assert.equal(bodyById(b.id), b);
   }
   assert.ok(MOON_BODIES.find((b) => b.id === 'phobos').shapeKm[0] / MOON_BODIES.find((b) => b.id === 'phobos').shapeKm[2] > 1.4, 'Phobos is triaxial');
@@ -8387,13 +8396,15 @@ await test('universe/moons: cards say what is real and what is to verify; marker
   const { frameState } = await import('../js/universe/camera.js');
   const note = (id) => M.moonCardNote(bodyById(id), M.moonElementsById(id), bodyById(bodyById(id).parent));
   const io = note('io');
-  assert.match(io, /^Moon of Jupiter\. Radius: 1,821 km \(to verify\)\. Orbit: about 421,800 km from Jupiter's centre \(5\.9 Jupiter radii\), once every 42\.5 hours \(to verify\)\./);
-  for (const want of ['synchronous', 'Position approximate: computed from mean orbital elements', 'surface not drawn yet', 'eclipsed by nothing']) assert.ok(io.includes(want), want);
-  assert.ok(!/discover/i.test(io), 'no discovery line: not sourced');
-  assert.match(note('phobos'), /Size: 13\.0 x 11\.4 x 9\.1 km \(to verify\), drawn as that ellipsoid, its long axis toward Mars\./);
+  assert.match(io, /^Moon of Jupiter\. Radius: 1,821 km\. Orbit: about 421,800 km from Jupiter's centre \(5\.9 Jupiter radii\), once every 42\.3 hours\./);
+  for (const want of ['synchronous', 'Position approximate: from mean orbital elements fitted to NASA JPL Horizons, within 0.6 degrees of Horizons\' place 1990-2050',
+    'surface not drawn yet', 'eclipsed by nothing']) assert.ok(io.includes(want), want);
+  assert.ok(!/discover/i.test(io) && !/to verify/.test(io), 'no discovery line (not sourced); nothing left to verify');
+  assert.match(note('phobos'), /Size: 13\.0 x 11\.4 x 9\.1 km, drawn as that ellipsoid, its long axis toward Mars\./);
   assert.match(note('triton'), /backwards \(retrograde\), tilted about 157 degrees/);
-  assert.match(note('charon'), /on Pluto's prime meridian, which by definition faces it/);
-  assert.match(note('titania'), /where it is along its orbit is not yet known/);
+  assert.match(note('mimas'), /within 1\.1 degrees of Horizons' place 1990-2050, its resonant swing along the orbit included/);
+  assert.match(note('miranda'), /within 1\.8 degrees/);
+  assert.match(note('tethys'), /Radius: 536\.3 km\./);
   assert.match(note('titan'), /once every 15\.95 days/);
   // The card's head: "Moon of Jupiter", modelled, its place and size to verify; no size line from meta.json.
   const ss = SS.solarSystemAt(new Date('2026-12-05T00:00:00Z'));
@@ -8401,7 +8412,7 @@ await test('universe/moons: cards say what is real and what is to verify; marker
   const card = objectCard(ioMarker, null, { posM: ioMarker.posM });
   assert.equal(card.what, 'Moon of Jupiter');
   assert.equal(card.status, 'modelled');
-  assert.match(card.statusLine, /mean orbital elements .* to verify against NASA JPL; its size is to verify/);
+  assert.match(card.statusLine, /mean orbital elements about its planet, fitted to NASA JPL Horizons: approximate \(the note says how close\); its size is from NASA JPL\./);
   assert.equal(objectCard(ss.markers.find((m) => m.id === 'body:moon'), null, { posM: ss.positionsM.moon }).what, "Earth's moon", 'Earth\'s Moon unchanged');
   // Culling: nothing until the planet is MOON_PARENT_MIN_PX on screen; a small moon is a dimmed disc, never brighter than lit.
   assert.equal(M.moonGate(0.5), 0);
@@ -8617,6 +8628,53 @@ await test('Venus: its cloud deck by default (computed light; faint SIMULATED st
   // The note itself: with and without the map named.
   assert.match(venusCardNote({ view: 'surface', realOnly: false, named: false, surface: null, credits: [] }), /^Globe: Venus's cloud deck/, 'no map: the deck whatever the view');
   layer.dispose();
+});
+
+// ------------------------------------- the moons against JPL Horizons (v168) ---
+// js/universe/moons.js's elements, fitted to Horizons' places, replayed against a subset of those places
+// (tests/fixtures/universe-moons/horizons.json, run 47551622822's HV lines): the angles the cards state.
+
+await test('universe/moons: every moon within its card\'s bound of JPL Horizons 1990-2050; the bound is the measured worst, rounded up', async () => {
+  const M = await import('../js/universe/moons.js');
+  const fx = JSON.parse(readFileSync(new URL('./fixtures/universe-moons/horizons.json', import.meta.url), 'utf8'));
+  assert.match(fx.source, /run 47551622822/);
+  assert.equal(M.MOON_FIT_RUN, '47551622822');
+  const toDate = (jd) => new Date((jd - 2451545.0) * 86400000 + Date.UTC(2000, 0, 1, 12) - 69184);
+  const EPOCHS = [2451545.0, 2447892.5, 2461379.5, 2469807.5];
+  const worst = {};
+  for (const el of M.MOON_ELEMENTS) {
+    const rows = fx.places[el.id];
+    assert.ok(rows && rows.length >= 20, `${el.id}: places in the fixture`);
+    for (const jd of EPOCHS) assert.ok(rows.some((r) => Math.abs(r[0] - jd) < 1e-6), `${el.id}: the check's epoch ${jd} is in the fixture`);
+    let w = 0;
+    for (const [jd, x, y, z] of rows) {
+      const p = M.moonOffsetM(el, toDate(jd)).map((v) => v / 1000);
+      const r = Math.hypot(...p), R = Math.hypot(x, y, z);
+      const ang = Math.acos(Math.max(-1, Math.min(1, (p[0] * x + p[1] * y + p[2] * z) / r / R))) * 180 / Math.PI;
+      w = Math.max(w, ang);
+      assert.ok(Math.abs(r / R - 1) < 0.011, `${el.id} at JD ${jd}: distance off ${((r / R - 1) * 100).toFixed(2)}%`);
+      assert.ok(ang <= el.worstDeg + 0.01, `${el.id} at JD ${jd}: ${ang.toFixed(3)} degrees from Horizons, card bound ${el.worstDeg}`);
+    }
+    // The fixture holds each moon's worst place over all 782: the stated bound is what was measured, not padded.
+    assert.ok(w >= el.worstDeg - 0.01, `${el.id}: worst ${w.toFixed(3)} in the fixture, stated ${el.worstDeg}`);
+    worst[el.id] = w;
+    assert.ok(M.moonAccuracyDeg(el) >= el.worstDeg && M.moonAccuracyDeg(el) - el.worstDeg < 0.1 + 1e-9, `${el.id}: card bound rounded up`);
+  }
+  // The target: every moon within 10 degrees at the four epochs, most within 2; here all within 2.
+  assert.ok(Object.values(worst).every((w) => w < 2), JSON.stringify(worst));
+  console.log(`      worst angle from Horizons (fixture): ${Object.entries(worst).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(', ')}`);
+  // JPL's rows as printed, kept with each moon (the check compares them with the page): Laplace frames carry their pole, and
+  // the model's plane is that pole; the equatorial frames (Uranus, Neptune, Pluto) take the planet's.
+  for (const el of M.MOON_ELEMENTS) {
+    const t = el.table;
+    assert.ok(t.ephemeris && t.epoch === '2000-01-01.5 TDB' && ['laplace', 'equatorial'].includes(t.frame), el.id);
+    if (t.frame === 'laplace') assert.ok(t.ra === el.plane.raDeg && t.dec === el.plane.decDeg, `${el.id}: the plane is JPL's printed pole`);
+    else assert.ok(['uranus', 'neptune', 'pluto'].includes(el.parent) && t.ra === undefined, el.id);
+  }
+  // Mimas's and Tethys's resonant swing: the same period (about 71 years), opposite in sense.
+  const mi = M.moonElementsById('mimas').libration, te = M.moonElementsById('tethys').libration;
+  assert.ok(mi && te && Math.abs(mi.periodDays / te.periodDays - 1) < 0.01 && Math.abs(mi.periodDays / 365.25 - 71) < 1.5);
+  assert.ok(Math.abs(mi.ampDeg) > 40 && Math.abs(te.ampDeg) < 3 && Math.sign(mi.ampDeg) !== Math.sign(te.ampDeg));
 });
 
 // ------------------------------------------------------------- summary ---

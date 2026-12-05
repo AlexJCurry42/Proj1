@@ -398,7 +398,9 @@ export function objectCard(marker, info, { posM, cosmology = undefined, accuracy
     layer = 'earth_color';
   } else if (parentOf) {
     status = 'modelled';
-    statusLine = 'Modelled: its position at the time shown is computed from mean orbital elements about its planet: approximate, to verify against NASA JPL; its size is to verify.';
+    // moons.js: elements fitted to NASA JPL Horizons, each card stating how close (MOON_ELEMENTS[].worstDeg); bodies.js: sizes checked.
+    statusLine = 'Modelled: its position at the time shown is computed from mean orbital elements about its planet, fitted to NASA JPL Horizons: ' +
+      `approximate (the note says how close)${'verified' in body && body.verified ? '; its size is from NASA JPL' : '; its size is to verify'}.`;
     layer = '';
   } else if (body) {
     status = 'modelled';

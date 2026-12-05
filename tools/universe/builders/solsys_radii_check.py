@@ -86,12 +86,22 @@ def horizons_radius(horizons_id: str) -> tuple[dict, str]:
 
 
 def compare(body: dict, found: dict) -> bool:
-    """The app's mean radius within TOLERANCE of Horizons'; where Horizons gives three radii, the app's shapeKm too."""
-    if found["km"] is None or abs(body["radiusKm"] / found["km"] - 1) > TOLERANCE:
-        return False
-    if found["axes"] and body.get("shapeKm"):
-        return all(abs(mine / theirs - 1) <= TOLERANCE for mine, theirs in zip(body["shapeKm"], found["axes"]))
-    return True
+    """The app's mean radius within TOLERANCE of Horizons' (for three radii, of their volumetric mean).
+
+    The three radii themselves are not held to Horizons': the app draws pck00011's (IAU 2015), which
+    solsys_poles_check.py compares one by one, and Horizons may quote a newer solution (Phobos: Horizons
+    "13.1 x11.1 x9.3", pck00011 13.0 x 11.4 x 9.1; run 47551792829). axes_note() lists a difference.
+    """
+    return found["km"] is not None and abs(body["radiusKm"] / found["km"] - 1) <= TOLERANCE
+
+
+def axes_note(body: dict, found: dict) -> str:
+    """'' or how the app's three radii compare with the ones Horizons states (information, not a failure)."""
+    if not found["axes"] or not body.get("shapeKm"):
+        return ""
+    if all(abs(mine / theirs - 1) <= TOLERANCE for mine, theirs in zip(body["shapeKm"], found["axes"])):
+        return "  axes agree"
+    return f"  INFO axes: Horizons {found['axes']}, app {body['shapeKm']} (pck00011's, checked by solsys_poles_check.py)"
 
 
 def main() -> int:
@@ -104,7 +114,7 @@ def main() -> int:
                      "how": found["how"], "ok": ok, "horizons_line": found["line"]})
         shown = "not found" if km is None else f"{km:.2f}" if found["axes"] else f"{km:g}"
         print(f"  {'ok  ' if ok else 'FAIL'} {body['name']:<9} app {body['radiusKm']:>10,.4f} km  Horizons "
-              f"{shown:>10}  [{found['line']}]" + (f"  axes {found['axes']} app {body.get('shapeKm')}" if found["axes"] else ""))
+              f"{shown:>10}  [{found['line']}]" + axes_note(body, found))
         if km is None:
             # What Horizons printed instead, so that the next reading of the log needs no further run.
             for ln in radius_lines(text):

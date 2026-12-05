@@ -3,36 +3,38 @@
 // they are worth drawing. Pure maths, DOM-free and node-testable; the physical table (radii, IAU poles,
 // tints) is bodies.js MOON_BODIES, the drawing layers/bodies.js.
 //
-// ORBITS: mean orbital elements about the parent, NASA JPL Solar System Dynamics "Planetary Satellite
-// Mean Elements" (https://ssd.jpl.nasa.gov/sats/elem/), epoch J2000.0 (2000-01-01 12:00 TDB), each in
-// the reference plane JPL gives it: the moon's LOCAL LAPLACE PLANE, whose pole JPL states as a right
-// ascension and declination in the ICRF (MOON_ELEMENTS[].plane). JPL's convention (to verify on the
-// runner with the rest): the inclination is to that plane; the node is counted in that plane from the
-// plane's own ascending node on the ICRF equator (right ascension plane.raDeg + 90 degrees), the
-// argument of periapsis from the moon's node, the mean anomaly from periapsis. Over time the mean
-// anomaly runs at n, the argument of periapsis turns once in apsidePeriodYr (forward) and the node once
-// in nodePeriodYr (backward for a prograde orbit, forward for a retrograde one such as Triton's), where
-// JPL gives them and they were typed here (null: none applied; the check lists JPL's). Positions are geometric, ICRF (= the map's J2000 world frame), relative to the
-// parent's centre; solarsystem.js adds the parent's place.
-// Charon is the exception: JPL's table is not used. Pluto's prime meridian is by IAU definition the one
-// facing Charon (Archinal et al. 2018), so Charon is placed on Pluto's longitude 0 at its distance:
-// in Pluto's equator (the plane), along Pluto's W (bodies.js, already checked on a runner), a circle.
-//
-// NOT VERIFIED: every number here was typed from memory of JPL's table and carries `verified: false`;
-// tools/universe/builders/solsys_moons_check.py compares each one with JPL's page and each moon's place
-// with JPL Horizons on a runner and prints PASS/FAIL per number. Until it has passed, the cards say
-// "to verify". Mean elements leave out the moons' mutual pulls: along the orbit a moon can be off by
-// degrees, and Mimas (its swing in step with Tethys, about 44 degrees over 70 years) by tens of
-// degrees; the card says "position approximate".
-// A CROSS-CHECK of the two memories (unit tests): for a synchronous moon the IAU's W (bodies.js, typed from
-// memory of a different table) puts longitude 0 toward the parent, so the moon's place from these elements
-// should lie opposite the moon's own +X of the IAU frame. For the Galilean moons, Saturn's six inner large
-// moons and Triton they agree within 8 degrees (Charon exactly, by construction). For Phobos, Deimos,
-// Iapetus and Uranus's five they do NOT (14 to 170 degrees): one of the two memories is wrong for them;
-// those moons carry `phaseDoubt: true`, and their cards say where they are along the orbit is not yet known.
-// URANUS: its moons orbit the way Uranus turns, backwards about the IAU north pole (RA 257.311, Dec
-// -15.175; their IAU W runs backwards too), so their plane's pole here is the opposite one (RA 77.311,
-// Dec +15.175), the pole of their motion; how JPL's page states it is to verify.
+// ORBITS (v168). Each moon is a PRECESSING ELLIPSE about its parent: at `days` since J2000.0 (TDB, taken as TT)
+//   node = nodeDeg + nodeRateDegPerDay days, argument of periapsis = periDeg + periRateDegPerDay days,
+//   mean anomaly = meanAnomalyDeg + meanMotionDegPerDay days (+ libration: ampDeg sin(2 pi days / periodDays + phaseDeg)),
+// the inclination to a fixed reference plane whose pole is `plane` (RA, Dec, ICRF), the node counted in that plane
+// from the plane's own ascending node on the ICRF equator (right ascension of the pole + 90 degrees). That is the
+// convention of NASA JPL's "Planetary Satellite Mean Elements" (https://ssd.jpl.nasa.gov/sats/elem/sep.html; its
+// legend, as printed in run 47551622822: "node: longitude of the ascending node measured from the node of the
+// reference plane on the ICRF equator"; "i: inclination with respect to the reference plane").
+// WHERE THE NUMBERS COME FROM:
+// - `table`: JPL's row for the moon EXACTLY as the page prints it (ephemeris, frame, epoch, a, e, w, M, i, node, P,
+//   P apsis, P node, and for Laplace frames the plane's pole and tilt), copied from the raw rows the check printed
+//   (run 47551622822; the check compares every number with the page). It is what the card quotes (a, P).
+// - `plane`: the table's Laplace pole (printed to 0.1 degree) for Mars's, Jupiter's and Saturn's moons; for the
+//   tables JPL gives in the planet's EQUATORIAL frame (Uranus, Neptune, Pluto), the planet's pole: the IAU's
+//   (bodies.js; Archinal et al. 2018), for Uranus the pole of its moons' motion (RA 77.311, Dec +15.175), opposite
+//   the IAU north pole, as JPL's Uranian Laplace planes are stated (RA 77.3, Dec 15.2, tilt 180).
+// - the elements and rates: FITTED by least squares to JPL Horizons' geometric places of the moon from its parent's
+//   centre (ICRF), 782 per moon from 1990 to 2050 (every 30 days, and 25 points per window over 1.5 orbits from
+//   J2000 and from 2026-12-05), printed by tools/universe/builders/solsys_moons_check.py --dump in run 47551622822,
+//   with the plane held at the pole above, started from JPL's row. WHY NOT THE TABLE ALONE: placed from the table as
+//   printed (M run at 360 / P, the precessions at P apsis and P node in either sense), the moons are right at J2000
+//   for Mars, Jupiter, Uranus and Pluto (0.1 to 1 degree) but drift tens to 180 degrees within decades (P is
+//   printed to 4 to 6 digits: Phobos's 0.3187 days alone is off by hundreds of degrees over 25 years), and Saturn's
+//   SAT441 rows are 5 to 157 degrees from Horizons even at J2000. JPL's page itself warns that these mean elements
+//   "are not intended for ephemeris computation". Mimas and Tethys carry a LIBRATION term (their 2:1 resonance swings
+//   Mimas about 44 degrees and Tethys about 2 along their orbits, once in about 71 years), fitted with the rest.
+// - `worstDeg`: the largest angle, seen from the parent, between the place here and Horizons' over those 782 places
+//   (1990-2050), measured by tests/unit.mjs on a fixture of them (tests/fixtures/universe-moons, a subset)
+//   and over all of them by the check on a runner. The card states it rounded up. Outside 1990-2050 the error
+//   grows (Mimas's libration fitted over 60 years, the rates' small errors): the card says so.
+// Positions are geometric, ICRF (= the map's J2000 world frame), relative to the parent's centre; solarsystem.js
+// adds the parent's place.
 //
 // ROTATION: every one of these moons turns once per orbit, keeping one face to its parent (synchronous;
 // Hyperion, which tumbles, is not in scope). Its frame (synchronousFrame): +Z its IAU north pole
@@ -49,89 +51,141 @@ const deepFreeze = (o) => {
   return o;
 };
 
+/** The runner run whose log holds JPL's rows and Horizons' places these elements come from. */
+export const MOON_FIT_RUN = '47551622822';
+
 /** Where the numbers come from (keys of MOON_ELEMENTS[].source). */
 export const MOON_SOURCES = deepFreeze({
-  'jpl-sat-elem': { title: 'NASA JPL Solar System Dynamics: Planetary Satellite Mean Elements (epoch J2000.0, local Laplace plane)',
-    url: 'https://ssd.jpl.nasa.gov/sats/elem/sep.html', fields: 'a, e, w, M, i, node, n, P, Pw, Pnode, Laplace plane RA and Dec' },
-  'iau-pluto-w': { title: 'IAU WGCCRE (Archinal et al. 2018): Pluto\'s prime meridian faces Charon; Charon\'s distance from JPL\'s table',
-    url: 'https://doi.org/10.1007/s10569-017-9805-5', fields: 'Pluto alpha0, delta0, W (bodies.js); a' }
+  'jpl-sat-elem': { title: 'NASA JPL Solar System Dynamics: Planetary Satellite Mean Elements (the `table` rows, as printed)',
+    url: 'https://ssd.jpl.nasa.gov/sats/elem/sep.html', fields: 'ephemeris, frame, epoch, a, e, w, M, i, node, P, P apsis, P node, R.A., Dec., Tilt' },
+  'horizons-fit': { title: `Mean elements fitted to NASA JPL Horizons' places 1990-2050 (run ${MOON_FIT_RUN})`,
+    url: 'https://ssd.jpl.nasa.gov/horizons/', fields: 'a, e, i, node, w, M, their rates, Mimas\'s and Tethys\'s libration' }
 });
+
+/**
+ * @typedef {Object} MoonTableRow  JPL's row as printed (null: the page prints "-" or the column is not in its table)
+ * @property {string} ephemeris @property {'laplace' | 'equatorial' | 'ecliptic'} frame @property {string} epoch
+ * @property {number} a @property {number} e @property {number} w @property {number} M @property {number} i @property {number} node
+ * @property {number} P  days ("sidereal period" in JPL's legend)
+ * @property {number | null} Papsis @property {number | null} Pnode  years
+ * @property {number} [ra] @property {number} [dec] @property {number} [tilt]  the Laplace plane's pole, degrees (Laplace frames only)
+ */
 
 /**
  * @typedef {Object} MoonElements
  * @property {string} id      bodies.js MOON_BODIES id
  * @property {string} parent  the planet's (or Pluto's) bodies.js id
- * @property {{raDeg: number, decDeg: number, kind: 'laplace' | 'parent-equator'}} plane  the reference plane's pole, ICRF
- * @property {number} aKm     semi-major axis
+ * @property {{raDeg: number, decDeg: number, from: string}} plane  the reference plane's pole, ICRF
+ * @property {MoonTableRow} table  JPL's mean elements as printed
+ * @property {number} aKm     semi-major axis (fitted)
  * @property {number} e
- * @property {number} periDeg argument of periapsis w at the epoch
- * @property {number} meanAnomalyDeg  M at the epoch
  * @property {number} incDeg  to the reference plane
- * @property {number} nodeDeg from the reference plane's node on the ICRF equator
- * @property {number} nDegPerDay  mean motion
- * @property {number} periodDays  sidereal period P as JPL states it
- * @property {number | null} apsidePeriodYr  Pw (null: not given or not applied)
- * @property {number | null} nodePeriodYr    Pnode (null: not given or not applied)
- * @property {string} source  a key of MOON_SOURCES
- * @property {boolean} verified  false until solsys_moons_check.py has passed on a runner
- * @property {boolean} [phaseDoubt]  true: the elements and the IAU W disagree on where it is along its orbit (header)
+ * @property {number} nodeDeg from the reference plane's node on the ICRF equator, at J2000
+ * @property {number} periDeg argument of periapsis at J2000
+ * @property {number} meanAnomalyDeg  at J2000
+ * @property {number} meanMotionDegPerDay  the mean anomaly's rate
+ * @property {number} nodeRateDegPerDay
+ * @property {number} periRateDegPerDay
+ * @property {{ampDeg: number, periodDays: number, phaseDeg: number}} [libration]  added to the mean anomaly
+ * @property {number} worstDeg  measured: the largest angle from Horizons' place, 1990-2050
+ * @property {string} source  a key of MOON_SOURCES (the elements'; the table's is 'jpl-sat-elem')
+ * @property {boolean} verified  true: the elements were measured against Horizons' places from a runner (MOON_FIT_RUN)
  */
 
-/** Uranus's equator, the pole of its five large moons' motion (opposite the IAU north pole; see the header; to verify). */
-const URANUS_PLANE = { raDeg: 77.311, decDeg: 15.175, kind: /** @type {const} */ ('laplace') };
-/** Saturn's equator (to verify), the Laplace plane of its inner moons in JPL's table. */
-const SATURN_PLANE = { raDeg: 40.578, decDeg: 83.537, kind: /** @type {const} */ ('laplace') };
+/** The planets' poles for JPL's equatorial-frame tables (bodies.js rotation alpha0, delta0 at J2000; Uranus's reversed). */
+const URANUS_MOTION_POLE = { raDeg: 77.311, decDeg: 15.175, from: 'IAU Uranus pole, reversed (the moons\' motion)' };
+const NEPTUNE_POLE = { raDeg: 299.36, decDeg: 43.46, from: 'IAU Neptune pole (J2000, without its periodic term)' };
+const PLUTO_POLE = { raDeg: 132.993, decDeg: -6.163, from: 'IAU Pluto pole' };
 
 /** @type {readonly MoonElements[]} */
 export const MOON_ELEMENTS = deepFreeze(/** @type {MoonElements[]} */ ([
-  // Mars
-  { id: 'phobos', phaseDoubt: true, parent: 'mars', plane: { raDeg: 317.724, decDeg: 52.924, kind: 'laplace' }, aKm: 9375, e: 0.0151, periDeg: 150.247,
-    meanAnomalyDeg: 92.474, incDeg: 1.075, nodeDeg: 164.931, nDegPerDay: 1128.8444155, periodDays: 0.3189, apsidePeriodYr: 1.131, nodePeriodYr: 2.262 },
-  { id: 'deimos', phaseDoubt: true, parent: 'mars', plane: { raDeg: 316.700, decDeg: 53.564, kind: 'laplace' }, aKm: 23457, e: 0.0002, periDeg: 290.496,
-    meanAnomalyDeg: 296.230, incDeg: 1.788, nodeDeg: 339.600, nDegPerDay: 285.1618919, periodDays: 1.2624, apsidePeriodYr: 27.0, nodePeriodYr: 54.537 },
-  // Jupiter
-  { id: 'io', parent: 'jupiter', plane: { raDeg: 268.057, decDeg: 64.495, kind: 'laplace' }, aKm: 421800, e: 0.0040, periDeg: 49.1,
-    meanAnomalyDeg: 330.9, incDeg: 0.0, nodeDeg: 0.0, nDegPerDay: 203.4889538, periodDays: 1.769, apsidePeriodYr: 1.244, nodePeriodYr: 7.425 },
-  { id: 'europa', parent: 'jupiter', plane: { raDeg: 268.084, decDeg: 64.506, kind: 'laplace' }, aKm: 671100, e: 0.0094, periDeg: 45.0,
-    meanAnomalyDeg: 345.4, incDeg: 0.5, nodeDeg: 184.0, nDegPerDay: 101.3747235, periodDays: 3.551, apsidePeriodYr: 1.394, nodePeriodYr: 30.184 },
-  { id: 'ganymede', parent: 'jupiter', plane: { raDeg: 268.168, decDeg: 64.543, kind: 'laplace' }, aKm: 1070400, e: 0.0013, periDeg: 198.3,
-    meanAnomalyDeg: 324.8, incDeg: 0.2, nodeDeg: 58.5, nDegPerDay: 50.3176081, periodDays: 7.155, apsidePeriodYr: 63.549, nodePeriodYr: 137.733 },
-  { id: 'callisto', parent: 'jupiter', plane: { raDeg: 268.639, decDeg: 64.749, kind: 'laplace' }, aKm: 1882700, e: 0.0074, periDeg: 43.8,
-    meanAnomalyDeg: 87.4, incDeg: 0.3, nodeDeg: 309.1, nDegPerDay: 21.5710715, periodDays: 16.689, apsidePeriodYr: 227.984, nodePeriodYr: 577.009 },
-  // Saturn
-  { id: 'mimas', parent: 'saturn', plane: SATURN_PLANE, aKm: 185539, e: 0.0196, periDeg: 332.499, meanAnomalyDeg: 14.848, incDeg: 1.574,
-    nodeDeg: 173.027, nDegPerDay: 381.9944948, periodDays: 0.942, apsidePeriodYr: 0.493, nodePeriodYr: 0.986 },
-  { id: 'enceladus', parent: 'saturn', plane: SATURN_PLANE, aKm: 238042, e: 0.0047, periDeg: 0.076, meanAnomalyDeg: 199.686, incDeg: 0.003,
-    nodeDeg: 342.507, nDegPerDay: 262.7318978, periodDays: 1.370, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'tethys', parent: 'saturn', plane: SATURN_PLANE, aKm: 294672, e: 0.0001, periDeg: 45.202, meanAnomalyDeg: 243.367, incDeg: 1.091,
-    nodeDeg: 259.842, nDegPerDay: 190.6979109, periodDays: 1.888, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'dione', parent: 'saturn', plane: SATURN_PLANE, aKm: 377415, e: 0.0022, periDeg: 284.315, meanAnomalyDeg: 322.232, incDeg: 0.028,
-    nodeDeg: 290.415, nDegPerDay: 131.5349307, periodDays: 2.737, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'rhea', parent: 'saturn', plane: { raDeg: 40.578, decDeg: 83.537, kind: 'laplace' }, aKm: 527068, e: 0.0002, periDeg: 241.619,
-    meanAnomalyDeg: 179.781, incDeg: 0.333, nodeDeg: 351.042, nDegPerDay: 79.6900459, periodDays: 4.518, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'titan', parent: 'saturn', plane: { raDeg: 36.213, decDeg: 83.537, kind: 'laplace' }, aKm: 1221865, e: 0.0288, periDeg: 180.532,
-    meanAnomalyDeg: 163.310, incDeg: 0.306, nodeDeg: 28.060, nDegPerDay: 22.5769756, periodDays: 15.945, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'iapetus', phaseDoubt: true, parent: 'saturn', plane: { raDeg: 284.715, decDeg: 78.749, kind: 'laplace' }, aKm: 3560854, e: 0.0293, periDeg: 271.606,
-    meanAnomalyDeg: 201.789, incDeg: 8.298, nodeDeg: 81.105, nDegPerDay: 4.5379416, periodDays: 79.331, apsidePeriodYr: null, nodePeriodYr: null },
-  // Uranus
-  { id: 'miranda', phaseDoubt: true, parent: 'uranus', plane: URANUS_PLANE, aKm: 129846, e: 0.0013, periDeg: 68.312, meanAnomalyDeg: 311.330, incDeg: 4.338,
-    nodeDeg: 326.438, nDegPerDay: 254.6906892, periodDays: 1.413, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'ariel', phaseDoubt: true, parent: 'uranus', plane: URANUS_PLANE, aKm: 190929, e: 0.0012, periDeg: 115.349, meanAnomalyDeg: 39.481, incDeg: 0.041,
-    nodeDeg: 22.394, nDegPerDay: 142.8356681, periodDays: 2.520, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'umbriel', phaseDoubt: true, parent: 'uranus', plane: URANUS_PLANE, aKm: 265986, e: 0.0039, periDeg: 84.709, meanAnomalyDeg: 12.469, incDeg: 0.128,
-    nodeDeg: 33.485, nDegPerDay: 86.8688923, periodDays: 4.144, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'titania', phaseDoubt: true, parent: 'uranus', plane: URANUS_PLANE, aKm: 436298, e: 0.0011, periDeg: 284.400, meanAnomalyDeg: 24.614, incDeg: 0.079,
-    nodeDeg: 99.771, nDegPerDay: 41.3514316, periodDays: 8.706, apsidePeriodYr: null, nodePeriodYr: null },
-  { id: 'oberon', phaseDoubt: true, parent: 'uranus', plane: URANUS_PLANE, aKm: 583511, e: 0.0014, periDeg: 104.400, meanAnomalyDeg: 283.088, incDeg: 0.068,
-    nodeDeg: 279.771, nDegPerDay: 26.7394932, periodDays: 13.463, apsidePeriodYr: null, nodePeriodYr: null },
-  // Neptune (retrograde)
-  { id: 'triton', parent: 'neptune', plane: { raDeg: 299.456, decDeg: 43.414, kind: 'laplace' }, aKm: 354759, e: 0.0000, periDeg: 66.142,
-    meanAnomalyDeg: 352.257, incDeg: 156.865, nodeDeg: 177.608, nDegPerDay: 61.2572637, periodDays: 5.877, apsidePeriodYr: null, nodePeriodYr: 688.0 },
-  // Pluto: Charon on Pluto's prime meridian (see the header); its elements follow Pluto's IAU model.
-  { id: 'charon', parent: 'pluto', plane: { raDeg: 132.993, decDeg: -6.163, kind: 'parent-equator' }, aKm: 19591, e: 0, periDeg: 0,
-    meanAnomalyDeg: 302.695, incDeg: 0, nodeDeg: 0, nDegPerDay: 56.3625225, periodDays: 6.387, apsidePeriodYr: null, nodePeriodYr: null,
-    source: 'iau-pluto-w' }
-].map((m) => ({ source: 'jpl-sat-elem', verified: false, ...m }))));
+  // Mars (MAR099)
+  { id: 'phobos', parent: 'mars', plane: { raDeg: 317.7, decDeg: 52.9, from: 'table' },
+    table: { ephemeris: 'MAR099', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 9375.0, e: 0.015, w: 216.3, M: 189.7, i: 1.1, node: 169.2, P: 0.3187, Papsis: 1.1, Pnode: 2.3, ra: 317.7, dec: 52.9, tilt: 0.0 },
+    aKm: 9374.7, e: 0.015141, incDeg: 1.0741, nodeDeg: 169.2627, periDeg: 215.5404, meanAnomalyDeg: 190.2419,
+    meanMotionDegPerDay: 1128.409594549, nodeRateDegPerDay: -0.4357852122, periRateDegPerDay: 0.8710834348, worstDeg: 0.81 },
+  { id: 'deimos', parent: 'mars', plane: { raDeg: 316.6, decDeg: 53.5, from: 'table' },
+    table: { ephemeris: 'MAR099', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 23457.0, e: 0.0, w: 0.0, M: 205.0, i: 1.8, node: 54.3, P: 1.2625, Papsis: 0.0, Pnode: 56.2, ra: 316.6, dec: 53.5, tilt: 0.9 },
+    aKm: 23457.4, e: 0.000251, incDeg: 1.7947, nodeDeg: 55.2695, periDeg: 194.1468, meanAnomalyDeg: 10.0767,
+    meanMotionDegPerDay: 285.144072694, nodeRateDegPerDay: -0.0181611221, periRateDegPerDay: 0.0359666805, worstDeg: 0.36 },
+  // Jupiter (JUP365)
+  { id: 'io', parent: 'jupiter', plane: { raDeg: 268.1, decDeg: 64.5, from: 'table' },
+    table: { ephemeris: 'JUP365', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 421800.0, e: 0.004, w: 49.1, M: 330.9, i: 0.0, node: 0.0, P: 1.762732, Papsis: 1.333, Pnode: 0.0, ra: 268.1, dec: 64.5, tilt: 0.0 },
+    aKm: 421756, e: 0.000263, incDeg: 0.0038, nodeDeg: 307.9147, periDeg: 104.8364, meanAnomalyDeg: 327.1721,
+    meanMotionDegPerDay: 202.839267466, nodeRateDegPerDay: 0.0428411392, periRateDegPerDay: 0.6068487748, worstDeg: 0.525 },
+  { id: 'europa', parent: 'jupiter', plane: { raDeg: 268.1, decDeg: 64.5, from: 'table' },
+    table: { ephemeris: 'JUP365', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 671100.0, e: 0.009, w: 45.0, M: 345.4, i: 0.5, node: 184.0, P: 3.525463, Papsis: 1.394, Pnode: 30.202, ra: 268.1, dec: 64.5, tilt: 0.0 },
+    aKm: 670945.7, e: 0.000569, incDeg: 0.4623, nodeDeg: 183.937, periDeg: 45.0837, meanAnomalyDeg: 345.4505,
+    meanMotionDegPerDay: 100.687369798, nodeRateDegPerDay: -0.0326805755, periRateDegPerDay: 0.7200342493, worstDeg: 1.247 },
+  { id: 'ganymede', parent: 'jupiter', plane: { raDeg: 268.2, decDeg: 64.6, from: 'table' },
+    table: { ephemeris: 'JUP365', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 1070400.0, e: 0.001, w: 198.3, M: 324.8, i: 0.2, node: 58.5, P: 7.155588, Papsis: 68.301, Pnode: 137.812, ra: 268.2, dec: 64.6, tilt: 0.1 },
+    aKm: 1070437.1, e: 0.00186, incDeg: 0.2259, nodeDeg: 41.3987, periDeg: 244.5556, meanAnomalyDeg: 295.6987,
+    meanMotionDegPerDay: 50.312041559, nodeRateDegPerDay: -0.0059670402, periRateDegPerDay: 0.0115329492, worstDeg: 0.147 },
+  { id: 'callisto', parent: 'jupiter', plane: { raDeg: 268.7, decDeg: 64.8, from: 'table' },
+    table: { ephemeris: 'JUP365', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 1882700.0, e: 0.007, w: 43.8, M: 87.4, i: 0.3, node: 309.1, P: 16.69044, Papsis: 277.921, Pnode: 577.264, ra: 268.7, dec: 64.8, tilt: 0.4 },
+    aKm: 1882744, e: 0.007293, incDeg: 0.2235, nodeDeg: 300.0667, periDeg: 54.0728, meanAnomalyDeg: 86.2483,
+    meanMotionDegPerDay: 21.569282605, nodeRateDegPerDay: -0.0018386781, periRateDegPerDay: 0.0036287051, worstDeg: 0.053 },
+  // Saturn (SAT441)
+  { id: 'mimas', parent: 'saturn', plane: { raDeg: 40.6, decDeg: 83.5, from: 'table' },
+    table: { ephemeris: 'SAT441', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 186000.0, e: 0.02, w: 160.4, M: 275.3, i: 1.6, node: 66.2, P: 0.942422, Papsis: 0.493, Pnode: 0.986, ra: 40.6, dec: 83.5, tilt: 0.0 },
+    aKm: 185529.5, e: 0.019755, incDeg: 1.5729, nodeDeg: 172.9837, periDeg: 332.7581, meanAnomalyDeg: 14.2029,
+    meanMotionDegPerDay: 380.99371528, nodeRateDegPerDay: -0.999490567, periRateDegPerDay: 2.0003821002, libration: { ampDeg: -44.082, periodDays: 26019.3, phaseDeg: 320.73 }, worstDeg: 1.038 },
+  { id: 'enceladus', parent: 'saturn', plane: { raDeg: 40.6, decDeg: 83.5, from: 'table' },
+    table: { ephemeris: 'SAT441', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 238400.0, e: 0.005, w: 119.5, M: 57.0, i: 0.0, node: 0.0, P: 1.370218, Papsis: 2.916, Pnode: 0.0, ra: 40.6, dec: 83.5, tilt: 0.0 },
+    aKm: 238032.1, e: 0.0003, incDeg: 0.0024, nodeDeg: 204.0425, periDeg: 316.0659, meanAnomalyDeg: 22.1487,
+    meanMotionDegPerDay: 262.720376676, nodeRateDegPerDay: 1.1322556683, periRateDegPerDay: -1.1207357905, worstDeg: 1.005 },
+  { id: 'tethys', parent: 'saturn', plane: { raDeg: 40.6, decDeg: 83.5, from: 'table' },
+    table: { ephemeris: 'SAT441', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 295000.0, e: 0.001, w: 335.3, M: 0.0, i: 1.1, node: 273.0, P: 1.887802, Papsis: 0.005, Pnode: 4.982, ra: 40.6, dec: 83.5, tilt: 0.0 },
+    aKm: 294672.8, e: 0.000023, incDeg: 1.0919, nodeDeg: 259.742, periDeg: 354.8918, meanAnomalyDeg: 293.7758,
+    meanMotionDegPerDay: 190.70129949, nodeRateDegPerDay: -0.1978385037, periRateDegPerDay: 0.1944446173, libration: { ampDeg: 2.121, periodDays: 25985.8, phaseDeg: 320.63 }, worstDeg: 0.079 },
+  { id: 'dione', parent: 'saturn', plane: { raDeg: 40.6, decDeg: 83.5, from: 'table' },
+    table: { ephemeris: 'SAT441', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 377700.0, e: 0.002, w: 116.0, M: 212.0, i: 0.0, node: 0.0, P: 2.736916, Papsis: 11.698, Pnode: 0.0, ra: 40.6, dec: 83.5, tilt: 0.0 },
+    aKm: 377399, e: 0.000217, incDeg: 0.0034, nodeDeg: 222.6804, periDeg: 46.3014, meanAnomalyDeg: 267.9271,
+    meanMotionDegPerDay: 131.536534202, nodeRateDegPerDay: 4.2778869852, periRateDegPerDay: -4.2794908046, worstDeg: 0.297 },
+  { id: 'rhea', parent: 'saturn', plane: { raDeg: 40.6, decDeg: 83.5, from: 'table' },
+    table: { ephemeris: 'SAT441', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 527200.0, e: 0.001, w: 44.3, M: 31.5, i: 0.3, node: 133.7, P: 4.517503, Papsis: 33.939, Pnode: 35.775, ra: 40.6, dec: 83.5, tilt: 0.0 },
+    aKm: 527067.1, e: 0.000995, incDeg: 0.3273, nodeDeg: 350.8664, periDeg: 213.15, meanAnomalyDeg: 208.1518,
+    meanMotionDegPerDay: 79.688529854, nodeRateDegPerDay: -0.027673266, periRateDegPerDay: 0.0291890003, worstDeg: 0.079 },
+  { id: 'titan', parent: 'saturn', plane: { raDeg: 36.4, decDeg: 84.0, from: 'table' },
+    table: { ephemeris: 'SAT441', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 1221900.0, e: 0.029, w: 78.3, M: 11.7, i: 0.3, node: 78.6, P: 15.945448, Papsis: 346.68, Pnode: 687.37, ra: 36.4, dec: 84.0, tilt: 0.6 },
+    aKm: 1221865.3, e: 0.028701, incDeg: 0.3463, nodeDeg: 23.5554, periDeg: 184.622, meanAnomalyDeg: 163.551,
+    meanMotionDegPerDay: 22.575558392, nodeRateDegPerDay: -0.001318668, periRateDegPerDay: 0.0027360361, worstDeg: 0.034 },
+  { id: 'iapetus', parent: 'saturn', plane: { raDeg: 288.7, decDeg: 78.9, from: 'table' },
+    table: { ephemeris: 'SAT441', frame: 'laplace', epoch: '2000-01-01.5 TDB', a: 3561700.0, e: 0.028, w: 254.5, M: 74.8, i: 7.6, node: 86.5, P: 79.331002, Papsis: 1662.9, Pnode: 3130.302, ra: 288.7, dec: 78.9, tilt: 14.8 },
+    aKm: 3560843, e: 0.028428, incDeg: 7.5758, nodeDeg: 74.8214, periDeg: 276.5545, meanAnomalyDeg: 208.8882,
+    meanMotionDegPerDay: 4.537664606, nodeRateDegPerDay: -0.0003201289, periRateDegPerDay: 0.0006004441, worstDeg: 0.13 },
+  // Uranus (URA182)
+  { id: 'miranda', parent: 'uranus', plane: URANUS_MOTION_POLE,
+    table: { ephemeris: 'URA182', frame: 'equatorial', epoch: '2000-01-01.5 TDB', a: 129846.0, e: 0.001, w: 154.8, M: 73.0, i: 4.4, node: 100.9, P: 1.413479, Papsis: 8.939, Pnode: 17.787 },
+    aKm: 129828.8, e: 0.000238, incDeg: 4.4267, nodeDeg: 100.8563, periDeg: 51.6224, meanAnomalyDeg: 176.2916,
+    meanMotionDegPerDay: 254.693207309, nodeRateDegPerDay: -0.0554126018, periRateDegPerDay: 0.0528513267, worstDeg: 1.754 },
+  { id: 'ariel', parent: 'uranus', plane: URANUS_MOTION_POLE,
+    table: { ephemeris: 'URA182', frame: 'equatorial', epoch: '2000-01-01.5 TDB', a: 190929.0, e: 0.001, w: 9.6, M: 193.5, i: 0.0, node: 0.0, P: 2.520379, Papsis: 28.901, Pnode: 0.0 },
+    aKm: 190929, e: 0.000553, incDeg: 0.0089, nodeDeg: 103.1797, periDeg: 304.1383, meanAnomalyDeg: 155.7989,
+    meanMotionDegPerDay: 142.835987556, nodeRateDegPerDay: -0.0240005898, periRateDegPerDay: 0.0236630263, worstDeg: 0.27 },
+  { id: 'umbriel', parent: 'uranus', plane: URANUS_MOTION_POLE,
+    table: { ephemeris: 'URA182', frame: 'equatorial', epoch: '2000-01-01.5 TDB', a: 265986.0, e: 0.004, w: 183.4, M: 253.0, i: 0.1, node: 174.8, P: 4.144177, Papsis: 64.126, Pnode: 129.945 },
+    aKm: 265979.8, e: 0.00382, incDeg: 0.0712, nodeDeg: 188.4253, periDeg: 156.919, meanAnomalyDeg: 265.9106,
+    meanMotionDegPerDay: 86.860365075, nodeRateDegPerDay: -0.0085028266, periRateDegPerDay: 0.0170110504, worstDeg: 0.109 },
+  { id: 'titania', parent: 'uranus', plane: URANUS_MOTION_POLE,
+    table: { ephemeris: 'URA182', frame: 'equatorial', epoch: '2000-01-01.5 TDB', a: 436298.0, e: 0.002, w: 184.0, M: 68.1, i: 0.1, node: 29.5, P: 8.705869, Papsis: 579.928, Pnode: 1644.649 },
+    aKm: 436283.1, e: 0.001641, incDeg: 0.067, nodeDeg: 346.0379, periDeg: 238.9082, meanAnomalyDeg: 56.621,
+    meanMotionDegPerDay: 41.347643831, nodeRateDegPerDay: 0.0028495209, periRateDegPerDay: 0.0009215526, worstDeg: 0.197 },
+  { id: 'oberon', parent: 'uranus', plane: URANUS_MOTION_POLE,
+    table: { ephemeris: 'URA182', frame: 'equatorial', epoch: '2000-01-01.5 TDB', a: 583511.0, e: 0.002, w: 132.2, M: 143.6, i: 0.1, node: 76.8, P: 13.463237, Papsis: 158.604, Pnode: 192.798 },
+    aKm: 583450.3, e: 0.001388, incDeg: 0.1948, nodeDeg: 40.1851, periDeg: 139.7542, meanAnomalyDeg: 172.6267,
+    meanMotionDegPerDay: 26.737708873, nodeRateDegPerDay: -0.0017678768, periRateDegPerDay: 0.0035409623, worstDeg: 0.184 },
+  // Neptune (NEP098, retrograde)
+  { id: 'triton', parent: 'neptune', plane: NEPTUNE_POLE,
+    table: { ephemeris: 'NEP098', frame: 'equatorial', epoch: '2000-01-01.5 TDB', a: 354800.0, e: 0.0, w: 0.0, M: 63.0, i: 157.3, node: 177.7, P: 5.8792, Papsis: 675.2, Pnode: 299.4 },
+    aKm: 354759.1, e: 0.000127, incDeg: 156.8254, nodeDeg: 177.8682, periDeg: 77.0813, meanAnomalyDeg: 341.516,
+    meanMotionDegPerDay: 61.256141752, nodeRateDegPerDay: 0.0014340246, periRateDegPerDay: 0.0025527326, worstDeg: 0.008 },
+  // Pluto (PLU060)
+  { id: 'charon', parent: 'pluto', plane: PLUTO_POLE,
+    table: { ephemeris: 'PLU060', frame: 'equatorial', epoch: '2000-01-01.5 TDB', a: 19600.0, e: 0.0, w: 0.0, M: 304.1, i: 0.0, node: 0.0, P: 6.387222, Papsis: null, Pnode: null },
+    aKm: 19595.8, e: 0.000161, incDeg: 0.005, nodeDeg: 352.3588, periDeg: 162.9364, meanAnomalyDeg: 148.8257,
+    meanMotionDegPerDay: 56.362522545, nodeRateDegPerDay: 0.1205322422, periRateDegPerDay: -0.1205242197, worstDeg: 0.09 }
+].map((m) => ({ source: 'horizons-fit', verified: true, ...m }))));
 
 /** @param {string} id */
 export const moonElementsById = (id) => MOON_ELEMENTS.find((m) => m.id === id);
@@ -142,8 +196,11 @@ export const MOON_SYSTEMS = deepFreeze(MOON_ELEMENTS.reduce((/** @type {Record<s
   return out;
 }, {}));
 
+/** The years over which each moon's worstDeg was measured against Horizons. */
+export const MOON_CHECKED_YEARS = Object.freeze([1990, 2050]);
+
 /** TT - UTC since 2017 and J2000.0, as solarsystem.js iauAngles takes them. */
-const TT_MINUS_UTC_MS = 69184, J2000_MS = Date.UTC(2000, 0, 1, 12), DAY_MS = 86400000, YEAR_D = 365.25;
+const TT_MINUS_UTC_MS = 69184, J2000_MS = Date.UTC(2000, 0, 1, 12), DAY_MS = 86400000;
 const RAD = Math.PI / 180;
 
 /** Days of TT since J2000.0 at a Date (UTC). @param {Date} date */
@@ -173,18 +230,14 @@ export function planeAxes(raDeg, decDeg) {
 }
 
 /**
- * The elements at `days` since J2000 (degrees): the periapsis and node turned by their precession, and the moon's
- * mean longitude run on at n (n is taken as the SIDEREAL mean motion, as the IAU's W rate of these synchronous moons
- * is: the mean anomaly runs at n less the periapsis's and node's turn along the orbit, so precession moves the
- * ellipse, not the moon; to verify with the rest).
+ * The elements at `days` since J2000 (degrees): node, periapsis and mean anomaly run on at their rates, the
+ * mean anomaly with its libration where the moon has one (header).
  * @param {MoonElements} el @param {number} days
  */
 export function elementsAt(el, days) {
-  const retro = el.incDeg > 90 ? -1 : 1;
-  const dPeri = el.apsidePeriodYr ? 360 / (el.apsidePeriodYr * YEAR_D) * days : 0;
-  const dNode = el.nodePeriodYr ? -retro * 360 / (el.nodePeriodYr * YEAR_D) * days : 0;
-  return { aKm: el.aKm, e: el.e, incDeg: el.incDeg, periDeg: el.periDeg + dPeri, nodeDeg: el.nodeDeg + dNode,
-    meanAnomalyDeg: el.meanAnomalyDeg + el.nDegPerDay * days - dPeri - retro * dNode };
+  const lib = el.libration ? el.libration.ampDeg * Math.sin(2 * Math.PI * days / el.libration.periodDays + el.libration.phaseDeg * RAD) : 0;
+  return { aKm: el.aKm, e: el.e, incDeg: el.incDeg, periDeg: el.periDeg + el.periRateDegPerDay * days,
+    nodeDeg: el.nodeDeg + el.nodeRateDegPerDay * days, meanAnomalyDeg: el.meanAnomalyDeg + el.meanMotionDegPerDay * days + lib };
 }
 
 /**
@@ -297,10 +350,14 @@ export function moonPoint(truePx, gate) {
 /** "1,821.5" @param {number} x @param {number} [digits] */
 const num = (x, digits = 0) => x.toLocaleString('en-GB', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
+/** The card's bound on a moon's place: its measured worstDeg rounded UP to a tenth of a degree. @param {MoonElements} el */
+export const moonAccuracyDeg = (el) => Math.max(0.1, Math.ceil(el.worstDeg * 10 - 1e-9) / 10);
+
 /**
- * A moon's card lines: its parent, size, orbit, rotation, accuracy and what its globe is. Every value
- * from the tables is marked "to verify" until its table is verified (solsys_moons_check.py,
- * solsys_radii_check.py, solsys_poles_check.py on a runner).
+ * A moon's card lines: its parent, size, orbit, rotation, accuracy and what its globe is. A value not checked
+ * on a runner is marked "to verify" (MOON_BODIES[].verified: the mean radius against Horizons,
+ * solsys_radii_check.py; the axes against pck00011, solsys_poles_check.py; MOON_ELEMENTS[].verified: the
+ * orbit and place, solsys_moons_check.py).
  * @param {{name: string, radiusKm: number, shapeKm: readonly number[], verified?: boolean}} body  bodies.js MOON_BODIES entry
  * @param {MoonElements} el
  * @param {{name: string, equatorialRadiusKm: number}} parent
@@ -312,14 +369,14 @@ export function moonCardNote(body, el, parent) {
   const size = triaxial
     ? `Size: ${num(a, 1)} x ${num(b, 1)} x ${num(c, 1)} km${sizeTv}, drawn as that ellipsoid, its long axis toward ${parent.name}.`
     : `Radius: ${num(body.radiusKm, body.radiusKm < 1000 ? 1 : 0)} km${sizeTv}.`;
-  const days = el.periodDays, retro = el.incDeg > 90;
-  const orbit = `Orbit: about ${num(el.aKm)} km from ${parent.name}'s centre (${num(el.aKm / parent.equatorialRadiusKm, 1)} ${parent.name} radii), ` +
+  const days = el.table.P, retro = el.incDeg > 90, aKm = el.table.a;
+  const orbit = `Orbit: about ${num(aKm)} km from ${parent.name}'s centre (${num(aKm / parent.equatorialRadiusKm, 1)} ${parent.name} radii), ` +
     `once every ${days < 2 ? `${num(days * 24, 1)} hours` : `${num(days, 2)} days`}${retro ? `, backwards (retrograde), tilted about ${num(el.incDeg)} degrees` : ''}${orbitTv}.`;
   const turn = `It turns once per orbit, keeping one face to ${parent.name} (synchronous); its slight rocking is not drawn.`;
-  const where = el.source === 'iau-pluto-w'
-    ? `Position: on ${parent.name}'s prime meridian, which by definition faces it; approximate (to verify).`
-    : el.phaseDoubt ? 'Position: where it is along its orbit is not yet known (two sources typed here disagree; to be checked against NASA JPL); its orbit is approximate.'
-    : 'Position approximate: computed from mean orbital elements, it can be off by degrees along its orbit, and some moons by more over decades (to be checked against NASA JPL).';
+  const [from, to] = MOON_CHECKED_YEARS;
+  const where = `Position approximate: from mean orbital elements fitted to NASA JPL Horizons, within ${num(moonAccuracyDeg(el), 1)} degrees ` +
+    `of Horizons' place ${from}-${to}${el.verified ? '' : ' (to verify)'}${el.libration ? ', its resonant swing along the orbit included' : ''}; ` +
+    'further off before and after those years.';
   const globe = 'Globe: size and position real; surface not drawn yet (a flat illustrative tint). Lit by the Sun; eclipsed by nothing: shadows of planets and moons are not drawn.';
   return `Moon of ${parent.name}. ${size} ${orbit} ${turn} ${where} ${globe}`;
 }

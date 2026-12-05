@@ -1,28 +1,34 @@
 #!/usr/bin/env python3
 """Are the map's moons where it says? js/universe/moons.js against NASA JPL.
 
-The map places the planets' large moons from mean orbital elements about their
-parent (js/universe/moons.js MOON_ELEMENTS), every number TYPED FROM MEMORY of
-JPL's table and flagged `verified: false`. This check does two things on a
-runner (the sandbox cannot reach JPL):
+The map places the planets' large moons from precessing-ellipse mean elements
+about their parent (js/universe/moons.js MOON_ELEMENTS): fitted to JPL Horizons'
+places 1990-2050 (run 47551622822), each moon carrying JPL's own mean-element
+row as the page prints it (`table`) and the worst angle from Horizons measured
+over those years (`worstDeg`, which its card states). This check, on a runner
+(the sandbox cannot reach JPL):
 
-1. ELEMENTS, number by number, against JPL Solar System Dynamics' page
-   "Planetary Satellite Mean Elements" (PINNED below: SEP_URL; its sha1 is "to
-   verify": the probe prints it): a, e, w, M, i, node, n, P, Pw, Pnode and the
-   Laplace plane's RA and Dec of each moon, PASS/FAIL per number within
-   TOLERANCES. A precession period the app leaves out (null) is listed as INFO
-   with JPL's value. Charon is placed by Pluto's IAU prime meridian (moons.js
-   header), so only its a and P are compared.
-2. POSITIONS against JPL Horizons (geometric state vectors of each moon from
-   its parent's centre, ICRF), at EPOCHS: the angle between the app's place and
-   Horizons' (PASS within POSITION_TOL_DEG, the "position approximate" the
-   cards state; the measured worst per moon is printed so the card can say it)
-   and the distance (within DISTANCE_TOL of Horizons').
+1. TABLE, number by number: each moon's `table` against JPL Solar System
+   Dynamics' page "Planetary Satellite Mean Elements" (SEP_URL; its sha1 as
+   fetched in run 47548328353 is SEP_SHA1): ephemeris, frame, epoch, a, e, w, M,
+   i, node, P, P apsis, P node and, for Laplace frames, the pole's R.A., Dec.
+   and Tilt, each EXACTLY as printed (TABLE_TOL), and for a Laplace frame the
+   model's plane against the printed pole. The page's columns are named by its
+   header row and the frame, epoch and ephemeris by the lines just above each
+   table ("mean orbital elements referred to the local Laplace planes / Epoch:
+   2000-01-01.5 TDB / Ephemeris: / MAR099 / [ table legend ]").
+2. PLACES against JPL Horizons (geometric state vectors of each moon from its
+   parent's centre, ICRF), matched to the epochs by their Julian date: at EPOCHS,
+   and with --series at the 782 places per moon (1990-2050) the elements were
+   fitted to. PASS when the angle seen from the parent is within the moon's
+   card bound (worstDeg, + CARD_SLACK_DEG for the rounding of the HV lines) and
+   POSITION_TOL_DEG, and the distance within DISTANCE_TOL.
 
-  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py            # both checks (a runner)
-  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --probe    # what the page holds: size, sha1, moons, columns
-  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --dump     # both, and the page's text and raw
-      rows, and Horizons' places 1990-2050 (HV lines: the source of tests/fixtures/universe-moons/horizons.json)
+  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py            # table and the four epochs (a runner)
+  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --series   # and the 782 places per moon, 1990-2050
+  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --probe    # what the page holds: size, sha1, moons' rows
+  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --dump     # --series, and the page's text and raw
+      rows, and Horizons' places (HV lines: the source of tests/fixtures/universe-moons/horizons.json)
   PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --from-file PAGE.html --no-horizons   # offline
 
 Licence: JPL's pages and Horizons are works of the US government (NASA/JPL-
@@ -50,24 +56,19 @@ from tools.universe.builders.solsys_adapter import out_dir, write_json
 ROOT = Path(__file__).resolve().parents[3]
 MOONS_JS = ROOT / "js" / "universe" / "moons.js"
 SEP_URL = "https://ssd.jpl.nasa.gov/sats/elem/sep.html"
-SEP_SHA1 = "to verify"
+# As fetched by runs 47548328353 and 47551622822 (5 Dec 2026); a different hash is printed, not failed: JPL updates the page.
+SEP_SHA1 = "17f2831098dc456272b4c694ef54e339b5a0b39e"
 AU_KM = 149597870.7
 
-# Per field: (kind, tolerance). "rel": |app / jpl - 1|; "abs": |app - jpl|; "deg": the angle difference mod 360.
-TOLERANCES = {
-    "a": ("rel", 5e-4), "e": ("abs", 5e-4), "w": ("deg", 0.05), "M": ("deg", 0.05), "i": ("deg", 0.05),
-    "node": ("deg", 0.05), "n": ("rel", 1e-7), "P": ("rel", 1e-3), "Pw": ("rel", 5e-3), "Pnode": ("rel", 5e-3),
-    "ra": ("deg", 0.01), "dec": ("deg", 0.01),
-}
-# The app's field for each of JPL's columns.
-APP_FIELD = {"a": "aKm", "e": "e", "w": "periDeg", "M": "meanAnomalyDeg", "i": "incDeg", "node": "nodeDeg",
-             "n": "nDegPerDay", "P": "periodDays", "Pw": "apsidePeriodYr", "Pnode": "nodePeriodYr"}
-# How JPL's page heads its columns (lower case, footnote marks stripped), as far as known: "to verify" with the rest.
+# The table's numbers are copied as printed: any difference is a FAIL.
+TABLE_TOL = 1e-9
+TABLE_NUMBERS = ("a", "e", "w", "M", "i", "node", "P", "Papsis", "Pnode", "ra", "dec", "tilt")
+TABLE_WORDS = ("ephemeris", "frame", "epoch")
+# How JPL's page heads its columns (run 47551622822: "Satellite | Code | a (km) | e | ω (deg) | M (deg) | i (deg) |
+# node (deg) | P (days) | P apsis (yr) | P node (yr) | R.A. (deg) | Dec. (deg) | Tilt (deg) | Ref."), units stripped.
 HEADER_NAMES = {
-    "a": ("a", "a (km)", "semi-major axis"), "e": ("e", "ecc"), "w": ("w", "omega", "argument of periapsis", "peri"),
-    "M": ("m", "mean anomaly"), "i": ("i", "inc", "inclination"), "node": ("node", "long. node", "longitude of the node"),
-    "n": ("n", "mean motion"), "P": ("p", "period", "p (days)"), "Pw": ("pw", "p w", "periapsis precession"),
-    "Pnode": ("pnode", "p node", "node precession"), "ra": ("ra", "r.a.", "laplace ra"), "dec": ("dec", "dec.", "laplace dec"),
+    "a": ("a",), "e": ("e",), "w": ("ω", "w"), "M": ("m",), "i": ("i",), "node": ("node",), "P": ("p",),
+    "Papsis": ("p apsis",), "Pnode": ("p node",), "ra": ("r.a.",), "dec": ("dec.",), "tilt": ("tilt",),
 }
 NAIF_PARENT = {"mars": "499", "jupiter": "599", "saturn": "699", "uranus": "799", "neptune": "899", "pluto": "999"}
 NAIF_MOON = {"phobos": "401", "deimos": "402", "io": "501", "europa": "502", "ganymede": "503", "callisto": "504",
@@ -78,12 +79,14 @@ NAIF_MOON = {"phobos": "401", "deimos": "402", "io": "501", "europa": "502", "ga
 EPOCHS = (2451545.0, 2447892.5, 2461379.5, 2469807.5)
 POSITION_TOL_DEG = 10.0
 DISTANCE_TOL = 0.02
+# The card's bound is measured on the HV lines (km to 3 decimals): a place may differ by this much more.
+CARD_SLACK_DEG = 0.01
 
 
 # ------------------------------------------------------------------ the app --
 
 def app_moons() -> list[dict]:
-    """moons.js MOON_ELEMENTS (the table as the app holds it)."""
+    """moons.js MOON_ELEMENTS (as the app holds them)."""
     script = "import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(m.MOON_ELEMENTS)))"
     done = subprocess.run(["node", "-e", script, MOONS_JS.as_uri()], capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
@@ -91,15 +94,15 @@ def app_moons() -> list[dict]:
     return json.loads(done.stdout)
 
 
-def app_offsets_km(jds: tuple[float, ...]) -> dict[str, list[list[float]]]:
-    """Each moon's place from its parent's centre (km, ICRF) at each Julian date (TDB, taken as TT), as the app computes it."""
+def app_offsets_km(jds_by_moon: dict[str, list[float]]) -> dict[str, list[list[float]]]:
+    """Each moon's place from its parent's centre (km, ICRF) at each of its Julian dates (TDB, taken as TT), as the app computes it."""
     script = (
-        "import(process.argv[1]).then((m) => { const jds = JSON.parse(process.argv[2]); const out = {};"
-        " for (const el of m.MOON_ELEMENTS) out[el.id] = jds.map((jd) => m.moonOffsetM(el,"
+        "const fs = require('fs'); import(process.argv[1]).then((m) => { const want = JSON.parse(fs.readFileSync(0, 'utf8')); const out = {};"
+        " for (const el of m.MOON_ELEMENTS) out[el.id] = (want[el.id] || []).map((jd) => m.moonOffsetM(el,"
         " new Date((jd - 2451545.0) * 86400000 + Date.UTC(2000, 0, 1, 12) - 69184)).map((x) => x / 1000));"
         " process.stdout.write(JSON.stringify(out)); })")
-    done = subprocess.run(["node", "-e", script, MOONS_JS.as_uri(), json.dumps(list(jds))],
-                          capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["node", "-e", script, MOONS_JS.as_uri()], input=json.dumps(jds_by_moon),
+                          capture_output=True, text=True, timeout=120)
     if done.returncode != 0:
         raise SystemExit(f"node could not compute the app's places: {done.stderr[-600:]}")
     return json.loads(done.stdout)
@@ -113,12 +116,7 @@ def _cells(row_html: str) -> list[str]:
 
 
 def _header_key(text: str) -> str | None:
-    if text.strip() in ("ω", "ϖ"):   # omega, varpi: the argument of periapsis
-        return "w"
-    if text.strip() == "Ω":                # capital Omega: the node
-        return "node"
-    t = re.sub(r"\s*\((km|deg|days?|yr|years?|deg/day|deg/d)\)", "", text.lower()).strip()
-    t = re.sub(r"[\*†‡\[\]0-9]+$", "", t).strip()
+    t = re.sub(r"\s*\((km|deg|days?|yr|years?)\)", "", text.strip().lower()).strip()
     for key, names in HEADER_NAMES.items():
         if t in names:
             return key
@@ -126,34 +124,45 @@ def _header_key(text: str) -> str | None:
 
 
 def _number(text: str) -> float | None:
-    m = re.search(r"[-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?", text.replace(",", ""))
-    return float(m.group(0)) if m else None
+    """A cell's number; None for JPL's "-" (not given) or an empty cell."""
+    m = re.fullmatch(r"\s*([-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)\s*", text.replace(",", ""))
+    return float(m.group(1)) if m else None
 
 
-def parse_page(page: str) -> dict[str, dict[str, float]]:
-    """Every satellite row of the page: lower-case name -> {column key: value}, columns named by the last header row seen."""
-    out: dict[str, dict[str, float]] = {}
-    columns: list[str | None] = []
-    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, flags=re.S | re.I):
-        cells = _cells(row)
-        if not cells:
-            continue
-        keys = [_header_key(c) for c in cells]
-        if sum(k is not None for k in keys) >= 5:
-            columns = keys
-            continue
-        if not columns or len(cells) < 4:
-            continue
-        first = re.match(r"\s*([A-Za-z]+)", cells[0])
-        name = first.group(1).lower() if first else ""
-        values = {}
-        for key, cell in zip(columns, cells):
-            if key is not None:
-                v = _number(cell)
-                if v is not None:
-                    values[key] = v
-        if name and values:
-            out.setdefault(name, values)
+def _table_context(before: str) -> dict[str, str | None]:
+    """Frame, epoch and ephemeris from the lines JPL prints above a table."""
+    frame = ("laplace" if "Laplace" in before else "equatorial" if "equatorial" in before
+             else "ecliptic" if "ecliptic" in before else None)
+    epoch = re.search(r"Epoch:\s*(\S+ TDB)", before)
+    eph = re.search(r"Ephemeris:\s*(?:/\s*)?([A-Z]{3}\d{3}|DE\d+/LE\d+)", before)
+    return {"frame": frame, "epoch": epoch.group(1) if epoch else None, "ephemeris": eph.group(1) if eph else None}
+
+
+def parse_page(page: str) -> dict[str, dict]:
+    """Every satellite row of the page: lower-case name -> {column key: value, frame, epoch, ephemeris}.
+    The first row of a name wins (Puck is in two of Uranus's tables)."""
+    out: dict[str, dict] = {}
+    for t in re.finditer(r"<table[^>]*>(.*?)</table>", page, flags=re.S | re.I):
+        before = " / ".join(_visible_text(page[max(0, t.start() - 2000):t.start()]).splitlines()[-6:])
+        ctx = _table_context(before)
+        columns: list[str | None] = []
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", t.group(1), flags=re.S | re.I):
+            cells = _cells(row)
+            if not cells:
+                continue
+            keys = [_header_key(c) for c in cells]
+            if sum(k is not None for k in keys) >= 5:
+                columns = keys
+                continue
+            if not columns or len(cells) < 4:
+                continue
+            name = cells[0].strip().lower()
+            values: dict = dict(ctx)
+            for key, cell in zip(columns, cells):
+                if key is not None:
+                    values[key] = _number(cell)
+            if re.fullmatch(r"[a-z]+", name):
+                out.setdefault(name, values)
     return out
 
 
@@ -199,37 +208,6 @@ def dump_page(page: str, wanted: set[str], cap: int = 24000) -> None:
                 print(f"  ANY  t{k}: " + " | ".join(cells))
 
 
-def _differ(kind: str, mine: float, theirs: float) -> float:
-    if kind == "rel":
-        return abs(mine / theirs - 1) if theirs else abs(mine)
-    if kind == "deg":
-        return abs((mine - theirs + 180) % 360 - 180)
-    return abs(mine - theirs)
-
-
-def compare_elements(app: list[dict], page: dict[str, dict[str, float]]) -> list[dict]:
-    """One row per number: moon, field, app, jpl, verdict (PASS, FAIL, INFO: JPL gives it, the app not; NONE: neither; MISSING)."""
-    rows = []
-    for el in app:
-        theirs = page.get(el["id"])
-        fields = ("a", "P") if el.get("source") == "iau-pluto-w" else tuple(TOLERANCES)
-        for key in fields:
-            kind, tol = TOLERANCES[key]
-            mine = el["plane"]["raDeg"] if key == "ra" else el["plane"]["decDeg"] if key == "dec" else el.get(APP_FIELD[key])
-            jv = None if theirs is None else theirs.get(key)
-            if jv is None and mine is None and theirs is not None:
-                verdict, diff = "NONE", None     # neither gives it (a precession period)
-            elif jv is None:
-                verdict, diff = "MISSING", None
-            elif mine is None:
-                verdict, diff = "INFO", None
-            else:
-                diff = _differ(kind, mine, jv)
-                verdict = "PASS" if diff <= tol else "FAIL"
-            rows.append({"moon": el["id"], "field": key, "app": mine, "jpl": jv, "diff": diff, "tolerance": tol, "verdict": verdict})
-    return rows
-
-
 # ---------------------------------------------------------------- Horizons --
 
 def _horizons_rows_km(text: str) -> dict[float, list[float]]:
@@ -259,6 +237,12 @@ def horizons_offsets_km(moon: str, parent: str, jds: tuple[float, ...]) -> list[
 DUMP_START, DUMP_STOP, DUMP_STEP = "1990-01-01", "2050-01-01", "30 d"
 DENSE_FROM = (2451545.0, 2461379.5)
 DENSE_POINTS, DENSE_PER_PERIOD = 25, 16
+# The orbital periods (days) the dense windows were stepped by in run 47551622822, kept so that --series asks
+# Horizons for the very places the elements were fitted to (and finds them in the runner's cache).
+DENSE_PERIOD_DAYS = {
+    "phobos": 0.3189, "deimos": 1.2624, "io": 1.769, "europa": 3.551, "ganymede": 7.155, "callisto": 16.689, "mimas": 0.942,
+    "enceladus": 1.37, "tethys": 1.888, "dione": 2.737, "rhea": 4.518, "titan": 15.945, "iapetus": 79.331, "miranda": 1.413,
+    "ariel": 2.52, "umbriel": 4.144, "titania": 8.706, "oberon": 13.463, "triton": 5.877, "charon": 6.387}
 
 
 def horizons_series_km(moon: str, parent: str, period_days: float) -> list[tuple[float, list[float]]]:
@@ -281,12 +265,49 @@ def compare_position(mine: list[float], theirs: list[float]) -> tuple[float, flo
     return math.degrees(math.acos(max(-1.0, min(1.0, dot / (ra * rb))))), abs(ra / rb - 1)
 
 
+def compare_elements(app: list[dict], page: dict[str, dict]) -> list[dict]:
+    """One row per value of each moon's `table`: verdict PASS (as printed), FAIL, NONE (neither gives it: JPL's "-"),
+    MISSING (the moon or the value is not on the page). For a Laplace frame also the model's plane against the printed pole."""
+    rows = []
+    for el in app:
+        theirs = page.get(el["id"])
+        mine_t = el.get("table") or {}
+        for key in TABLE_WORDS + TABLE_NUMBERS:
+            mine = mine_t.get(key)
+            jv = None if theirs is None else theirs.get(key)
+            if theirs is None:
+                verdict, diff = "MISSING", None
+            elif jv is None and mine is None:
+                verdict, diff = "NONE", None
+            elif jv is None or mine is None:
+                verdict, diff = "FAIL", None
+            elif key in TABLE_WORDS:
+                verdict, diff = ("PASS" if mine == jv else "FAIL"), None
+            else:
+                diff = abs(mine - jv)
+                verdict = "PASS" if diff <= TABLE_TOL else "FAIL"
+            rows.append({"moon": el["id"], "field": key, "app": mine, "jpl": jv, "diff": diff, "tolerance": TABLE_TOL, "verdict": verdict})
+        if theirs is not None and theirs.get("frame") == "laplace":
+            for key, field in (("ra", "raDeg"), ("dec", "decDeg")):
+                mine, jv = el["plane"][field], theirs.get(key)
+                diff = None if jv is None else abs(mine - jv)
+                rows.append({"moon": el["id"], "field": f"plane {key}", "app": mine, "jpl": jv, "diff": diff, "tolerance": TABLE_TOL,
+                             "verdict": "PASS" if diff is not None and diff <= TABLE_TOL else "FAIL"})
+    return rows
+
+
+def judge_place(el: dict, angle: float, dist: float) -> bool:
+    """Within the card's bound (worstDeg, + CARD_SLACK_DEG), the check's limit, and the distance's."""
+    return angle <= min(POSITION_TOL_DEG, el["worstDeg"] + CARD_SLACK_DEG) and dist <= DISTANCE_TOL
+
+
 # ------------------------------------------------------------------- main --
 
 def probe(page_bytes: bytes) -> None:
     page = page_bytes.decode("utf-8", "replace")
     parsed = parse_page(page)
-    print(f"{SEP_URL}: {len(page_bytes):,} bytes, sha1 {hashlib.sha1(page_bytes).hexdigest()} (pinned: {SEP_SHA1})")
+    sha1 = hashlib.sha1(page_bytes).hexdigest()
+    print(f"{SEP_URL}: {len(page_bytes):,} bytes, sha1 {sha1} ({'as pinned' if sha1 == SEP_SHA1 else f'pinned {SEP_SHA1}: the page has changed'})")
     print("licence: NASA/JPL-Caltech, a US government work; used to check numbers, nothing published")
     print(f"satellite rows: {len(parsed)}")
     wanted = {el['id'] for el in app_moons()}
@@ -300,9 +321,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--probe", action="store_true", help="list what the page holds and stop")
     ap.add_argument("--from-file", type=Path, help="read JPL's page from this file instead of the network")
-    ap.add_argument("--no-horizons", action="store_true", help="skip the positions against Horizons")
+    ap.add_argument("--no-horizons", action="store_true", help="skip the places against Horizons")
+    ap.add_argument("--series", action="store_true", help="also compare the 782 places per moon 1990-2050 the elements were fitted to")
     ap.add_argument("--dump", action="store_true",
-                    help="also print the page's text and the app's moons' raw rows, and Horizons' places 1990-2050 (HV lines)")
+                    help="--series, and print the page's text and raw rows and Horizons' places (HV lines)")
     args = ap.parse_args(argv)
     try:
         page_bytes = args.from_file.read_bytes() if args.from_file else http.fetch(SEP_URL, "jpl-sat-elem-sep", max_age_hours=24 * 7)
@@ -312,51 +334,63 @@ def main(argv: list[str] | None = None) -> int:
     if args.probe:
         probe(page_bytes)
         return 0
+    sha1 = hashlib.sha1(page_bytes).hexdigest()
+    print(f"{SEP_URL}: {len(page_bytes):,} bytes, sha1 {sha1} ({'as pinned' if sha1 == SEP_SHA1 else 'NOT the pinned page: JPL changed it'})")
     app = app_moons()
     if args.dump:
-        print(f"{SEP_URL}: {len(page_bytes):,} bytes, sha1 {hashlib.sha1(page_bytes).hexdigest()}")
         dump_page(page_bytes.decode("utf-8", "replace"), {el["id"] for el in app})
     page = parse_page(page_bytes.decode("utf-8", "replace"))
     rows = compare_elements(app, page)
     for r in rows:
-        print(f"  {r['verdict']:<7} {r['moon']:<9} {r['field']:<5} app {r['app']!s:>12}  JPL {r['jpl']!s:>12}"
-              + (f"  diff {r['diff']:.6g} (tol {r['tolerance']:g})" if r["diff"] is not None else ""))
+        print(f"  {r['verdict']:<7} {r['moon']:<9} {r['field']:<9} app {r['app']!s:>16}  JPL {r['jpl']!s:>16}")
     failed = [r for r in rows if r["verdict"] in ("FAIL", "MISSING")]
-    positions = []
+    positions, series_rows = [], []
     if not args.no_horizons:
-        mine_all = app_offsets_km(EPOCHS)
+        theirs_all, series_all = {}, {}
         for el in app:
             try:
-                theirs = horizons_offsets_km(el["id"], el["parent"], EPOCHS)
+                theirs_all[el["id"]] = horizons_offsets_km(el["id"], el["parent"], EPOCHS)
+                if args.series or args.dump:
+                    series_all[el["id"]] = horizons_series_km(el["id"], el["parent"], DENSE_PERIOD_DAYS.get(el["id"], el["table"]["P"]))
             except (http.FetchError, jpl.JplFormatError) as err:
                 print(f"Horizons did not answer for {el['id']}; not retried further: {err}")
                 return 2
+        mine_all = app_offsets_km({el["id"]: list(EPOCHS) for el in app})
+        mine_series = app_offsets_km({k: [jd for jd, _ in v] for k, v in series_all.items()}) if series_all else {}
+        for el in app:
             worst = 0.0
-            for jd, mine, th in zip(EPOCHS, mine_all[el["id"]], theirs):
+            for jd, mine, th in zip(EPOCHS, mine_all[el["id"]], theirs_all[el["id"]]):
                 angle, dist = compare_position(mine, th)
-                ok = angle <= POSITION_TOL_DEG and dist <= DISTANCE_TOL
+                ok = judge_place(el, angle, dist)
                 worst = max(worst, angle)
                 positions.append({"moon": el["id"], "jd": jd, "angle_deg": angle, "distance_rel": dist, "verdict": "PASS" if ok else "FAIL"})
-                print(f"  {'PASS' if ok else 'FAIL':<7} {el['id']:<9} place at JD {jd}: {angle:.3f} degrees from Horizons, distance off {dist:.2%}")
-            print(f"  worst for {el['id']}: {worst:.3f} degrees (the card's 'position approximate')")
-            if args.dump:
-                try:
-                    series = horizons_series_km(el["id"], el["parent"], el["periodDays"])
-                except (http.FetchError, jpl.JplFormatError) as err:
-                    print(f"Horizons did not answer the series for {el['id']}; not retried further: {err}")
-                    return 2
-                # HV moon jd_tdb x y z: km from the parent's centre, ICRF, geometric (Horizons, VEC_CORR NONE).
-                for jd, (x, y, z) in series:
-                    print(f"HV {el['id']} {jd:.6f} {x:.3f} {y:.3f} {z:.3f}")
-        failed += [p for p in positions if p["verdict"] == "FAIL"]
+                print(f"  {'PASS' if ok else 'FAIL':<7} {el['id']:<9} place at JD {jd}: {angle:.3f} degrees from Horizons "
+                      f"(card: within {el['worstDeg']}), distance off {dist:.2%}")
+            print(f"  worst for {el['id']} at the four epochs: {worst:.3f} degrees")
+            if el["id"] in series_all:
+                angles = [compare_position(m, th) for m, (_jd, th) in zip(mine_series[el["id"]], series_all[el["id"]])]
+                s_worst = max(a for a, _ in angles)
+                s_dist = max(d for _, d in angles)
+                ok = judge_place(el, s_worst, s_dist)
+                rms = math.sqrt(sum(a * a for a, _ in angles) / len(angles))
+                series_rows.append({"moon": el["id"], "places": len(angles), "worst_deg": s_worst, "rms_deg": rms,
+                                    "distance_rel": s_dist, "verdict": "PASS" if ok else "FAIL"})
+                print(f"  {'PASS' if ok else 'FAIL':<7} {el['id']:<9} {len(angles)} places 1990-2050: worst {s_worst:.3f} degrees "
+                      f"(card: within {el['worstDeg']}), rms {rms:.3f}, distance off at most {s_dist:.2%}")
+                if args.dump:
+                    # HV moon jd_tdb x y z: km from the parent's centre, ICRF, geometric (Horizons, VEC_CORR NONE).
+                    for jd, (x, y, z) in series_all[el["id"]]:
+                        print(f"HV {el['id']} {jd:.6f} {x:.3f} {y:.3f} {z:.3f}")
+        failed += [p for p in positions + series_rows if p["verdict"] == "FAIL"]
     write_json(out_dir() / "solsys_moons_check.json", {
-        "page": SEP_URL, "page_sha1": hashlib.sha1(page_bytes).hexdigest(), "tolerances": TOLERANCES,
+        "page": SEP_URL, "page_sha1": sha1, "table_tolerance": TABLE_TOL, "card_slack_deg": CARD_SLACK_DEG,
         "position_tol_deg": POSITION_TOL_DEG, "distance_tol": DISTANCE_TOL, "epochs_jd_tdb": EPOCHS,
-        "elements": rows, "positions": positions})
+        "elements": rows, "positions": positions, "series": series_rows})
     if failed:
         print(f"FAILED: {len(failed)} numbers or places (see above)")
         return 1
-    print(f"all {len(rows)} numbers{'' if args.no_horizons else f' and {len(positions)} places'} agree with JPL")
+    print(f"all {len(rows)} table values{'' if args.no_horizons else f' and {len(positions)} places'}"
+          f"{f' and {len(series_rows)} moons over 1990-2050' if series_rows else ''} agree with JPL")
     return 0
 
 

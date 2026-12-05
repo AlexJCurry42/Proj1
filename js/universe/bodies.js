@@ -131,17 +131,20 @@ export const BODIES = deepFreeze(/** @type {Body[]} */ ([
 /**
  * @typedef {Body & {parent: string, shapeKm: readonly number[], synchronous: true, verified: boolean, rotation: RotationModel}} MoonBody
  *   parent: its planet's id; shapeKm: the three radii a >= b >= c (a toward the parent, c along the pole);
- *   verified: false until solsys_radii_check.py and solsys_poles_check.py have passed with it on a runner
+ *   verified: true once solsys_radii_check.py and solsys_poles_check.py have passed with it on a runner
  */
 
 /**
  * THE LARGE ROUND MOONS (BODIES-PLAN item 16), and Phobos and Deimos (small and irregular: drawn as the
  * ellipsoids of their three radii). Their orbits are js/universe/moons.js. Kept apart from BODIES (the
  * planets' tile stream lists BODIES' ids); bodyById finds both.
- * SIZES: the IAU report's three radii (Archinal et al. 2018, as NAIF's pck00011.tpc gives them) and the
- * mean radius, ALL TYPED FROM MEMORY, NOT YET VERIFIED (verified: false): solsys_radii_check.py (the mean
- * radius against Horizons) and solsys_poles_check.py (the three radii, the pole, W's constant and rate
- * against pck00011.tpc) read this table too; the cards say "to verify" until both have passed.
+ * SIZES: the IAU report's three radii (Archinal et al. 2018), VERIFIED against NAIF's pck00011.tpc with the
+ * poles and W (solsys_poles_check.py, run 47548670169: all 20 agree), and the mean radius, VERIFIED against the
+ * one JPL Horizons states (solsys_radii_check.py, run 47551792829: every moon within 0.5%; Tethys's 531 km,
+ * the three radii's mean, failed and is now Horizons' "Mean Radius (km) = 536.3 +- 1.5"). Where Horizons gives
+ * three radii (Phobos "13.1 x11.1 x9.3", Deimos, Miranda, Ariel) it is their mean that is compared; Phobos's
+ * axes there are a newer solution than pck00011's 13.0 x 11.4 x 9.1, which are drawn (the poles check's).
+ * The cards say "to verify" for a moon whose `verified` is false.
  * FRAMES: synchronous (moons.js synchronousFrame): the pole from the IAU model here (alpha0, delta0, with
  * the periodic terms kept that the check's bound needs: Triton's pole swings by 32 degrees, Mimas's by 14),
  * longitude 0 toward the parent. W (the IAU prime meridian) is listed for the check (its rate must be the
@@ -174,7 +177,7 @@ export const MOON_BODIES = deepFreeze(/** @type {MoonBody[]} */ ([
       periodic: { alpha0: [[13.56, 177.40, -36505.5]], delta0: [[-1.53, 177.40, -36505.5]] } }],
   ['enceladus', 'Enceladus', 'saturn', '602', [256.6, 251.4, 248.3], 252.1, [0.9, 0.9, 0.9],
     { alpha0: [40.66, -0.036], delta0: [83.52, -0.004], w: [6.32, 262.7318996] }],
-  ['tethys', 'Tethys', 'saturn', '603', [538.4, 528.3, 526.3], 531.0, [0.8, 0.8, 0.78],
+  ['tethys', 'Tethys', 'saturn', '603', [538.4, 528.3, 526.3], 536.3, [0.8, 0.8, 0.78],
     { alpha0: [40.66, -0.036], delta0: [83.52, -0.004], w: [8.95, 190.6979085],
       periodic: { alpha0: [[9.66, 300.00, -7225.9]], delta0: [[-1.09, 300.00, -7225.9]] } }],
   ['dione', 'Dione', 'saturn', '604', [563.4, 561.3, 559.6], 561.4, [0.72, 0.71, 0.69],
@@ -212,7 +215,7 @@ export const MOON_BODIES = deepFreeze(/** @type {MoonBody[]} */ ([
     { alpha0: [132.993, 0], delta0: [-6.163, 0], w: [122.695, 56.3625225] }]
 ].map(([id, name, parent, horizonsId, shapeKm, radiusKm, tint, rotation]) => ({
   id, name, kind: 'moon', parent, horizonsId, shapeKm, radiusKm, tint, rotation,
-  equatorialRadiusKm: /** @type {number[]} */ (shapeKm)[0], polarRadiusKm: /** @type {number[]} */ (shapeKm)[2], synchronous: true, verified: false
+  equatorialRadiusKm: /** @type {number[]} */ (shapeKm)[0], polarRadiusKm: /** @type {number[]} */ (shapeKm)[2], synchronous: true, verified: true
 }))));
 
 /**

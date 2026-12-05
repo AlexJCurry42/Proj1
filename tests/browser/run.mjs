@@ -10389,7 +10389,7 @@ await scenario('universe map: the planets\' moons: the Galilean four in a line t
     const J = P.jupiter, RJ = 71492e3, fromEarth = unit(sub([0, 0, 0], J));
     d = await setView(J, fromEarth, distFor(1.95e9, 0.85 * H / 2));
     const jp = await project(J);
-    const want = { io: 5.9, europa: 9.39, ganymede: 14.97, callisto: 26.33 };   // a / Jupiter's equatorial radius (moons.js a; to verify)
+    const want = { io: 5.9, europa: 9.39, ganymede: 14.97, callisto: 26.33 };   // a / Jupiter's equatorial radius (moons.js; JPL's a)
     const pts = {};
     for (const id of Object.keys(want)) {
       const rJ = Math.hypot(...sub(P[id], J)) / RJ;
@@ -10436,7 +10436,7 @@ await scenario('universe map: the planets\' moons: the Galilean four in a line t
     assert(d.layers.bodies.moons.orbits.some((o) => o.id === 'titan'), 'Titan\'s orbit line shows');
     await shoot('saturn-system', await read());
 
-    // 4. A tap on Io (named once Jupiter is near) opens its card: Moon of Jupiter, modelled, to verify.
+    // 4. A tap on Io (named once Jupiter is near) opens its card: Moon of Jupiter, modelled, how close to Horizons.
     d = await setView(J, unit(fromEarth.map((x, k) => 0.9 * x + 0.3 * [g.rot.jupiter[6], g.rot.jupiter[7], g.rot.jupiter[8]][k])), distFor(1.95e9, 0.85 * H / 2));
     await shoot('jupiter-four', await read());
     const io = d.marks.find((m) => m.id === 'body:io');
@@ -10445,7 +10445,7 @@ await scenario('universe map: the planets\' moons: the Galilean four in a line t
     await page.mouse.click(rect.x + io.x, rect.y + io.y);
     d = await universeDebug(page);
     assert(d.card.open && d.card.id === 'body:io' && d.card.title === 'Io', `the tap opens Io's card: ${JSON.stringify(d.card)}`);
-    for (const want2 of ['Moon of Jupiter', 'Radius: 1,821 km (to verify)', 'Jupiter radii', 'Position approximate', 'surface not drawn yet', 'eclipsed by nothing', 'Modelled']) {
+    for (const want2 of ['Moon of Jupiter', 'Radius: 1,821 km.', 'Jupiter radii', 'Position approximate: from mean orbital elements fitted to NASA JPL Horizons, within 0.6 degrees', 'surface not drawn yet', 'eclipsed by nothing', 'Modelled']) {
       assert(d.card.text.includes(want2), `Io's card says "${want2}": ${d.card.text}`);
     }
     assert(!/discover/i.test(d.card.text), 'no unsourced discovery line');
@@ -10678,6 +10678,39 @@ await scenario('universe map: Venus: its cloud deck by default (no tile asked fo
     await page.evaluate(() => window.__map.universeSetRealOnly(false));
     assert(tileRequests.length === before, 'nothing more asked for once the clouds are back');
     assert(tileRequests.every((p) => p.startsWith('/universe/tiles/venus/')) && tileRequests.filter((p) => p === '/universe/tiles/venus/index.json').length === 1, `only Venus's, its index once: ${tileRequests.slice(0, 4)}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await ctx.close(); }
+});
+
+await scenario('universe map: the moons\' places as this engine computes them agree with JPL Horizons within each card\'s bound; Mimas\'s card says how close', async () => {
+  // v168: moons.js's elements fitted to Horizons (run 47551622822); the fixture holds a subset of those places, the
+  // card's bound (worstDeg) was measured over all of them. Computed by the page's own module, in this engine.
+  const fx = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe-moons/horizons.json'), 'utf8'));
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 600, height: 400 }, deviceScaleFactor: 1, beforeGoto: routeUniverseFixture });
+  try {
+    const r = await page.evaluate(async (places) => {
+      const M = await import('./js/universe/moons.js');
+      const { bodyById } = await import('./js/universe/bodies.js');
+      const out = {};
+      for (const el of M.MOON_ELEMENTS) {
+        let worst = 0, over = 0;
+        for (const [jd, x, y, z] of places[el.id]) {
+          const p = M.moonOffsetM(el, new Date((jd - 2451545.0) * 86400000 + Date.UTC(2000, 0, 1, 12) - 69184)).map((v) => v / 1000);
+          const c = (p[0] * x + p[1] * y + p[2] * z) / Math.hypot(...p) / Math.hypot(x, y, z);
+          const a = Math.acos(Math.max(-1, Math.min(1, c))) * 180 / Math.PI;
+          worst = Math.max(worst, a);
+          if (a > el.worstDeg + 0.01) over++;
+        }
+        out[el.id] = { worst, over, bound: el.worstDeg };
+      }
+      const mimas = bodyById('mimas');
+      return { out, card: M.moonCardNote(mimas, M.moonElementsById('mimas'), bodyById('saturn')) };
+    }, fx.places);
+    console.log(`      worst angle from Horizons on ${ENGINE}: ${Object.entries(r.out).map(([k, v]) => `${k} ${v.worst.toFixed(2)}`).join(', ')}`);
+    for (const [id, v] of Object.entries(r.out)) assert(v.over === 0 && v.worst < 2, `${id}: ${v.worst.toFixed(3)} degrees from Horizons, card bound ${v.bound}`);
+    assert(Object.keys(r.out).length === 20, 'all twenty moons');
+    assert(/within 1\.1 degrees of Horizons' place 1990-2050, its resonant swing along the orbit included/.test(r.card), `Mimas's card: ${r.card}`);
+    assert(!/to verify/.test(r.card), `nothing left to verify on Mimas's card: ${r.card}`);
     assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   } finally { await ctx.close(); }
 });
