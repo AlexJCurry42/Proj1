@@ -8,14 +8,13 @@ Read first, in this order: `docs/STATUS.md` (the truth, 40 lines max), the dated
 of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands, WebKit install),
 `docs/handoff/wip/README.md`.
 
-## State on 5 December 2026 (second chat of the day)
-- Live: v135 (`06aeb74`), deployed. Live check 47463960257 FAILED on WebKit ("Target crashed" on load;
-  Chromium passed). A second live check was dispatched at ~02:05 UTC and NOT read: see item 1.
-- Development: v139. Since v135: WebKit trap handling, IAU frames and shapes for every body (verified on a
-  runner), cube-sphere tile maths, Saturn's rings (first version), Milky Way view fix. Last green Checks: v138
-  (`9530eda`). Read Checks on the v139 tip once before anything else.
-- The owner asked for PHOTOREAL Sun, Earth, Moon, planets and Pluto, NOW: rulings, architecture and the
-  15-item list are in `docs/handoff/BODIES-PLAN.md`. Read it after STATUS.md.
+## State on 5 December 2026 (third chat of the day)
+- Live branch: v139 (`52651ad`), pushed on the owner's word, green on that commit. Checks on the live branch
+  were still running and Pages had NOT deployed when this chat ended; the live check is NOT dispatched.
+- Development: v143 (`4410685` or later). v140 governor null guard, v141 rings second pass (owner: "The rings
+  look good"), v142 Saturn's globe stand-in, v143 Milky Way spiral. No Checks run has finished on v140-v143.
+- This session may push to development (owner, 5 Dec). The owner allowed a third engineer once, by "now".
+- Read `docs/handoff/BODIES-PLAN.md` after STATUS.md. No engineer is running; nothing is in wip/.
 
 ## The owner's rules
 1. Stay under ~150k tokens; near it, update STATUS.md, HANDOFF.md and this file and ask for a new chat. One
@@ -37,14 +36,19 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 10. Whenever you need something from the owner, ask with multiple-choice options.
 
 ## Next items, in order (the owner's choices)
-1. Read the newest live-check.yml run and Checks on the development tip; tell the owner. If WebKit crashed
-   on the live site again, ask the owner at once (multiple choice): revert live to v134 by a revert commit, or
-   fix forward; have a Haiku agent read the job log (tests/live-check.mjs line 40) for what loaded before the crash. Ask (multiple choice) whether
-   v139 goes live once green.
-2. Two engineers at once: (a) Saturn's rings second pass, (b) Milky Way spiral disc: both as written in
-   STATUS.md "Next items" 1 and 2, with the owner's verdicts quoted there. Pictures to the owner early.
-3. Ask the owner (multiple choice) the scope of the moons (BODIES-PLAN item 16).
-4. Then bodies item 4, 5 and the rest of STATUS.md "Next items".
+1. Read Checks on the development tip and on the live branch. When "pages build and deployment" has completed
+   for `52651ad`, dispatch live-check.yml on the live branch and read it; a WebKit crash goes to the owner at
+   once (multiple choice: revert commit or fix forward).
+2. Ring radii (small, one engineer): rings.js differs from the NSSDC page (STATUS "Now"); set them to the page,
+   make rings.py page_rows match one number per line, re-run `--check-boundaries` on universe-dev.yml. The
+   wrong edges are live in v139; tell the owner when fixed.
+3. Ask the owner (multiple choice): his view of Saturn's globe (v142) and the Milky Way spiral (v143) pictures;
+   whether v143 goes live once green; a second pass on the globe stand-in (soft swirling hexagon, turbulent
+   ribbon, storms) now or after a real map. Asked once about the stand-in at the end of chat 3: not answered.
+4. Real Saturn map: the Commons probe (run 47468309678, search 'Saturn global map Cassini') found only Jupiter
+   and moon maps. Try other searches (globes.py --probe) or a NASA PIA product; pin title, sha1, longitude.
+5. Bodies item 4 (tile stream), then 5 (first sharp Earth and Moon: the owner asked about these), then moons
+   (scope decided: BODIES-PLAN item 16), then the rest of STATUS.md "Next items".
 
 ## Waiting on the owner (remind, do not work around)
 Require "All checks passed" on the live branch (Settings > Branches); Pages source = GitHub Actions

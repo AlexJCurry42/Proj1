@@ -18,7 +18,7 @@ Written by the project-manager session when the owner moved to a new chat. Read 
 
 ## 1. Where the two branches stand
 > **5 December 2026: sections 1 to 3 below are history. `docs/STATUS.md` is the truth; the next manager's
-> opening brief is `docs/handoff/NEXT-CHAT.md`.** Live is v135 (`06aeb74`); development is v139; the photoreal bodies plan is `docs/handoff/BODIES-PLAN.md`. Quirks learned:
+> opening brief is `docs/handoff/NEXT-CHAT.md`.** Live is v139 (`52651ad`); development is v143; the photoreal bodies plan is `docs/handoff/BODIES-PLAN.md`. Quirks learned:
 > engineer worktrees start on an old commit (brief them to check out the development branch first); a new
 > js module must be added to sw.js SHELL and jsconfig.json "files" at merge; the dev-run log carries
 > pictures as base64 between BEGIN-BASE64/END-BASE64 lines (`--log-images`);
@@ -29,7 +29,7 @@ Written by the project-manager session when the owner moved to a new chat. Read 
 > universe-build run uploads nothing, so `reuse_runs` cannot reuse it; a publish run commits to the branch, so
 > pull before the next push; engineers' `git commit` is refused by the permission check (the owner's standing
 > word: the manager reviews the diff, commits it, and says so); engineers' worktrees die with the session, so
-> unfinished work is saved as a patch under `docs/handoff/wip/`; dispatch the live check only after "pages build
+> unfinished work is saved as a patch under `docs/handoff/wip/`; an engineer's patch is diffed against ITS base, so apply with `git apply --3way` and, in tests/unit.mjs and tests/browser/run.mjs, keep both appended blocks and restore the `});` between them; dispatch the live check only after "pages build
 > and deployment" has completed.
 
 - **Live** = `claude/deep-sky-atlas-81s2ak` (default branch; GitHub Pages deploys every push): commit
