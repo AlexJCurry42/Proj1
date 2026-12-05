@@ -172,27 +172,47 @@ def test_source_is_pinned_from_runner_reads(monkeypatch):
 
 DAY, PREV = "2025-06-21", "2025-06-20"
 OCEAN, WHITE, DESERT = (20, 40, 90), (240, 240, 240), (210, 170, 110)
+GLINT, CYAN = (230, 232, 236), (30, 200, 220)
+TERRA, AQUA, NOAA20 = bc.GIBS_LAYERS[0], bc.COMPANION_LAYERS[0], bc.COMPANION_LAYERS[1]
+B721 = bc.ICE_LAYER
 
 
-def fake_earth(lon, lat, date):
-    """RGBA of a made-up mosaic: ocean; a cloud disc at 30 E 10 N; a desert; snow on an ice sheet (50..30 W,
-    65..80 N); a swath gap 100..80 W on the day (where the day before has a cloud band at 0..10 N); the polar
-    night south of 70 S on both days."""
+def fake_earth(lon, lat, date, layer=TERRA):
+    """RGBA of a made-up mosaic of `layer` (true colour, or 7-2-1 where ice is cyan): ocean; a cloud disc at 30 E
+    10 N; a desert; an ice sheet (50..30 W, 65..80 N) with, on the day, a cloud over it (45..35 W, 70..75 N) in
+    Terra's pictures; Terra's swath gap 100..80 W on the day (the others, and Terra the day before, see a cloud band
+    at 0..10 N there); sun glint (bright, colourless) in Terra's day picture at 60..70 E and in Aqua's at
+    100..110 E, within 30 degrees of the equator; cloud north of 80 N and no data north of 87 N (the pole cap); the
+    polar night south of 70 S on both days."""
+    swir = "Bands721" in layer
+    terra = layer in (TERRA, B721)
     rgba = np.zeros(lon.shape + (4,), np.uint8)
-    rgba[...] = (*OCEAN, 255)
-    rgba[(lon > 0) & (lon < 20) & (lat > 15) & (lat < 30)] = (*DESERT, 255)
-    rgba[(lon > -50) & (lon < -30) & (lat > 65) & (lat < 80)] = (250, 250, 250, 255)
+    rgba[...] = (*((5, 5, 20) if swir else OCEAN), 255)
+    rgba[(lon > 0) & (lon < 20) & (lat > 15) & (lat < 30)] = (*((200, 170, 150) if swir else DESERT), 255)
+    rgba[(lon > -50) & (lon < -30) & (lat > 65) & (lat < 80)] = (*(CYAN if swir else (250, 250, 250)), 255)
+    band = (lon > -100) & (lon < -80) & (lat > 0) & (lat < 10)
     if date == DAY:
         rgba[_sep(lon, lat, 30, 10) <= 10] = (*WHITE, 255)
-        rgba[(lon > -100) & (lon < -80)] = 0
+        if terra:
+            rgba[(lon > -45) & (lon < -35) & (lat > 70) & (lat < 75)] = (*WHITE, 255)
+            rgba[(lon > 60) & (lon < 70) & (np.abs(lat) < 30)] = (*GLINT, 255)
+            rgba[(lon > -100) & (lon < -80)] = 0
+        else:
+            rgba[band] = (*WHITE, 255)
+        if layer == AQUA:
+            rgba[(lon > 100) & (lon < 110) & (np.abs(lat) < 30)] = (*GLINT, 255)
     elif date == PREV:
-        rgba[(lon > -100) & (lon < -80) & (lat > 0) & (lat < 10)] = (*WHITE, 255)
+        rgba[band] = (*WHITE, 255)
+    if date in (DAY, PREV):
+        rgba[lat > 80] = (*WHITE, 255)
+        rgba[lat > 87] = 0
     rgba[lat < -70] = 0
     return rgba
 
 
 def fake_gibs(calls, status=200):
-    """An opener answering GIBS GetMap requests from fake_earth (PNG with alpha), counting the calls."""
+    """An opener answering GIBS GetMap requests from fake_earth (PNG with alpha), counting the calls; a layer whose
+    name holds NOPE gets WMS's XML error (as a missing layer does)."""
     import urllib.parse
 
     def opener(url, timeout, max_bytes):
@@ -200,13 +220,15 @@ def fake_gibs(calls, status=200):
         if status != 200:
             return status, {"retry-after": "60"}, b""
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        if "NOPE" in q["LAYERS"]:
+            return 200, {"content-type": "text/xml"}, b"<ServiceExceptionReport>no such layer</ServiceExceptionReport>"
         lat0, lon0, lat1, lon1 = map(float, q["BBOX"].split(","))
         w, h = int(q["WIDTH"]), int(q["HEIGHT"])
         lon = lon0 + (np.arange(w) + 0.5) / w * (lon1 - lon0)
         lat = lat1 - (np.arange(h) + 0.5) / h * (lat1 - lat0)
         lo, la = np.meshgrid(lon, lat)
         buf = io.BytesIO()
-        Image.fromarray(fake_earth(lo, la, q["TIME"]), "RGBA").save(buf, "PNG")
+        Image.fromarray(fake_earth(lo, la, q["TIME"], q["LAYERS"]), "RGBA").save(buf, "PNG")
         return 200, {"content-type": "image/png"}, buf.getvalue()
     return opener
 
@@ -219,6 +241,11 @@ def colour_map(w=1024, h=512):
 def _at(cover, lon, lat):
     h, w = cover.shape[:2]
     return float(cover[int((90 - lat) / 180 * h), int((lon + 180) / 360 * w), 0])
+
+
+def _zone(lat0, lat1):
+    """The share (percent) of the sphere between two latitudes."""
+    return 100 * abs(np.sin(np.radians(lat1)) - np.sin(np.radians(lat0))) / 2
 
 
 def test_wms_requests_and_pieces():
@@ -254,36 +281,68 @@ def test_cover_rule_and_no_data():
 def test_fetch_gibs_derives_fills_and_counts(tmp_path, monkeypatch):
     monkeypatch.setenv("UNIVERSE_CACHE", str(tmp_path / "cache"))
     calls, lines = [], []
-    layer = bc.GIBS_LAYERS[0]
-    cover, source, extra = bc.fetch_gibs(Report(), layer=layer, date=DAY, colour=colour_map(), opener=fake_gibs(calls),
+    cover, source, extra = bc.fetch_gibs(Report(), layer=TERRA, date=DAY, colour=colour_map(), opener=fake_gibs(calls),
                                          sleep=lambda s: None, width=1024, piece=256, log=lines.append)
-    assert len(calls) == 16 and all("TIME=2025-06-2" in u for u in calls)    # 8 pieces, the day and the day before
+    # 6 pictures of 8 pieces: Terra true colour and 7-2-1 of the day and the day before, Aqua and NOAA-20 of the day
+    assert len(calls) == 48 and all("TIME=2025-06-2" in u for u in calls)
+    for lay, n in ((TERRA, 16), (B721, 16), (AQUA, 8), (NOAA20, 8)):
+        assert sum(f"LAYERS={lay}&" in u for u in calls) == n, lay
     assert cover.shape == (512, 1024, 1)
-    assert _at(cover, 30, 10) == 1.0                  # the cloud
+    assert _at(cover, 30, 10) == 1.0                  # the cloud, in every picture
     assert _at(cover, 10, 20) == 0.0                  # the desert: bright but coloured
     assert _at(cover, 150, 0) == 0.0                  # the sea
-    assert _at(cover, -90, 5) == 1.0                  # the gap, filled from the day before (its cloud band)
-    assert _at(cover, -90, 40) == 0.0                 # the gap, filled: clear that day
-    assert _at(cover, -40, 72) == 0.0                 # snow on the ice sheet: masked by the colour map
-    assert _at(cover, 0, -80) == 0.0                  # the polar night: no data, shown clear
-    assert extra["nodata_percent"] == pytest.approx(100 * (1 - np.sin(np.radians(70))) / 2, abs=0.3)
-    assert extra["filled_percent"] == pytest.approx(100 * 20 / 360 * (1 + np.sin(np.radians(70))) / 2, abs=0.3)
+    assert _at(cover, 65, 0) == 0.0                   # Terra's glint: the middle of (1, 0, 0)
+    assert _at(cover, 105, 0) == 0.0                  # Aqua's glint: the middle of (0, 1, 0)
+    assert _at(cover, -90, 5) == 1.0                  # Terra's gap, seen the same day by the others (their band)
+    assert _at(cover, -90, 40) == 0.0                 # Terra's gap: clear for the others
+    assert _at(cover, -40, 67) == 0.0                 # the ice sheet: cyan in 7-2-1, not cloud
+    assert _at(cover, -40, 72) == 1.0                 # a cloud over the ice: white in 7-2-1, kept (others defer)
+    assert _at(cover, 0, -85) == 0.0                  # deep in the polar night: clear
+    assert _at(cover, 0, 89.9) > 0.9                  # the pole cap: interpolated from the cloud round it
+    assert extra["combined_changed_percent"] == pytest.approx(100 * 10 / 360 * 0.5, abs=0.15)
     assert extra["ice_masked_percent"] == pytest.approx(
-        100 * 20 / 360 * (np.sin(np.radians(80)) - np.sin(np.radians(65))) / 2, abs=0.1)
+        100 * (20 * _zone(65, 80) - 10 * _zone(70, 75)) / 100 / 360, abs=0.05)
+    assert extra["same_day_filled_percent"] == pytest.approx(20 / 360 * (100 - _zone(87, 90) - _zone(-70, -90)), abs=0.3)
+    assert extra["filled_percent"] == 0                # the others saw all Terra missed
+    assert extra["nodata_percent"] == pytest.approx(_zone(-74.5, -90), abs=0.4)
+    assert extra["interpolated_percent"] == pytest.approx(_zone(-70, -74.5) + _zone(87, 90), abs=0.4)
     assert extra["derived"] is True and extra["rule"] == bc.COVER_RULE and extra["fill_date"] == PREV
-    assert "not one instant" in extra["snapshot"] and "10:30" in extra["snapshot"] and "Terra (MODIS)" in extra["snapshot"]
+    assert extra["ice_rule"] == bc.ICE_RULE_SWIR and extra["glint_rule"] == bc.GLINT_RULE
+    assert extra["gap_rule"] == bc.GAP_RULE and extra["companions"] == [AQUA, NOAA20]
+    assert len(extra["cover_by_latitude"]) == 6 and 0 < extra["cover_mean"] and 0 < extra["cover_where_seen"]
+    assert "not one instant" in extra["snapshot"] and "NOAA-20 (VIIRS)" in extra["snapshot"]
     assert source["pinned"] is False and source["license"] == bc.LICENSE_TO_VERIFY and source["date"] == DAY
     assert len(source["mosaic_sha1"]) == 40 and source["fill_mosaic_sha1"] != source["mosaic_sha1"]
-    assert "not one instant" in source["accuracy"] and "sea ice" in source["accuracy"]
+    assert len(source["mosaic_sha1s"]) == 6 and source["companions"] == [AQUA, NOAA20] and source["ice_layer"] == B721
+    # the card: two sentences, every step said, nothing measured that is not
+    acc = source["accuracy"]
+    assert acc.count(". ") == 1 and acc.endswith(".")
+    for words in ("3 true-colour pictures", "clouds moved between them", "sun glint", "2.1 micron",
+                  "interpolated", "not measured", "clear", "not a measured optical depth"):
+        assert words in acc, words
     assert any(source["mosaic_sha1"] in line for line in lines)
     # pinned (layer, day, licence) with an older mosaic sha1: a warning naming both, not a failure; nothing re-asked
-    monkeypatch.setattr(bc, "CLOUDS", {**bc.CLOUDS, "layer": layer, "date": DAY, "license": "test licence",
+    monkeypatch.setattr(bc, "CLOUDS", {**bc.CLOUDS, "layer": TERRA, "date": DAY, "license": "test licence",
                                        "mosaic_sha1": "0" * 40})
     lines.clear()
     _, source2, _ = bc.fetch_gibs(Report(), colour=colour_map(), opener=fake_gibs(calls), sleep=lambda s: None,
                                   width=1024, piece=256, log=lines.append)
-    assert len(calls) == 16 and source2["pinned"] is True and source2["license"] == "test licence"
+    assert len(calls) == 48 and source2["pinned"] is True and source2["license"] == "test licence"
     assert any(line.startswith("WARNING") and "0" * 40 in line and source["mosaic_sha1"] in line for line in lines)
+
+
+def test_fetch_gibs_without_companions_or_ice_layer_is_the_old_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNIVERSE_CACHE", str(tmp_path / "cache"))
+    calls = []
+    cover, source, extra = bc.fetch_gibs(Report(), layer=TERRA, date=DAY, colour=colour_map(), opener=fake_gibs(calls),
+                                         sleep=lambda s: None, width=1024, piece=256, log=lambda *_: None,
+                                         companions=(), ice_layer="")
+    assert len(calls) == 16 and extra["ice_rule"] == bc.ICE_RULE and extra["glint_rule"] is None
+    assert _at(cover, 65, 0) == 1.0                   # one picture: its glint stays
+    assert _at(cover, -40, 67) == 0.0                 # the colour map's white: the old ice mask
+    assert _at(cover, -90, 5) == 1.0                  # the gap, filled from the day before (its cloud band)
+    assert extra["filled_percent"] > 5 and "sea ice and snow elsewhere" in source["accuracy"]
+    assert "true-colour mosaic of 2025-06-21" in source["accuracy"]
 
 
 def test_a_refusing_server_is_asked_once(tmp_path):
@@ -304,22 +363,47 @@ def test_cli_truecolour_from_file(tmp_path, monkeypatch):
     colour, _ = _pictures()
     Image.fromarray(colour).save(tmp_path / "c.png")
     lon, lat = _grid(1024, 512)
-    Image.fromarray(fake_earth(lon, lat, DAY), "RGBA").save(tmp_path / "day.png")
-    Image.fromarray(fake_earth(lon, lat, PREV), "RGBA").save(tmp_path / "prev.png")
+    for name, date, layer in (("day", DAY, TERRA), ("prev", PREV, TERRA), ("aqua", DAY, AQUA), ("noaa", DAY, NOAA20),
+                              ("swir", DAY, B721), ("swirprev", PREV, B721)):
+        Image.fromarray(fake_earth(lon, lat, date, layer), "RGBA").save(tmp_path / f"{name}.png")
     monkeypatch.setenv("UNIVERSE_OUT", str(tmp_path / "out"))
     assert bt.main(["--from-file", str(tmp_path / "c.png"), "--name", "earth", "--clouds", str(tmp_path / "day.png"),
                     "--clouds-truecolour", "--clouds-previous", str(tmp_path / "prev.png"), "--clouds-date", DAY]) == 0
     c = json.loads((tmp_path / "out/bodytiles/earth/index.json").read_text())["channels"]["clouds"]
     assert c["derived"] is True and c["date"] == DAY and c["fill_date"] == PREV and c["levels"] == [0]
-    assert c["nodata_percent"] > 2.5 and c["filled_percent"] > 5 and c["source"]["license"] == "test picture"
+    # one picture and the day before: the swath gap filled from the day before; the polar night partly
+    # interpolated (within 6 degrees of seen places), the rest clear
+    assert c["filled_percent"] > 5 and c["interpolated_percent"] > 1 and c["source"]["license"] == "test picture"
+    assert c["nodata_percent"] == pytest.approx(_zone(-74.5, -90), abs=0.4)
     assert c["simulated_fraction"] is None and "derived" in c["encoding"]
     frag = json.loads((tmp_path / "out/manifest-bodytiles-earth.json").read_text())
     assert frag["tiles"]["earth_tiles"]["license"] == "test picture"
-    # bodyclouds.py on its own, without the previous day: the gap stays clear and is counted
+    # bodyclouds.py on its own, without the previous day: the swath gap (20 degrees wide) is interpolated near its
+    # edges and clear in its middle, both counted
     assert bc.main(["--from-truecolour", str(tmp_path / "day.png"), "--tiles", str(tmp_path / "out/bodytiles"),
                     "--date", DAY]) == 0
     c = json.loads((tmp_path / "out/bodytiles/earth/index.json").read_text())["channels"]["clouds"]
-    assert c["fill_date"] is None and c["filled_percent"] == 0 and c["nodata_percent"] > 8
+    assert c["fill_date"] is None and c["filled_percent"] == 0 and c["nodata_percent"] > 4
+    assert c["interpolated_percent"] > 3
+    # ... and with every picture, offline: the same steps as from GIBS
+    assert bc.main(["--from-truecolour", str(tmp_path / "day.png"), "--previous", str(tmp_path / "prev.png"),
+                    "--companion", str(tmp_path / "aqua.png"), "--companion", str(tmp_path / "noaa.png"),
+                    "--swir", str(tmp_path / "swir.png"), "--swir-previous", str(tmp_path / "swirprev.png"),
+                    "--tiles", str(tmp_path / "out/bodytiles"), "--date", DAY]) == 0
+    c = json.loads((tmp_path / "out/bodytiles/earth/index.json").read_text())["channels"]["clouds"]
+    assert c["companions"] == ["aqua.png", "noaa.png"] and c["ice_rule"] == bc.ICE_RULE_SWIR
+    assert c["combined_changed_percent"] > 1 and c["same_day_filled_percent"] > 5 and c["filled_percent"] == 0
+
+
+def test_the_data_cap_stops_the_build(tmp_path, monkeypatch):
+    colour, clouds = _pictures(1016, 508)
+    Image.fromarray(colour).save(tmp_path / "c.png")
+    Image.fromarray(clouds[..., 0]).save(tmp_path / "k.png")
+    monkeypatch.setenv("UNIVERSE_OUT", str(tmp_path / "out"))
+    monkeypatch.setattr(bc, "CLOUDS_MAX_BYTES", 1000)
+    with pytest.raises(SystemExit, match="data cap"):
+        bt.main(["--from-file", str(tmp_path / "c.png"), "--name", "earth", "--clouds", str(tmp_path / "k.png")])
+    assert not (tmp_path / "out/manifest-bodytiles-earth.json").exists()     # nothing to publish
 
 
 def test_probe_reports_what_answered_and_respects_refusals():
@@ -365,9 +449,150 @@ def test_js_fixture_is_current():
         assert _texel(FIXTURE, lon, lat) < 0.02, (lon, lat)
 
 
-def test_trial_logs_a_picture(tmp_path, monkeypatch):
+def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
+    import base64
     monkeypatch.setenv("UNIVERSE_CACHE", str(tmp_path / "cache"))
     calls, lines = [], []
     assert bc.trial(DAY, width=512, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None) == 0
-    assert len(calls) == 4 and any(line.startswith("BEGIN-BASE64 clouds_trial_2025-06-21.jpg") for line in lines)
-    assert any("mosaic sha1" in line and "nodata_percent" in line for line in lines)
+    assert len(calls) == 12                            # 6 pictures of 2 pieces
+    text = "\n".join(lines)
+    names = [line.split()[1] for line in lines if line.startswith("BEGIN-BASE64 ")]
+    assert names == [f"clouds_trial_{v}_{DAY}.jpg" for v in ("map", "atlantic", "pacific", "antarctica", "northpole")]
+    for name in names:                                 # each a JPEG under the size the log can carry
+        a = lines.index(next(line for line in lines if line.startswith(f"BEGIN-BASE64 {name}")))
+        b = lines.index(f"END-BASE64 {name}")
+        data = base64.b64decode("".join(lines[a + 1:b]))
+        assert data[:2] == b"\xff\xd8" and len(data) <= bc.TRIAL_JPEG_MAX and int(lines[a].split()[2]) == len(data)
+        with Image.open(io.BytesIO(data)) as im:
+            assert im.width >= 400
+    for words in ("1 ice: Terra's cover lowered on", "2 median of 3 pictures: changed", "3 previous day: filled",
+                  "4 gaps: interpolated", "trial GLOBAL mean cover: old", "measured, not tuned", "+60 .. +30",
+                  "trial size proxy", f"{B721} {DAY}: ", f"{NOAA20} {DAY}: "):
+        assert words in text, words
+    # a companion layer that does not exist: said, left out, the trial goes on; a refusal stops it
+    lines.clear()
+    assert bc.trial(DAY, width=512, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None,
+                    companions=(AQUA, "VIIRS_NOPE_CorrectedReflectance_TrueColor")) == 0
+    assert any(line.startswith("  [missing] VIIRS_NOPE") for line in lines)
+    assert any("2 median of 2 pictures" in line for line in lines)
+    with pytest.raises(bc.Refused):
+        bc.trial("2025-01-02", width=512, log=lambda *_: None, opener=fake_gibs([], 429), sleep=lambda s: None)
+    # the command line: names checked, 'none' for none
+    with pytest.raises(SystemExit):
+        bc.main(["--trial", "--companions", "A;B"])
+
+
+# ---------------------------------------------------------------- each step on a synthetic picture
+
+def _rgba(w=720, h=360, fill=OCEAN):
+    out = np.zeros((h, w, 4), np.uint8)
+    out[...] = (*fill, 255)
+    return out
+
+
+def test_ice_score_tells_ice_from_cloud():
+    px = np.array([[[*CYAN, 255], [*WHITE, 255], [5, 5, 20, 255], [60, 140, 40, 255], [*GLINT, 255],
+                    [175, 200, 230, 255], [60, 140, 170, 255], [0, 0, 0, 0]]], np.uint8)
+    s = bc.ice_score(px)[0]
+    assert s[0] == 1.0                                 # snow / sea ice: cyan
+    assert s[1] == 0 and s[4] == 0 and s[5] == 0       # water cloud, glint, an ice-crystal cloud (a little cyan)
+    assert s[2] == 0 and s[3] == 0 and s[7] == 0       # dark sea, vegetation, no data
+    assert 0 < s[6] < 1                                # shaded, melting ice: in part
+
+
+def test_lower_median():
+    nan = np.nan
+    vals = [np.array([[1, 1, 0.2, nan, nan, 0.7]], np.float32), np.array([[0, 1, 0.9, 0.4, nan, nan]], np.float32),
+            np.array([[0, 0, 0.5, 0.8, nan, nan]], np.float32)]
+    med, n = bc.lower_median(vals)
+    assert np.allclose(med[0, :4], [0, 1, 0.5, 0.4]) and np.isnan(med[0, 4]) and med[0, 5] == pytest.approx(0.7)
+    assert n[0].tolist() == [3, 3, 3, 2, 0, 1]
+
+
+def test_a_glint_stripe_goes_and_clouds_stay():
+    lon, lat = _grid(720, 360)
+    terra, aqua, noaa = _rgba(), _rgba(), _rgba()
+    for pic in (terra, aqua, noaa):
+        pic[_sep(lon, lat, 30, 10) <= 8] = (*WHITE, 255)           # a cloud in all three
+    terra[(lon > -40) & (lon < -30) & (np.abs(lat) < 25)] = (*GLINT, 255)       # Terra's glint stripe
+    aqua[(lon > -20) & (lon < -10) & (np.abs(lat) < 25)] = (*GLINT, 255)        # Aqua's, elsewhere
+    noaa[_sep(lon, lat, 120, 0) <= 5] = (*WHITE, 255)              # a cloud only NOAA-20 saw (it formed later)
+    cover, info, st = bc.derive_clean(terra, None, [aqua, noaa], stages=True)
+    assert _at(cover, 30, 10) == 1.0 and _at(cover, -35, 0) == 0.0 and _at(cover, -15, 0) == 0.0
+    assert _at(cover, 120, 0) == 0.0                                # one picture of three: not kept (said)
+    assert info["combined_changed_percent"] == pytest.approx(100 * 10 / 360 * np.sin(np.radians(25)), abs=0.1)
+    assert st["terra"][180, 290] == 1.0 and st["combined"][180, 290] == 0.0       # the stripe, before and after
+    # two pictures: the lower one; Terra's stripe where Aqua cannot see goes too
+    aqua[:, :] = (*OCEAN, 255)
+    aqua[lat > 0] = 0
+    cover2, _, _ = bc.derive_clean(terra, None, [aqua])
+    assert _at(cover2, -35, -10) == 0.0 and _at(cover2, -35, 10) == 1.0          # (1, 0) -> 0; (1, unseen) -> 1
+
+
+def test_an_ice_sheet_is_not_cloud_but_cloud_over_it_is():
+    lon, lat = _grid(720, 360)
+    sheet = lat < -65
+    terra, aqua, swir, swir_prev = _rgba(), _rgba(), _rgba(fill=(5, 5, 20)), _rgba(fill=(5, 5, 20))
+    for pic in (terra, aqua):
+        pic[sheet] = (250, 250, 250, 255)                          # ice reads white in true colour
+    for pic in (swir, swir_prev):
+        pic[sheet] = (*CYAN, 255)                                  # and cyan in 7-2-1
+    storm = sheet & (lon > 0) & (lon < 40) & (lat > -75)
+    swir[storm] = (*WHITE, 255)                                    # Terra saw a cloud there (white in 7-2-1)
+    terra[storm] = (*WHITE, 255)
+    cover, info, _ = bc.derive_clean(terra, None, [aqua], swir, swir_prev)
+    assert _at(cover, -100, -70) == 0.0 and _at(cover, 100, -80) == 0.0          # the bare sheet: clear
+    assert _at(cover, 20, -70) == 1.0                                # the storm over it: Aqua defers to Terra
+    assert info["ice_masked_percent"] == pytest.approx(_zone(-65, -90) - 40 / 360 * _zone(-65, -75), abs=0.15)
+    # the companion over ice where Terra did not see that day (and the 7-2-1 of the day before saw ice): not seen
+    terra[sheet & (lon < -150)] = 0
+    swir[sheet & (lon < -150)] = 0
+    cover3, info3, _ = bc.derive_clean(terra, None, [aqua], swir, swir_prev)
+    assert _at(cover3, -170, -80) < 0.05 and info3["same_day_filled_percent"] == 0
+
+
+def test_the_north_pole_cap_is_filled_softly():
+    lon, lat = _grid(720, 360)
+    day = _rgba()
+    grey = (130 + 60 * np.sin(np.radians(3 * lon))).astype(np.uint8)          # cover varying round the pole
+    ring = lat > 70
+    day[ring, :3] = np.repeat(grey[..., None], 3, -1)[ring]
+    day[lat > 87.5] = 0                                              # the no-data cap, 5 degrees across
+    cover, info, st = bc.derive_clean(day, stages=True)
+    c = cover[..., 0]
+    cap = lat[:, 0] > 87.5
+    assert info["interpolated_percent"] == pytest.approx(_zone(87.5, 90), abs=0.02) and info["nodata_percent"] == 0
+    assert np.ptp(c[0]) < 1e-5                                       # the pole: one value, not a pinwheel
+    ring_mean = float(c[(lat[:, 0] > 84) & ~cap].mean())
+    assert abs(float(c[0, 0]) - ring_mean) < 0.05                   # the average of round about
+    rows = np.where(lat[:, 0] > 80)[0]
+    assert np.abs(np.diff(c[rows], axis=0)).max() < 0.15             # no hard edge at the rim (a clear cap: 0.86)
+    seen = ~st["gap"]
+    assert np.array_equal(c[seen], bc.derive_clean(np.where((lat > 87.5)[..., None], _rgba(), day))[0][..., 0][seen])
+
+
+def test_a_large_gap_fades_to_clear_without_an_edge():
+    lon, lat = _grid(720, 360)
+    day = _rgba(fill=WHITE)                                          # overcast everywhere seen
+    day[lat < -60] = 0                                               # the polar night
+    cover, info, _ = bc.derive_clean(day)
+    col = cover[:, 100, 0]
+    south = lat[:, 0] < -60
+    assert col[~south].min() == 1.0
+    assert col[south & (lat[:, 0] > -62.5)].min() > 0.99            # within 3 degrees: the cover round about
+    assert col[lat[:, 0] < -66.5].max() == 0.0                       # past 6 degrees: clear
+    assert np.abs(np.diff(col)).max() < 0.2                          # no hard edge (the old map: 1 -> 0 in a row)
+    assert info["nodata_percent"] == pytest.approx(_zone(-64.5, -90), abs=0.4)
+    assert info["interpolated_percent"] == pytest.approx(_zone(-60, -64.5), abs=0.4)
+
+
+def test_pyramid_fill_keeps_the_seen_and_wraps_in_longitude():
+    lon, lat = _grid(360, 180)
+    field = np.where(lon > 0, 0.8, 0.2).astype(np.float32)
+    gap = np.abs(lon) > 170                                          # a gap across the date line
+    out = bc.pyramid_fill(field, gap)
+    assert np.array_equal(out[~gap], field[~gap])
+    mid = out[90, gap[90]]
+    assert 0.2 <= mid.min() and mid.max() <= 0.8 and 0.35 < float(mid.mean()) < 0.65   # both sides, wrapped
+    across = np.concatenate([out[90, 340:], out[90, :20]])          # the date line, in order (wrapped)
+    assert np.abs(np.diff(across)).max() < 0.15                     # smooth across both rims
