@@ -32,10 +32,8 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v139**). Li
 3. Bodies item 4 (tile stream + GPU cache), then 5 (first sharp Earth/Moon in the app), then 14, 7-13.
 4. MOONS of every planet (new, owner 5 Dec): ask the owner the scope first (which moons, how detailed);
    BODIES-PLAN item 16.
-5. Governor scenario on WebKit "Spread syntax … null" (`universeDebug().pointSizeRange`, js/universe/mode.js).
-6. Full lift-off flight; sky -> card link. Region streaming for Andromeda. First-look leftovers (ladder tap
-   hides the legend; Nearby scale downloads unused cosmic web; Local Group differs by engine; readout covers
-   the Andromeda label). Backlog: arcsecond positions (full planetary theory, checked against JPL Horizons).
+5. Governor on WebKit "Spread syntax … null" (mode.js pointSizeRange); lift-off flight; sky -> card link;
+   Andromeda streaming; first-look leftovers (NEXT-CHAT history). Backlog: arcsecond positions (vs JPL Horizons).
 
 ## Waiting on the owner
 - Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete branch
