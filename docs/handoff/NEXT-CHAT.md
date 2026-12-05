@@ -42,9 +42,13 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 2. Ring radii (small, one engineer): rings.js differs from the NSSDC page (STATUS "Now"); set them to the page,
    make rings.py page_rows match one number per line, re-run `--check-boundaries` on universe-dev.yml. The
    wrong edges are live in v139; tell the owner when fixed.
-3. Ask the owner (multiple choice): his view of Saturn's globe (v142) and the Milky Way spiral (v143) pictures;
-   whether v143 goes live once green; a second pass on the globe stand-in (soft swirling hexagon, turbulent
-   ribbon, storms) now or after a real map. Asked once about the stand-in at the end of chat 3: not answered.
+3. MILKY WAY SECOND PASS (owner's verdict, STATUS "Next items" 2; one engineer, Opus): js/universe/galaxymodel.js
+   and shaders/galaxymodel.js, likely a diffuse glow layer under the points plus colour by region, and the
+   measured stars blended into the disc (matched colour and brightness). His two reference pictures (a photo of
+   Andromeda; an artist's face-on Milky Way) were attached in chat 3 only: ask him to attach them again; never
+   copy them into the repository. Pictures to the owner early.
+   Also ask (multiple choice): his view of Saturn's globe (v142); whether the tip goes live once green; a
+   second pass on the globe stand-in now or after a real map (asked once in chat 3, not answered).
 4. Real Saturn map: the Commons probe (run 47468309678, search 'Saturn global map Cassini') found only Jupiter
    and moon maps. Try other searches (globes.py --probe) or a NASA PIA product; pin title, sha1, longitude.
 5. Bodies item 4 (tile stream), then 5 (first sharp Earth and Moon: the owner asked about these), then moons

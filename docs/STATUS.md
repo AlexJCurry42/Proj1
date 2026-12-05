@@ -19,7 +19,7 @@ Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v1
   within a per-device budget (phone 0.5M, tablet 1.2M, desktop 3M points); first open unchanged. Pictures sent.
   Still reads as a bulge plus stars near the Sun, not a spiral: the simulated disc is dim (0.4 light factor).
 - OWNER'S VERDICTS (5 Dec): Saturn's globe must look like the Cassini north-pole views (bands, ribbon, blue
-  hexagon, soft limb); MOONS for every planet; Milky Way spiral: v143 merged, pictures sent, verdict not yet given;
+  hexagon, soft limb); MOONS for every planet; Milky Way: see Next items 2;
   arcsecond positions in the BACKLOG.
 - Engineers cannot commit (permission check); owner's standing word: the manager reviews, commits, says so.
   Engineer worktrees start on an OLD commit: every brief begins with a checkout of origin/claude/universe-map-v119.
@@ -27,9 +27,10 @@ Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v1
 ## Next items, in order (owner's choice; two engineers at a time)
 1. Rings: route layer `saturn_rings` to setProfile (scene.js), contract.py layer, real Cassini profile on a
    runner; check users of radiusKm now that globes are drawn flattened (equatorial radius is the unit).
-2. Milky Way spiral MERGED (v143): drawn, no rebuild: simulated stars' light shared along illustrative arms,
-   bar, dust (flagged; gone with Real data only); display gain 8 on simulated light (owner's call). Open:
-   phone 0.5M budget and real-GPU frame time unchecked; brighter blob at the Local Group rung.
+2. MILKY WAY SECOND PASS (owner 5 Dec, on v143: "certainly an improvement", but): fill and real data must be
+   SEAMLESS (no separate brown patch near the Sun), and the disc filled until it looks like artists' renditions
+   (continuous glowing arms, warm bar and core, blue outer arms, pink star-forming knots, dust lanes); simulated
+   parts stay flagged. v143 notes: gain 8 on simulated light; phone budget and GPU frame time unchecked.
 3. Bodies item 4 (tile stream + GPU cache), then 5 (first sharp Earth/Moon in the app), then 14, 7-13.
 4. MOONS (owner 5 Dec): large round moons with global maps, gaps filled and flagged, orbits at the app clock.
 5. v140 governor null guard (mode.js; NOT reproduced locally, confirm on CI WebKit). Lift-off flight; sky ->
