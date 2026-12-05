@@ -1121,7 +1121,7 @@ export function universeDebug() {
     earthButton: homeBtn ? { action: homeBtn.dataset.action ?? '', label: homeBtn.textContent, aria: homeBtn.getAttribute('aria-label') ?? '' } : null,
     card: { open: cardOpen(), id: cardOf?.id ?? null, title: cardTitle?.textContent ?? '', text: cardBody?.textContent ?? '', sky: !!cardSky && !cardSky.hidden, fly: !!cardFly && !cardFly.hidden },
     marks: marks ? marks.shown() : [],
-    pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
+    pointSizeRange: renderer ? ((r) => (r ? Array.from(r) : null))(renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)) : null, // null on a lost context
     ...stats
   };
 }

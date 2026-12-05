@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v139**). Live: **v135** (`06aeb74`).
+Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v140**). Live: **v135** (`06aeb74`).
 
 ## Now
 - Live is v135 (`06aeb74`), pushed 5 Dec on the owner's word, green (47459170354), deployed 01:23 UTC.
@@ -32,7 +32,7 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v139**). Li
 3. Bodies item 4 (tile stream + GPU cache), then 5 (first sharp Earth/Moon in the app), then 14, 7-13.
 4. MOONS (owner 5 Dec): the large round moons with global maps, gaps artist-filled and flagged, orbits at
    the app clock; BODIES-PLAN item 16.
-5. Governor on WebKit "Spread syntax … null" (mode.js pointSizeRange); lift-off flight; sky -> card link;
+5. v140 = v139 + governor null guard (mode.js pointSizeRange; NOT reproduced locally, confirm on CI WebKit); lift-off flight; sky -> card link;
    Andromeda streaming; first-look leftovers (NEXT-CHAT history). Backlog: arcsecond positions (vs JPL Horizons).
 
 ## Waiting on the owner
