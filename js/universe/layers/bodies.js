@@ -107,6 +107,15 @@
 //   real disc picture once given: setSunDisc) in the opaque pass and the
 //   corona in the blended pass; its card line is sun.js sunCardNote.
 //
+// - The planets' moons (js/universe/moons.js, bodies.js MOON_BODIES; BODIES-PLAN 16): globes of their
+//   true size (Phobos and Deimos: ellipsoids of their three radii) in a flat illustrative tint, lit by the
+//   Sun, eclipsed by nothing, turned synchronously (state.moons.rotations). Nothing of a planet's moons is
+//   looked at until the planet is MOON_PARENT_MIN_PX in radius on screen (moons.js moonGate): no cost in
+//   the overview. Below MOON_POINT_PX a moon is a disc of that radius, dimmed (moons.js moonPoint), so it
+//   neither flickers nor outshines its planet. Their orbits (state.moons.orbitsM, from the parent's centre)
+//   are int32 lattices about the parent (MOON_ORBIT_STEP_M), shown in MOON_ORBIT_WINDOW at the focus
+//   distance's scale, times the planet's gate.
+//
 // The scene positions everything through setTime(date), called by the mode
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
 
@@ -119,7 +128,8 @@ import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bo
 import { detectTier } from '../tiers.js';
 import { sizePx, project } from '../camera.js';
 import { sizeWindowAlpha } from '../handover.js';
-import { BODIES, SATURN_HEXAGON, EARTH_CLOUDS } from '../bodies.js';
+import { BODIES, MOON_BODIES, SATURN_HEXAGON, EARTH_CLOUDS, bodyById } from '../bodies.js';
+import { MOON_SYSTEMS, MOON_ORBIT_WINDOW, MOON_ORBIT_ALPHA, MOON_ORBIT_REFRESH_DAYS, moonGate, moonOrbitParentFade, moonPoint, moonCardNote, moonElementsById } from '../moons.js';
 import { AU_M, M_PER_KM } from '../units.js';
 import { ATMOSPHERE_SHELL_VERTEX, ATMOSPHERE_SHELL_FRAGMENT } from '../shaders/atmosphere.js';
 import { atmosphereOf, atmosphereUnits, transmittanceLut, transmittance, toHalf, atmosphereLevel, analyticShare, atmosphereCardNote,
@@ -138,6 +148,9 @@ export const ORBIT_STEP_M = 1e-5 * AU_M;
 /** An orbit shows while its radius on screen is in this window (CSS px): it frames the system, never fills the view. */
 export const ORBIT_WINDOW = Object.freeze({ inFrom: 18, inTo: 60, outFrom: 1500, outTo: 6000 });
 const ORBIT_COLOUR = [0.55, 0.65, 0.85], ORBIT_ALPHA = 0.35;
+/** The moons' orbit lattice: 100 m a step about the parent (int32 reaches 2e11 m; Iapetus's is 3.6e9 m). */
+export const MOON_ORBIT_STEP_M = 100;
+const MOON_ORBIT_COLOUR = [0.7, 0.72, 0.78];
 
 /**
  * @typedef {Object} SolarSystemState
@@ -145,6 +158,8 @@ const ORBIT_COLOUR = [0.55, 0.65, 0.85], ORBIT_ALPHA = 0.35;
  * @property {Readonly<Record<string, Float64Array>>} orbitsAu  heliocentric J2000 equatorial AU triples, by body id
  * @property {Readonly<Record<string, readonly number[]>>} [rotations]  body frame -> world, column-major mat3, by body id
  *           (a body without one is drawn with its frame along the world axes)
+ * @property {{rotations: Readonly<Record<string, readonly number[]>>, orbitsM: Readonly<Record<string, Float64Array>>, atMs: number}} [moons]
+ *           the planets' moons (solarsystem.js): frames, and orbits in metres from the parent's centre (ICRF)
  */
 const IDENTITY = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 /** The Sun's radius (m), for the rings' penumbra on Saturn. */
@@ -353,6 +368,14 @@ export function createBodiesLayer(opts = {}) {
   /** @type {{id: string, vao: WebGLVertexArrayObject, buffer: WebGLBuffer, count: number, aAu: number}[]} */
   let orbits = [];
   /** @type {{fs: FrameState, orbitAlpha: Map<string, number>} | null} */ let prepared = null;
+  // The moons' orbits (uploaded again once a day of clock has passed) and what this frame draws of the moons.
+  /** @type {{id: string, parent: string, vao: WebGLVertexArrayObject, buffer: WebGLBuffer, count: number}[]} */
+  let moonOrbits = [];
+  let moonOrbitsAtMs = NaN;
+  /** @typedef {{b: typeof MOON_BODIES[number], at: Vec3, drawM: number, light: number, truePx: number}} MoonDraw */
+  /** @type {{globes: MoonDraw[], orbits: {id: string, parent: string, alpha: number}[], parents: string[]}} */
+  let moonFrame = { globes: [], orbits: [], parents: [] };
+  let moonsDrawn = 0;
   /** @type {Map<string, WebGLTexture>} */ const pictures = new Map();
   let drawn = 0;
   /** @type {WebGLTexture | null} */ let ringProfile = null;
@@ -410,6 +433,12 @@ export function createBodiesLayer(opts = {}) {
   function freeOrbits() {
     for (const o of orbits) { renderer.free(o.buffer); renderer.free(o.vao); bytes -= o.count * 12; }
     orbits = [];
+  }
+
+  function freeMoonOrbits() {
+    for (const o of moonOrbits) { renderer.free(o.buffer); renderer.free(o.vao); bytes -= o.count * 12; }
+    moonOrbits = [];
+    moonOrbitsAtMs = NaN;
   }
 
   return {
@@ -493,7 +522,7 @@ export function createBodiesLayer(opts = {}) {
 
     /** A body's radius on screen in the last prepared frame (CSS px; 0 behind the eye or unknown). @param {string} id */
     apparentPx(id) {
-      const at = state?.positionsM[id], b = BODIES.find((x) => x.id === id);
+      const at = state?.positionsM[id], b = bodyById(id);
       if (!at || !b || !prepared) return 0;
       const p = project(prepared.fs, at);
       return p && p.w > 0 ? sizePx(prepared.fs, b.equatorialRadiusKm * M_PER_KM, p.w) : 0;
@@ -502,6 +531,8 @@ export function createBodiesLayer(opts = {}) {
     /** The card's line about a body's globe, or null when it has none to add. @param {string} id */
     cardNote(id) {
       if (id === 'sun' && sunPainter?.on()) return sunPainter.cardNote();
+      const moon = MOON_BODIES.find((m) => m.id === id), el = moonElementsById(id), parent = moon && bodyById(moon.parent);
+      if (moon && el && parent) return moonCardNote(moon, el, parent);
       const air = atmosphereCardNote(id, { hazeDropped: !atmosphereLevel(tier, governorScale).haze, realOnly });
       if (id === 'saturn') return [saturnCardNote({ mapped: pictures.has(id), realOnly }), air].filter(Boolean).join(' ');
       if (id === 'uranus') return [globeCardNote(id, air), URANUS_RINGS_CARD_NOTE].filter(Boolean).join(' ');
@@ -530,6 +561,7 @@ export function createBodiesLayer(opts = {}) {
     setState(next) {
       const rebuild = !state || state.orbitsAu !== next.orbitsAu;
       state = next;
+      if (renderer && next.moons && !(Math.abs(next.moons.atMs - moonOrbitsAtMs) <= MOON_ORBIT_REFRESH_DAYS * DAY_MS)) buildMoonOrbits(next.moons);
       if (!rebuild || !renderer) return;
       freeOrbits();
       for (const [id, au] of Object.entries(next.orbitsAu)) {
@@ -563,6 +595,7 @@ export function createBodiesLayer(opts = {}) {
         }
       }
       prepared = { fs, orbitAlpha };
+      prepareMoons(fs);
       const animating = prepareTiles(fs);
       return { want: 0, bytes: bytes + ringBytes + airBytes() + (sunPainter?.bytes() ?? 0) + (stream?.bytes() ?? 0), animating };
     },
@@ -614,6 +647,7 @@ export function createBodiesLayer(opts = {}) {
         // A depth-only pass draws nothing visible: only the visible pass counts.
         if (!pass.depthOnly) drawn++;
       }
+      drawMoonGlobes(fs, pass);
       if (!pass.depthOnly) for (const [id, list] of patches) { drawPatches(fs, id, list); drawn++; }
       const star = BODIES.find((b) => b.kind === 'star');
       if (!pass.depthOnly && star && sunPainter?.on() && state.positionsM[star.id]) {
@@ -627,6 +661,7 @@ export function createBodiesLayer(opts = {}) {
       for (const [id, c] of cloudPatches) drawClouds(fs, id, c);
       if (sunPainter?.on() && state?.positionsM.sun) sunPainter.corona(fs, state.positionsM.sun, state.rotations?.sun ?? IDENTITY);
       drawRims(fs);
+      drawMoonOrbits(fs);
       if (!prepared.orbitAlpha.size) return;
       gl.useProgram(orbitProgram.handle);
       renderer.bindFrame(orbitProgram, fs);
@@ -656,6 +691,7 @@ export function createBodiesLayer(opts = {}) {
       if (cloudVariant) { renderer.free(cloudVariant.vao); renderer.free(cloudVariant.program); }
       cloudVariant = null;
       freeOrbits();
+      freeMoonOrbits();
       for (const t of pictures.values()) renderer.free(t);
       pictures.clear();
       if (ringProfile) renderer.free(ringProfile);
@@ -674,8 +710,106 @@ export function createBodiesLayer(opts = {}) {
 
     stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn,
       bytes: bytes + ringBytes + airBytes() + (sunPainter?.bytes() ?? 0) + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined,
-      atmosphere: { ...airFrame, rims: airFrame.rims.map((r) => ({ ...r })), luts: [...airs.keys()] }, sun: sunPainter?.stats() ?? null })
+      atmosphere: { ...airFrame, rims: airFrame.rims.map((r) => ({ ...r })), luts: [...airs.keys()] }, sun: sunPainter?.stats() ?? null,
+      moons: { parents: [...moonFrame.parents], globes: moonFrame.globes.map((g) => ({ id: g.b.id, truePx: g.truePx, light: g.light })),
+        orbits: moonFrame.orbits.map((o) => ({ ...o })), drawn: moonsDrawn, orbitsBuilt: moonOrbits.length } })
   };
+
+  /**
+   * Upload the moons' orbits (int32 lattices of MOON_ORBIT_STEP_M about their parent's centre).
+   * @param {NonNullable<SolarSystemState['moons']>} moons
+   */
+  function buildMoonOrbits(moons) {
+    freeMoonOrbits();
+    for (const [id, m] of Object.entries(moons.orbitsM)) {
+      const parent = MOON_BODIES.find((b) => b.id === id)?.parent;
+      if (!parent) continue;
+      const q = new Int32Array(m.length);
+      for (let i = 0; i < m.length; i++) q[i] = Math.round(m[i] / MOON_ORBIT_STEP_M);
+      const vao = renderer.vertexArray();
+      gl.bindVertexArray(vao);
+      const buffer = renderer.buffer(gl.ARRAY_BUFFER, q);
+      gl.enableVertexAttribArray(orbitProgram.attributes.aQ);
+      gl.vertexAttribIPointer(orbitProgram.attributes.aQ, 3, gl.INT, 0, 0);
+      gl.bindVertexArray(null);
+      moonOrbits.push({ id, parent, vao, buffer, count: m.length / 3 });
+      bytes += q.byteLength;
+    }
+    moonOrbitsAtMs = moons.atMs;
+  }
+
+  /**
+   * What this frame draws of the moons: only the systems whose planet is large enough on screen (moons.js moonGate);
+   * for each, its moons' globes (moonPoint: a dimmed disc while small) and orbit lines (in MOON_ORBIT_WINDOW at the
+   * focus distance's scale). Nothing else is looked at.
+   * @param {FrameState} fs
+   */
+  function prepareMoons(fs) {
+    moonFrame = { globes: [], orbits: [], parents: [] };
+    if (!state?.moons || !fs.eye) return;
+    for (const [parentId, ids] of Object.entries(MOON_SYSTEMS)) {
+      const pAt = state.positionsM[parentId], pb = bodyById(parentId);
+      if (!pAt || !pb) continue;
+      const parentPx = onScreen(fs, pAt, pb.equatorialRadiusKm * M_PER_KM).px, gate = moonGate(parentPx);
+      if (!(gate > 0)) continue;
+      const lineGate = gate * moonOrbitParentFade(parentPx);
+      moonFrame.parents.push(parentId);
+      for (const id of ids) {
+        const b = MOON_BODIES.find((x) => x.id === id), at = state.positionsM[id], el = moonElementsById(id);
+        if (!b || !at || !el) continue;
+        const aM = b.equatorialRadiusKm * M_PER_KM, px = onScreen(fs, at, aM).px;
+        const { drawPx, light } = moonPoint(px, gate);
+        if (light > 0) moonFrame.globes.push({ b, at, drawM: Number.isFinite(px) ? aM * drawPx / px : aM, light, truePx: px });
+        const alpha = sizeWindowAlpha(sizePx(fs, el.aKm * 1000, 1), MOON_ORBIT_WINDOW) * MOON_ORBIT_ALPHA * lineGate;
+        if (alpha > 0) moonFrame.orbits.push({ id, parent: parentId, alpha });
+      }
+    }
+  }
+
+  /**
+   * The moons' globes this frame (prepareMoons), with the body program and sphere already bound by opaque().
+   * @param {FrameState} fs @param {{depthOnly?: boolean}} pass
+   */
+  function drawMoonGlobes(fs, pass) {
+    if (!pass.depthOnly) moonsDrawn = 0;
+    if (!state || !moonFrame.globes.length) return;
+    const u = bodyProgram.uniforms, sun = state.positionsM.sun;
+    gl.uniform1f(u.uRings, 0);
+    gl.uniform1f(u.uGiant, 0);
+    gl.uniform1f(u.uFill, 0);
+    gl.uniform1f(u.uGlow, 0);
+    gl.uniform1f(u.uMapped, 0);
+    for (const { b, at, drawM, light } of moonFrame.globes) {
+      const [a, bb, c] = b.shapeKm;
+      renderer.bindLocal(bodyProgram, fs, at, drawM);
+      gl.uniform3f(u.uShape, 1, bb / a, c / a);
+      gl.uniform1f(u.uPolarFlat, (a / c) ** 2);
+      const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(...d) || 1;
+      gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
+      gl.uniform3f(u.uTint, b.tint[0] * light, b.tint[1] * light, b.tint[2] * light);
+      const m = state.moons?.rotations[b.id] ?? IDENTITY;
+      gl.uniformMatrix3fv(u.uBodyRot, false, m);
+      bindAir(u, b.id, fs, at, drawM, m, d);
+      gl.drawElements(gl.TRIANGLES, sphereIndexCount, gl.UNSIGNED_SHORT, 0);
+      if (!pass.depthOnly) { drawn++; moonsDrawn++; }
+    }
+  }
+
+  /** The moons' orbit lines this frame (prepareMoons), each about its parent's place. @param {FrameState} fs */
+  function drawMoonOrbits(fs) {
+    if (!state || !moonFrame.orbits.length) return;
+    gl.useProgram(orbitProgram.handle);
+    renderer.bindFrame(orbitProgram, fs);
+    let bound = '';
+    for (const { id, parent, alpha } of moonFrame.orbits) {
+      const o = moonOrbits.find((x) => x.id === id), at = state.positionsM[parent];
+      if (!o || !at) continue;
+      if (bound !== parent) { renderer.bindLattice(orbitProgram, fs, at, MOON_ORBIT_STEP_M); bound = parent; }
+      gl.uniform4f(orbitProgram.uniforms.uColour, MOON_ORBIT_COLOUR[0], MOON_ORBIT_COLOUR[1], MOON_ORBIT_COLOUR[2], alpha);
+      gl.bindVertexArray(o.vao);
+      gl.drawArrays(gl.LINE_LOOP, 0, o.count);
+    }
+  }
 
   /**
    * A planet's (or the Moon's) card line about its globe and air: its tiles' map, or what its far globe is.

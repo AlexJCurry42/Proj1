@@ -375,9 +375,11 @@ const KIND_WORDS = Object.freeze({
  */
 export function objectCard(marker, info, { posM, cosmology = undefined, accuracy = null, manifest = null }) {
   const kind = marker.kind;
-  const body = kind === 'planet' || kind === 'sun' ? bodyById(marker.id.replace(/^body:/, '')) : undefined;
+  const body = kind === 'planet' || kind === 'sun' || kind === 'moon' ? bodyById(marker.id.replace(/^body:/, '')) : undefined;
+  // A planet's moon (bodies.js MOON_BODIES): its parent's name, and its place and size still to verify (moons.js).
+  const parentOf = body && 'parent' in body ? bodyById(body.parent) : undefined;
   const words = /** @type {Record<string, string>} */ (KIND_WORDS);
-  const what = (body && words[body.kind === 'star' ? 'sun' : body.kind]) || (kind === 'galaxy' && words.milkyway) || (info?.kind && words[info.kind]) || words[kind] || 'Object';
+  const what = (parentOf && `Moon of ${parentOf.name}`) || (body && words[body.kind === 'star' ? 'sun' : body.kind]) || (kind === 'galaxy' && words.milkyway) || (info?.kind && words[info.kind]) || words[kind] || 'Object';
   const r = Math.hypot(posM[0], posM[1], posM[2]);
   const home = kind === 'earth';
   const distance = kind === 'simulated' ? []
@@ -394,6 +396,10 @@ export function objectCard(marker, info, { posM, cosmology = undefined, accuracy
   } else if (home) {
     statusLine = 'Measured: its picture is real, from satellites; it turns with the app clock.';
     layer = 'earth_color';
+  } else if (parentOf) {
+    status = 'modelled';
+    statusLine = 'Modelled: its position at the time shown is computed from mean orbital elements about its planet: approximate, to verify against NASA JPL; its size is to verify.';
+    layer = '';
   } else if (body) {
     status = 'modelled';
     statusLine = 'Modelled: its position at the time shown is computed from its orbit (checked against NASA JPL); its size is measured.';

@@ -7,12 +7,15 @@
 // time): bodies are drawn where they ARE at the clock's instant; the readout
 // says how long their light takes. Accuracy: planets to arcminutes (JPL's
 // approximate elements), the Moon to ELP-2000/82 as truncated by Meeus;
-// measured against Horizons by solsys_ephemeris_check.py.
+// measured against Horizons by solsys_ephemeris_check.py. The other planets'
+// moons (js/universe/moons.js): mean orbital elements about their parent, NOT
+// YET VERIFIED (solsys_moons_check.py on a runner), synchronous frames.
 
 import { computePlanetPositions, computeSunPosition, computeMoonPosition, planetOrbit, ORBIT_BODIES } from '../planets.js';
 import { raDecToVec, gmstDeg } from '../astro.js';
 import { AU_M, M_PER_KM } from './units.js';
-import { BODIES } from './bodies.js';
+import { BODIES, MOON_BODIES } from './bodies.js';
+import { MOON_ELEMENTS, moonOffsetM, moonOrbitM, synchronousFrame, MOON_PARENT_MIN_PX } from './moons.js';
 
 /** @typedef {import('./markers.js').Marker} Marker */
 /** @typedef {import('./layers/bodies.js').SolarSystemState} SolarSystemState */
@@ -47,6 +50,11 @@ export function bodyPositions(date) {
   for (const p of computePlanetPositions(date)) out[p.body] = raDecToVec(p.ra, p.dec).map((x) => x * p.distanceAu * AU_M);
   const moon = computeMoonPosition(date);
   out.moon = raDecToVec(moon.ra, moon.dec).map((x) => x * moon.distanceKm * M_PER_KM);
+  // The other planets' moons (moons.js): their parent's place plus their offset from mean elements.
+  for (const el of MOON_ELEMENTS) {
+    const p = out[el.parent], o = moonOffsetM(el, date);
+    if (p) out[el.id] = [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
+  }
   return out;
 }
 
@@ -152,6 +160,39 @@ export function bodyRotations(date, positionsM) {
 }
 
 /**
+ * The moons' frames (bodies.js MOON_BODIES, all synchronous): +Z the IAU north pole at `date` (iauAngles: alpha0,
+ * delta0 and the periodic terms kept), +X toward the parent (moons.js synchronousFrame). Column-major mat3, body -> world.
+ * @param {Date} date
+ * @param {Record<string, number[]>} positionsM  from bodyPositions(date)
+ * @returns {Record<string, number[]>}
+ */
+export function moonRotations(date, positionsM) {
+  /** @type {Record<string, number[]>} */
+  const out = {};
+  const r = Math.PI / 180;
+  for (const b of MOON_BODIES) {
+    const at = positionsM[b.id], p = positionsM[b.parent];
+    if (!at || !p) continue;
+    const { alpha0, delta0 } = iauAngles(b.rotation, date);
+    const pole = [Math.cos(delta0 * r) * Math.cos(alpha0 * r), Math.cos(delta0 * r) * Math.sin(alpha0 * r), Math.sin(delta0 * r)];
+    out[b.id] = synchronousFrame(pole, [at[0] - p[0], at[1] - p[1], at[2] - p[2]]);
+  }
+  return out;
+}
+
+/**
+ * The moons' orbits at `date` (moons.js moonOrbitM), metres from their parent's centre, ICRF, by moon id.
+ * @param {Date} date
+ * @returns {Record<string, Float64Array>}
+ */
+export function moonOrbitGuides(date) {
+  /** @type {Record<string, Float64Array>} */
+  const out = {};
+  for (const el of MOON_ELEMENTS) out[el.id] = moonOrbitM(el, date, el.e > 0.01 ? 192 : 128);
+  return out;
+}
+
+/**
  * Orbit guides at `date`: heliocentric AU triples by body id (the Earth-Moon barycentre's as 'earth').
  * @param {Date} date
  * @returns {Record<string, Float64Array>}
@@ -171,11 +212,18 @@ export function orbitGuides(date) {
  * @returns {Marker[]}
  */
 export function bodyMarkers(positionsM) {
-  return BODIES.filter((b) => b.id !== 'earth' && positionsM[b.id]).map((b) => ({
+  /** @type {Marker[]} */
+  const planets = BODIES.filter((b) => b.id !== 'earth' && positionsM[b.id]).map((b) => ({
     id: `body:${b.id}`, name: b.name, kind: b.kind === 'star' ? 'sun' : 'planet', origin: /** @type {const} */ ('geocentre'),
     posM: positionsM[b.id], radiusM: b.radiusKm * M_PER_KM,
     ...(b.id === 'sun' ? { maxLogD: SUN_NAME_MAX_LOG_D } : { parentId: b.id === 'moon' ? 'home:earth' : 'body:sun' })
   }));
+  // The other planets' moons: named only once their planet is large enough on screen (parentMinPx, moons.js MOON_PARENT_MIN_PX).
+  const moons = MOON_BODIES.filter((b) => positionsM[b.id]).map((b) => ({
+    id: `body:${b.id}`, name: b.name, kind: 'moon', origin: /** @type {const} */ ('geocentre'), posM: positionsM[b.id],
+    radiusM: b.radiusKm * M_PER_KM, parentId: `body:${b.parent}`, parentMinPx: MOON_PARENT_MIN_PX
+  }));
+  return [...planets, ...moons];
 }
 
 /**
@@ -183,7 +231,10 @@ export function bodyMarkers(positionsM) {
  * clock stays within ORBIT_REFRESH_DAYS of the last ones.
  * @param {Date} date
  * @param {{orbitsAu: Record<string, Float64Array>, atMs: number} | null} [previous]
- * @returns {SolarSystemState & {markers: Marker[], orbitsAtMs: number, rotations: Record<string, number[]>}}
+ * The moons (moons.js): their frames, and their orbits from their parent's centre (recomputed with every call: cheap;
+ * layers/bodies.js uploads them again only when a day has passed, moons.js MOON_ORBIT_REFRESH_DAYS).
+ * @returns {SolarSystemState & {markers: Marker[], orbitsAtMs: number, rotations: Record<string, number[]>,
+ *           moons: {rotations: Record<string, number[]>, orbitsM: Record<string, Float64Array>, atMs: number}}}
  */
 export function solarSystemAt(date, previous = null) {
   const positionsM = bodyPositions(date);
@@ -193,6 +244,7 @@ export function solarSystemAt(date, previous = null) {
     orbitsAu: fresh ? orbitGuides(date) : /** @type {{orbitsAu: Record<string, Float64Array>}} */ (previous).orbitsAu,
     orbitsAtMs: fresh ? date.getTime() : /** @type {{atMs: number}} */ (previous).atMs,
     markers: bodyMarkers(positionsM),
-    rotations: bodyRotations(date, positionsM)
+    rotations: bodyRotations(date, positionsM),
+    moons: { rotations: moonRotations(date, positionsM), orbitsM: moonOrbitGuides(date), atMs: date.getTime() }
   };
 }

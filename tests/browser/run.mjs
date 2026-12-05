@@ -10328,6 +10328,152 @@ await scenario('universe map: Saturn\'s rings from the published saturn_rings pr
   } finally { await m.ctx.close(); }
 });
 
+await scenario('universe map: the planets\' moons: the Galilean four in a line through Jupiter at their distances, Titan\'s from Saturn, a tap opens Io\'s card, nothing of any moon in the overview; pictures of every system', async () => {
+  const W = 900, H = 700, DATE = '2026-12-05T00:00:00Z';
+  const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
+  const shots = process.env.MOONS_SHOTS;
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    await mkdir(shots, { recursive: true });
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+    await (await import('node:fs/promises')).writeFile(path.join(shots, `moons-${name}-${ENGINE}.png`), png);
+  };
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: W, height: H }, deviceScaleFactor: 1, beforeGoto: routeUniverseFixture });
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(async (d) => (await import('./js/clock.js')).setAppTime(new Date(d)), DATE);
+    const g = await page.evaluate(async (d) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(d));
+      return { pos: ss.positionsM, rot: ss.rotations, moonRot: ss.moons.rotations };
+    }, DATE);
+    const P = g.pos;
+    const setView = async (focus, eyeDir, dist) => {
+      await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v),
+        { focus, logD: Math.log10(dist), yaw: Math.atan2(eyeDir[1], eyeDir[0]), pitch: Math.asin(Math.max(-1, Math.min(1, eyeDir[2]))) });
+      await page.waitForTimeout(250);
+      return universeDebug(page);
+    };
+    const read = async () => { const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null)); return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') }; };
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    const peak = (img, p, r = 2) => {
+      let best = 0;
+      for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) {
+        const x = Math.round(p.x) + i, y = Math.round(p.y) + j;
+        if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
+        const q = (y * img.w + x) * 4;
+        best = Math.max(best, img.data[q] + img.data[q + 1] + img.data[q + 2]);
+      }
+      return best;
+    };
+    const distFor = (R, rPx) => R / Math.tan(rPx / (H / 2) * Math.tan(20 * Math.PI / 180));
+    const MOON_NAMES = ['Io', 'Europa', 'Ganymede', 'Callisto', 'Titan', 'Mimas', 'Triton', 'Charon', 'Phobos', 'Deimos', 'Oberon', 'Titania'];
+
+    // 1. The overview (the ladder's Solar System rung, focus the Sun): no moon drawn, named or even looked at.
+    let d = await setView(P.sun, unit([0.5, 0.6, 0.5]), 10 ** 12.85);
+    const bodies = d.layers.bodies;
+    assert(bodies.drawn === 11 && bodies.moons.parents.length === 0 && bodies.moons.globes.length === 0 && bodies.moons.orbits.length === 0 && bodies.moons.drawn === 0,
+      `nothing of any moon in the overview: ${JSON.stringify(bodies.moons)}, drawn ${bodies.drawn}`);
+    assert(!d.marks.some((m) => MOON_NAMES.includes(m.name)), `no moon named in the overview: ${d.marks.map((m) => m.name)}`);
+    assert(bodies.moons.orbitsBuilt === 20, 'the orbits are uploaded once, small');
+
+    // 2. Jupiter seen from Earth: the Galilean moons on a line through it, each at its distance in Jupiter radii.
+    const J = P.jupiter, RJ = 71492e3, fromEarth = unit(sub([0, 0, 0], J));
+    d = await setView(J, fromEarth, distFor(1.95e9, 0.85 * H / 2));
+    const jp = await project(J);
+    const want = { io: 5.9, europa: 9.39, ganymede: 14.97, callisto: 26.33 };   // a / Jupiter's equatorial radius (moons.js a; to verify)
+    const pts = {};
+    for (const id of Object.keys(want)) {
+      const rJ = Math.hypot(...sub(P[id], J)) / RJ;
+      assert(Math.abs(rJ / want[id] - 1) < 0.02, `${id} at ${rJ.toFixed(2)} Jupiter radii (about ${want[id]})`);
+      pts[id] = await project(P[id]);
+    }
+    // The line: through Jupiter along the mean of the moons' directions on screen (each sign-folded); every moon within
+    // 8% of its distance from Jupiter off it (the orbits are seen within a few degrees of edge-on from Earth).
+    const dirs = Object.values(pts).map((p) => unit([p.x - jp.x, p.y - jp.y, 0]));
+    const ref = dirs.reduce((s, v) => { const k = Math.sign(dot(v, dirs[3])) || 1; return s.map((x, i) => x + k * v[i]); }, [0, 0, 0]);
+    const axis = unit(ref);
+    const offs = Object.entries(pts).map(([id, p]) => {
+      const v = [p.x - jp.x, p.y - jp.y, 0], along = Math.abs(dot(v, axis)), across = Math.abs(v[0] * axis[1] - v[1] * axis[0]);
+      return { id, along, across, ratio: across / Math.max(along, 1e-9) };
+    });
+    console.log(`      Galilean moons on screen from Earth's side (px from Jupiter, along / across the line): ${offs.map((o) => `${o.id} ${o.along.toFixed(0)}/${o.across.toFixed(1)}`).join(', ')}`);
+    for (const o of offs) assert(o.ratio < 0.08 || o.along < 4, `${o.id} sits on the line through Jupiter: ${o.across.toFixed(1)} px off at ${o.along.toFixed(0)} px`);
+    d = await universeDebug(page);
+    assert(JSON.stringify(d.layers.bodies.moons.parents) === '["jupiter"]' && d.layers.bodies.moons.drawn === 4, `Jupiter's four drawn: ${JSON.stringify(d.layers.bodies.moons)}`);
+    const img = await read();
+    const sky = peak(img, { x: 30, y: 30 });
+    const jPx = RJ / Math.hypot(...J) * (H / 2) / Math.tan(20 * Math.PI / 180) * (Math.hypot(...J) / distFor(1.95e9, 0.85 * H / 2));
+    for (const [id, p] of Object.entries(pts)) {
+      // A moon passing in front of or behind the disc is not a point against the sky: not judged here.
+      if (offs.find((o) => o.id === id).along < 1.5 * jPx) { console.log(`      ${id} is over Jupiter's disc on this date: not judged as a point`); continue; }
+      const v = peak(img, p);
+      assert(v > sky + 30, `${id} is a visible point: ${v} against the sky ${sky}`);
+      assert(v <= peak(img, jp, 1) + 1, `${id} does not outshine Jupiter`);
+    }
+    // ... and does not flicker: a small move of the view keeps every moon lit.
+    await setView(J, unit(fromEarth.map((x, k) => x + [0.0004, -0.0003, 0.0002][k])), distFor(1.95e9, 0.85 * H / 2) * 1.003);
+    const img2 = await read();
+    for (const id of Object.keys(want)) assert(peak(img2, await project(P[id])) > sky + 30, `${id} still lit after a small move`);
+
+    // 3. Titan's distance from Saturn, and Saturn's moons drawn when Saturn is approached.
+    const S = P.saturn, RS = 60268e3;
+    const titanRs = Math.hypot(...sub(P.titan, S)) / RS;
+    assert(Math.abs(titanRs / 20.27 - 1) < 0.035, `Titan ${titanRs.toFixed(2)} Saturn radii from Saturn (about 20.3)`);
+    const sPole = [g.rot.saturn[6], g.rot.saturn[7], g.rot.saturn[8]];
+    const sunSide = Math.sign(dot(unit(sub(P.sun, S)), sPole)) || 1;   // the rings' lit face (the Sun is 8.6 degrees south of them on this date)
+    const sunDir = unit(sub(P.sun, S));   // seen from near the Sun's side, so the globe shows lit
+    d = await setView(S, unit(sunDir.map((x, k) => 0.85 * x + 0.5 * sunSide * sPole[k])), distFor(6.2e8, 0.9 * H / 2));
+    assert(JSON.stringify(d.layers.bodies.moons.parents) === '["saturn"]' && d.layers.bodies.moons.globes.length === 7, `Saturn's seven: ${JSON.stringify(d.layers.bodies.moons)}`);
+    assert(d.layers.bodies.moons.orbits.some((o) => o.id === 'titan'), 'Titan\'s orbit line shows');
+    await shoot('saturn-system', await read());
+
+    // 4. A tap on Io (named once Jupiter is near) opens its card: Moon of Jupiter, modelled, to verify.
+    d = await setView(J, unit(fromEarth.map((x, k) => 0.9 * x + 0.3 * [g.rot.jupiter[6], g.rot.jupiter[7], g.rot.jupiter[8]][k])), distFor(1.95e9, 0.85 * H / 2));
+    await shoot('jupiter-four', await read());
+    const io = d.marks.find((m) => m.id === 'body:io');
+    assert(io, `Io is named near Jupiter: ${d.marks.map((m) => m.name)}`);
+    const rect = await page.evaluate(() => { const r = document.getElementById('cosmos-canvas').getBoundingClientRect(); return { x: r.left, y: r.top }; });
+    await page.mouse.click(rect.x + io.x, rect.y + io.y);
+    d = await universeDebug(page);
+    assert(d.card.open && d.card.id === 'body:io' && d.card.title === 'Io', `the tap opens Io's card: ${JSON.stringify(d.card)}`);
+    for (const want2 of ['Moon of Jupiter', 'Radius: 1,821 km (to verify)', 'Jupiter radii', 'Position approximate', 'surface not drawn yet', 'eclipsed by nothing', 'Modelled']) {
+      assert(d.card.text.includes(want2), `Io's card says "${want2}": ${d.card.text}`);
+    }
+    assert(!/discover/i.test(d.card.text), 'no unsourced discovery line');
+    await page.keyboard.press('Escape');
+
+    // 5. Pictures (MOONS_SHOTS): every system, and a close-up of Io at three radii, lit from the Sun's side.
+    const view = async (name, focus, eye, dist) => { await setView(focus, eye, dist); await shoot(name, await read()); return universeDebug(page); };
+    const poleOf = (id) => [g.rot[id][6], g.rot[id][7], g.rot[id][8]];
+    const towards = (id, k, pole) => unit(unit(sub([0, 0, 0], P[id])).map((x, i) => x + k * pole[i]));
+    d = await view('uranus-tilted', P.uranus, towards('uranus', 0.3, poleOf('uranus')), distFor(6.2e8, 0.9 * H / 2));
+    assert(d.layers.bodies.moons.globes.length === 5, `Uranus's five: ${JSON.stringify(d.layers.bodies.moons)}`);
+    d = await view('neptune-triton', P.neptune, towards('neptune', 0.5, poleOf('neptune')), distFor(3.8e8, 0.9 * H / 2));
+    assert(d.layers.bodies.moons.globes.length === 1, 'Triton');
+    d = await view('mars-phobos-deimos', P.mars, towards('mars', 0.5, poleOf('mars')), distFor(2.5e7, 0.9 * H / 2));
+    assert(d.layers.bodies.moons.globes.length === 2, 'Phobos and Deimos');
+    d = await view('pluto-charon', P.pluto, towards('pluto', 0.3, poleOf('pluto')), distFor(2.2e7, 0.9 * H / 2));
+    assert(d.layers.bodies.moons.globes.length === 1, 'Charon');
+    const toSun = unit(sub(P.sun, P.io));
+    d = await view('io-closeup', P.io, unit(toSun.map((x, k) => x + 0.5 * fromEarth[k])), 3 * 1829.4e3);
+    const ioG = d.layers.bodies.moons.globes.find((x) => x.id === 'io');
+    assert(ioG && ioG.truePx > 50 && ioG.light === 1, `Io close up is a globe of its true size: ${JSON.stringify(ioG)}`);
+    const close = await read(), centre = peak(close, { x: W / 2, y: H / 2 }, 1);
+    assert(centre > 60, `Io's lit face at the centre: ${centre}`);
+  } finally {
+    await ctx.close();
+  }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

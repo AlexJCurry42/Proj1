@@ -45,10 +45,25 @@ const MILKY_WAY_FROM_D_M = 1e19;
  * screen (rule H2). `parentId`: the marker it collapses into as the two
  * close on screen (rule H3: the Moon into Earth, the planets into the Sun).
  * @typedef {{id: string, name: string, kind: string, origin: 'geocentre'|'heliocentre'|'SSB', posM: readonly number[], minD?: number,
- *            absMag?: number, census?: boolean, radiusM?: number, parentId?: string, maxLogD?: number}} Marker
+ *            absMag?: number, census?: boolean, radiusM?: number, parentId?: string, maxLogD?: number, parentMinPx?: number}} Marker
  * `maxLogD`: the scale (log10 m) by which the name has gone, fading over the half decade before it
  * (rule H6): the Sun's name anchors the Solar System's scene and gives way to Earth's beyond it.
+ * `parentMinPx`: the name shows only once its parent (which must carry radiusM) is this large on screen (radius,
+ * CSS px), fading in to twice that, and only then can a tap pick it (parentGate): a planet's moons stay out of
+ * the Solar System's overview.
  */
+
+/**
+ * The share of a marker shown for its parent's size on screen (parentMinPx; 1 for a marker without one).
+ * @param {FrameState} fs @param {Marker} mk @param {Map<string, Marker>} byId
+ */
+function parentGate(fs, mk, byId) {
+  if (!mk.parentMinPx) return 1;
+  const parent = mk.parentId ? byId.get(mk.parentId) : undefined;
+  if (!parent?.radiusM) return 0;
+  const o = fs.origins[parent.origin], p = project(fs, [o[0] + parent.posM[0], o[1] + parent.posM[1], o[2] + parent.posM[2]]);
+  return p ? smoothstep(mk.parentMinPx, 2 * mk.parentMinPx, sizePx(fs, parent.radiusM, p.w)) : 0;
+}
 
 /** @param {number} raDeg @param {number} decDeg @param {number} r */
 const radec = (raDeg, decDeg, r) => {
@@ -62,9 +77,9 @@ const SIDES = Object.freeze(['right', 'left', 'right-up', 'right-down']);
 
 /** Lower rank wins a collision. @type {Record<string, number>} */
 // The Sun anchors the Solar System's scene: it keeps its name over Earth's when the two collide.
-const RANK = { sun: -1, earth: 0, planet: 1, spacecraft: 2, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
+const RANK = { sun: -1, earth: 0, planet: 1, moon: 1.5, spacecraft: 2, galaxy: 1, localvolume: 2, stars_named: 2, landmarks: 3, structures: 4, clusters: 5 };
 /** @type {Record<string, string>} */
-const COLOUR = { earth: '#64d2ff', sun: '#ffe08a', planet: '#e8dcc4', spacecraft: '#9ad7c0', galaxy: '#ffd60a', localvolume: '#fadca8', stars_named: '#fff4d6', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
+const COLOUR = { earth: '#64d2ff', sun: '#ffe08a', planet: '#e8dcc4', moon: '#cfd3d8', spacecraft: '#9ad7c0', galaxy: '#ffd60a', localvolume: '#fadca8', stars_named: '#fff4d6', landmarks: '#ffffff', structures: '#d0c8ff', clusters: '#ffb066' };
 
 /**
  * Marker records from a JSON layer's envelope (U6: `unit`, `origin`, and
@@ -121,6 +136,7 @@ export function placeMarkers(fs, markers) {
     const parent = mk.parentId ? byId.get(mk.parentId) : undefined;
     const pp = parent && screenOf(parent);
     if (pp) alpha *= childAlpha(Math.hypot(p.x - pp.x, p.y - pp.y));
+    if (alpha > 0) alpha *= parentGate(fs, mk, byId);
     if (!(alpha > 0)) continue;
     candidates.push({ marker: mk, x: p.x, y: p.y, w: p.w, alpha });
   }
@@ -180,8 +196,9 @@ export function pickMarker(fs, markers, placed, x, y) {
   }
   if (best) return best;
   let nearest = Infinity;
+  const byId = new Map(markers.map((m) => [m.id, m]));
   for (const mk of markers) {
-    if (!mk.radiusM) continue;
+    if (!mk.radiusM || (mk.parentMinPx && !(parentGate(fs, mk, byId) > 0))) continue;
     const o = fs.origins[mk.origin];
     const p = project(fs, [o[0] + mk.posM[0], o[1] + mk.posM[1], o[2] + mk.posM[2]]);
     if (!p || p.w >= nearest || (p.w > SCENE_DEPTH && mk.kind !== 'earth')) continue;

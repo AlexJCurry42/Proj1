@@ -8263,6 +8263,231 @@ await test('Saturn\'s rings: the published saturn_rings profile (rings.py fixtur
   assert.ok(src('../js/universe/loader.js').includes("premultiplyAlpha: 'none'"));
 });
 
+// --------------------------------------------- the planets' moons (BODIES-PLAN 16) ---
+// js/universe/moons.js (Kepler positions, planes, synchronous frames, cards, culling), bodies.js MOON_BODIES,
+// solarsystem.js (positions, frames, orbits, markers), markers.js parentMinPx, scale.js objectCard, layers/bodies.js.
+
+await test('universe/moons: Kepler by hand, the reference plane\'s axes, periods, every moon in its plane and turning the right way', async () => {
+  const M = await import('../js/universe/moons.js');
+  // Kepler's equation: e = 0 is the identity; M = 90 degrees, e = 0.1 gives E = 1.6703 rad (by hand: E = M + e sin E, iterated).
+  assert.equal(M.solveKepler(1.234, 0), 1.234);
+  const E = M.solveKepler(Math.PI / 2, 0.1);
+  assert.ok(Math.abs(E - 0.1 * Math.sin(E) - Math.PI / 2) < 1e-13 && Math.abs(E - 1.6703) < 1e-4, `E ${E}`);
+  assert.ok(Math.abs(M.solveKepler(3, 0.9) - 0.9 * Math.sin(M.solveKepler(3, 0.9)) - 3) < 1e-12, 'a high eccentricity converges');
+  // The plane's axes: pole at RA 0, Dec 90 (the ICRF pole): its node on the equator is RA 90 (+Y), Q = P x N is -X.
+  const ax = M.planeAxes(0, 90);
+  assert.ok(Math.hypot(ax.N[0], ax.N[1] - 1, ax.N[2]) < 1e-12 && Math.hypot(ax.Q[0] + 1, ax.Q[1], ax.Q[2]) < 1e-12 && Math.abs(ax.P[2] - 1) < 1e-12);
+  // A made-up orbit in that plane, by hand: a = 1000 km, e = 0.5, periapsis along the node (+Y) at the epoch.
+  const toy = { id: 'toy', parent: 'x', plane: { raDeg: 0, decDeg: 90, kind: 'laplace' }, aKm: 1000, e: 0.5, periDeg: 0, meanAnomalyDeg: 0,
+    incDeg: 0, nodeDeg: 0, nDegPerDay: 90, periodDays: 4, apsidePeriodYr: null, nodePeriodYr: null, source: 'x', verified: false };
+  const epoch = new Date(Date.UTC(2000, 0, 1, 12) - 69184);
+  const at = (days) => M.moonOffsetM(toy, new Date(epoch.getTime() + days * 86400000));
+  const near = (p, q, tol = 1e-6) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < tol;
+  assert.ok(near(at(0), [0, 500e3, 0]), `periapsis a(1 - e) along the node: ${at(0)}`);
+  assert.ok(near(at(2), [0, -1500e3, 0]), `half a period later, apoapsis a(1 + e) opposite: ${at(2)}`);
+  // A quarter period (M = 90 degrees): E = 1.6703 by hand above for e = 0.1; here e = 0.5: x = a(cos E - e), y = a sqrt(1 - e^2) sin E.
+  const E5 = M.solveKepler(Math.PI / 2, 0.5), q = [-(1000e3 * Math.sqrt(0.75) * Math.sin(E5)), 1000e3 * (Math.cos(E5) - 0.5), 0];
+  assert.ok(near(at(1), q, 1e-3), `a quarter period: ${at(1)} vs ${q}`);
+  assert.ok(near(at(4), at(0), 1e-3), 'one period brings it back');
+  // Every moon: its period is its mean motion's (to 0.3%), and one period later it is back within its precession.
+  const date = new Date('2026-12-05T00:00:00Z');
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const el of M.MOON_ELEMENTS) {
+    assert.equal(el.verified, false, `${el.id}: typed from memory, not verified`);
+    assert.ok(Math.abs(360 / el.nDegPerDay / el.periodDays - 1) < 3e-3, `${el.id}: P ${el.periodDays} vs 360 / n ${360 / el.nDegPerDay}`);
+    const p0 = M.moonOffsetM(el, date), p1 = M.moonOffsetM(el, new Date(date.getTime() + 360 / el.nDegPerDay * 86400000));
+    const turn = Math.acos(Math.min(1, dot(p0, p1) / Math.hypot(...p0) / Math.hypot(...p1))) * 180 / Math.PI;
+    // (Precession moves the ellipse a little in one turn: under a degree even for Phobos, whose periapsis turns once in 1.1 years.)
+    assert.ok(turn < 1, `${el.id}: back in one period (${turn.toFixed(4)} degrees)`);
+    // In its plane: over 30 years the moon is never further from its reference plane than its inclination (prograde) or
+    // 180 - inclination (retrograde), and its distance stays within a(1 +- e).
+    const { P } = M.planeAxes(el.plane.raDeg, el.plane.decDeg);
+    const tilt = el.incDeg > 90 ? 180 - el.incDeg : el.incDeg;
+    for (let k = 0; k < 60; k++) {
+      const p = M.moonOffsetM(el, new Date(date.getTime() + k * 183 * 86400000 + k * 3.7e6)), r = Math.hypot(...p);
+      const off = Math.abs(Math.asin(dot(p, P) / r)) * 180 / Math.PI;
+      assert.ok(off <= tilt + 1e-6, `${el.id}: ${off.toFixed(4)} degrees from its plane (inclination ${el.incDeg})`);
+      assert.ok(r >= el.aKm * 1000 * (1 - el.e) * (1 - 1e-9) && r <= el.aKm * 1000 * (1 + el.e) * (1 + 1e-9), `${el.id}: r`);
+    }
+    // Prograde about the plane's pole, except Triton (retrograde, about 157 degrees).
+    const sense = dot(M.orbitPole(el, date), P);
+    const cosTilt = Math.cos(tilt * Math.PI / 180) - 1e-9;   // the orbit's pole leans from the plane's by its inclination
+    assert.ok(el.id === 'triton' ? sense < -0.9 && -sense >= cosTilt : sense >= cosTilt, `${el.id}: turning ${sense > 0 ? 'forwards' : 'backwards'}`);
+  }
+  // The orbit line holds the moon: its place lies on its orbit (to a fraction of a percent of a).
+  const io = M.moonElementsById('io'), ring = M.moonOrbitM(io, date, 256), p = M.moonOffsetM(io, date);
+  let best = Infinity;
+  for (let k = 0; k < 256; k++) best = Math.min(best, Math.hypot(ring[k * 3] - p[0], ring[k * 3 + 1] - p[1], ring[k * 3 + 2] - p[2]));
+  assert.ok(best < 0.013 * io.aKm * 1000, `Io on its orbit line: ${(best / 1000).toFixed(0)} km`);
+  // The systems: Mars 2, Jupiter 4, Saturn 7, Uranus 5, Neptune 1, Pluto 1.
+  assert.deepEqual(Object.fromEntries(Object.entries(M.MOON_SYSTEMS).map(([k, v]) => [k, v.length])),
+    { mars: 2, jupiter: 4, saturn: 7, uranus: 5, neptune: 1, pluto: 1 });
+});
+
+await test('universe/moons: synchronous frames face the parent about the IAU pole; the two memories cross-checked; Earth and Moon unchanged', async () => {
+  const SS = await import('../js/universe/solarsystem.js');
+  const M = await import('../js/universe/moons.js');
+  const { MOON_BODIES, BODIES, bodyById } = await import('../js/universe/bodies.js');
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  for (const iso of ['2026-12-05T00:00:00Z', '2000-01-01T12:00:00Z', '2041-07-19T06:00:00Z']) {
+    const date = new Date(iso), ss = SS.solarSystemAt(date);
+    for (const b of MOON_BODIES) {
+      const m = ss.moons.rotations[b.id], x = m.slice(0, 3), y = m.slice(3, 6), z = m.slice(6, 9);
+      for (const [u, v, w] of [[x, x, 1], [y, y, 1], [z, z, 1], [x, y, 0], [y, z, 0], [x, z, 0]]) assert.ok(Math.abs(dot(u, v) - w) < 1e-12, `${b.id} orthonormal`);
+      assert.ok(Math.abs(dot(cross(x, y), z) - 1) < 1e-12, `${b.id} right-handed`);
+      // +Z is the IAU pole of the moment, +X toward the parent: the parent lies in the X-Z plane, in front.
+      const { alpha0, delta0 } = SS.iauAngles(b.rotation, date), r = Math.PI / 180;
+      const pole = [Math.cos(delta0 * r) * Math.cos(alpha0 * r), Math.cos(delta0 * r) * Math.sin(alpha0 * r), Math.sin(delta0 * r)];
+      assert.ok(dot(z, pole) > 1 - 1e-12, `${b.id}: north is the IAU pole`);
+      const at = ss.positionsM[b.id], par = ss.positionsM[b.parent], to = par.map((v, k) => v - at[k]), n = Math.hypot(...to);
+      assert.ok(Math.abs(dot(y, to) / n) < 1e-9 && dot(x, to) / n > 0.99, `${b.id}: longitude 0 faces ${b.parent} (${(Math.acos(dot(x, to) / n) / r).toFixed(2)} degrees)`);
+      // Synchronous: the IAU's W turns at the mean motion (backwards about IAU north for Uranus's moons and Triton).
+      const el = M.moonElementsById(b.id);
+      assert.ok(Math.abs(Math.abs(b.rotation.w[1]) / el.nDegPerDay - 1) < 1e-5, `${b.id}: W rate ${b.rotation.w[1]}, n ${el.nDegPerDay}`);
+      assert.ok(Math.sign(b.rotation.w[1]) === Math.sign(dot(M.orbitPole(el, date), z)), `${b.id}: spins the way it orbits`);
+    }
+  }
+  // The cross-check of the two memories (moons.js header): where the IAU's W puts the parent (the moon's own +X) against the
+  // moon's place from the elements. Within 8 degrees where they agree; the others are the ones flagged phaseDoubt.
+  const date = new Date('2026-12-05T00:00:00Z'), ss = SS.solarSystemAt(date);
+  for (const b of MOON_BODIES) {
+    const el = M.moonElementsById(b.id), iauX = SS.iauRotation(b.rotation, date).slice(0, 3);
+    const at = ss.positionsM[b.id], par = ss.positionsM[b.parent], to = par.map((v, k) => v - at[k]), n = Math.hypot(...to);
+    const off = Math.acos(Math.max(-1, Math.min(1, dot(iauX, to) / n))) * 180 / Math.PI;
+    if (el.phaseDoubt) assert.ok(off > 10, `${b.id} is flagged phaseDoubt but agrees (${off.toFixed(1)} degrees): unflag it`);
+    else assert.ok(off < 8, `${b.id}: the elements and the IAU W disagree by ${off.toFixed(1)} degrees`);
+  }
+  assert.deepEqual(M.MOON_ELEMENTS.filter((e) => e.phaseDoubt).map((e) => e.id).sort(),
+    ['ariel', 'deimos', 'iapetus', 'miranda', 'oberon', 'phobos', 'titania', 'umbriel']);
+  // Charon sits exactly on Pluto's prime meridian (the IAU's definition), at its distance.
+  const plutoX = ss.rotations.pluto.slice(0, 3), ch = ss.positionsM.charon.map((v, k) => v - ss.positionsM.pluto[k]);
+  assert.ok(dot(plutoX, ch) / Math.hypot(...ch) > 1 - 1e-9 && Math.abs(Math.hypot(...ch) / 19591e3 - 1) < 1e-9);
+  // The physical table: 20 moons, three radii a >= b >= c with the mean radius between, a parent that is a body.
+  assert.equal(MOON_BODIES.length, 20);
+  for (const b of MOON_BODIES) {
+    const [a, bb, c] = b.shapeKm;
+    assert.ok(a >= bb && bb >= c && b.radiusKm <= a * 1.0001 && b.radiusKm >= c * 0.9999 && b.equatorialRadiusKm === a && b.polarRadiusKm === c, b.id);
+    assert.ok(b.kind === 'moon' && b.synchronous && b.verified === false && BODIES.some((x) => x.id === b.parent), b.id);
+    assert.equal(bodyById(b.id), b);
+  }
+  assert.ok(MOON_BODIES.find((b) => b.id === 'phobos').shapeKm[0] / MOON_BODIES.find((b) => b.id === 'phobos').shapeKm[2] > 1.4, 'Phobos is triaxial');
+  // Earth's Moon is not touched: still BODIES' 'moon', its own frame and place.
+  assert.ok(!MOON_BODIES.some((b) => b.id === 'moon') && Object.keys(ss.rotations).sort().join() === BODIES.map((b) => b.id).sort().join());
+  assert.deepEqual(ss.rotations.moon, SS.moonRotation(ss.positionsM.moon));
+});
+
+await test('universe/moons: cards say what is real and what is to verify; markers and globes stay out of the overview', async () => {
+  const M = await import('../js/universe/moons.js');
+  const SS = await import('../js/universe/solarsystem.js');
+  const { bodyById } = await import('../js/universe/bodies.js');
+  const { objectCard } = await import('../js/universe/scale.js');
+  const MK = await import('../js/universe/markers.js');
+  const { frameState } = await import('../js/universe/camera.js');
+  const note = (id) => M.moonCardNote(bodyById(id), M.moonElementsById(id), bodyById(bodyById(id).parent));
+  const io = note('io');
+  assert.match(io, /^Moon of Jupiter\. Radius: 1,821 km \(to verify\)\. Orbit: about 421,800 km from Jupiter's centre \(5\.9 Jupiter radii\), once every 42\.5 hours \(to verify\)\./);
+  for (const want of ['synchronous', 'Position approximate: computed from mean orbital elements', 'surface not drawn yet', 'eclipsed by nothing']) assert.ok(io.includes(want), want);
+  assert.ok(!/discover/i.test(io), 'no discovery line: not sourced');
+  assert.match(note('phobos'), /Size: 13\.0 x 11\.4 x 9\.1 km \(to verify\), drawn as that ellipsoid, its long axis toward Mars\./);
+  assert.match(note('triton'), /backwards \(retrograde\), tilted about 157 degrees/);
+  assert.match(note('charon'), /on Pluto's prime meridian, which by definition faces it/);
+  assert.match(note('titania'), /where it is along its orbit is not yet known/);
+  assert.match(note('titan'), /once every 15\.95 days/);
+  // The card's head: "Moon of Jupiter", modelled, its place and size to verify; no size line from meta.json.
+  const ss = SS.solarSystemAt(new Date('2026-12-05T00:00:00Z'));
+  const ioMarker = ss.markers.find((m) => m.id === 'body:io');
+  const card = objectCard(ioMarker, null, { posM: ioMarker.posM });
+  assert.equal(card.what, 'Moon of Jupiter');
+  assert.equal(card.status, 'modelled');
+  assert.match(card.statusLine, /mean orbital elements .* to verify against NASA JPL; its size is to verify/);
+  assert.equal(objectCard(ss.markers.find((m) => m.id === 'body:moon'), null, { posM: ss.positionsM.moon }).what, "Earth's moon", 'Earth\'s Moon unchanged');
+  // Culling: nothing until the planet is MOON_PARENT_MIN_PX on screen; a small moon is a dimmed disc, never brighter than lit.
+  assert.equal(M.moonGate(0.5), 0);
+  assert.equal(M.moonGate(3), 1);
+  assert.deepEqual(M.moonPoint(0.01, 0), { drawPx: 0, light: 0 });
+  assert.deepEqual(M.moonPoint(5, 1), { drawPx: 5, light: 1 });
+  const tiny = M.moonPoint(0.1, 1);
+  assert.ok(tiny.drawPx === M.MOON_POINT_PX && tiny.light === M.MOON_POINT_FLOOR, 'a far moon: a floor-lit disc of MOON_POINT_PX');
+  const half = M.moonPoint(0.9, 1);
+  assert.ok(Math.abs(half.light - Math.max(M.MOON_POINT_FLOOR, (0.9 / M.MOON_POINT_PX) ** 2)) < 1e-12 && half.light < 1);
+  // Orbit lines give way close to the planet (its rings and face are the view there).
+  assert.ok(M.moonOrbitParentFade(30) === 1 && M.moonOrbitParentFade(M.MOON_ORBIT_PARENT_FADE.to) === 0 &&
+    M.moonOrbitParentFade(60) > 0 && M.moonOrbitParentFade(60) < 1);
+  const third = M.moonPoint(1.3, 1);   // above the floor: light falls with the true area
+  assert.ok(Math.abs(third.light - (1.3 / M.MOON_POINT_PX) ** 2) < 1e-12 && third.light > M.MOON_POINT_FLOOR);
+  // The markers: one per moon, its parent the planet, named only once the planet is large on screen.
+  const moons = ss.markers.filter((m) => m.kind === 'moon');
+  assert.equal(moons.length, 20);
+  assert.ok(moons.every((m) => m.parentId === `body:${bodyById(m.id.slice(5)).parent}` && m.parentMinPx === M.MOON_PARENT_MIN_PX));
+  const all = [...MK.FIXED_MARKERS, ...ss.markers];
+  const view = { cssW: 1280, cssH: 800 };
+  const overview = frameState({ focus: ss.positionsM.sun, logD: 12.85, yaw: 0.6, pitch: 0.5 }, view, { sunM: ss.positionsM.sun });
+  const shownOver = MK.placeMarkers(overview, all).map((p) => p.marker.id);
+  assert.ok(shownOver.includes('body:jupiter') && !shownOver.some((id) => moons.some((m) => m.id === id)), `no moon named in the overview: ${shownOver}`);
+  const nearJ = frameState({ focus: ss.positionsM.jupiter, logD: 9.6, yaw: 0.6, pitch: 0.3 }, view, { sunM: ss.positionsM.sun });
+  const shownJ = MK.placeMarkers(nearJ, all).map((p) => p.marker.name);
+  for (const n of ['Io', 'Europa', 'Ganymede', 'Callisto']) assert.ok(shownJ.includes(n), `${n} named near Jupiter: ${shownJ}`);
+  assert.ok(!shownJ.includes('Titan'), 'not Saturn\'s moons');
+  // A tap in the overview on Jupiter picks Jupiter, never a moon in front of it.
+  const jp = MK.placeMarkers(overview, all), jAt = jp.find((p) => p.marker.id === 'body:jupiter');
+  assert.equal(MK.pickMarker(overview, all, jp, jAt.x, jAt.y).id, 'body:jupiter');
+});
+
+await test('universe/layers/bodies: the moons cost nothing in the overview; near Jupiter its four moons are drawn, with orbits; triaxial Phobos', async () => {
+  const { createBodiesLayer, MOON_ORBIT_STEP_M } = await import('../js/universe/layers/bodies.js');
+  const SS = await import('../js/universe/solarsystem.js');
+  const { frameState } = await import('../js/universe/camera.js');
+  const noop = () => {};
+  const calls = [];
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0
+    : k === 'uniform3f' ? (u, a, b, c) => calls.push(['3f', u, a, b, c]) : noop) });
+  const uniforms = new Proxy({}, { get: (t, k) => k });
+  const program = () => ({ handle: {}, attributes: {}, uniforms });
+  const locals = [];
+  const renderer = /** @type {any} */ ({ gl, program, vertexArray: () => ({}), buffer: () => ({}), free: noop, texture: () => ({}),
+    bindFrame: noop, bindLocal: (p, fs, at, unit) => locals.push({ at, unit }), bindLattice: noop });
+  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'phone' } }));
+  layer.init(renderer);
+  const date = new Date('2026-12-05T00:00:00Z'), ss = SS.solarSystemAt(date);
+  layer.setState(ss);
+  assert.equal(layer.stats().moons.orbitsBuilt, 20, 'every moon\'s orbit uploaded once');
+  assert.ok(Math.abs(Math.max(...Object.values(ss.moons.orbitsM).flatMap((o) => [...o].map(Math.abs)))) / MOON_ORBIT_STEP_M < 2 ** 31, 'int32 lattice');
+  const view = { cssW: 390, cssH: 844 };
+  const fsOver = frameState({ focus: ss.positionsM.sun, logD: 12.85, yaw: 0.6, pitch: 0.5 }, view, { sunM: ss.positionsM.sun });
+  layer.prepare(fsOver);
+  layer.opaque(fsOver, { kind: 'opaque' });
+  const over = layer.stats().moons;
+  assert.deepEqual([over.parents, over.globes.length, over.orbits.length, over.drawn], [[], 0, 0, 0], 'nothing of any moon in the overview');
+  assert.equal(layer.stats().drawn, 11, 'the Sun, eight planets, Pluto and the Moon, as before');
+  // Near Jupiter (its system fills the phone's view): Jupiter's four, lit, each a globe or a dimmed disc; their orbits.
+  const fsJ = frameState({ focus: ss.positionsM.jupiter, logD: 9.6, yaw: 0.6, pitch: 0.3 }, view, { sunM: ss.positionsM.sun });
+  layer.prepare(fsJ);
+  locals.length = 0;
+  layer.opaque(fsJ, { kind: 'opaque' });
+  const near = layer.stats().moons;
+  assert.deepEqual(near.parents, ['jupiter']);
+  assert.deepEqual(near.globes.map((g) => g.id), ['io', 'europa', 'ganymede', 'callisto']);
+  assert.ok(near.globes.every((g) => g.light > 0 && g.light <= 1) && near.drawn === 4, JSON.stringify(near));
+  assert.deepEqual(near.orbits.map((o) => o.id), ['io', 'europa', 'ganymede', 'callisto']);
+  assert.ok(near.orbits.every((o) => o.alpha > 0 && o.alpha <= 0.3));
+  assert.ok(/Moon of Jupiter/.test(layer.cardNote('io')), 'the card');
+  assert.ok(layer.apparentPx('ganymede') > 0, 'a moon\'s size on screen');
+  // Phobos up close: an ellipsoid (1, b/a, c/a) of its true size.
+  const fsP = frameState({ focus: ss.positionsM.phobos, logD: 4.8, yaw: 0.6, pitch: 0.3 }, view, { sunM: ss.positionsM.sun });
+  layer.prepare(fsP);
+  calls.length = 0; locals.length = 0;
+  layer.opaque(fsP, { kind: 'opaque' });
+  const shape = calls.filter((c) => c[1] === 'uShape').map((c) => c.slice(2));
+  assert.ok(shape.some((s) => Math.abs(s[1] - 11.4 / 13) < 1e-9 && Math.abs(s[2] - 9.1 / 13) < 1e-9), `Phobos triaxial: ${JSON.stringify(shape.slice(-3))}`);
+  assert.ok(locals.some((l) => l.at === ss.positionsM.phobos && Math.abs(l.unit - 13000) < 1e-6), 'drawn at its true size up close');
+  // A moon far below a pixel is a MOON_POINT_PX disc: its drawn radius grows, its light falls.
+  const fsJfar = frameState({ focus: ss.positionsM.jupiter, logD: 10.4, yaw: 0.6, pitch: 0.3 }, view, { sunM: ss.positionsM.sun });
+  layer.prepare(fsJfar);
+  const far = layer.stats().moons.globes;
+  assert.ok(far.length === 4 && far.every((g) => g.truePx < 1.5 && g.light < 1), JSON.stringify(far));
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

@@ -19,7 +19,16 @@ report, machine-readable; parsed as text, no SPICE) and compares, body by body:
       DROPPED_MAX_DEG for each of alpha0, delta0 and W, the bound the app states.
 
 Every body must be found and agree, or the run fails. The Moon (rotation null:
-it keeps its own frame) is compared for its radii only. A refusal by the server
+it keeps its own frame) is compared for its radii only.
+
+The planets' moons (bodies.js MOON_BODIES, `synchronous`: drawn turning once
+per orbit, longitude 0 toward the parent; moons.js) are compared the same way
+for the pole (constant, rate, kept terms, the bound on the terms left out) and
+for W's constant and rate, the IAU's own statement of their turn (moons.js's
+unit tests: W's rate is the mean motion, synchronous). W's periodic and
+quadratic terms are not drawn and not bound: what they add up to is listed in
+the row (w_left_out_deg). Their three radii (shapeKm: a, b, c) are compared one
+by one with the kernel's three. A refusal by the server
 (HTTP 403, 429, 503 ...) is reported and ends the run: it is not worked around.
 
   PYTHONPATH=. python tools/universe/builders/solsys_poles_check.py
@@ -139,7 +148,10 @@ def compare(body: dict, model: dict | None) -> list[str]:
         return ["not in the kernel"]
     bad = []
     r = model["radii"]
-    for label, mine, theirs in (("a", body["equatorialRadiusKm"], (r[0] + r[1]) / 2), ("c", body["polarRadiusKm"], r[2])):
+    shape = body.get("shapeKm")
+    pairs = (tuple(zip("abc", shape, r[:3])) if shape
+             else (("a", body["equatorialRadiusKm"], (r[0] + r[1]) / 2), ("c", body["polarRadiusKm"], r[2])))
+    for label, mine, theirs in pairs:
         if abs(mine / theirs - 1) > RADIUS_TOLERANCE:
             bad.append(f"{label} {mine} km, kernel {theirs} km")
     rot = body.get("rotation")
@@ -153,7 +165,8 @@ def compare(body: dict, model: dict | None) -> list[str]:
             bad.append(f"{key} constant {mine[0]}, kernel {theirs[0]}")
         if abs(mine[1] - theirs[1]) > rate_tol:
             bad.append(f"{key} rate {mine[1]}, kernel {theirs[1]}")
-        if theirs[2] != 0:
+        synchronous_w = key == "w" and bool(body.get("synchronous"))
+        if theirs[2] != 0 and not synchronous_w:
             bad.append(f"{key} has a quadratic term {theirs[2]} the app leaves out")
         kept = (rot.get("periodic") or {}).get(key, [])
         coeffs, used = model[f"{key}_terms"], set()
@@ -166,7 +179,7 @@ def compare(body: dict, model: dict | None) -> list[str]:
             else:
                 bad.append(f"{key} term {amp} x ({phase} + {rate} T) not in the kernel")
         dropped = sum(abs(c) for k, c in enumerate(coeffs) if k not in used)
-        if dropped > DROPPED_MAX_DEG:
+        if dropped > DROPPED_MAX_DEG and not synchronous_w:
             bad.append(f"{key}: the terms left out add up to {dropped:.4f} degrees (> {DROPPED_MAX_DEG})")
     return bad
 
@@ -186,10 +199,14 @@ def main() -> int:
     for body in app_bodies():
         model = kernel_model(kv, int(body["horizonsId"]))
         bad = compare(body, model)
-        rows.append({"id": body["id"], "ok": not bad, "problems": bad,
-                     "kernel": {k: v for k, v in (model or {}).items() if k != "angles"}})
-        frame = "radii only (own frame)" if body.get("rotation") is None else "radii, pole, W"
-        print(f"  {'ok  ' if not bad else 'FAIL'} {body['name']:<8} {frame}" + ("" if not bad else ": " + "; ".join(bad)))
+        row = {"id": body["id"], "ok": not bad, "problems": bad,
+               "kernel": {k: v for k, v in (model or {}).items() if k != "angles"}}
+        if body.get("synchronous") and model and "w_terms" in model:
+            row["w_left_out_deg"] = round(sum(abs(c) for c in model["w_terms"]), 4)
+        rows.append(row)
+        frame = ("radii only (own frame)" if body.get("rotation") is None
+                 else "a, b, c, pole, W (synchronous)" if body.get("synchronous") else "radii, pole, W")
+        print(f"  {'ok  ' if not bad else 'FAIL'} {body['name']:<9} {frame}" + ("" if not bad else ": " + "; ".join(bad)))
         if bad:
             failures.append(body["id"])
     write_json(out_dir() / "solsys_poles_check.json", {

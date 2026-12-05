@@ -2,7 +2,9 @@
 """Are the map's body radii right? js/universe/bodies.js against JPL Horizons.
 
 The map draws the Sun, the planets, Pluto and the Moon at their mean radius
-(js/universe/bodies.js, from Archinal et al. 2018 and IAU 2015 Resolution B3).
+(js/universe/bodies.js, from Archinal et al. 2018 and IAU 2015 Resolution B3),
+and the planets' large moons (bodies.js MOON_BODIES, typed from memory: this
+check is how they become verified).
 This asks Horizons for each body's physical data (OBJ_DATA, no ephemeris)
 and compares the mean radius it states. Every body must be found and agree
 within TOLERANCE, or the run fails: no radius reaches the map unchecked.
@@ -35,7 +37,8 @@ MEAN_RADIUS = re.compile(r"(?:Vol\.\s*)?[Mm]ean\s+[Rr]adius[^=\n]*=\s*([0-9][0-9
 
 
 def app_bodies() -> list[dict]:
-    script = ("import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify(m.BODIES)))")
+    # BODIES, then the moons (MOON_BODIES: each with its parent, its three radii shapeKm and synchronous: true).
+    script = ("import(process.argv[1]).then((m) => process.stdout.write(JSON.stringify([...m.BODIES, ...(m.MOON_BODIES ?? [])])))")
     done = subprocess.run(["node", "-e", script, BODIES_JS.as_uri()], capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
         raise SystemExit(f"node could not read {BODIES_JS}: {done.stderr[-600:]}")
@@ -57,7 +60,7 @@ def main() -> int:
         found, line = horizons_radius(body["horizonsId"])
         ok = found is not None and abs(body["radiusKm"] / found - 1) <= TOLERANCE
         rows.append({"id": body["id"], "app_km": body["radiusKm"], "horizons_km": found, "ok": ok, "horizons_line": line})
-        print(f"  {'ok  ' if ok else 'FAIL'} {body['name']:<8} app {body['radiusKm']:>10,.4f} km  Horizons "
+        print(f"  {'ok  ' if ok else 'FAIL'} {body['name']:<9} app {body['radiusKm']:>10,.4f} km  Horizons "
               f"{found if found is not None else 'not found':>10}  [{line}]")
         if not ok:
             failures.append(body["id"])

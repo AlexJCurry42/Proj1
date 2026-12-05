@@ -6,8 +6,8 @@
 // Celest. Mech. Dyn. Astr. 130:22), the Sun's from IAU 2015 Resolution B3 (the
 // nominal solar radius). They are checked against JPL Horizons' physical data
 // on a runner by tools/universe/builders/solsys_radii_check.py, which reads
-// this file; a value that disagrees fails the check, so nothing here is
-// unverified. Bodies are drawn as spheres of that radius: true size, but not
+// this file; a value that disagrees fails the check, so nothing in BODIES is
+// unverified (MOON_BODIES, the moons, below: not yet; each says verified: false). Bodies are drawn as spheres of that radius: true size, but not
 // yet their flattening (Saturn's poles are 10% closer than its equator).
 //
 // SHAPES AND FRAMES (equatorialRadiusKm, polarRadiusKm, rotation) are from the
@@ -127,6 +127,93 @@ export const BODIES = deepFreeze(/** @type {Body[]} */ ([
     equatorialRadiusKm: 1188.3, polarRadiusKm: 1188.3,
     rotation: { alpha0: [132.993, 0], delta0: [-6.163, 0], w: [302.695, 56.3625225] } }
 ]));
+
+/**
+ * @typedef {Body & {parent: string, shapeKm: readonly number[], synchronous: true, verified: boolean, rotation: RotationModel}} MoonBody
+ *   parent: its planet's id; shapeKm: the three radii a >= b >= c (a toward the parent, c along the pole);
+ *   verified: false until solsys_radii_check.py and solsys_poles_check.py have passed with it on a runner
+ */
+
+/**
+ * THE LARGE ROUND MOONS (BODIES-PLAN item 16), and Phobos and Deimos (small and irregular: drawn as the
+ * ellipsoids of their three radii). Their orbits are js/universe/moons.js. Kept apart from BODIES (the
+ * planets' tile stream lists BODIES' ids); bodyById finds both.
+ * SIZES: the IAU report's three radii (Archinal et al. 2018, as NAIF's pck00011.tpc gives them) and the
+ * mean radius, ALL TYPED FROM MEMORY, NOT YET VERIFIED (verified: false): solsys_radii_check.py (the mean
+ * radius against Horizons) and solsys_poles_check.py (the three radii, the pole, W's constant and rate
+ * against pck00011.tpc) read this table too; the cards say "to verify" until both have passed.
+ * FRAMES: synchronous (moons.js synchronousFrame): the pole from the IAU model here (alpha0, delta0, with
+ * the periodic terms kept that the check's bound needs: Triton's pole swings by 32 degrees, Mimas's by 14),
+ * longitude 0 toward the parent. W (the IAU prime meridian) is listed for the check (its rate must be the
+ * mean motion: synchronous), not used to draw.
+ * TINTS are illustrative, by eye: "size and position real; surface not drawn yet" (the card says so).
+ * @type {readonly MoonBody[]}
+ */
+export const MOON_BODIES = deepFreeze(/** @type {MoonBody[]} */ ([
+  ['phobos', 'Phobos', 'mars', '401', [13.0, 11.4, 9.1], 11.08, [0.32, 0.29, 0.27],
+    { alpha0: [317.67071657, -0.10844326], delta0: [52.88627266, -0.06134706], w: [35.18774440, 1128.84475928],
+      periodic: { alpha0: [[-1.78428399, 190.72646643, 15917.10818695]], delta0: [[-1.07516537, 190.72646643, 15917.10818695]] } }],
+  ['deimos', 'Deimos', 'mars', '402', [7.8, 6.0, 5.1], 6.2, [0.4, 0.36, 0.32],
+    { alpha0: [316.65705808, -0.10518014], delta0: [53.50992033, -0.05979094], w: [79.39932954, 285.16188899],
+      periodic: { alpha0: [[3.09217726, 121.46893664, 660.22803474], [0.22980637, 231.05028581, 660.99123540]],
+        delta0: [[1.83936004, 121.46893664, 660.22803474], [0.14325320, 231.05028581, 660.99123540]] } }],
+  ['io', 'Io', 'jupiter', '501', [1829.4, 1819.4, 1815.7], 1821.49, [0.82, 0.74, 0.42],
+    { alpha0: [268.05, -0.009], delta0: [64.50, 0.003], w: [200.39, 203.4889538],
+      periodic: { alpha0: [[0.094, 283.90, 4850.7]], delta0: [[0.040, 283.90, 4850.7]] } }],
+  ['europa', 'Europa', 'jupiter', '502', [1562.6, 1560.3, 1559.5], 1560.8, [0.78, 0.72, 0.62],
+    { alpha0: [268.08, -0.009], delta0: [64.51, 0.003], w: [36.022, 101.3747235],
+      periodic: { alpha0: [[1.086, 355.80, 1191.3]], delta0: [[0.468, 355.80, 1191.3]] } }],
+  ['ganymede', 'Ganymede', 'jupiter', '503', [2631.2, 2631.2, 2631.2], 2631.2, [0.5, 0.46, 0.42],
+    { alpha0: [268.20, -0.009], delta0: [64.57, 0.003], w: [44.064, 50.3176081],
+      periodic: { alpha0: [[0.431, 119.90, 262.1], [0.091, 229.80, 64.3]], delta0: [[0.186, 119.90, 262.1]] } }],
+  ['callisto', 'Callisto', 'jupiter', '504', [2410.3, 2410.3, 2410.3], 2410.3, [0.3, 0.27, 0.24],
+    { alpha0: [268.72, -0.009], delta0: [64.83, 0.003], w: [259.51, 21.5710715],
+      periodic: { alpha0: [[0.590, 229.80, 64.3]], delta0: [[0.254, 229.80, 64.3]] } }],
+  ['mimas', 'Mimas', 'saturn', '601', [207.8, 196.7, 190.6], 198.2, [0.66, 0.65, 0.63],
+    { alpha0: [40.66, -0.036], delta0: [83.52, -0.004], w: [333.46, 381.9945550],
+      periodic: { alpha0: [[13.56, 177.40, -36505.5]], delta0: [[-1.53, 177.40, -36505.5]] } }],
+  ['enceladus', 'Enceladus', 'saturn', '602', [256.6, 251.4, 248.3], 252.1, [0.9, 0.9, 0.9],
+    { alpha0: [40.66, -0.036], delta0: [83.52, -0.004], w: [6.32, 262.7318996] }],
+  ['tethys', 'Tethys', 'saturn', '603', [538.4, 528.3, 526.3], 531.0, [0.8, 0.8, 0.78],
+    { alpha0: [40.66, -0.036], delta0: [83.52, -0.004], w: [8.95, 190.6979085],
+      periodic: { alpha0: [[9.66, 300.00, -7225.9]], delta0: [[-1.09, 300.00, -7225.9]] } }],
+  ['dione', 'Dione', 'saturn', '604', [563.4, 561.3, 559.6], 561.4, [0.72, 0.71, 0.69],
+    { alpha0: [40.66, -0.036], delta0: [83.52, -0.004], w: [357.6, 131.5349316] }],
+  ['rhea', 'Rhea', 'saturn', '605', [765.0, 763.1, 762.4], 763.5, [0.7, 0.69, 0.67],
+    { alpha0: [40.38, -0.036], delta0: [83.55, -0.004], w: [235.16, 79.6900478],
+      periodic: { alpha0: [[3.10, 345.20, -1016.3]], delta0: [[-0.35, 345.20, -1016.3]] } }],
+  ['titan', 'Titan', 'saturn', '606', [2575.15, 2574.78, 2574.47], 2574.73, [0.75, 0.55, 0.28],
+    { alpha0: [39.4827, 0], delta0: [83.4279, 0], w: [186.5855, 22.5769768] }],
+  ['iapetus', 'Iapetus', 'saturn', '608', [745.7, 745.7, 712.1], 734.5, [0.45, 0.42, 0.38],
+    { alpha0: [318.16, -3.949], delta0: [75.03, -1.143], w: [355.2, 4.5379572] }],
+  ['miranda', 'Miranda', 'uranus', '705', [240.4, 234.2, 232.9], 235.8, [0.55, 0.55, 0.55],
+    { alpha0: [257.43, 0], delta0: [-15.08, 0], w: [30.70, -254.6906892],
+      periodic: { alpha0: [[4.41, 102.23, -2024.22]], delta0: [[4.25, 102.23, -2024.22]] } }],
+  ['ariel', 'Ariel', 'uranus', '701', [581.1, 577.9, 577.7], 578.9, [0.58, 0.57, 0.56],
+    { alpha0: [257.43, 0], delta0: [-15.10, 0], w: [156.22, -142.8356681],
+      periodic: { alpha0: [[0.29, 304.01, -51.94]], delta0: [[0.28, 304.01, -51.94]] } }],
+  ['umbriel', 'Umbriel', 'uranus', '702', [584.7, 584.7, 584.7], 584.7, [0.32, 0.32, 0.32],
+    { alpha0: [257.43, 0], delta0: [-15.10, 0], w: [108.05, -86.8688923],
+      periodic: { alpha0: [[0.21, 308.71, -93.17]], delta0: [[0.20, 308.71, -93.17]] } }],
+  ['titania', 'Titania', 'uranus', '703', [788.9, 788.9, 788.9], 788.9, [0.45, 0.44, 0.43],
+    { alpha0: [257.43, 0], delta0: [-15.10, 0], w: [77.74, -41.3514316],
+      periodic: { alpha0: [[0.29, 340.82, -75.32]], delta0: [[0.28, 340.82, -75.32]] } }],
+  ['oberon', 'Oberon', 'uranus', '704', [761.4, 761.4, 761.4], 761.4, [0.4, 0.38, 0.37],
+    { alpha0: [257.43, 0], delta0: [-15.10, 0], w: [6.77, -26.7394932],
+      periodic: { alpha0: [[0.16, 259.14, -504.81]], delta0: [[0.16, 259.14, -504.81]] } }],
+  ['triton', 'Triton', 'neptune', '801', [1352.6, 1352.6, 1352.6], 1352.6, [0.78, 0.72, 0.68],
+    { alpha0: [299.36, 0], delta0: [41.17, 0], w: [296.53, -61.2572637],
+      periodic: {
+        alpha0: [[-32.35, 177.85, 52.316], [-6.28, 355.70, 104.632], [-2.08, 173.55, 156.948], [-0.74, 351.40, 209.264],
+          [-0.28, 169.25, 261.580], [-0.11, 347.10, 313.896], [-0.07, 164.95, 366.212]],
+        delta0: [[22.55, 177.85, 52.316], [2.10, 355.70, 104.632], [0.55, 173.55, 156.948], [0.16, 351.40, 209.264],
+          [0.05, 169.25, 261.580]] } }],
+  ['charon', 'Charon', 'pluto', '901', [606.0, 606.0, 606.0], 606.0, [0.42, 0.41, 0.4],
+    { alpha0: [132.993, 0], delta0: [-6.163, 0], w: [122.695, 56.3625225] }]
+].map(([id, name, parent, horizonsId, shapeKm, radiusKm, tint, rotation]) => ({
+  id, name, kind: 'moon', parent, horizonsId, shapeKm, radiusKm, tint, rotation,
+  equatorialRadiusKm: /** @type {number[]} */ (shapeKm)[0], polarRadiusKm: /** @type {number[]} */ (shapeKm)[2], synchronous: true, verified: false
+}))));
 
 /**
  * The Sun seen from far away is a star like the others (rule H8): its
@@ -334,5 +421,6 @@ export function insideHexagon(latDeg, lonDeg) {
   return (90 - latDeg) * Math.cos(t - sector / 2) < 90 - SATURN_HEXAGON.latDeg;
 }
 
-/** @param {string} id */
-export const bodyById = (id) => BODIES.find((b) => b.id === id);
+/** A body of BODIES or MOON_BODIES by id (a moon's entry carries its parent, shapeKm, synchronous, verified). @param {string} id
+ * @returns {Body | MoonBody | undefined} */
+export const bodyById = (id) => BODIES.find((b) => b.id === id) ?? MOON_BODIES.find((b) => b.id === id);

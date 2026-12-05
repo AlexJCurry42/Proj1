@@ -91,6 +91,7 @@
     "js/universe/atmosphere.js",
     "js/universe/shaders/atmosphere.js",
     "js/universe/sun.js",
+    "js/universe/moons.js",
     "js/universe/shaders/sun.js",
     "js/universe/layers/rings.js",
     "js/universe/shaders/rings.js",
