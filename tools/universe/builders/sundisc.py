@@ -59,7 +59,8 @@ QUALITY = 92
 MAX_BYTES = 3_000_000
 LIMB_LEVEL = 0.15           # the threshold: 15% of the disc's bright level (the extreme limb is about 35-40%)
 RAYS = 720
-ROUND_RMS_PX = 0.75         # at SIZE px: the rms of the edge points about the circle
+ROUND_RMS_PX = 2.0          # at SIZE px. The real SDO 4096 px picture measures 1.63 (run 47532597528: limb fuzz and JPEG
+#                             noise, the ellipse term 0.00065); a wrong fit or a cut disc is far above this
 ROUND_FLAT = 0.002          # |2-theta amplitude| / r: an ellipse flatter than 0.2% is refused
 FLATTENED_AT = 0.85         # I(mu = 0.3) / I(1) above this: limb darkening removed (refused)
 GREY_SPREAD = 6             # 99th percentile of |R - G|, |G - B| on the disc above this: a colour table (refused)
