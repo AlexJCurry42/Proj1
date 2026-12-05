@@ -7922,6 +7922,157 @@ await scenario('universe map: the tiled Earth: no tiles request when meta names 
   } finally { await ctx.close(); }
 });
 
+// The Moon's relief on the tiled globe (bodystream.js resolveAux, shaders/bodies.js TILE_RELIEF_FRAGMENT,
+// relief.js), on the Moon tile fixture tests/fixtures/universe-tiles/moon (make_moon.py: the published 1024 px
+// Moon picture as colour, made-up heights as aux: a dome 5 km high, sigma 2.5 degrees, at 25 E 15 N; a fixture,
+// NOT LOLA). Read from the drawing buffer (universeReadPixels). At a time when the Sun stands about 8 degrees
+// above the dome (near the terminator), looking straight down on it: while every aux tile is held back the
+// colour tiles are all drawn, their own, in full (aux never blocks colour), lit on the smooth sphere; once aux
+// arrives the dome's sunward flank is brighter and its far flank darker than on the smooth sphere, and flat
+// ground away from it is unchanged. RELIEF_SHOTS=<folder> writes the two pictures (with and without relief).
+await scenario('universe map: the Moon\'s relief: aux streams behind the colour, never holding it back, and a dome is lit on its sunward side', async () => {
+  const R = 1737400, DOME = { lon: 25, lat: 15, sigmaDeg: 2.5 };
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  /** @type {string[]} */ const tileRequests = [];
+  /** @type {(() => void)[]} */ const held = [];
+  let holdAux = true;
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 1400, height: 1400 }, deviceScaleFactor: 1,
+    beforeGoto: async (c) => {
+      await routeUniverseFixture(c);
+      const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+      meta.tiles = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles-moon.json'), 'utf8')).tiles;
+      const metaBody = JSON.stringify(meta);
+      await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+      c.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
+      await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+        const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+        if (holdAux && /^moon\/aux\//.test(rel)) await new Promise((resolve) => held.push(resolve));
+        const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        try {
+          await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: type });
+        } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+      });
+    } });
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    const debug = () => page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug());
+    const tiles = async () => (await debug()).layers.bodies.tiles;
+    const until = async (what, ok) => {
+      let t;
+      for (let i = 0; i < 160; i++) { t = await tiles(); if (ok(t)) return t; await page.waitForTimeout(125); }
+      throw new Error(`${what}: ${JSON.stringify(t)}`);
+    };
+    const dirBody = (lon, lat) => { const a = lon * Math.PI / 180, b = lat * Math.PI / 180; return [Math.cos(b) * Math.cos(a), Math.cos(b) * Math.sin(a), Math.sin(b)]; };
+    // A time when the Sun is 7 to 9 degrees above the dome (the scene's own Sun and Moon frame).
+    const found = await page.evaluate(async ({ d }) => {
+      const { solarSystemAt } = await import('./js/universe/solarsystem.js');
+      for (let h = 0; h < 24 * 31; h++) {
+        const date = new Date(Date.UTC(2025, 2, 1) + h * 3600e3);
+        const ss = solarSystemAt(date), m = ss.rotations.moon, at = ss.positionsM.moon, sun = ss.positionsM.sun;
+        const w = [0, 1, 2].map((i) => m[i] * d[0] + m[3 + i] * d[1] + m[6 + i] * d[2]);
+        const s = [0, 1, 2].map((i) => sun[i] - at[i]), n = Math.hypot(...s);
+        const elev = Math.asin((w[0] * s[0] + w[1] * s[1] + w[2] * s[2]) / n) * 180 / Math.PI;
+        if (elev > 7 && elev < 9) return { date: date.toISOString(), elev, moon: at, rot: Array.from(m), sun };
+      }
+      return null;
+    }, { d: dirBody(DOME.lon, DOME.lat) });
+    assert(found, 'a time with the Sun low over the dome');
+    await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(t)), found.date);
+    const toW = (v) => [0, 1, 2].map((i) => found.rot[i] * v[0] + found.rot[3 + i] * v[1] + found.rot[6 + i] * v[2]);
+    const norm = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+    const dW = toW(dirBody(DOME.lon, DOME.lat));
+    const sunDir = norm(found.sun.map((s, i) => s - found.moon[i]));
+    const k0 = dW.reduce((a, x, i) => a + x * sunDir[i], 0);
+    const sT = norm(sunDir.map((s, i) => s - k0 * dW[i]));               // toward the Sun along the ground at the dome
+    const sP = [dW[1] * sT[2] - dW[2] * sT[1], dW[2] * sT[0] - dW[0] * sT[2], dW[0] * sT[1] - dW[1] * sT[0]];   // along the terminator
+    const at = (theta, along = sT) => { const a = theta * Math.PI / 180; return norm(dW.map((x, i) => x * Math.cos(a) + along[i] * Math.sin(a))).map((x, i) => found.moon[i] + R * x); };
+    // The camera keeps BODY_CLEARANCE of Earth's radius from its focus (camera.js LOG_D_MIN_EARTH, 7,330 km): 'whole' is the Moon from
+    // just past that distance (on this 1,400 px tall view past TILE_START_PX in radius); 'close' puts the eye 0.4 lunar radii above
+    // the dome by moving the focus beyond it along the same line, so the terminator lies near the view's edge.
+    const D = 7.35e6;
+    const view = (eye) => ({ focus: found.moon.map((x, i) => x + Math.min(0, eye - D) * dW[i]), logD: Math.log10(Math.max(eye, D)),
+      yaw: Math.atan2(dW[1], dW[0]), pitch: Math.asin(dW[2]) });
+    const set = async (eye) => { await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), view(eye)); await page.waitForTimeout(300); };
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    const read = async () => {
+      const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const EYE = { whole: D, close: 1.4 * R };
+    const side = norm([dW[1], -dW[0], 0]);
+    await set(EYE.whole);
+    const c0 = await project(found.moon), c1 = await project(found.moon.map((x, i) => x + R * side[i]));
+    const radiusPx = Math.hypot(c1.x - c0.x, c1.y - c0.y) * Math.sqrt(1 - (R / D) ** 2);
+    assert(radiusPx > 420, `the Moon is ${radiusPx.toFixed(0)} px in radius`);
+    const colourOnly = (x) => x.bodies.moon === 'ready' && x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 &&
+      x.inFlight <= held.length && held.length > 0;
+    /** @type {Record<string, {w: number, h: number, data: Buffer}>} */ const smooth = {}, relief = {};
+    for (const v of ['whole', 'close']) {
+      await set(EYE[v]);
+      const t = await until(`${v}: the colour tiles drawn in full while every aux tile is held back`, colourOnly);
+      assert(t.frame.relief === t.frame.patches && t.frame.reliefNone === t.frame.patches, `${v}: relief light on the smooth sphere: ${JSON.stringify(t.frame)}`);
+      smooth[v] = await read();
+    }
+    const firstAux = tileRequests.findIndex((p) => /\/aux\//.test(p));
+    assert(firstAux > 0 && tileRequests.slice(0, firstAux).some((p) => /\/color\//.test(p)), 'colour is asked for before aux');
+    holdAux = false;
+    for (const r of held.splice(0)) r();
+    for (const v of ['close', 'whole']) {
+      await set(EYE[v]);
+      await until(`${v}: the aux tiles load`, (x) => x.frame.patches > 0 && x.frame.reliefOwn === x.frame.patches && x.inFlight === 0 && x.frame.fading === 0);
+      await page.waitForTimeout(600);                                      // the relief's own fade (TILE_FADE_MS)
+      const t = await tiles();
+      console.log(`      ${v}: ${found.date}, the Sun ${found.elev.toFixed(1)} degrees over the dome; ${JSON.stringify(t.frame)}; aux resident ${t.aux.resident}`);
+      relief[v] = await read();
+    }
+    const lum = (img, x, y) => {
+      let s = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        const q = ((Math.round(y) + j) * img.w + Math.round(x) + i) * 4;
+        s += 0.2126 * img.data[q] + 0.7152 * img.data[q + 1] + 0.0722 * img.data[q + 2];
+      }
+      return s / 9;
+    };
+    for (const v of ['whole', 'close']) {
+      await set(EYE[v]);
+      /** @type {Record<string, number>} */ const ratio = {};
+      for (const [name, theta, along] of [['sunward', DOME.sigmaDeg, sT], ['far', -DOME.sigmaDeg, sT], ['flat', 3 * DOME.sigmaDeg, sT], ['flatSide', 3 * DOME.sigmaDeg, sP]]) {
+        const P = await project(at(theta, along));
+        const img = relief[v];
+        assert(P && P.x > 2 && P.y > 2 && P.x < img.w - 3 && P.y < img.h - 3, `${v} ${name} is on screen`);
+        const a = lum(img, P.x, P.y), b = lum(smooth[v], P.x, P.y);
+        assert(b > 8, `${v} ${name}: lit ground (${b.toFixed(1)})`);
+        ratio[name] = a / b;
+        console.log(`      ${v} ${name} (${theta} degrees from the dome${along === sT ? ' toward the Sun' : ', along the terminator'}, at ${P.x.toFixed(0)}, ${P.y.toFixed(0)}): relief ${a.toFixed(1)}, smooth ${b.toFixed(1)}, ratio ${ratio[name].toFixed(3)}`);
+      }
+      assert(ratio.sunward > 1.08, `${v}: the dome's sunward flank is brighter with relief: ${ratio.sunward}`);
+      assert(ratio.far < 0.92, `${v}: its far flank is darker: ${ratio.far}`);
+      for (const k2 of ['flat', 'flatSide']) assert(Math.abs(ratio[k2] - 1) < 0.04, `${v}: flat ground away from the dome is unchanged: ${k2} ${ratio[k2]}`);
+    }
+    const shots = process.env.RELIEF_SHOTS;
+    if (shots) {
+      const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+      const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+      await mkdir(shots, { recursive: true });
+      for (const v of ['whole', 'close']) for (const [name, img] of [['relief', relief[v]], ['smooth', smooth[v]]]) {
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+        const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+        for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+        for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+        const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+        await (await import('node:fs/promises')).writeFile(path.join(shots, `moon-${v}-${name}-${ENGINE}.png`), png);
+      }
+    }
+    assert(tileRequests.every((p) => /^\/universe\/tiles\/moon\//.test(p)), 'only the Moon\'s tiles were asked for');
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally {
+    for (const r of held.splice(0)) r();
+    await ctx.close();
+  }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

@@ -32,11 +32,22 @@
 //   A patch whose tile is still loading shows its nearest loaded ancestor,
 //   or the small picture; a tile fades in over what stood in for it. Far
 //   away (and in the depth-only pass) the globe is the sphere and picture.
+// - Relief: when a tiled body's index lists an `aux` channel (relief.js),
+//   its aux tiles stream with the colour (bodystream.js resolveAux: behind
+//   every colour tile, the same pool and budget) and the globe is drawn by
+//   TILE_RELIEF_FRAGMENT: normals from aux, the Moon in the illustrative
+//   airless-body light (relief.js LUNAR_PHOTOMETRY), the Sun's direction
+//   from the scene. Under frame-rate pressure aux goes FIRST: as soon as the
+//   governor lowers its scale (setGovernorScale > RELIEF_DROP_SCALE) no aux
+//   is asked for and every aux slot is freed (the globe keeps the same light
+//   on the smooth sphere); it streams again once the governor is back at
+//   full scale. A body without aux is drawn by TILE_FRAGMENT, unchanged.
 //
 // The scene positions everything through setTime(date), called by the mode
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
 
-import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT, TILE_VERTEX, TILE_FRAGMENT } from '../shaders/bodies.js';
+import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT, TILE_VERTEX, TILE_FRAGMENT, TILE_RELIEF_FRAGMENT } from '../shaders/bodies.js';
+import { LUNAR_PHOTOMETRY, DISPLAY_EXAGGERATION } from '../relief.js';
 import { unitSphere, tileGrid, TILE_GRID } from '../geometry.js';
 import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, SLOTS_PER_ARRAY } from '../bodystream.js';
 import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bodytiles.js';
@@ -109,6 +120,28 @@ export function tileCardNote({ source, simulated, maxLevel, entry }, radiusKm) {
     `${typeof s.accuracy === 'string' ? ` ${s.accuracy}` : ''}${credit}${simulated && !entry?.simulated ? ' Parts of this map are simulated, not measured.' : ''}`;
 }
 
+/** Relief (aux) is dropped as soon as the governor's tile scale passes this (1: at its first step down). */
+export const RELIEF_DROP_SCALE = 1;
+
+/**
+ * What a tiled body's card says about its relief: the aux channel's source from the index, never typed here;
+ * the light called illustrative. Null when no relief is drawn.
+ * @param {{source: any, simulated: boolean, maxLevel: number}} relief @param {number} radiusKm
+ * @param {{lunar: boolean, dropped: boolean}} how  lunar: the airless-body light; dropped: set aside by the governor
+ */
+export function reliefCardNote(relief, radiusKm, { lunar, dropped }) {
+  const s = relief.source && typeof relief.source === 'object' ? relief.source : {};
+  const what = typeof s.credit?.text === 'string' ? s.credit.text.replace(/\.$/, '')
+    : `${typeof s.title === 'string' ? s.title : 'heights without a stated source'}${typeof s.license === 'string' ? ` (${s.license})` : ''}`;
+  const km = texelAngle(relief.maxLevel) * radiusKm;
+  const light = lunar ? `the light on it is an illustrative ${LUNAR_PHOTOMETRY.model} model for airless ground, not measured`
+    : 'the light on it is illustrative';
+  return `Relief drawn: shaded from ${what}, down to about ${km < 10 ? km.toFixed(1) : Math.round(km)} km a texel, ` +
+    `heights at ${DISPLAY_EXAGGERATION === 1 ? 'true scale (no exaggeration)' : `${DISPLAY_EXAGGERATION} times true scale (exaggerated)`}; ${light}; no cast shadows.` +
+    `${typeof s.accuracy === 'string' ? ` ${s.accuracy}` : ''}${relief.simulated ? ' Parts of the relief are simulated, not measured.' : ''}` +
+    `${dropped ? ' Set aside for now to keep the frame rate (it returns when the device keeps up).' : ''}`;
+}
+
 /**
  * @param {{tiles?: {tier?: string, gpu?: import('../bodystream.js').TileGpu,
  *          fetchJson?: (url: string, sha256: string) => Promise<any>, fetchImage?: (url: string, signal: AbortSignal) => Promise<any>}}} [opts]
@@ -139,19 +172,27 @@ export function createBodiesLayer(opts = {}) {
   // The tiled globes.
   /** @type {Program} */ let tileProgram;
   /** @type {WebGLVertexArrayObject} */ let gridVao;
+  /** @type {Program} */ let reliefProgram;            // a tiled globe with relief (TILE_RELIEF_FRAGMENT)
+  /** @type {WebGLVertexArrayObject} */ let reliefVao;  // the same grid, bound to its attribute
   let gridIndexCount = 0;
   /** @type {ReturnType<typeof createTileStream> | null} */ let stream = null;
   let governorScale = 1;
   /** The bodies meta.json names tiles for (data.js tileSources). @type {readonly import('../../types/providers.js').TileSource[]} */
   let tileSources = [];
   /** @type {Set<string>} */ const tilesOn = new Set();
-  /** @typedef {{level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw}} Patch */
+  /** @typedef {{level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw,
+   *             aux: import('../bodystream.js').TileDraw | null}} Patch  aux: its relief (null: the body has none drawn) */
   /** @type {Map<string, Patch[]>} */ let patches = new Map();
   const FACE = [0, 1, 2, 3, 4, 5].map((f) => { const { c, r, u } = faceAxes(f); return new Float32Array([...c, ...r, ...u]); });
   const bounds = { a0: 0, a1: 0, b0: 0, b1: 0 }, win = { level: 0, x: 0, y: 0, scale: 0, offsetS: 0, offsetT: 0 };
   const centre = new Float64Array(3);
   // What the last frame's patches showed: their own tile, an ancestor standing in, or the small picture.
-  let tileFrame = { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1 };
+  let tileFrame = newTileFrame();
+
+  function newTileFrame() {
+    // relief: patches drawn with relief; reliefOwn / reliefAncestor: from their own aux tile or an ancestor's; reliefNone: the smooth sphere.
+    return { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1, relief: 0, reliefOwn: 0, reliefAncestor: 0, reliefNone: 0 };
+  }
 
   function freeOrbits() {
     for (const o of orbits) { renderer.free(o.buffer); renderer.free(o.vao); bytes -= o.count * 12; }
@@ -193,6 +234,14 @@ export function createBodiesLayer(opts = {}) {
       owned.push(gridBuffer, gridIndices);
       gridIndexCount = g.indices.length;
       bytes += g.grid.byteLength + g.indices.byteLength;
+      reliefProgram = r.program(TILE_VERTEX, TILE_RELIEF_FRAGMENT);
+      reliefVao = r.vertexArray();
+      gl.bindVertexArray(reliefVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gridBuffer);
+      gl.enableVertexAttribArray(reliefProgram.attributes.aPos);
+      gl.vertexAttribPointer(reliefProgram.attributes.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gridIndices);
+      gl.bindVertexArray(null);
       const t = opts.tiles ?? {};
       const tier = t.tier ?? (typeof globalThis.window?.matchMedia === 'function' ? detectTier() : 'desktop');
       stream = createTileStream({ ...t, tier, gpu: t.gpu ?? createTileArrays(r) });
@@ -244,7 +293,10 @@ export function createBodiesLayer(opts = {}) {
       if (id === 'saturn') return saturnCardNote({ mapped: pictures.has(id), realOnly });
       const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
       // Not drawn under "Real data only" (prepareTiles): nothing to say.
-      return info && b && !(realOnly && info.entry.simulated) ? tileCardNote(info, b.equatorialRadiusKm) : null;
+      if (!info || !b || (realOnly && info.entry.simulated)) return null;
+      const note = tileCardNote(info, b.equatorialRadiusKm);
+      const relief = reliefDrawn(id) ? stream?.reliefInfo(id) : null;
+      return relief ? `${note} ${reliefCardNote(relief, b.equatorialRadiusKm, { lunar: id === 'moon', dropped: !stream?.auxOn() })}` : note;
     },
 
     /** The bodies meta.json names surface tiles for: only these are streamed (the others keep their picture). */
@@ -376,7 +428,7 @@ export function createBodiesLayer(opts = {}) {
       pictures.clear();
       if (ringProfile) renderer.free(ringProfile);
       ringProfile = null;
-      for (const o of [...owned, sphereVao, bodyProgram, orbitProgram, gridVao, tileProgram]) renderer.free(o);
+      for (const o of [...owned, sphereVao, bodyProgram, orbitProgram, gridVao, tileProgram, reliefVao, reliefProgram]) renderer.free(o);
       owned.length = 0;
       prepared = null;
     },
@@ -386,14 +438,26 @@ export function createBodiesLayer(opts = {}) {
   };
 
   /**
+   * Whether a tiled body is drawn with relief: its loaded index lists aux, and under "Real data only" a relief
+   * the index calls partly simulated is not drawn.
+   * @param {string} id
+   */
+  function reliefDrawn(id) {
+    const r = stream?.reliefInfo(id);
+    return !!r && !(realOnly && r.simulated);
+  }
+
+  /**
    * Choose the tiles of every tiled body large enough on screen, and what stands in for those still
    * loading; queue their loads and upload what arrived. Returns whether anything is still changing.
    * @param {FrameState} fs
    */
   function prepareTiles(fs) {
     patches = new Map();
-    tileFrame = { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1 };
+    tileFrame = newTileFrame();
     if (!stream || !state || !fs.eye || !stream.beginFrame()) return false;
+    // Under frame-rate pressure relief goes first (RELIEF_DROP_SCALE): no aux is asked for, its slots are freed.
+    stream.setAux(governorScale <= RELIEF_DROP_SCALE);
     let active = false;
     for (const id of TILED_BODIES) {
       const at = state.positionsM[id], b = BODIES.find((x) => x.id === id), src = stream.source(id);
@@ -415,11 +479,18 @@ export function createBodiesLayer(opts = {}) {
       const list = stream.select(id, { radius: aM, eye: toBody(rel), forward: toBody(fs.forward), fovY: 2 * Math.atan(1 / fs.fy),
         aspect: fs.cssW / fs.cssH, viewportPx: fs.cssH * fs.dpr, governorScale });
       /** @type {Patch[]} */ const out = [];
+      const relief = reliefDrawn(id);
       for (let i = 0; i < list.count; i++) {
         const level = list.level[i], face = list.face[i], x = list.x[i], y = list.y[i];
         const draw = stream.resolve(id, level, face, x, y, i);
-        out.push({ level, face, x, y, draw });
+        // Relief after the colour, never instead of it: aux only adds to what the colour asked for.
+        const aux = relief ? stream.resolveAux(id, level, face, x, y, i) : null;
+        out.push({ level, face, x, y, draw, aux });
         const t = tileFrame;
+        if (relief) t.relief++;
+        if (aux) {
+          if (aux.src < 0) t.reliefNone++; else if (aux.srcLevel === Math.min(level, stream.reliefInfo(id)?.maxLevel ?? level)) t.reliefOwn++; else t.reliefAncestor++;
+        }
         t.patches++;
         if (draw.src < 0) t.picture++; else if (draw.srcLevel === level) t.own++; else t.ancestor++;
         if (draw.src >= 0 && draw.fade < 1) t.fading++;
@@ -441,10 +512,13 @@ export function createBodiesLayer(opts = {}) {
     const sun = /** @type {Vec3} */ (state?.positionsM.sun);
     const m = state?.rotations?.[id] ?? IDENTITY;
     const aM = b.equatorialRadiusKm * M_PER_KM, q = (b.polarRadiusKm ?? b.equatorialRadiusKm) / b.equatorialRadiusKm;
-    const u = tileProgram.uniforms;
-    gl.useProgram(tileProgram.handle);
-    renderer.bindFrame(tileProgram, fs);
-    gl.bindVertexArray(gridVao);
+    // With relief, its own program (a body without aux keeps TILE_FRAGMENT and every uniform as before).
+    const relief = list.length > 0 && list[0].aux !== null;
+    const program = relief ? reliefProgram : tileProgram;
+    const u = program.uniforms;
+    gl.useProgram(program.handle);
+    renderer.bindFrame(program, fs);
+    gl.bindVertexArray(relief ? reliefVao : gridVao);
     gl.uniform3f(u.uShape, 1, 1, q);
     gl.uniformMatrix3fv(u.uBodyRot, false, m);
     const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(d[0], d[1], d[2]) || 1;
@@ -457,6 +531,18 @@ export function createBodiesLayer(opts = {}) {
     gl.uniform1i(u.uMap, 0);
     gl.uniform1i(u.uSrc, 2);
     gl.uniform1i(u.uUnder, 3);
+    if (relief) {
+      // The Sun and the eye in the body's frame (rotation body -> world, column-major: its transpose turns back).
+      const toBody = (/** @type {readonly number[]} */ v) => [0, 1, 2].map((i) => m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2]);
+      const sunB = toBody([d[0] / n, d[1] / n, d[2] / n]);
+      const eye = fs.eye ?? at;
+      const eyeB = toBody([(eye[0] - at[0]) / aM, (eye[1] - at[1]) / aM, (eye[2] - at[2]) / aM]);
+      gl.uniform3f(u.uSunBody, sunB[0], sunB[1], sunB[2]);
+      gl.uniform3f(u.uEyeBody, eyeB[0], eyeB[1], eyeB[2]);
+      gl.uniform1f(u.uLunar, id === 'moon' ? 1 : 0);
+      gl.uniform1i(u.uAuxSrc, 4);
+      gl.uniform1i(u.uAuxUnder, 5);
+    }
     for (const p of list) {
       tileBounds(p.level, p.x, p.y, bounds);
       gl.uniformMatrix3fv(u.uFace, false, FACE[p.face]);
@@ -465,7 +551,7 @@ export function createBodiesLayer(opts = {}) {
       centre[2] *= q;
       gl.uniform3f(u.uOrigin, centre[0], centre[1], centre[2]);
       const w = [0, 1, 2].map((i) => m[i] * centre[0] + m[3 + i] * centre[1] + m[6 + i] * centre[2]);
-      renderer.bindLocal(tileProgram, fs, [at[0] + aM * w[0], at[1] + aM * w[1], at[2] + aM * w[2]], aM);
+      renderer.bindLocal(program, fs, [at[0] + aM * w[0], at[1] + aM * w[1], at[2] + aM * w[2]], aM);
       // The skirt hangs a little deeper than the largest gap between this patch's edge and a coarser neighbour's.
       const seg = Math.PI / 2 / 2 ** p.level / (TILE_GRID - 1);
       gl.uniform1f(u.uSkirt, 0.5 * seg * seg + 1e-6);
@@ -484,6 +570,24 @@ export function createBodiesLayer(opts = {}) {
         gl.uniform4f(u.uUnderWin, dr.under % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
       }
       gl.uniform1f(u.uUnderPicture, dr.under >= 0 ? 0 : 1);
+      const ax = p.aux;
+      if (ax) {
+        gl.uniform3fv(u.uFaceRight, FACE[p.face].subarray(3, 6));
+        if (ax.src >= 0) {
+          tileUvWindow(p.level, p.x, p.y, ax.srcLevel, win);
+          gl.activeTexture(gl.TEXTURE4);
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, stream?.texture(ax.src) ?? null);
+          gl.uniform4f(u.uAuxWin, ax.src % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
+        }
+        gl.uniform1f(u.uAuxFade, ax.src >= 0 ? ax.fade : 0);
+        if (ax.under >= 0) {
+          tileUvWindow(p.level, p.x, p.y, ax.underLevel, win);
+          gl.activeTexture(gl.TEXTURE5);
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, stream?.texture(ax.under) ?? null);
+          gl.uniform4f(u.uAuxUnderWin, ax.under % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
+        }
+        gl.uniform1f(u.uAuxUnderOn, ax.under >= 0 ? 1 : 0);
+      }
       gl.drawElements(gl.TRIANGLES, gridIndexCount, gl.UNSIGNED_SHORT, 0);
     }
     gl.activeTexture(gl.TEXTURE0);

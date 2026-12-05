@@ -19,7 +19,16 @@
 //    window of the ancestor's picture), and once loaded it fades in over
 //    TILE_FADE_MS from that ancestor (or from the body's small picture);
 //  · a lost context drops every slot (the GPU objects went with it); the
-//    pool refills from the network or the service worker's tile cache.
+//    pool refills from the network or the service worker's tile cache;
+//  · relief (the `aux` channel, relief.js), when the index lists it: the same
+//    tiles' aux tiles (or their nearest ancestor that has aux: an aux level may
+//    stop coarser than the colour's) go through the same queue, pool, upload
+//    cap and fade, behind every colour tile: they are asked for after all the
+//    frame's colour (AUX_PRIORITY), uploaded after it, and a colour tile that
+//    finds every slot drawn takes an aux slot (relief falls back to the
+//    smooth sphere's normal; colour is never held back by aux). Decoded
+//    without colour conversion (data, not a picture). setAux(false) stops
+//    asking for aux and frees every aux slot (the governor's first drop).
 //
 // The GPU side is a small interface (createTileArrays), so the pool, the
 // queue and the stream are unit-tested without a GL context.
@@ -60,6 +69,12 @@ export function tileSlots(tier) {
 
 /** The key of a tile in the pool and the queue. @param {string} body @param {number} level @param {number} face @param {number} x @param {number} y */
 export const tileKey = (body, level, face, x, y) => `${body}/${level}/${face}/${y}_${x}`;
+/** The key of an aux (relief) tile. @param {string} body @param {number} level @param {number} face @param {number} x @param {number} y */
+export const auxKey = (body, level, face, x, y) => tileKey(`${body}:aux`, level, face, x, y);
+/** Whether a pool or queue key is an aux tile's. @param {string} key */
+export const isAuxKey = (key) => key.includes(':aux/');
+/** Aux loads rank after every colour load of the frame (colour priorities are level * 1e6 + order). */
+export const AUX_PRIORITY = 1e9;
 
 // ---------------------------------------------------------------- slot pool
 
@@ -112,6 +127,22 @@ export function createSlotPool(capacity) {
       used[s] = stamp;
       slotOf.set(key, s);
       return { slot: s, evicted };
+    },
+    /** The keys held. */
+    keys: () => [...slotOf.keys()],
+    /**
+     * Free the least recently used slot whose key passes `pick`, even one used at the current stamp (an aux
+     * slot giving way to colour). Returns the slot freed, or -1 when no key passes.
+     * @param {(key: string) => boolean} pick
+     */
+    releaseOldest(pick) {
+      /** @type {string | null} */ let best = null;
+      let bestUsed = Infinity;
+      for (const [key, s] of slotOf) if (pick(key) && used[s] <= bestUsed) { best = key; bestUsed = used[s]; }
+      if (best === null) return -1;
+      const s = /** @type {number} */ (slotOf.get(best));
+      this.release(best);
+      return s;
     },
     /** @param {string} key */
     release(key) {
@@ -267,15 +298,16 @@ export function createTileArrays(renderer) {
  */
 
 /** @typedef {{state: 'off'|'index'|'ready'|'none', index: import('./bodytiles.js').TileIndex | null, json: any,
- *             selector: ReturnType<typeof createTileSelector>, maxLevel: number, ext: string, folder: string}} BodyTiles
- *          folder: the URL of the index's folder (ends in "/"), where its tiles are */
+ *             selector: ReturnType<typeof createTileSelector>, maxLevel: number, ext: string, folder: string,
+ *             auxMax: number, auxExt: string}} BodyTiles
+ *          folder: the URL of the index's folder (ends in "/"), where its tiles are; auxMax: the finest aux level (-1: none) */
 
 /** @typedef {Pick<import('../types/providers.js').TileSource, 'body' | 'url' | 'sha256'> & Partial<import('../types/providers.js').TileSource>} StreamSource */
 
 /**
  * @param {{tier: string, gpu: TileGpu, now?: () => number,
  *          fetchJson?: (url: string, sha256: string) => Promise<any>,
- *          fetchImage?: (url: string, signal: AbortSignal) => Promise<any>,
+ *          fetchImage?: (url: string, signal: AbortSignal, kind?: 'colour' | 'data') => Promise<any>,
  *          closeImage?: (image: any) => void, onChange?: () => void}} opts
  *        fetchJson: the index, checked against the sha256 meta.json gives
  */
@@ -287,16 +319,18 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
   /** @type {Map<string, BodyTiles>} */ const bodies = new Map();
   /** @type {Map<string, StreamSource>} */ let sources = new Map();
   /** @type {Map<string, string>} */ const urlOf = new Map();
-  const queue = createFetchQueue({ limit: budget.fetches, load: (key, signal) => fetchImage(/** @type {string} */ (urlOf.get(key)), signal), onSettle: onChange });
+  const queue = createFetchQueue({ limit: budget.fetches, onSettle: onChange,
+    load: (key, signal) => fetchImage(/** @type {string} */ (urlOf.get(key)), signal, isAuxKey(key) ? 'data' : 'colour') });
   /** @type {Map<string, number>} */ const readyAt = new Map();      // key -> when it was uploaded
   /** @type {Map<string, number>} */ let wanted = new Map();         // key -> priority, this frame
-  let stamp = 0, fading = false, uploads = 0, lostCount = 0, disposed = false;
+  let stamp = 0, fading = false, uploads = 0, lostCount = 0, disposed = false, auxOn = true, auxGaveWay = 0;
+  /** @type {TileDraw[]} */ let auxDraws = [];   // this frame's relief, in case a slot it reads gives way to colour
 
   /** @param {string} id @returns {BodyTiles} */
   function bodyOf(id) {
     let b = bodies.get(id);
     if (!b) {
-      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg', folder: '' };
+      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg', folder: '', auxMax: -1, auxExt: 'png' };
       bodies.set(id, b);
     }
     return b;
@@ -310,13 +344,13 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     return f;
   }
 
-  /** @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y @param {number} priority */
-  function want(id, level, face, x, y, priority) {
-    const b = bodyOf(id);
-    if (!b.index?.has('color', level, face, x, y)) return;
-    const key = tileKey(id, level, face, x, y);
+  /** @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y @param {number} priority @param {boolean} [aux] */
+  function want(id, level, face, x, y, priority, aux = false) {
+    const b = bodyOf(id), channel = aux ? 'aux' : 'color';
+    if (!b.index?.has(channel, level, face, x, y)) return;
+    const key = (aux ? auxKey : tileKey)(id, level, face, x, y);
     if (pool.slot(key) >= 0 || queue.failed(key)) return;
-    if (!urlOf.has(key)) urlOf.set(key, b.folder + tilePath(id, 'color', level, face, x, y, b.ext).slice(id.length + 1));
+    if (!urlOf.has(key)) urlOf.set(key, b.folder + tilePath(id, channel, level, face, x, y, aux ? b.auxExt : b.ext).slice(id.length + 1));
     const p = wanted.get(key);
     if (p === undefined || priority < p) wanted.set(key, priority);
   }
@@ -350,6 +384,8 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         b.json = json;
         b.maxLevel = index.maxLevel('color');
         b.ext = /** @type {string} */ (index.extension('color'));
+        b.auxMax = index.maxLevel('aux');
+        b.auxExt = index.extension('aux') ?? 'png';
         b.state = 'ready';
       }).catch(() => { b.state = 'none'; }).finally(onChange);
       return b.state;
@@ -372,12 +408,39 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     },
     /** @param {string} id */
     maxLevel: (id) => bodies.get(id)?.maxLevel ?? -1,
+    /** Whether a body's loaded index lists relief (an aux channel). @param {string} id */
+    hasAux: (id) => { const b = bodies.get(id); return b?.state === 'ready' && b.auxMax >= 0; },
+    /**
+     * What the loaded index says about a body's relief (its aux channel), else null: the channel's source,
+     * whether parts of it are simulated, its finest level.
+     * @param {string} id
+     * @returns {{source: any, simulated: boolean, maxLevel: number} | null}
+     */
+    reliefInfo(id) {
+      const b = bodies.get(id);
+      if (b?.state !== 'ready' || b.auxMax < 0) return null;
+      const aux = b.json?.channels?.aux ?? {};
+      const sim = aux.simulated_fraction;
+      return { source: aux.source ?? null, simulated: sim !== null && sim !== undefined, maxLevel: b.auxMax };
+    },
+    /**
+     * Relief on or off for every body (the governor's first drop, layers/bodies.js). Off: no aux tile is asked
+     * for, uploaded or resolved, and every aux slot is freed for colour. Back on, aux streams again.
+     * @param {boolean} on
+     */
+    setAux(on) {
+      if (auxOn === !!on) return;
+      auxOn = !!on;
+      if (!auxOn) for (const key of pool.keys()) if (isAuxKey(key)) { pool.release(key); readyAt.delete(key); }
+    },
+    auxOn: () => auxOn,
 
     /** Start a frame: a new stamp for the pool's LRU, an empty want list. A lost context drops every slot. */
     beginFrame() {
       stamp++;
       fading = false;
       wanted = new Map();
+      auxDraws = [];
       if (gpu.lost()) {
         if (pool.highWater() > 0 || readyAt.size) { pool.drop(); readyAt.clear(); gpu.reset(); lostCount++; }
         return false;
@@ -421,6 +484,37 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       return out;
     },
 
+    /**
+     * The relief (aux) for tile (level, face, x, y) of a body: its own aux tile at min(level, the finest aux
+     * level), or the nearest loaded ancestor's, fading in over the next one below (under < 0: the smooth
+     * sphere). src < 0: no relief to draw (none loaded, no aux in the index, or aux off). Asks for what is
+     * missing behind every colour tile of the frame; never changes what `resolve` gives the colour.
+     * @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y @param {number} order
+     * @param {TileDraw} [out]
+     * @returns {TileDraw}
+     */
+    resolveAux(id, level, face, x, y, order, out = { src: -1, srcLevel: 0, fade: 0, under: -1, underLevel: 0 }) {
+      out.src = -1; out.under = -1; out.fade = 0; out.srcLevel = 0; out.underLevel = 0;
+      const b = bodies.get(id);
+      if (!auxOn || !b || b.state !== 'ready' || b.auxMax < 0) return out;
+      auxDraws.push(out);
+      for (let l = Math.min(level, b.auxMax); l >= 0; l--) {
+        const k = level - l, ax = x >> k, ay = y >> k;
+        const key = auxKey(id, l, face, ax, ay);
+        const s = pool.slot(key);
+        if (s < 0) { want(id, l, face, ax, ay, AUX_PRIORITY + l * 1e6 + order, true); continue; }
+        pool.touch(key, stamp);
+        if (out.src < 0) {
+          out.src = s; out.srcLevel = l; out.fade = fadeOf(key);
+          if (out.fade >= 1) break;
+        } else {
+          out.under = s; out.underLevel = l;
+          break;
+        }
+      }
+      return out;
+    },
+
     /** End a frame: queue this frame's loads, upload what arrived (at most uploadsPerFrame), drop what is no longer wanted. */
     endFrame() {
       if (gpu.lost()) return;
@@ -432,8 +526,21 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       for (const key of arrived) {
         if (!wanted.has(key)) { closeImage(queue.take(key)); continue; }
         if (n >= budget.uploadsPerFrame) continue;
-        const got = pool.acquire(key, stamp);
-        if (!got) continue;                       // every slot drawn this frame: wait
+        let got = pool.acquire(key, stamp);
+        // Every slot drawn this frame: a colour tile takes an aux slot (relief gives way); else it waits.
+        if (!got && !isAuxKey(key)) {
+          const freed = pool.releaseOldest(isAuxKey);
+          if (freed >= 0) {
+            auxGaveWay++;
+            // This frame's relief that read the freed slot draws the smooth sphere instead (the slot now holds colour).
+            for (const d of auxDraws) {
+              if (d.under === freed) d.under = -1;
+              if (d.src === freed) { d.src = d.under; d.srcLevel = d.underLevel; d.fade = d.src >= 0 ? 1 : 0; d.under = -1; }
+            }
+            got = pool.acquire(key, stamp);
+          }
+        }
+        if (!got) continue;
         if (got.evicted) readyAt.delete(got.evicted);
         const image = queue.take(key);
         gpu.ensure(pool.highWater());
@@ -459,8 +566,10 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     stats() {
       /** @type {Record<string, string>} */ const states = {};
       for (const [id, b] of bodies) states[id] = b.state;
+      let aux = 0;
+      for (const key of pool.keys()) if (isAuxKey(key)) aux++;
       return { ...queue.stats(), resident: pool.size(), capacity: pool.capacity, slotsMade: pool.highWater(), evictions: pool.evictions(),
-        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states };
+        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states, aux: { on: auxOn, resident: aux, gaveWay: auxGaveWay } };
     },
 
     dispose() {
@@ -488,9 +597,15 @@ async function defaultFetchJson(url, sha256) {
   return JSON.parse(new TextDecoder().decode(buffer));
 }
 
-/** A tile decoded off the main thread, rows top first (as the globes' pictures, loader.js). @param {string} url @param {AbortSignal} signal */
-async function defaultFetchImage(url, signal) {
+/**
+ * A tile decoded off the main thread, rows top first (as the globes' pictures, loader.js). An aux tile ('data')
+ * is decoded without colour conversion or premultiplication: its bytes are numbers (relief.js), not colours.
+ * @param {string} url @param {AbortSignal} signal @param {'colour' | 'data'} [kind]
+ */
+async function defaultFetchImage(url, signal, kind = 'colour') {
   const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  return createImageBitmap(await res.blob(), { imageOrientation: 'none' });
+  return kind === 'data'
+    ? createImageBitmap(await res.blob(), { imageOrientation: 'none', colorSpaceConversion: 'none', premultiplyAlpha: 'none' })
+    : createImageBitmap(await res.blob(), { imageOrientation: 'none' });
 }

@@ -6293,6 +6293,200 @@ await test('meta.json tiles: only the bodies meta.json names are streamed, from 
     / Map measured by A and B\. Licence: CC0\. Parts of this map are simulated, not measured\.$/);
 });
 
+// ------------------------------------------- relief on the tiled globe ---
+// bodystream.js resolveAux / setAux and the aux side of the pool; layers/bodies.js relief program, card, the
+// governor's drop; the Moon tile fixture (tests/fixtures/universe-tiles/make_moon.py).
+/** fullIndex plus an aux channel of levels 0..auxTop. @param {string} body @param {number} top @param {number} auxTop @param {any} [extra] */
+function auxIndex(body, top, auxTop, extra = {}) {
+  const j = fullIndex(body, top), a = fullIndex(body, auxTop).channels.color;
+  j.channels.aux = { ...a, extension: 'png', height: { offset_m: -100, scale_m: 1, reference_radius_m: 1737400 }, vertical_exaggeration: 1,
+    source: { title: 'heights.img', license: 'PD', credit: { text: 'LOLA heights (2010).' } }, ...extra };
+  return j;
+}
+
+await test('relief: aux tiles stream behind the colour (same pool, queue and fade), from the nearest ancestor with aux, decoded as data; a body without aux asks for none', async () => {
+  let t = 0;
+  /** @type {string[]} */ const fetched = [];
+  /** @type {Map<string, () => void>} */ const release = new Map();
+  const s = BS.createTileStream({ tier: 'desktop', gpu: fakeGpu(), now: () => t, fetchJson: async () => auxIndex('moon', 2, 1),
+    fetchImage: (url, signal, kind) => { fetched.push(`${url} ${kind}`); return new Promise((resolve) => release.set(url, () => resolve({ url }))); }, closeImage: () => {} });
+  s.setSources([{ body: 'moon', url: 'T/moon/index.json', sha256: '0'.repeat(64) }]);
+  s.activate('moon');
+  await settle();
+  assert.ok(s.hasAux('moon'));
+  assert.deepEqual(s.reliefInfo('moon'), { source: { title: 'heights.img', license: 'PD', credit: { text: 'LOLA heights (2010).' } }, simulated: false, maxLevel: 1 });
+  const frame = () => { s.beginFrame(); const c = { ...s.resolve('moon', 2, 0, 3, 1, 0) }; const a = { ...s.resolveAux('moon', 2, 0, 3, 1, 0) }; s.endFrame(); return { c, a }; };
+  let f = frame();
+  await settle();
+  assert.equal(f.a.src, -1, 'no aux loaded: the smooth sphere');
+  // Colour first (coarse first), then aux, from level min(2, 1) = 1 down; aux as data (no colour conversion).
+  assert.deepEqual(fetched, ['T/moon/color/0/0/0_0.jpg colour', 'T/moon/color/1/0/0_1.jpg colour', 'T/moon/color/2/0/1_3.jpg colour',
+    'T/moon/aux/0/0/0_0.png data', 'T/moon/aux/1/0/0_1.png data']);
+  // The colour arrives while every aux load is still pending: aux never holds it back.
+  for (const u of ['T/moon/color/0/0/0_0.jpg', 'T/moon/color/1/0/0_1.jpg', 'T/moon/color/2/0/1_3.jpg']) release.get(u)?.();
+  await settle(); await settle();
+  t = 10; frame(); t = 1000; f = frame();
+  assert.deepEqual([f.c.srcLevel, f.c.fade, f.a.src], [2, 1, -1], 'the colour tile is drawn in full while its relief loads');
+  release.get('T/moon/aux/0/0/0_0.png')?.();
+  await settle(); await settle();
+  t = 1100; frame(); f = frame();
+  assert.deepEqual([f.a.srcLevel, f.a.under, f.a.fade], [0, -1, 0], 'the root aux stands in, fading in over the smooth sphere');
+  release.get('T/moon/aux/1/0/0_1.png')?.();
+  await settle(); await settle();
+  t = 1200; frame(); f = frame();
+  assert.deepEqual([f.a.srcLevel, f.a.underLevel], [1, 0], 'the finest aux level (1, coarser than the colour\'s 2) fades in over its parent');
+  t = 3000; f = frame();
+  assert.deepEqual([f.a.srcLevel, f.a.fade, f.a.under], [1, 1, -1]);
+  assert.equal(s.stats().aux.resident, 2);
+  assert.ok(!fetched.some((u) => /aux\/2\//.test(u)), 'no aux level the index does not hold');
+  // The governor's drop: aux off frees every aux slot and asks for no more; colour is untouched.
+  s.setAux(false);
+  fetched.length = 0;
+  f = frame();
+  await settle();
+  assert.deepEqual([f.a.src, s.stats().aux.resident, s.stats().aux.on, f.c.srcLevel], [-1, 0, false, 2]);
+  assert.deepEqual(fetched, []);
+  s.setAux(true);
+  frame();
+  await settle();
+  assert.deepEqual(fetched, ['T/moon/aux/0/0/0_0.png data', 'T/moon/aux/1/0/0_1.png data'], 'back on, aux streams again');
+  s.dispose();
+  // A body whose index has no aux: nothing is asked for, nothing resolved.
+  const fetched2 = [];
+  const s2 = BS.createTileStream({ tier: 'desktop', gpu: fakeGpu(), fetchJson: async () => fullIndex('earth', 1),
+    fetchImage: (url) => { fetched2.push(url); return new Promise(() => {}); } });
+  s2.setSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64) }]);
+  s2.activate('earth');
+  await settle();
+  s2.beginFrame(); s2.resolve('earth', 1, 0, 0, 0, 0); const a2 = s2.resolveAux('earth', 1, 0, 0, 0, 0); s2.endFrame();
+  await settle();
+  assert.deepEqual([a2.src, s2.hasAux('earth'), s2.reliefInfo('earth'), fetched2.some((u) => /aux/.test(u))], [-1, false, null, false]);
+  s2.dispose();
+});
+
+await test('relief: when every slot is drawn, a colour tile takes an aux slot (relief gives way), and no drawn relief reads a slot that now holds colour', async () => {
+  let clock = 0;
+  const s = BS.createTileStream({ tier: 'phone', gpu: fakeGpu(), now: () => clock, fetchJson: async () => auxIndex('moon', 2, 2),
+    fetchImage: async (url) => ({ url }), closeImage: () => {} });
+  s.setSources([{ body: 'moon', url: 'T/moon/index.json', sha256: '0'.repeat(64) }]);
+  s.activate('moon');
+  await settle();
+  const cap = s.pool.capacity;
+  const run = (faces) => {
+    clock += 1000;
+    s.beginFrame();
+    const out = [];
+    for (const face of faces) for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+      const i = out.length;
+      out.push({ c: s.resolve('moon', 2, face, x, y, i), a: s.resolveAux('moon', 2, face, x, y, i) });
+    }
+    s.endFrame();
+    return out;
+  };
+  const check = (out) => {
+    /** @type {Map<number, string>} */ const keyOf = new Map();
+    for (const k of s.pool.keys()) keyOf.set(s.pool.slot(k), k);
+    for (const { c, a } of out) {
+      for (const slot of [c.src, c.under]) if (slot >= 0) assert.ok(!BS.isAuxKey(/** @type {string} */ (keyOf.get(slot))), 'colour reads colour');
+      for (const slot of [a.src, a.under]) if (slot >= 0) assert.ok(BS.isAuxKey(/** @type {string} */ (keyOf.get(slot))), 'relief reads aux');
+    }
+  };
+  for (let i = 0; i < 200; i++) { check(run([0, 1, 2, 3, 4])); await settle(); }
+  const before = s.stats();
+  assert.equal(before.resident, cap, `the pool is full: ${JSON.stringify(before)}`);
+  assert.ok(before.aux.resident > 0 && before.aux.gaveWay === 0);
+  let out = [];
+  for (let i = 0; i < 100; i++) { out = run([0, 1, 2, 3, 4, 5]); check(out); await settle(); }
+  const after = s.stats();
+  assert.ok(after.aux.gaveWay > 0, `relief gave way: ${JSON.stringify(after.aux)}`);
+  assert.ok(out.every(({ c }) => c.src >= 0 && c.fade === 1), 'every colour tile is drawn (its own or an ancestor)');
+  assert.ok(after.aux.resident < before.aux.resident);
+  s.dispose();
+});
+
+await test('relief: the layer draws a body with aux by its relief program (Sun and eye in the body frame), one without by TILE_FRAGMENT as before; the card says relief is drawn and credits the index; the governor drops aux first', async () => {
+  const { createBodiesLayer, reliefCardNote, RELIEF_DROP_SCALE } = await import('../js/universe/layers/bodies.js');
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const { RELIEF_CHUNK } = await import('../js/universe/shaders/relief.js');
+  assert.ok(SH.TILE_RELIEF_FRAGMENT.includes(RELIEF_CHUNK) && !SH.TILE_FRAGMENT.includes('relief'), 'TILE_FRAGMENT carries no relief');
+  const noop = () => {};
+  /** @type {string[]} */ let used = [];
+  /** @type {Record<string, any>} */ let set = {};
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false
+    : k === 'useProgram' ? (h) => used.push(h.name) : /^uniform/.test(String(k)) ? (loc, ...v) => { if (loc) set[loc] = v; } : noop) });
+  const renderer = /** @type {any} */ ({ gl, vertexArray: () => ({}), buffer: () => ({}), free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop,
+    program: (vs, fs) => {
+      const name = fs === SH.TILE_RELIEF_FRAGMENT ? 'relief' : fs === SH.TILE_FRAGMENT ? 'tile' : 'other';
+      return { handle: { name }, attributes: {}, uniforms: new Proxy({}, { get: (t, k) => `${name}.${String(k)}` }) };
+    } });
+  const R = 1737400, moonAt = [3.8e8, 0, 0];
+  const FS = { eye: [moonAt[0] + 2 * R, 0, 0], d: 2 * R, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 };
+  const fsAt = () => FS;
+  const make = async (index) => {
+    const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(), fetchJson: async () => index, fetchImage: async () => ({}) } }));
+    layer.init(renderer);
+    layer.setTileSources([{ body: 'moon', url: 'T/moon/index.json', sha256: '0'.repeat(64), simulated: false, license: 'PD', credits: ['LRO'] }]);
+    layer.setState({ positionsM: { sun: [0, 1.5e11, 0], earth: [0, 0, 0], moon: moonAt }, orbitsAu: {} });
+    for (let i = 0; i < 20; i++) { layer.prepare(fsAt(2 * R)); await settle(); }
+    used = []; set = {};
+    layer.opaque(fsAt(2 * R), { kind: 'opaque', depthOnly: false });
+    return layer;
+  };
+  let layer = await make(fullIndex('moon', 1));
+  assert.ok(used.includes('tile') && !used.includes('relief'), `no aux: TILE_FRAGMENT: ${used}`);
+  assert.ok(!Object.keys(set).some((k) => k.startsWith('relief.')), 'and no relief uniform');
+  assert.doesNotMatch(layer.cardNote('moon'), /Relief/);
+  assert.equal(layer.stats().tiles.frame.relief, 0);
+  layer.dispose();
+  layer = await make(auxIndex('moon', 1, 1));
+  assert.ok(used.includes('relief') && !used.includes('tile'), `aux: the relief program: ${used}`);
+  // The Sun along world +Y seen from the Moon at +X: in the body frame (no rotation given: world axes) it is +Y; the eye along +X, 2 radii out.
+  assert.deepEqual(set['relief.uSunBody'].map((v) => Math.round(v * 1e3) / 1e3), [-0.003, 1, 0]);
+  assert.deepEqual(set['relief.uEyeBody'], [2, 0, 0]);
+  assert.deepEqual([set['relief.uLunar'], set['relief.uAuxSrc'], set['relief.uAuxUnder']], [[1], [4], [5]]);
+  const fr = layer.stats().tiles.frame;
+  assert.ok(fr.relief === fr.patches && fr.patches > 0 && fr.reliefOwn > 0, JSON.stringify(fr));
+  assert.match(layer.cardNote('moon'), / Relief drawn: shaded from LOLA heights \(2010\), down to about 5\.4 km a texel, heights at true scale \(no exaggeration\); the light on it is an illustrative Lommel-Seeliger model for airless ground, not measured; no cast shadows\.$/);
+  // The governor: at its first step down aux is dropped (no slot kept), the globe keeps the relief program's light on the smooth sphere.
+  assert.equal(RELIEF_DROP_SCALE, 1);
+  layer.setGovernorScale(1.2);
+  layer.prepare(fsAt(2 * R));
+  assert.deepEqual([layer.tiles().aux.on, layer.tiles().aux.resident], [false, 0]);
+  assert.ok(layer.tiles().frame.reliefNone === layer.tiles().frame.patches);
+  assert.match(layer.cardNote('moon'), /Set aside for now to keep the frame rate/);
+  layer.setGovernorScale(1);
+  layer.prepare(fsAt(2 * R));
+  assert.equal(layer.tiles().aux.on, true);
+  // "Real data only" keeps measured relief (the light is a display choice, said so); it drops relief the index calls simulated.
+  layer.setRealOnly(true);
+  layer.prepare(fsAt(2 * R));
+  assert.match(layer.cardNote('moon'), /Relief drawn/);
+  layer.dispose();
+  layer = await make(auxIndex('moon', 1, 1, { simulated_fraction: 0.2 }));
+  assert.match(layer.cardNote('moon'), /Parts of the relief are simulated, not measured\.$/);
+  layer.setRealOnly(true);
+  layer.prepare(fsAt(2 * R));
+  used = [];
+  layer.opaque(fsAt(2 * R), { kind: 'opaque', depthOnly: false });
+  assert.ok(used.includes('tile') && !used.includes('relief') && !/Relief/.test(layer.cardNote('moon')), 'real data only: simulated relief not drawn nor claimed');
+  layer.dispose();
+  assert.match(reliefCardNote({ source: { title: 'h.npy', license: 'test heights' }, simulated: false, maxLevel: 1 }, 1737.4, { lunar: false, dropped: false }),
+    /^Relief drawn: shaded from h\.npy \(test heights\), down to about 5\.4 km a texel, .*; the light on it is illustrative; no cast shadows\.$/);
+});
+
+await test('relief: the Moon tile fixture (colour + aux, made by make_moon.py with bodytiles.py) is a valid index named by its meta entry', async () => {
+  const { createHash } = await import('node:crypto');
+  const entry = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/meta-tiles-moon.json', import.meta.url), 'utf8')).tiles[0];
+  const bytes = readFileSync(new URL('./fixtures/universe-tiles/moon/index.json', import.meta.url));
+  assert.equal(entry.sha256, createHash('sha256').update(bytes).digest('hex'));
+  const json = JSON.parse(bytes.toString('utf8'));
+  const idx = BT.parseIndex(json);
+  assert.deepEqual([idx.body, idx.maxLevel('color'), idx.maxLevel('aux'), idx.extension('aux')], ['moon', 1, 1, 'png']);
+  assert.equal(json.channels.aux.source.license, 'test heights');
+  const files = readdirSync(new URL('./fixtures/universe-tiles/moon', import.meta.url), { recursive: true }).filter((f) => /\.(jpg|png)$/.test(String(f)));
+  assert.equal(files.length, entry.count);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

@@ -1,0 +1,90 @@
+{
+ "format": "tiles1",
+ "body": "moon",
+ "frame": "Moon body-fixed (mean Earth / polar axis): longitude 0 facing Earth, east positive; +Z the north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 1,
+ "simulated": false,
+ "source": {
+  "title": "moon_color_2048.png",
+  "sha256": "7e58004525bab5d4d7e1a87ae22bb58c3d8e3d6d01c6f76a4c31a16d29748516",
+  "bytes": 1447332,
+  "license": "test picture",
+  "credit_id": null,
+  "size": "2048 x 1024"
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 76206,
+    "1": 222795
+   },
+   "simulated_fraction": null
+  },
+  "aux": {
+   "extension": "png",
+   "media_type": "image/png",
+   "colour_space": "none (data: decode without colour conversion)",
+   "encoding": "R,G: tangent-space normal x, y = (v - 128) / 127, z = sqrt(1 - x^2 - y^2); T = normalize(r - (r.d) d), B = d x T, N = d (r the face's right axis, d the unit direction); B channel: height_m = height.offset_m + height.scale_m * v",
+   "height": {
+    "offset_m": -2995.226318359375,
+    "scale_m": 31.316527841605392,
+    "reference_radius_m": 1737400.0,
+    "min_m": -2995.226318359375,
+    "max_m": 4990.48828125
+   },
+   "vertical_exaggeration": 1.0,
+   "source_level_max": 1,
+   "source": {
+    "title": "moon_heights_2048.npy",
+    "license": "test heights",
+    "credit_id": null
+   },
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 6238,
+    "1": 20279
+   },
+   "simulated_fraction": null
+  }
+ },
+ "tiles_sha256": "c878595e8c05a36bed98260f9467d0d26d611ec60d829910be2279b310616743"
+}

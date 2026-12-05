@@ -11,6 +11,7 @@
 
 import { GIANT_LOOK, SATURN_HEXAGON } from '../bodies.js';
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK, LOCAL_CHUNK } from './chunks.js';
+import { RELIEF_CHUNK } from './relief.js';
 
 export const BODY_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
 in vec3 aPos;          // the unit sphere in the body's own frame (+X longitude 0, +Y 90 E, +Z its north)
@@ -344,5 +345,59 @@ void main() {
   vec3 under = uUnderPicture > 0.5 ? far : tileColour(uUnder, uUnderWin);
   vec3 surface = uFade > 0.0 ? mix(under, tileColour(uSrc, uSrcWin), uFade) : under;
   outColour = vec4(surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day), 1.0);
+}
+`;
+
+// A tiled globe whose index lists relief (the aux channel, relief.js; RELIEF_CHUNK): the same colour as
+// TILE_FRAGMENT, lit with the relief normal read from the aux tile (or its nearest loaded ancestor's, faded in
+// over the smooth sphere's). The Moon (uLunar 1) takes the illustrative airless-body light (Lommel-Seeliger,
+// reliefLunarLight); any other body a Lambert term with the relief normal. Light is worked out in the BODY frame:
+// the sphere normal is the vertex direction, the Sun and the eye are given in body axes. A body WITHOUT aux is
+// drawn by TILE_FRAGMENT, unchanged.
+export const TILE_RELIEF_FRAGMENT = `${FRAGMENT_HEAD}
+precision highp sampler2DArray;
+in vec2 vPQ;
+in vec3 vNormal;
+in vec3 vBody;
+uniform sampler2DArray uSrc;
+uniform sampler2DArray uUnder;
+uniform vec4 uSrcWin;
+uniform vec4 uUnderWin;
+uniform float uFade;
+uniform float uUnderPicture;
+uniform sampler2D uMap;
+uniform float uMapped;
+uniform vec3 uTint;
+uniform vec3 uShape;            // (1, 1, c / a): the spheroid, as the vertex shader's
+uniform sampler2DArray uAuxSrc;   // the aux tile (or the ancestor standing in for it)
+uniform sampler2DArray uAuxUnder; // what it fades in over
+uniform vec4 uAuxWin;           // layer, scale, offsetS, offsetT (bodytiles.js tileUvWindow at the aux level)
+uniform vec4 uAuxUnderWin;
+uniform float uAuxFade;         // 0: no relief (the smooth sphere); 1: the aux tile
+uniform float uAuxUnderOn;      // 1: uAuxUnder holds relief; 0: the smooth sphere is under
+uniform vec3 uFaceRight;        // the patch's cube face's right axis (bodytiles.js faceAxes(face).r), body frame
+uniform vec3 uSunBody;          // toward the Sun, body frame, unit
+uniform vec3 uEyeBody;          // the eye, body frame, units of the equatorial radius, from the body's centre
+uniform float uLunar;           // 1: the illustrative airless-body light (the Moon)
+out vec4 outColour;
+const float PI = 3.14159265;
+${PICTURE_CHUNK}
+${RELIEF_CHUNK}
+vec3 tileColour(sampler2DArray t, vec4 w) {
+  return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
+}
+void main() {
+  vec3 far = uMapped > 0.5 ? picture(normalize(vBody)) : uTint;
+  vec3 under = uUnderPicture > 0.5 ? far : tileColour(uUnder, uUnderWin);
+  vec3 surface = uFade > 0.0 ? mix(under, tileColour(uSrc, uSrcWin), uFade) : under;
+  vec3 d = normalize(vBody);                       // the direction the colour texel was found from
+  vec3 dS = normalize(d / uShape);                 // the smooth spheroid's normal
+  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAuxUnder, uAuxUnderWin)) : vec3(0.0, 0.0, 1.0);
+  vec3 nts = uAuxFade > 0.0 ? normalize(mix(ntsUnder, reliefNormalTS(tileColour(uAuxSrc, uAuxWin)), uAuxFade)) : ntsUnder;
+  vec3 nB = reliefToBody(d, uFaceRight, nts);     // the writer's frame: N = d (bodyrelief.py)
+  vec3 toEye = normalize(uEyeBody - d * uShape);
+  float light = uLunar > 0.5 ? reliefLunarLight(nB, dS, uSunBody, toEye)
+    : max(dot(nB, uSunBody), 0.0) * smoothstep(-RELIEF_TERMINATOR_SOFTNESS, RELIEF_TERMINATOR_SOFTNESS, dot(dS, uSunBody));
+  outColour = vec4(surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * light), 1.0);
 }
 `;

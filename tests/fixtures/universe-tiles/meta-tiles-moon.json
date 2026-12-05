@@ -1,0 +1,19 @@
+{
+ "tiles": [
+  {
+   "id": "moon_tiles",
+   "layer": "moon_tiles",
+   "body": "moon",
+   "format": "tiles1",
+   "path": "tiles/moon/index.json",
+   "bytes": 1975,
+   "sha256": "7beace7783cbc3905d225fffa3a91e082a1690d483ee126bacc43e7a1751eb27",
+   "count": 60,
+   "tile_bytes": 325518,
+   "tiles_sha256": "c878595e8c05a36bed98260f9467d0d26d611ec60d829910be2279b310616743",
+   "simulated": false,
+   "license": "test picture; test heights",
+   "credit_ids": []
+  }
+ ]
+}
