@@ -592,9 +592,15 @@ PLANET_MAPS: dict[str, dict] = {
         "credit": _credit("NASA/JHUAPL/CIW (MESSENGER)", "Mercury: NASA/Johns Hopkins University Applied Physics "
                           "Laboratory/Carnegie Institution of Washington, MESSENGER MDIS global mosaic, via "
                           "Wikimedia Commons."),
-        "accuracy": "A global mosaic from MESSENGER's cameras (2011-2015); brightness and colour as the mosaic was "
-                    "processed, not a single photograph.",
+        "accuracy": "A global mosaic from MESSENGER's cameras (2011-2015). Not what an eye would see: the 1000, 750 "
+                    "and 430 nm filters are shown as red, green and blue.",
         "candidates": [
+            # PINNED 5 Dec 2026: probe run 47516747906 (11520 x 5760, public domain, source USGS Astrogeology);
+            # trial run 47520631316: Kuiper's rays at about 31 W 11 S and Debussy's at about 12 E 33 S on the
+            # contact sheet, so east-positive centred on 0. Colour: 1000, 750 and 430 nm as red, green, blue.
+            {**_cand("File:Mercury MESSENGER MDIS Basemap MD3Color Mosaic Global 32ppd.jpg",
+                     coverage="global (MESSENGER orbital mapping)", longitude="east_centre_0",
+                     latitude="planetocentric"), "sha1": "34249edb0730b05b6d8b6629e766523790dcdf01"},
             _cand("File:Mercury MESSENGER MDIS Basemap Enhanced Color Global Mosaic.jpg",
                   coverage="global (MESSENGER orbital mapping); poles to verify",
                   note="USGS Astrogeology product; east-positive planetocentric per USGS, centre to verify"),
@@ -613,6 +619,10 @@ PLANET_MAPS: dict[str, dict] = {
         "accuracy": "Radar brightness from Magellan (1990-1994), not visible colour: Venus's surface cannot be seen "
                     "through its clouds. Gaps in Magellan's coverage stay as they are in the mosaic.",
         "candidates": [
+            # NOT pinned. Probe run 47519526973 found "File:Cylindrical Map of Venus.jpg" (5120 x 2560, public
+            # domain, NASA/JPL, sha1 1cc32f51adbe73dad5716b63bd9b2be668896537); on trial run 47520823079 Maxwell
+            # Montes and Alpha Regio sit about 120 degrees east of their place: the map is centred near 60 E, a
+            # centre this builder does not know yet. Needs an exact centre from the source, not an eyeballed one.
             _cand("File:Venus Magellan global mosaic.jpg", coverage="~98% of the surface (Magellan); gaps to verify"),
             _cand("File:Magellan Venus global SAR mosaic.jpg", coverage="~98%; to verify"),
             _cand("File:Venus - Magellan SAR mosaic.jpg", coverage="~98%; to verify"),
@@ -633,13 +643,20 @@ PLANET_MAPS: dict[str, dict] = {
                      "Venus Express VMC cloud map", "Pioneer Venus cloud map"],
     },
     "mars": {
-        "max_level": 4, "budget_bytes": BUDGET_L4, "radii_km": (3396.19, 3376.20), "build": True,
+        # budget: level 4 measured 29.3 MB (run 47520088336)
+        "max_level": 4, "budget_bytes": 32_000_000, "radii_km": (3396.19, 3376.20), "build": True,
         "credit_id": "usgs_viking_mdim21",
         "credit": _credit("NASA/USGS (Viking MDIM 2.1)", "Mars: NASA/USGS Astrogeology, Viking Orbiter Mars Digital "
                           "Image Model 2.1 colour mosaic, via Wikimedia Commons."),
         "accuracy": "A colour mosaic of Viking Orbiter pictures (1976-1980), colour-balanced by USGS; dust storms "
                     "and seasons since have changed some albedo features.",
         "candidates": [
+            # PINNED 5 Dec 2026: probe run 47517096860 (21339 x 10670, public domain, NASA/JPL/USGS); trial run
+            # 47520088336: Valles Marineris and Tharsis on the 90 W face, Syrtis Major and Hellas near 70 E, so
+            # east-positive centred on 0. Latitude taken as planetocentric (USGS product; under 0.4 degrees
+            # from planetographic on Mars).
+            {**_cand("File:Mars Viking MDIM21 ClrMosaic 1km.jpg", coverage="global", longitude="east_centre_0",
+                     latitude="planetocentric"), "sha1": "47824122f0d0ddb38743d756ad0af60673cdd5a7"},
             _cand("File:Mars Viking MDIM21 ClrMosaic global 1024ppd.jpg", coverage="global; to verify",
                   note="USGS 'Mars_Viking_MDIM21_ClrMosaic_global_232m'; east-positive planetocentric per USGS"),
             _cand("File:Mars Viking MDIM21 ClrMosaic 1km.jpg", coverage="global; to verify"),
@@ -654,8 +671,16 @@ PLANET_MAPS: dict[str, dict] = {
         "credit": _credit("NASA/JPL/SSI (Cassini)", "Jupiter: NASA/JPL/Space Science Institute, Cassini Imaging "
                           "Science Subsystem cylindrical map of December 2000 (PIA07782), via Wikimedia Commons."),
         "accuracy": "Cassini's cloud map of December 2000, made during its flyby; Jupiter's clouds change within "
-                    "days, and the map turns with System III, not with any cloud band.",
+                    "days, and the map turns with System III, not with any cloud band. The source does not state its "
+                    "latitude convention: cloud bands may sit up to about 2 degrees from their true latitude.",
         "candidates": [
+            # PINNED 5 Dec 2026: probe run 47517389452 (3601 x 1801, public domain, NASA/JPL/Space Science
+            # Institute); trial run 47520930034: north up, the Great Red Spot in the south. The Commons page does
+            # not state the longitude or latitude convention: taken as west-positive and planetographic (said in
+            # the accuracy text); cloud longitudes are those of December 2000 in any case.
+            {**_cand("File:Jupiter Cylindrical Map - Dec 2000 PIA07782.jpg", coverage="global; the poles are coarse",
+                     longitude="west_centre_0", latitude="planetographic"),
+             "sha1": "81d416672607ca508f8c9598a597427238da426f"},
             _cand("File:PIA07782 Jupiter global map.jpg", coverage="about +/-80 degrees latitude; poles to verify",
                   note="Cassini 2000 cylindrical map; planetographic latitude and west longitude likely, TO VERIFY"),
             _cand("File:Jupiter cylindrical map Cassini.jpg", coverage="to verify"),
@@ -705,6 +730,12 @@ PLANET_MAPS: dict[str, dict] = {
         "accuracy": "New Horizons' 2015 flyby: the encounter hemisphere is sharp, the far side coarse, and the south "
                     "below about 30 degrees S was in darkness (no data).",
         "candidates": [
+            # PINNED 5 Dec 2026: probe run 47519334970 (5926 x 2963, public domain, NASA/JHUAPL/SwRI); trial run
+            # 47520497444: Sputnik Planitia on the 180 face north of the equator, the unlit south black (21.1%
+            # unimaged), so east-positive centred on 180, north by the right-hand rule (the sunlit pole of 2015).
+            {**_cand("File:Pluto color mapmosaic.jpg", coverage="encounter hemisphere fine, far side coarse, the "
+                     "south in darkness in 2015 has no data", longitude="east_centre_180", latitude="planetocentric"),
+             "sha1": "bb6726dc5c8d52443ffc9d071c55c49ce1b0cdaa"},
             _cand("File:Pluto New Horizons global mosaic.jpg", coverage="encounter hemisphere fine, far side coarse, "
                   "south of ~30 S unimaged; to verify", note="pole convention TO VERIFY (IAU north vs right-hand rule)"),
             _cand("File:Pluto global map New Horizons.jpg", coverage="to verify"),

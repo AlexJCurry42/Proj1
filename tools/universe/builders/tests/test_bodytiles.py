@@ -198,11 +198,14 @@ def test_planet_table_is_honest():
         assert spec["max_level"] in (3, 4) and spec["budget_bytes"] > 0, body
         total += spec["budget_bytes"] if spec["build"] else 0
         for c in spec["candidates"]:
-            assert c["title"].startswith("File:") and c["sha1"] == bt.TO_VERIFY and c["coverage"], (body, c)
+            assert c["title"].startswith("File:") and c["coverage"], (body, c)
             assert c["licence_expected"] == "Public domain"
-            assert not bt.map_pinned(c)
+            assert bt.map_pinned(c) == (c["sha1"] != bt.TO_VERIFY), (body, c)
+        # pinned from probes and trial builds read on runners (5 Dec 2026): these four, each by its first candidate
+        assert bt.map_pinned(spec["candidates"][0]) == (body in ("mercury", "mars", "jupiter", "pluto")) \
+            if spec["candidates"] else True, body
         assert "jonsson" not in json.dumps(spec).lower(), body
-    assert total <= 100_000_000
+    assert total <= 110_000_000
     assert bt.PLANET_MAPS["sun"]["build"] is False and bt.PLANET_MAPS["venus"]["label"] == "radar"
     assert any("PIA07782" in c["title"] for c in bt.PLANET_MAPS["jupiter"]["candidates"])
     from tools.universe import contract
@@ -212,15 +215,15 @@ def test_planet_table_is_honest():
 
 def test_unpinned_body_is_refused_unless_sha1_given():
     with pytest.raises(SystemExit, match="no pinned source"):
-        bt.choose_candidate("mars")
+        bt.choose_candidate("saturn")
     with pytest.raises(SystemExit, match="refused"):
         bt.choose_candidate("sun", sha1=HEX, longitude="east_centre_0", latitude="planetocentric")
     with pytest.raises(SystemExit, match="conventions to verify"):
-        bt.choose_candidate("mars", sha1=HEX)
+        bt.choose_candidate("saturn", sha1=HEX)
     with pytest.raises(SystemExit, match="--title"):
         bt.choose_candidate("venusclouds", sha1=HEX, longitude="east_centre_0", latitude="planetocentric")
-    c = bt.choose_candidate("mars", sha1=HEX.upper(), pick=1, longitude="east_centre_180", latitude="planetocentric")
-    assert c["pinned"] is False and c["sha1"] == HEX and c["title"] == bt.PLANET_MAPS["mars"]["candidates"][1]["title"]
+    c = bt.choose_candidate("saturn", sha1=HEX.upper(), pick=1, longitude="east_centre_180", latitude="planetocentric")
+    assert c["pinned"] is False and c["sha1"] == HEX and c["title"] == bt.PLANET_MAPS["saturn"]["candidates"][1]["title"]
     c = bt.choose_candidate("venusclouds", sha1=HEX, title="File:X y.png", longitude="west_centre_0",
                             latitude="planetographic")
     assert c["title"] == "File:X y.png" and c["coverage"] == bt.TO_VERIFY
@@ -337,7 +340,7 @@ def test_cli_planet_from_file_and_unpinned_fragment(tmp_path, monkeypatch):
     assert bt.fragment(tmp_path / "out", "mars", log=lines.append) is None
     assert any("not publishable" in line for line in lines)
     with pytest.raises(SystemExit, match="no pinned source"):
-        bt.main(["--body", "pluto"])
+        bt.main(["--body", "saturn"])
     with pytest.raises(SystemExit):
         bt.main(["--probe", "--body", "earth"])
 
