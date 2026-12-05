@@ -231,6 +231,33 @@ export function readoutLines({ focusDistanceM, viewAcrossM, eyeDistanceM = 0, na
 
 // ---- the scale ladder ----
 
+/** A unit vector (ICRS) for RA, Dec in degrees. @param {number} ra @param {number} dec */
+const unitRaDec = (ra, dec) => {
+  const a = ra * Math.PI / 180, b = dec * Math.PI / 180;
+  return [Math.cos(b) * Math.cos(a), Math.cos(b) * Math.sin(a), Math.sin(b)];
+};
+/** Direction of the Galactic centre (l = 0, b = 0; markers.js, DATA-DESIGN A1) and of the north Galactic pole (IAU), ICRS. */
+export const GALACTIC_CENTRE_DIR = Object.freeze(unitRaDec(266.4050, -28.9362));
+export const GALACTIC_NORTH_DIR = Object.freeze(unitRaDec(192.85948, 27.12825));
+/** How high above the Galaxy's plane the Milky Way rung looks from, degrees. */
+export const MILKY_WAY_VIEW_ELEVATION_DEG = 50;
+
+/**
+ * The Milky Way rung's side of view. Focus Earth as every rung, but the eye
+ * on the Sun's side away from the centre and MILKY_WAY_VIEW_ELEVATION_DEG
+ * above the disc, so the disc reads as a disc with its centre beyond Earth.
+ * Without it the rung kept whatever side the eye came from: from the sky's
+ * usual view toward Sagittarius that is exactly along the Sun-centre line,
+ * where the disc is edge-on (a streak through Earth) and the centre hides
+ * behind Earth 8.2 kpc deeper (measured: both at the same pixel).
+ * @returns {{yaw: number, pitch: number}}
+ */
+function milkyWaySide() {
+  const e = MILKY_WAY_VIEW_ELEVATION_DEG * Math.PI / 180;
+  const back = [0, 1, 2].map((k) => -Math.cos(e) * GALACTIC_CENTRE_DIR[k] + Math.sin(e) * GALACTIC_NORTH_DIR[k]);
+  return { yaw: Math.atan2(back[1], back[0]), pitch: Math.asin(back[2]) };
+}
+
 /**
  * The scale ladder, the map's zoom control (owner decision 19): exactly the
  * owner's seven scales, in the owner's words, one rung each (JOURNEY.md 2;
@@ -238,13 +265,15 @@ export function readoutLines({ focusDistanceM, viewAcrossM, eyeDistanceM = 0, na
  * owner's list say). `logD` is the camera distance (log10 metres) a tap
  * flies to, focus Earth. "Earth's surface" is the sky view itself: its rung
  * flies to the Earth view (focus Earth, 30,000 km out) and lands in the sky
- * (`lands`); that distance is also where it is marked in the map.
+ * (`lands`); that distance is also where it is marked in the map. A rung
+ * with `yaw` and `pitch` also turns the view to that side (the Milky Way's:
+ * milkyWaySide); the others keep the side the eye is on.
  */
 export const SCALE_RUNGS = Object.freeze([
   { id: 'earth-surface', name: "Earth's surface", logD: Math.log10(3e7), lands: true },
   { id: 'solar-system', name: 'Solar System', logD: 12.85 },
   { id: 'nearby-stars', name: 'Nearby star systems', logD: 17.3 },
-  { id: 'milky-way', name: 'Milky Way', logD: 20.9 },
+  { id: 'milky-way', name: 'Milky Way', logD: 20.9, ...milkyWaySide() },
   { id: 'local-group', name: 'Local Group', logD: 22.75 },
   { id: 'cosmic-web', name: 'Cosmic web', logD: 25.75 },
   { id: 'observable-universe', name: 'Observable universe', logD: 27.0 }

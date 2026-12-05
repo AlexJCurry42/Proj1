@@ -43,7 +43,8 @@ Horizons mosaic + DEM, far side filled. Sun: SDO HMI continuum.
    createTileSelector). Selector treats the body as a sphere: pass the largest radius.
 4. Tile stream + GPU cache (new bodystream.js, loader.js, tiers.js, sw.js, shell lock). After 3.
 5. Tiled globes in the app: first in-app picture (layers/bodies.js, shaders/bodies.js, geometry.js, scene.js).
-6. Saturn's rings (new layers/rings.js, shaders/rings.js, builders/rings.py). After 2; parallel with 4.
+6. FIRST VERSION DONE (v139): Saturn's rings (layers/rings.js, shaders/rings.js, builders/rings.py). Open: see
+   STATUS 'Next items' 2. Runner: rings.py default product RSS_2005_123_X43_E_TAU_01KM is 'to verify'.
 7. Earth lights, water mask, glint. 8. Atmosphere (Earth first). 9. Earth clouds + shadows (after 7, 8).
 10. Relief (aux channel; not parallel with 7). 11. Rocky-body maps (Mercury, Mars, Pluto, Venus + switch).
 12. Giant-planet maps with fills. 13. Ring shadow on Saturn, Uranus's rings, limb haze. 14. Living Sun (after 2).

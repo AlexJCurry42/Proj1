@@ -86,6 +86,8 @@
     "js/universe/sbf.js",
     "js/universe/layers/bodies.js",
     "js/universe/shaders/bodies.js",
+    "js/universe/layers/rings.js",
+    "js/universe/shaders/rings.js",
     "js/motion.js",
     "js/astro.js",
     "js/observer.js",

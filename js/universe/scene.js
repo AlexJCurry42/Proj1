@@ -15,6 +15,7 @@ import { smallBodyPoints, spacecraftMarkers, smallBodyLightAt, SMALL_BODY_STEP_M
 import { LOCALVOLUME, localVolumePoints } from './localgroup.js';
 import { markersFromEnvelope } from './markers.js';
 import { createBodiesLayer } from './layers/bodies.js';
+import { createRingsLayer } from './layers/rings.js';
 import { solarSystemAt } from './solarsystem.js';
 import { SUN_ABS_MAG } from './bodies.js';
 import { CLS_SOURCE_SHIFT } from './data.js';
@@ -87,6 +88,8 @@ export function createScene(renderer) {
   // The Solar System at the app clock: bodies at true size and their orbit guides.
   const bodies = createBodiesLayer();
   layers.add(bodies);
+  const rings = createRingsLayer();   // Saturn's rings, tested against the globes' depth
+  layers.add(rings);
   // The Sun seen from afar is a star (rule H8): one point at the heliocentre,
   // hidden by the Sun's own sphere (depth) wherever that sphere is drawn.
   const sunStar = createPointLayer({ id: 'sun_star', appearance: STAR_APPEARANCE });
@@ -159,6 +162,7 @@ export function createScene(renderer) {
       const ss = solarSystemAt(date, orbitsCache);
       orbitsCache = { orbitsAu: ss.orbitsAu, atMs: ss.orbitsAtMs };
       bodies.setState(ss);
+      rings.setState(ss);
       // Small bodies follow the clock (two-body motion). They are recomputed only when it moved.
       if (sbf && bodiesAtMs !== date.getTime()) {
         bodiesAtMs = date.getTime();

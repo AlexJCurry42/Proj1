@@ -49,7 +49,7 @@
 // kept, and the response goes through either way.
 
 // Bump together with js/version.js (shown in the About panel).
-const VERSION = 'dsa-shell-v138';
+const VERSION = 'dsa-shell-v139';
 // Runtime data, kept across deploys. Named under this app's own `dsa-`
 // prefix (sibling projects share the origin), and deliberately NOT under
 // `dsa-shell-`, which activation clears.
@@ -121,6 +121,7 @@ const SHELL = [
   'js/universe/layers/bodies.js',
   'js/universe/layers/edge.js',
   'js/universe/layers/points.js',
+  'js/universe/layers/rings.js',
   'js/universe/loader.js',
   'js/universe/localgroup.js',
   'js/universe/galaxymodel.js',
@@ -134,6 +135,7 @@ const SHELL = [
   'js/universe/shaders/chunks.js',
   'js/universe/shaders/composite.js',
   'js/universe/shaders/points.js',
+  'js/universe/shaders/rings.js',
   'js/universe/shaders/shell.js',
   'js/universe/smallbodies.js',
   'js/universe/solarsystem.js',

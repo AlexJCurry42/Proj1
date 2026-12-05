@@ -18,7 +18,10 @@ Written by the project-manager session when the owner moved to a new chat. Read 
 
 ## 1. Where the two branches stand
 > **5 December 2026: sections 1 to 3 below are history. `docs/STATUS.md` is the truth; the next manager's
-> opening brief is `docs/handoff/NEXT-CHAT.md`.** Live is v134 (`2af8646`); development is v135. Quirks learned:
+> opening brief is `docs/handoff/NEXT-CHAT.md`.** Live is v135 (`06aeb74`); development is v139; the photoreal bodies plan is `docs/handoff/BODIES-PLAN.md`. Quirks learned:
+> engineer worktrees start on an old commit (brief them to check out the development branch first); a new
+> js module must be added to sw.js SHELL and jsconfig.json "files" at merge; the dev-run log carries
+> pictures as base64 between BEGIN-BASE64/END-BASE64 lines (`--log-images`);
 > run one browser suite at a time per worktree (two at once delete each other's engine-test.html); do not set
 > `UNIVERSE_DATA_DIR` for the whole 'universe map' filter (the galaxy fixture breaks the Local Group scenario);
 > every merge of shipped code needs a VERSION bump in sw.js and js/version.js plus `node tools/shell-lock.mjs`;

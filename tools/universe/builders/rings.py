@@ -1,0 +1,307 @@
+"""Builder: Saturn's rings' radial profile from a real Cassini occultation (js/universe/layers/rings.js).
+
+The app ships an ILLUSTRATIVE profile (rings.js ILLUSTRATIVE_PROFILE: the main ring boundaries with
+made-up optical depths). This builder makes the real one, on a runner (the sandbox cannot reach the
+hosts):
+
+  1. fetches one radial optical-depth profile from the PDS Ring-Moon Systems Node (pds-rings.seti.org)
+     with its PDS3 label, finds the radius, normal optical depth and (when present) threshold optical
+     depth columns by name in the label;
+  2. verifies it: radius increasing, covering at least the C ring's inner edge to the A ring's outer
+     edge, and the main structure where rings.js says it is (B ring opaque, Cassini Division and C
+     ring thin, the Encke gap empty, the A ring in between). A profile that disagrees fails;
+  3. resamples it to 4096 texels over rings.js's range (the D ring's inner edge to the F ring's outer
+     edge), each texel the mean transmission exp(-tau) of the samples inside it (a box filter, so no
+     narrow feature is lost or aliased), depths above the measurement's threshold held at the
+     threshold and counted;
+  4. writes out/rings/saturn_rings_profile.png (RING_PROFILE_FORMAT: one row of RGBA8, rgb a flat
+     colour that is ILLUSTRATIVE (an occultation measures no colour) and a = 1 - exp(-tau)),
+     out/rings/saturn_rings_preview.png (tau against radius, the rings.js boundaries marked) and
+     out/rings/saturn_rings_profile.json (source, product id, sha256 of what was fetched, statistics).
+
+Nothing is published and meta.json is not touched.
+
+DEFAULT PRODUCT, TO VERIFY ON THE RUNNER: Cassini RSS occultation, Rev 7 egress, X band, DSN station 43
+(2005 May 3), 1 km resolution, volume CORS_8001 ("Cassini Radio Science ring occultation profiles",
+Marouf et al.), product RSS_2005_123_X43_E_TAU_01KM. Rev 7 is the classic near-diametric occultation at
+a high ring opening; X band saturates in the core of the B ring (the threshold column says where). The
+path below follows the volume's documented layout; it has not been fetched from here. If it moves, pass
+--url (the .LBL beside it is derived by changing the extension).
+
+  python tools/universe/builders/rings.py                         # the default product (network)
+  python tools/universe/builders/rings.py --url <...TAU_01KM.TAB>  # another product
+  python tools/universe/builders/rings.py --from-file x.TAB --label x.LBL
+  python tools/universe/builders/rings.py --check-boundaries      # rings.js's radii against NSSDC
+
+--check-boundaries compares every radius in rings.js RING_BOUNDARIES_KM with the NSSDC Saturnian Rings
+Fact Sheet (https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html): each must appear on the
+row of its ring. A server that refuses (HTTP 403, 429, 503) is respected: no retry, exit status 3.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[3]
+RINGS_JS = ROOT / "js" / "universe" / "layers" / "rings.js"
+
+DEFAULT_URL = ("https://pds-rings.seti.org/holdings/volumes/CORS_8xxx/CORS_8001/data/Rev007/Rev007E/"
+               "Rev007E_RSS_2005_123_X43_E/RSS_2005_123_X43_E_TAU_01KM.TAB")
+NSSDC_URL = "https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html"
+USER_AGENT = "planetarium-universe-builder/1 (static open-data pipeline on GitHub Actions)"
+WIDTH = 4096
+# ILLUSTRATIVE: an occultation measures no colour; one flat linear colour, said so in the json.
+COLOUR = (0.80, 0.74, 0.64)
+REFUSED = frozenset({403, 429, 503})
+
+
+class Refused(RuntimeError):
+    """The server refused (403, 429, 503): respected, not retried."""
+
+
+class ProfileError(ValueError):
+    """The profile is not what it should be."""
+
+
+def fetch(url: str, timeout: float = 180.0) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except urllib.error.HTTPError as err:
+        if err.code in REFUSED:
+            raise Refused(f"HTTP {err.code} from {url[:120]}: refused, respected, not retried") from err
+        raise
+
+
+# ---- rings.js ----
+
+def read_boundaries(js_text: str) -> dict[str, float]:
+    """RING_BOUNDARIES_KM from rings.js, as numbers."""
+    m = re.search(r"RING_BOUNDARIES_KM\s*=\s*Object\.freeze\(\{(.*?)\}\)", js_text, re.S)
+    if not m:
+        raise ProfileError("RING_BOUNDARIES_KM not found in rings.js")
+    return {k: float(v) for k, v in re.findall(r"(\w+):\s*([0-9.]+)", m.group(1))}
+
+
+def profile_range(b: dict[str, float]) -> tuple[float, float]:
+    """rings.js RING_INNER_KM, RING_OUTER_KM."""
+    return b["dInner"], b["fCentre"] + b["fWidth"] / 2
+
+
+# ---- PDS3 label and table ----
+
+def parse_label(text: str) -> list[dict[str, str]]:
+    """The COLUMN objects of a PDS3 label, each a dict of its keywords (NAME, COLUMN_NUMBER, ...)."""
+    columns = []
+    for block in re.findall(r"OBJECT\s*=\s*COLUMN(.*?)END_OBJECT\s*=\s*COLUMN", text, re.S):
+        fields = {k.upper(): v.strip().strip('"').strip() for k, v in re.findall(r"^\s*(\w+)\s*=\s*(.+?)\s*$", block, re.M)}
+        columns.append(fields)
+    if not columns:
+        raise ProfileError("no COLUMN objects in the label")
+    return columns
+
+
+def find_column(columns: list[dict[str, str]], pattern: str, required: bool = True) -> int | None:
+    """0-based index of the first column whose NAME matches `pattern` (case-insensitive)."""
+    for i, c in enumerate(columns):
+        if re.search(pattern, c.get("NAME", ""), re.I):
+            return int(c["COLUMN_NUMBER"]) - 1 if "COLUMN_NUMBER" in c else i
+    if required:
+        raise ProfileError(f"no column matching /{pattern}/ in {[c.get('NAME') for c in columns]}")
+    return None
+
+
+def parse_table(text: str, label: str, radius_col: str = r"RING_RADIUS|RADIUS",
+                tau_col: str = r"NORMAL.*OPTICAL.*DEPTH(?!.*THRESH)", threshold_col: str = r"THRESHOLD"):
+    """Radius (km), normal optical depth and threshold (or None) from an ASCII table and its label."""
+    columns = parse_label(label)
+    ir, it = find_column(columns, radius_col), find_column(columns, tau_col)
+    ih = find_column(columns, threshold_col, required=False)
+    rows = [re.split(r"[,\s]+", line.strip()) for line in text.splitlines() if line.strip()]
+    data = np.array([[float(x) for x in row] for row in rows], dtype=np.float64)
+    return data[:, ir], data[:, it], (data[:, ih] if ih is not None else None)
+
+
+# ---- verification and resampling ----
+
+def _median(r: np.ndarray, tau: np.ndarray, lo: float, hi: float) -> float:
+    sel = (r >= lo) & (r < hi)
+    if not sel.any():
+        raise ProfileError(f"no samples between {lo} and {hi} km")
+    return float(np.median(tau[sel]))
+
+
+def verify(r: np.ndarray, tau: np.ndarray, b: dict[str, float]) -> dict[str, float]:
+    """The profile's structure against rings.js's boundaries. Raises ProfileError; returns the statistics."""
+    if r.size < 1000 or not np.all(np.diff(r) > 0):
+        raise ProfileError("radius is not increasing, or too few samples")
+    if r[0] > b["cInner"] or r[-1] < b["aOuter"]:
+        raise ProfileError(f"covers {r[0]:.0f} to {r[-1]:.0f} km, not the C ring's inner edge to the A ring's outer edge")
+    inset = lambda lo, hi, f=0.2: (lo + f * (hi - lo), hi - f * (hi - lo))  # noqa: E731 (the middle of a region)
+    s = {
+        "C": _median(r, tau, *inset(b["cInner"], b["cOuter"])),
+        "B": _median(r, tau, *inset(b["bInner"], b["bOuter"])),
+        "Cassini": _median(r, tau, *inset(b["cassiniInner"], b["cassiniOuter"], 0.3)),
+        "A": _median(r, tau, *inset(b["aInner"], b["enckeCentre"] - b["enckeWidth"])),
+        "Encke": float(np.min(tau[np.abs(r - b["enckeCentre"]) < b["enckeWidth"] / 4])),
+    }
+    checks = [(s["B"] > 1.0, "the B ring is opaque"), (s["C"] < 0.5, "the C ring is thin"),
+              (s["Cassini"] < 0.5, "the Cassini Division is thin"), (0.2 < s["A"] < 2.0, "the A ring is in between"),
+              (s["Encke"] < 0.1, "the Encke gap is empty at its centre"), (s["B"] > 2 * s["Cassini"], "B over Cassini")]
+    failed = [what for ok, what in checks if not ok]
+    if failed:
+        raise ProfileError(f"structure not where rings.js puts it: {failed}; medians {s}")
+    return s
+
+
+def resample(r: np.ndarray, tau: np.ndarray, threshold: np.ndarray | None, inner: float, outer: float, width: int = WIDTH):
+    """Per texel over [inner, outer]: mean transmission of the samples inside it; NaN where there are none."""
+    t = np.clip(tau, 0.0, None)
+    saturated = 0
+    if threshold is not None:
+        over = t > threshold
+        saturated = int(over.sum())
+        t = np.where(over, threshold, t)
+    trans = np.exp(-t)
+    idx = np.floor((r - inner) / (outer - inner) * width).astype(np.int64)
+    ok = (idx >= 0) & (idx < width)
+    total = np.bincount(idx[ok], weights=trans[ok], minlength=width)
+    count = np.bincount(idx[ok], minlength=width)
+    mean = np.full(width, np.nan)
+    mean[count > 0] = total[count > 0] / count[count > 0]
+    return mean, saturated, int((count == 0).sum())
+
+
+def texels(mean_trans: np.ndarray) -> np.ndarray:
+    """RGBA8 rows (1 x width): the illustrative colour and a = 1 - transmission (0 where nothing was measured)."""
+    a = np.where(np.isnan(mean_trans), 0.0, 1.0 - mean_trans)
+    out = np.zeros((1, mean_trans.size, 4), dtype=np.uint8)
+    out[0, :, :3] = np.round(np.array(COLOUR) * 255).astype(np.uint8)
+    out[0, :, 3] = np.round(np.clip(a, 0, 1) * 255).astype(np.uint8)
+    out[0, a <= 0, :3] = 0
+    return out
+
+
+def preview(mean_trans: np.ndarray, b: dict[str, float], inner: float, outer: float, height: int = 320) -> np.ndarray:
+    """tau (0 to 5, up) against radius, one column per 4 texels; rings.js boundaries in red."""
+    w = mean_trans.size // 4
+    tau = -np.log(np.clip(np.nan_to_num(mean_trans[: w * 4], nan=1.0).reshape(w, 4).mean(axis=1), 1e-3, 1.0))
+    img = np.full((height, w, 3), 12, dtype=np.uint8)
+    top = height - 1 - np.round(np.clip(tau, 0, 5) / 5 * (height - 1)).astype(int)
+    for x in range(w):
+        img[top[x]:, x] = (200, 190, 170)
+    for v in (b["dOuter"], b["cInner"], b["bInner"], b["bOuter"], b["cassiniOuter"], b["enckeCentre"], b["aOuter"], b["fCentre"]):
+        x = int((v - inner) / (outer - inner) * w)
+        if 0 <= x < w:
+            img[:, x] = (220, 40, 40)
+    return img
+
+
+def write_png(path: Path, rgb_or_rgba: np.ndarray) -> None:
+    from PIL import Image
+    Image.fromarray(rgb_or_rgba).save(path, optimize=True)
+
+
+def build(table: bytes, label: bytes, source: dict, out: Path, js_text: str) -> dict:
+    b = read_boundaries(js_text)
+    inner, outer = profile_range(b)
+    r, tau, threshold = parse_table(table.decode("ascii", "replace"), label.decode("ascii", "replace"))
+    stats = verify(r, tau, b)
+    mean, saturated, empty = resample(r, tau, threshold, inner, outer)
+    out.mkdir(parents=True, exist_ok=True)
+    write_png(out / "saturn_rings_profile.png", texels(mean))
+    write_png(out / "saturn_rings_preview.png", preview(mean, b, inner, outer))
+    meta = {
+        "format": "one row, RGBA8, linear colour + (1 - exp(-normal optical depth)), D inner edge to F outer edge",
+        "width": WIDTH, "inner_km": inner, "outer_km": outer, "simulated": False,
+        "colour_illustrative": True, "source": source, "table_sha256": hashlib.sha256(table).hexdigest(),
+        "samples": int(r.size), "saturated_samples": saturated, "texels_without_data": empty, "medians": stats,
+    }
+    (out / "saturn_rings_profile.json").write_text(json.dumps(meta, indent=2) + "\n")
+    return meta
+
+
+# ---- boundaries against NSSDC ----
+
+ROWS = {  # rings.js key -> the row label on the NSSDC page
+    "dInner": "D", "dOuter": "D", "cInner": "C", "cOuter": "C", "bInner": "B", "bOuter": "B",
+    "cassiniInner": "Cassini", "cassiniOuter": "Cassini", "aInner": "A", "aOuter": "A",
+    "enckeCentre": "Encke", "enckeWidth": "Encke", "fCentre": "F", "fWidth": "F",
+}
+
+
+def page_rows(page: str) -> list[tuple[str, list[float]]]:
+    """Each text line of the page: its first word and the numbers in it (thousands separators removed)."""
+    text = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    rows = []
+    for line in text.splitlines():
+        words = line.split()
+        if words:
+            nums = [float(x.replace(",", "")) for x in re.findall(r"\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?", line)]
+            rows.append((line.strip(), nums))
+    return rows
+
+
+def check_boundaries(page: str, b: dict[str, float]) -> list[str]:
+    """The keys whose value is not on a line of its ring on the page (empty: all checked)."""
+    rows = page_rows(page)
+    missing = []
+    for key, ring in ROWS.items():
+        pat = re.compile(rf"^{re.escape(ring)}\b" if len(ring) == 1 else rf"\b{re.escape(ring)}\b", re.I)
+        if not any(pat.search(line) and b[key] in nums for line, nums in rows):
+            missing.append(f"{key} = {b[key]:g} km (row '{ring}')")
+    return missing
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--url", default=DEFAULT_URL, help="the optical-depth table (.TAB); its .LBL is beside it")
+    p.add_argument("--from-file", type=Path, help="a local table instead of --url")
+    p.add_argument("--label", type=Path, help="with --from-file: its PDS3 label")
+    p.add_argument("--check-boundaries", action="store_true", help="compare rings.js's radii with the NSSDC fact sheet")
+    p.add_argument("--nssdc-url", default=NSSDC_URL)
+    p.add_argument("--out", type=Path, default=Path(os.environ.get("UNIVERSE_OUT") or "out") / "rings")
+    args = p.parse_args(argv)
+    js_text = RINGS_JS.read_text()
+    try:
+        if args.check_boundaries:
+            missing = check_boundaries(fetch(args.nssdc_url).decode("utf-8", "replace"), read_boundaries(js_text))
+            for m in missing:
+                print(f"NOT ON THE SOURCE PAGE: {m}")
+            print("boundaries:", "FAILED" if missing else f"all {len(ROWS)} found on {args.nssdc_url}")
+            return 1 if missing else 0
+        if args.from_file:
+            if not args.label:
+                p.error("--from-file needs --label")
+            table, label, source = args.from_file.read_bytes(), args.label.read_bytes(), {"file": args.from_file.name}
+        else:
+            label_url = re.sub(r"\.TAB$", ".LBL", args.url, flags=re.I)
+            label = fetch(label_url)
+            table = fetch(args.url)
+            source = {"url": args.url, "label_url": label_url, "product_id": Path(args.url).stem,
+                      "host": "PDS Ring-Moon Systems Node"}
+        meta = build(table, label, source, args.out, js_text)
+    except Refused as err:
+        print(f"REFUSED: {err}", file=sys.stderr)
+        return 3
+    except ProfileError as err:
+        print(f"PROFILE REJECTED: {err}", file=sys.stderr)
+        return 1
+    print(json.dumps({k: meta[k] for k in ("samples", "saturated_samples", "texels_without_data", "medians")}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -3759,7 +3759,7 @@ await test('universe/data: the fixture build reads, plans and decodes the way th
   }
 });
 
-await test('universe/data: the galaxy fixture reads; the map plans tier 0 of each galaxy model (regions come later); every file decodes and passes the guard', async () => {
+await test('universe/data: the galaxy fixture reads; the map plans tier 0 of each galaxy model with the map, the Milky Way\'s region tiers after it (Andromeda\'s come later); every file decodes and passes the guard', async () => {
   const { readMeta, planFiles, verifyDecoded } = U.data;
   const { parseUPC } = await import('../js/universe/upc.js');
   const dir = new URL('../tests/fixtures/universe-galaxy/', import.meta.url);
@@ -3768,7 +3768,11 @@ await test('universe/data: the galaxy fixture reads; the map plans tier 0 of eac
   for (const tier of ['phone', 'desktop']) {
     const ids = planFiles(meta, { metaUrl, tier }).jobs.map((j) => j.id);
     for (const id of ['milkyway_stars_t0', 'milkyway_sim_t0', 'andromeda_stars_t0', 'andromeda_sim_t0']) assert.ok(ids.includes(id), `${tier}: ${id}`);
-    assert.ok(!ids.some((id) => /_r\d+$/.test(id)), `${tier}: no region file is planned yet: ${ids.filter((id) => /_r\d+$/.test(id))}`);
+    assert.ok(!ids.some((id) => /^andromeda_.*_r\d+$/.test(id)), `${tier}: no Andromeda region file is planned yet`);
+    // The fixture's Milky Way is small: every region tier fits every device, and none comes with the first view.
+    const regions = planFiles(meta, { metaUrl, tier }).jobs.filter((j) => /_r\d+$/.test(j.id));
+    assert.equal(regions.length, meta.files.filter((f) => /^milkyway_(stars|sim)$/.test(f.layer) && f.region != null).length, tier);
+    assert.ok(regions.every((j) => j.stage === 'refine' && j.step === j.tier && j.chain === j.layer && U.data.isMilkyWayRegionJob(j)), tier);
   }
   const realOnly = planFiles(meta, { metaUrl, tier: 'phone', realOnly: true }).jobs.map((j) => j.id);
   assert.ok(realOnly.includes('andromeda_stars_t0') && !realOnly.includes('andromeda_sim_t0') && !realOnly.includes('milkyway_sim_t0'), 'Real data only leaves the simulated models out');
@@ -3784,6 +3788,99 @@ await test('universe/data: the galaxy fixture reads; the map plans tier 0 of eac
   const dup = JSON.parse(readFileSync(new URL('meta.json', dir), 'utf8'));
   dup.files.push({ ...dup.files.find((f) => f.id === 'milkyway_stars_t1_r00'), id: 'copy' });
   assert.throws(() => readMeta(dup), /a second file/);
+});
+
+await test('universe/galaxymodel: the Milky Way\'s centre, its published model and the Milky Way rung agree: the centre is l = 0, b = 0 at 8.2 kpc, the model\'s disc is centred there in the Galactic plane, the rung looks from above the disc', async () => {
+  const { parseUPC } = await import('../js/universe/upc.js');
+  const { FIXED_MARKERS } = await import('../js/universe/markers.js');
+  const { GALACTIC_CENTRE_DIR, GALACTIC_NORTH_DIR, MILKY_WAY_VIEW_ELEVATION_DEG, SCALE_RUNGS } = U.scale;
+  const dir = new URL('../universe/', import.meta.url);
+  const meta = JSON.parse(readFileSync(new URL('meta.json', dir), 'utf8'));
+  const G = meta.frames.icrs_to_galactic;
+  const toGal = (/** @type {number[]} */ v) => G.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+  const dot = (/** @type {readonly number[]} */ a, /** @type {readonly number[]} */ b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  // The centre's direction is l = 0, b = 0 and the pole b = 90 in the build's own frame matrix.
+  const gc = toGal([...GALACTIC_CENTRE_DIR]), pole = toGal([...GALACTIC_NORTH_DIR]);
+  assert.ok(Math.abs(gc[0] - 1) < 1e-6 && Math.abs(gc[1]) < 1e-4 && Math.abs(gc[2]) < 1e-4, `centre ${gc}`);
+  assert.ok(Math.abs(pole[2] - 1) < 1e-6, `pole ${pole}`);
+  // The map's Milky Way marker sits there, 8.2 kpc from the Sun.
+  const mark = FIXED_MARKERS.find((m) => m.id === 'galaxy:milky-way');
+  const PC = U.units.PC_M;
+  const r = Math.hypot(...mark.posM) / PC;
+  assert.ok(Math.abs(r - 8200) < 1e-6 && dot(mark.posM.map((x) => x / (r * PC)), GALACTIC_CENTRE_DIR) > 1 - 1e-12, `marker at ${r} pc`);
+  // The published simulated model (tier 0): centred on the marker, flat in the Galactic plane. The measured stars: about the Sun, in the same plane.
+  const stats = (/** @type {string} */ id) => {
+    const f = meta.files.find((x) => x.id === id);
+    const b = readFileSync(new URL(f.path, dir));
+    const d = parseUPC(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
+    const { center, step } = d.header.lattice;
+    const pts = [];
+    for (let i = 0; i < d.count; i++) pts.push([0, 1, 2].map((k) => center[k] + d.points[i * 4 + k] * step));
+    const c = [0, 1, 2].map((k) => pts.reduce((n, p) => n + p[k], 0) / pts.length);
+    const rms = (/** @type {readonly number[]} */ u) => Math.sqrt(pts.reduce((n, p) => n + dot(p.map((x, k) => x - c[k]), u) ** 2, 0) / pts.length);
+    return { c, height: rms(GALACTIC_NORTH_DIR), along: rms(GALACTIC_CENTRE_DIR) };
+  };
+  const sim = stats('milkyway_sim_t0'), real = stats('milkyway_stars_t0');
+  const gcPc = GALACTIC_CENTRE_DIR.map((x) => x * 8200);
+  assert.ok(Math.hypot(...sim.c.map((x, k) => x - gcPc[k])) < 300, `simulated centroid ${sim.c.map(Math.round)} pc, centre ${gcPc.map(Math.round)}`);
+  assert.ok(sim.height < 0.25 * sim.along, `simulated disc: ${sim.height} pc thick, ${sim.along} pc long`);
+  assert.ok(Math.hypot(...real.c) < 200 && real.height < 0.6 * real.along, `measured stars: centroid ${real.c.map(Math.round)}, ${real.height} thick, ${real.along} long`);
+  // The rung: focus Earth, the eye above the disc on the side away from the centre, so the centre is in view and off Earth.
+  const rung = SCALE_RUNGS.find((x) => x.id === 'milky-way');
+  assert.ok('yaw' in rung && 'pitch' in rung);
+  const fs = U.camera.frameState({ focus: [0, 0, 0], logD: rung.logD, yaw: rung.yaw, pitch: rung.pitch }, { cssW: 1280, cssH: 800 });
+  const back = fs.forward.map((x) => -x);
+  assert.ok(Math.abs(Math.asin(dot(back, GALACTIC_NORTH_DIR)) * 180 / Math.PI - MILKY_WAY_VIEW_ELEVATION_DEG) < 0.1);
+  assert.ok(dot(back, GALACTIC_CENTRE_DIR) < 0, 'the eye is on the side away from the centre');
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    const f = U.camera.frameState({ focus: [0, 0, 0], logD: rung.logD, yaw: rung.yaw, pitch: rung.pitch }, { cssW: w, cssH: h });
+    const v = mark.posM.map((x, k) => x - f.eye[k]);
+    const z = dot(v, f.forward), x = dot(v, f.right) / z * f.fx * w / 2, y = dot(v, f.up) / z * f.fy * h / 2;
+    assert.ok(Math.abs(x) < w / 2 && Math.abs(y) < h / 2 && Math.hypot(x, y) > 0.1 * Math.min(w, h), `${w}x${h}: the centre at ${x.toFixed(0)}, ${y.toFixed(0)} px from Earth`);
+  }
+});
+
+await test('universe/data: the Milky Way\'s region tiers per device: whole tiers in order, real before simulated, within the tier\'s galaxyPoints; gated until the model is in view', async () => {
+  const { readMeta, planFiles, isMilkyWayRegionJob, MILKY_WAY_REGION_LAYERS } = U.data;
+  const { BUDGETS } = U.tiers;
+  const metaUrl = new URL('../universe/meta.json', import.meta.url).href;
+  const meta = readMeta(JSON.parse(readFileSync(new URL(metaUrl), 'utf8')));
+  /** @param {string} tier @param {boolean} [realOnly] */
+  const take = (tier, realOnly = false) => {
+    const jobs = planFiles(meta, { metaUrl, tier, realOnly }).jobs.filter((j) => MILKY_WAY_REGION_LAYERS.includes(j.layer));
+    /** @type {Record<string, number>} */
+    const top = {};
+    for (const j of jobs) top[j.layer] = Math.max(top[j.layer] ?? 0, j.tier);
+    const points = jobs.reduce((n, j) => n + j.count, 0), bytes = jobs.reduce((n, j) => n + j.bytes, 0);
+    return { jobs, top, points, bytes };
+  };
+  // The published build: stars 20k / 80k / 200k / 500k by tier, simulated 15k / 300k / 1.67M.
+  const want = { phone: { milkyway_stars: 1, milkyway_sim: 1 }, tablet: { milkyway_stars: 3, milkyway_sim: 1 }, desktop: { milkyway_stars: 3, milkyway_sim: 2 } };
+  for (const tier of ['phone', 'tablet', 'desktop']) {
+    const t = take(tier);
+    assert.deepEqual(t.top, want[tier], tier);
+    assert.ok(t.points <= BUDGETS[tier].galaxyPoints, `${tier}: ${t.points} points`);
+    // Whole tiers: every region of a tier taken is planned.
+    for (const [layer, top] of Object.entries(t.top)) {
+      for (let k = 1; k <= top; k++) {
+        assert.equal(t.jobs.filter((j) => j.layer === layer && j.tier === k).length, meta.files.filter((f) => f.layer === layer && f.tier === k).length, `${tier} ${layer} t${k}`);
+      }
+    }
+    // Tier 0 comes with the map as before; the regions are refinements the map's gate holds back.
+    for (const j of t.jobs) {
+      if (j.tier === 0) assert.ok(j.stage !== 'refine' && !isMilkyWayRegionJob(j), j.id);
+      else assert.ok(j.stage === 'refine' && j.step === j.tier && isMilkyWayRegionJob(j), j.id);
+    }
+  }
+  assert.equal(take('phone').points, 415000);
+  assert.equal(take('tablet').points, 1115000);
+  assert.equal(take('desktop').points, 2787227);
+  // Real data only: no simulated file, and the real stars may take what the model's would have.
+  const ro = take('phone', true);
+  assert.ok(ro.jobs.every((j) => !j.simulated) && ro.top.milkyway_stars === 2, JSON.stringify(ro.top));
+  // A plan's first steps are those of before: no region file is in the opening stages.
+  const opening = (/** @type {string} */ tier) => planFiles(meta, { metaUrl, tier }).jobs.filter((j) => j.stage !== 'refine').map((j) => j.id);
+  for (const tier of ['phone', 'desktop']) assert.ok(!opening(tier).some((id) => /^milkyway_.*_r\d+$/.test(id)), tier);
 });
 
 await test('universe/galaxymodel: the models hand over with the bubble and the census, Andromeda\'s glow retires to the census, a card says the depth is modelled', async () => {
@@ -5280,6 +5377,139 @@ await test('bodytiles: tile selection by screen-space error, horizon and view co
   assert.deepEqual(run(300e3).tiles, full.tiles);
   // maxLevel caps the depth.
   assert.ok(run(300e3, { maxLevel: 2 }).tiles.every((t) => t.level <= 2));
+});
+
+// ------------------------------------------------------ Saturn's rings ---
+
+await test('universe/layers/rings: the ring plane is Saturn\'s equator (its IAU pole), the boundaries in the header are the ones drawn', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const SS = await import('../js/universe/solarsystem.js');
+  const { bodyById } = await import('../js/universe/bodies.js');
+  const date = new Date('2026-12-04T12:00:00Z');
+  const rot = SS.solarSystemAt(date).rotations.saturn;
+  // The pole from the IAU model directly: alpha0, delta0 at T Julian centuries from J2000 (TT - UTC is nothing here).
+  const T = (date.getTime() - Date.UTC(2000, 0, 1, 12)) / 864e5 / 36525, d2r = Math.PI / 180;
+  const sat = bodyById('saturn').rotation;
+  const a0 = (sat.alpha0[0] + sat.alpha0[1] * T) * d2r, d0 = (sat.delta0[0] + sat.delta0[1] * T) * d2r;
+  const pole = [Math.cos(d0) * Math.cos(a0), Math.cos(d0) * Math.sin(a0), Math.sin(d0)];
+  const n = R.ringNormal(rot);
+  for (let k = 0; k < 3; k++) near(n[k], pole[k], 1e-6, `normal[${k}]`);
+  // The mesh lies in z = 0 of the body frame (perpendicular to the pole in the world) and covers the profile.
+  const mesh = R.ringMesh(1.1, 2.33, 64);
+  let rMin = Infinity, rMax = 0;
+  for (let i = 0; i < mesh.positions.length; i += 2) { const r = Math.hypot(mesh.positions[i], mesh.positions[i + 1]); rMin = Math.min(rMin, r); rMax = Math.max(rMax, r); }
+  near(rMin, 1.1, 1e-6, 'inner vertices on the inner radius');
+  assert.ok(rMax * Math.cos(Math.PI / 64) >= 2.33 - 1e-6, 'every outer chord clears the outer radius');
+  assert.ok(Math.max(...mesh.indices) < mesh.positions.length / 2);
+  // Boundaries ordered, and every one of them written in the header with its source.
+  const K = R.RING_BOUNDARIES_KM;
+  const order = [K.dInner, K.dOuter, K.cInner, K.cOuter, K.bOuter, K.cassiniOuter, K.enckeCentre, K.aOuter, K.fCentre];
+  for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `boundary ${i} in order`);
+  assert.equal(K.cOuter, K.bInner); assert.equal(K.bOuter, K.cassiniInner); assert.equal(K.cassiniOuter, K.aInner);
+  const { readFile } = await import('node:fs/promises');
+  const header = (await readFile(new URL('../js/universe/layers/rings.js', import.meta.url), 'utf8')).split('\nimport ')[0];
+  for (const [k, v] of Object.entries(K)) assert.ok(header.includes(v.toLocaleString('en-US')) || header.includes(`${v} km`), `${k} = ${v} is listed in the header`);
+  assert.ok(/NSSDC Saturnian Rings Fact Sheet/.test(header) && /ILLUSTRATIVE/.test(header));
+  assert.ok(/illustrative/i.test(R.RINGS_CARD_NOTE) && /real/.test(R.RINGS_CARD_NOTE));
+});
+
+await test('universe/layers/rings: Saturn\'s shadow on the rings: behind the planet dark, beside it lit, the oblate shadow shorter than a sphere\'s', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const { bodyById } = await import('../js/universe/bodies.js');
+  const s = bodyById('saturn'), q = s.polarRadiusKm / s.equatorialRadiusKm;
+  const e = 26.7 * Math.PI / 180, sun = [Math.cos(e), 0, Math.sin(e)];   // the Sun 26.7 degrees above the rings, toward +x
+  assert.equal(R.shadowLight(-1.6, 0, sun, q), 0, 'behind the planet from the Sun: dark');
+  assert.equal(R.shadowLight(1.6, 0, sun, q), 1, 'toward the Sun: lit');
+  assert.equal(R.shadowLight(0, 1.6, sun, q), 1, 'beside the planet: lit');
+  assert.equal(R.shadowLight(-0.3, 1.6, sun, q), 1, 'beside and a little behind: lit');
+  // Along the anti-Sun line the shadow ends at sqrt(q^2 cos^2 e + sin^2 e) / sin e (oblate), 1 / sin e (sphere of radius a).
+  const edgeO = Math.sqrt(q * q * Math.cos(e) ** 2 + Math.sin(e) ** 2) / Math.sin(e), edgeS = 1 / Math.sin(e);
+  near(edgeO, 2.055, 0.005, 'oblate shadow edge'); near(edgeS, 2.227, 0.005, 'sphere shadow edge');
+  for (const r of [1.9, 2.05]) assert.equal(R.shadowLight(-r, 0, sun, q), 0, `r ${r}: dark either way`);
+  assert.equal(R.shadowLight(-2.15, 0, sun, q), 1, 'r 2.15: lit past the oblate planet\'s shadow');
+  assert.equal(R.shadowLight(-2.15, 0, sun, 1), 0, '... but dark behind a sphere of the equatorial radius');
+  assert.equal(R.shadowLight(-2.3, 0, sun, q), 1, 'r 2.3: lit either way');
+  // The edge is smooth over its width, and centred on the analytic edge.
+  near(R.shadowLight(-edgeO, 0, sun, q, 0.01), 0.5, 1e-6, 'half light on the edge');
+  // The Sun in the ring plane (equinox): a strip one equatorial radius wide behind the planet, whatever the flattening.
+  const eq = [1, 0, 0];
+  assert.equal(R.shadowLight(-2, 0.5, eq, q), 0);
+  assert.equal(R.shadowLight(-2, 1.2, eq, q), 1);
+  assert.equal(R.shadowLight(-2, 0.99, eq, q), R.shadowLight(-2, 0.99, eq, 1), 'at equinox the oblate and sphere shadows agree');
+});
+
+await test('universe/layers/rings: light by single scattering: lit side reflects, unlit side transmits (brightest where thin), nothing edge-on to the Sun', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const mu0 = 0.44;
+  assert.ok(R.ringScatter(1.8, mu0, 0.5) > 4 * R.ringScatter(1.8, mu0, -0.5), 'thick B ring: much brighter on the lit side');
+  assert.ok(R.ringScatter(0.1, mu0, -0.5) > R.ringScatter(1.8, mu0, -0.5), 'unlit side: the thin ring outshines the thick one');
+  let best = 0, bestTau = 0;
+  for (let tau = 0.01; tau < 5; tau += 0.01) { const t = R.ringScatter(tau, mu0, -0.5); if (t > best) { best = t; bestTau = tau; } }
+  assert.ok(bestTau > 0.1 && bestTau < 1, `transmitted light peaks at a middling depth: ${bestTau}`);
+  near(R.ringScatter(1, mu0, -mu0 - 1e-6), R.ringScatter(1, mu0, -mu0 - 2e-3), 2e-3, 'continuous where mu = mu0');
+  for (const mu of [0.5, -0.5, 0.01]) assert.equal(R.ringScatter(1, 0, mu), 0, 'the Sun in the ring plane: no light either side');
+  assert.ok(R.ringScatter(1, 0.01, 0.5) < 0.03, 'and nearly none just off it');
+});
+
+await test('universe/layers/rings: the ILLUSTRATIVE profile: depths by region, texel averages, mip levels filtered by footprint', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const K = R.RING_BOUNDARIES_KM;
+  const p = R.illustrativeProfile();
+  assert.equal(p.length, R.ILLUSTRATIVE_WIDTH * 4);
+  const tau = (rKm, level = p) => R.tauAt(level, rKm);
+  near(tau((K.bInner + K.bOuter) / 2), 1.8, 0.05, 'B ring');
+  near(tau((K.cassiniInner + K.cassiniOuter) / 2), 0.12, 0.01, 'Cassini Division');
+  near(tau((K.cInner + K.cOuter) / 2), 0.1, 0.01, 'C ring');
+  near(tau(K.aInner + 2000), 0.6, 0.02, 'A ring');
+  assert.equal(tau(K.enckeCentre), 0, 'the Encke gap is empty at full resolution');
+  assert.equal(tau((K.aOuter + K.fCentre) / 2), 0, 'nothing between the A and F rings');
+  const f = tau(K.fCentre);
+  assert.ok(f > 0.03 && f < 0.3, `the 30 km F ring is a fainter 72 km texel, not a missing one: ${f}`);
+  assert.equal(tau(K.dInner - 1), 0); assert.equal(tau(R.RING_OUTER_KM + 1), 0);
+  const mips = R.profileMips(p);
+  assert.equal(mips.length, Math.log2(R.ILLUSTRATIVE_WIDTH) + 1);
+  assert.equal(mips[mips.length - 1].length, 4, 'down to one texel');
+  // Each level keeps the mean opacity (transmission) within the rounding of its steps.
+  const meanA = (m) => { let s = 0; for (let i = 3; i < m.length; i += 4) s += m[i]; return s / (m.length / 4); };
+  mips.forEach((m, k) => near(meanA(m), meanA(p), 0.5 * k + 0.01, `level ${k} mean opacity`));
+  // A footprint wider than the Encke gap sees it as a dimming of the A ring, not as a hole that comes and goes.
+  const lvl = mips[3];   // 8 texels, about 570 km
+  const enc = tau(K.enckeCentre, lvl), aRing = tau(K.aInner + 4000, lvl);
+  assert.ok(enc > 0.2 && enc < aRing, `Encke at 570 km footprint: ${enc} against ${aRing}`);
+  // Colour is weighted by opacity: an empty texel beside the B ring does not grey it.
+  const bTex = Math.floor(((K.bInner + K.bOuter) / 2 - R.RING_INNER_KM) / (R.RING_OUTER_KM - R.RING_INNER_KM) * 1024);
+  for (let c = 0; c < 3; c++) near(mips[1][Math.floor(bTex / 2) * 4 + c], p[bTex * 4 + c], 1, `B colour ${c} at level 1`);
+});
+
+await test('universe/layers/rings: draws once per frame in the blended pass, premultiplied, and gives the pass its blend back', async () => {
+  const { createRingsLayer } = await import('../js/universe/layers/rings.js');
+  const calls = [];
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? k : (...a) => calls.push([k, ...a])) });
+  const program = () => ({ handle: {}, attributes: {}, uniforms: {} });
+  const freed = [];
+  const renderer = /** @type {any} */ ({ gl, program, vertexArray: () => ({}), buffer: () => ({}), free: (o) => freed.push(o), texture: () => ({}),
+    bindFrame: () => {}, bindLocal: (p, fs, at, unit) => calls.push(['bindLocal', at, unit]) });
+  const layer = createRingsLayer();
+  layer.init(renderer);
+  assert.equal(calls.filter((c) => c[0] === 'texImage2D').length, 11, 'the illustrative profile and its own mip chain');
+  assert.ok(layer.illustrative());
+  const fs = /** @type {any} */ ({ eye: [0, 0, 0] });
+  layer.prepare(fs, { points: 1 });
+  layer.lines(fs, { kind: 'lines' });
+  assert.equal(layer.stats().drawn, 0, 'nothing without Saturn\'s state');
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  layer.setState(/** @type {any} */ ({ positionsM: { sun: [0, 0, 0], saturn: [1.4e12, 0, 0] }, orbitsAu: {}, rotations: { saturn: I } }));
+  calls.length = 0;
+  layer.prepare(fs, { points: 1 });
+  layer.lines(fs, { kind: 'lines' });
+  assert.equal(layer.stats().drawn, 1);
+  const blends = calls.filter((c) => c[0] === 'blendFunc').map((c) => c.slice(1).join());
+  assert.deepEqual(blends, ['ONE,ONE_MINUS_SRC_ALPHA', 'SRC_ALPHA,ONE_MINUS_SRC_ALPHA']);
+  assert.equal(calls.find((c) => c[0] === 'bindLocal')[2], 60268e3, 'one local unit is Saturn\'s equatorial radius');
+  layer.lines({}, { kind: 'lines' });
+  assert.equal(calls.filter((c) => c[0] === 'drawElements').length, 1, 'never for a frame it did not prepare');
+  layer.dispose();
+  assert.ok(freed.length >= 5, 'program, vertex array, two buffers and the profile are given back');
 });
 
 // ------------------------------------------------------------- summary ---

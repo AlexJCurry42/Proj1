@@ -5136,6 +5136,130 @@ await scenario('universe map: the Solar System at the app clock: true-size bodie
   await ctx.close();
 });
 
+// Saturn's rings (js/universe/layers/rings.js): an annulus in Saturn's equator plane, depth tested against the
+// globe, lit by single scattering on the Sun's side and by transmitted light on the other, with Saturn's oblate
+// shadow on them. Read from the drawing buffer at 1 Oct 2017, when the Sun stood 26 degrees above the rings'
+// north face. The far rings behind the globe are checked against the same frame drawn without the rings (their
+// draw skipped by a stand-in drawElements): the globe's pixels there must not change, the near rings' must.
+// RINGS_SHOTS=<folder> also writes the owner's pictures (1280 x 800 at 2x, from the drawing buffer);
+// RINGS_SHOTS_LIST=lit,close keeps only those.
+await scenario('universe map: Saturn\'s rings: in its equator plane, lit and transmitting, Saturn\'s shadow on them, the globe hiding the far side', async () => {
+  const DATE = '2017-10-01T00:00:00Z', A = 60268e3;
+  const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const open = async (viewport, deviceScaleFactor) => {
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport, deviceScaleFactor, beforeGoto: routeUniverseFixture });
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(async (d) => (await import('./js/clock.js')).setAppTime(new Date(d)), DATE);
+    // A stand-in drawElements that skips the rings' draw (the program with uFlat) while __hideRings is set.
+    await page.evaluate(() => {
+      const proto = WebGL2RenderingContext.prototype, draw = proto.drawElements;
+      proto.drawElements = function (...args) {
+        if (/** @type {any} */ (window).__hideRings) {
+          const p = this.getParameter(this.CURRENT_PROGRAM);
+          if (p && this.getUniformLocation(p, 'uFlat')) return;
+        }
+        return draw.apply(this, args);
+      };
+    });
+    const g = await page.evaluate(async (d) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(d));
+      return { sat: ss.positionsM.saturn, sun: ss.positionsM.sun, rot: ss.rotations.saturn };
+    }, DATE);
+    // The ring plane's axes: e1 toward the Sun, e2 a quarter turn on; nLit the pole on the Sun's side.
+    const n = [g.rot[6], g.rot[7], g.rot[8]], s = unit(sub(g.sun, g.sat)), sn = dot(s, n);
+    const e1 = unit(s.map((x, k) => x - sn * n[k])), e2 = cross(n, e1), nLit = n.map((x) => x * Math.sign(sn));
+    const at = (r, deg) => { const t = deg * Math.PI / 180; return g.sat.map((x, k) => x + A * r * (Math.cos(t) * e1[k] + Math.sin(t) * e2[k])); };
+    const view = (el, az, logD, focus = g.sat) => {
+      const a = el * Math.PI / 180, z = az * Math.PI / 180;
+      const b = [0, 1, 2].map((k) => Math.cos(a) * (Math.cos(z) * e1[k] + Math.sin(z) * e2[k]) + Math.sin(a) * nLit[k]);
+      return { focus, logD, yaw: Math.atan2(b[1], b[0]), pitch: Math.asin(b[2]) };
+    };
+    const set = async (v) => {
+      await page.evaluate(async (x) => (await import('./js/universe/mode.js')).universeSetView(x), v);
+      await page.waitForTimeout(400);
+    };
+    const read = async (hide = false) => {
+      const r = await page.evaluate(async (h) => {
+        /** @type {any} */ (window).__hideRings = h;
+        const img = (await import('./js/universe/mode.js')).universeReadPixels(null);
+        /** @type {any} */ (window).__hideRings = false;
+        return img;
+      }, hide);
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const onPage = (posM) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), posM);
+    return { ctx, page, g, sunElevationDeg: Math.asin(Math.abs(sn)) * 180 / Math.PI, at, view, set, read, onPage };
+  };
+  const sumAt = (img, p, dpr = 1) => {
+    const x = Math.round(p.x * dpr), y = Math.round(p.y * dpr), k = (y * img.w + x) * 4;
+    return img.data[k] + img.data[k + 1] + img.data[k + 2];
+  };
+
+  const m = await open({ width: 800, height: 600 }, 1);
+  assert(m.sunElevationDeg > 24 && m.sunElevationDeg < 28, `the Sun ${m.sunElevationDeg.toFixed(1)} degrees above the rings on ${DATE}`);
+  const logD = Math.log10(8 * A);
+  // 1. 30 degrees above the lit face, 60 degrees round from the Sun.
+  await m.set(m.view(30, 60, logD));
+  const d1 = await universeDebug(m.page);
+  assert(d1.layers.rings?.drawn === 1, `the rings are drawn: ${JSON.stringify(d1.layers.rings)}`);
+  const lit = await m.read(), bare = await m.read(true);
+  const P = async (r, deg) => m.onPage(m.at(r, deg));
+  const ansaB = sumAt(lit, await P(1.75, -30)), gapIn = sumAt(lit, await P(1.04, -30));
+  assert(ansaB > 150 && ansaB > 4 * gapIn + 20, `the B ring's ansa (${ansaB}) outshines the gap between ring and globe (${gapIn})`);
+  const cassini = sumAt(lit, await P((117580 + 122170) / 2 / 60268, -30));
+  assert(cassini < 0.7 * ansaB, `the Cassini Division (${cassini}) is darker than the B ring (${ansaB})`);
+  const shadowed = sumAt(lit, await P(1.65, 180)), litTwin = sumAt(lit, await P(1.65, -60));
+  assert(litTwin > 120 && shadowed < 0.35 * litTwin, `the B ring in Saturn's shadow (${shadowed}) is dark beside the lit B ring (${litTwin})`);
+  const farP = await P(1.5, 240), nearP = await P(1.5, 60);
+  const far = [sumAt(lit, farP), sumAt(bare, farP)], nearRing = [sumAt(lit, nearP), sumAt(bare, nearP)];
+  assert(far[1] > 60, `the far point is on the lit globe: ${far[1]}`);
+  assert(Math.abs(far[0] - far[1]) <= 6, `the globe hides the rings behind it: ${far[0]} with rings, ${far[1]} without`);
+  assert(Math.abs(nearRing[0] - nearRing[1]) > 20, `the rings in front of the globe cover it: ${nearRing[0]} with rings, ${nearRing[1]} without`);
+  // 2. From the unlit face: transmitted light, brightest where the rings are thin (the C ring outshines the B ring).
+  await m.set(m.view(-25, 60, logD));
+  const under = await m.read();
+  const cUnder = sumAt(under, await P(1.4, -30)), bUnder = sumAt(under, await P(1.75, -30));
+  assert(cUnder > bUnder + 5 && bUnder < ansaB / 2, `from the unlit face the C ring (${cUnder}) outshines the B ring (${bUnder}), dimmer than its lit face (${ansaB})`);
+  // 3. One degree from edge-on: a thin line at the ansa.
+  await m.set(m.view(1, 60, logD));
+  const edge = await m.read();
+  const ea = await P(1.75, -30);
+  let rows = 0;
+  for (let y = Math.round(ea.y) - 40; y <= Math.round(ea.y) + 40; y++) if (sumAt(edge, { x: ea.x, y }) > 30) rows++;
+  assert(rows >= 1 && rows <= 8, `nearly edge-on the rings are a line: ${rows} px tall at the ansa`);
+  assert(m.page.__errors.length === 0, `page errors: ${m.page.__errors.join('; ')}`);
+  await m.ctx.close();
+
+  // The owner's pictures, from the drawing buffer.
+  const shots = process.env.RINGS_SHOTS;
+  if (shots) {
+    const only = (process.env.RINGS_SHOTS_LIST || '').split(',').filter(Boolean);
+    await mkdir(shots, { recursive: true });
+    const p = await open({ width: 1280, height: 800 }, 2);
+    const close = p.view(35, 95, Math.log10(2.4 * A), p.at(1.8, 150));
+    const views = { lit: p.view(30, 60, Math.log10(6 * A)), unlit: p.view(-30, 60, Math.log10(6 * A)), edge: p.view(2, 45, Math.log10(6 * A)), close };
+    for (const [name, v] of Object.entries(views)) {
+      if (only.length && !only.includes(name)) continue;
+      await p.set(v);
+      const img = await p.read();
+      const crc = (buf) => { const b = Buffer.alloc(4); b.writeUInt32BE(zlib.crc32(buf) >>> 0); return b; };
+      const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+      const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+      for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+      // Opaque: the canvas's own alpha is not the picture's.
+      for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+      const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+      await (await import('node:fs/promises')).writeFile(path.join(shots, `saturn-${name}-${ENGINE}.png`), png);
+    }
+    await p.ctx.close();
+  }
+});
+
 // The fixture's 2,837 small bodies never clipped; the real belt (86,000 bodies, the committed build under
 // universe/, served as the site serves it) added up to a white slab over the Sun and the inner planets at
 // 10^12.5 m, because small bodies are drawn straight to the screen at a fixed light per body (H8: no
@@ -5391,6 +5515,70 @@ await scenario('universe map: the Milky Way and Andromeda models: real stars as 
       await page.screenshot({ path: path.join(shots, `galaxy-${name}.png`) });
     }
   }
+  assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  await ctx.close();
+});
+
+await scenario('universe map: the Milky Way rung looks from above the disc with the Galactic centre in view, and loads the Milky Way\'s region tiers only there', async () => {
+  /** @type {string[]} */
+  const regionsAsked = [];
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 390, height: 844 },
+    beforeGoto: async (c) => {
+      c.on('request', (r) => { if (/\/universe\/.*_r\d+\.upc$/.test(r.url())) regionsAsked.push(r.url().split('/').pop()); });
+      await routeUniverseFixtureAt('tests/fixtures/universe-galaxy')(c);
+    } });
+  await cosmosOn(page);
+  let d;
+  for (let i = 0; i < 120; i++) {
+    d = await universeDebug(page);
+    if (['milkyway_stars', 'milkyway_sim'].every((l) => d.data?.layers?.[l]?.state === 'ready') && !d.workers) break;
+    await page.waitForTimeout(250);
+  }
+  // The first view (the whole universe) is as before: tier 0 of the model, no region file asked for.
+  assert(regionsAsked.length === 0, `no region file at first open: ${regionsAsked.slice(0, 5)}`);
+  const resident0 = d.layers.milkyway_stars.resident + d.layers.milkyway_sim.resident;
+  await page.evaluate(() => document.querySelector('#universe-ladder [data-rung="milky-way"]').click());
+  for (let i = 0; i < 240; i++) {
+    d = await universeDebug(page);
+    if (!d.ladder.flying && Math.abs(d.view.logD - 20.9) < 0.01) break;
+    await page.waitForTimeout(250);
+  }
+  assert(Math.abs(d.view.logD - 20.9) < 0.01 && !d.ladder.flying, `the flight lands on the Milky Way rung: ${JSON.stringify({ view: d.view, ladder: d.ladder })}`);
+  for (let i = 0; i < 240; i++) {
+    d = await universeDebug(page);
+    if (!d.data.waiting && !d.workers) break;
+    await page.waitForTimeout(250);
+  }
+  // The fixture's region tiers all fit a phone's galaxyPoints: every one is asked for and drawn.
+  const want = await page.evaluate(async () => (await (await fetch('./universe/meta.json')).json()).files
+    .filter((f) => /^milkyway_(stars|sim)$/.test(f.layer) && f.region != null).reduce((a, f) => ({ n: a.n + 1, points: a.points + f.count }), { n: 0, points: 0 }));
+  assert(new Set(regionsAsked).size === want.n, `${new Set(regionsAsked).size} of ${want.n} region files asked for`);
+  const resident = d.layers.milkyway_stars.resident + d.layers.milkyway_sim.resident;
+  assert(resident === resident0 + want.points, `resident ${resident0} -> ${resident}, +${want.points} wanted`);
+  assert(d.data.layers.milkyway_stars.fraction === 1 && d.data.layers.milkyway_sim.fraction === 1, JSON.stringify(d.data.layers));
+  // The view: the eye 50 degrees above the Galactic plane, on the side away from the centre; the centre on screen, away from Earth.
+  const geo = await page.evaluate(async () => {
+    const m = await import('./js/universe/mode.js');
+    const { GALACTIC_CENTRE_DIR, GALACTIC_NORTH_DIR } = await import('./js/universe/scale.js');
+    const { PC_M } = await import('./js/universe/units.js');
+    const v = m.universeDebug().view;
+    const back = [Math.cos(v.pitch) * Math.cos(v.yaw), Math.cos(v.pitch) * Math.sin(v.yaw), Math.sin(v.pitch)];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const gc = m.universeProject(GALACTIC_CENTRE_DIR.map((x) => x * 8200 * PC_M));
+    const earth = m.universeProject([0, 0, 0]);
+    return { elev: Math.asin(dot(back, GALACTIC_NORTH_DIR)) * 180 / Math.PI, towardCentre: dot(back, GALACTIC_CENTRE_DIR), gc, earth, w: innerWidth, h: innerHeight };
+  });
+  assert(Math.abs(geo.elev - 50) < 0.5 && geo.towardCentre < 0, `the eye: ${JSON.stringify(geo)}`);
+  assert(geo.gc && geo.gc.x > 0 && geo.gc.x < geo.w && geo.gc.y > 0 && geo.gc.y < geo.h, `the centre on screen: ${JSON.stringify(geo.gc)}`);
+  assert(Math.hypot(geo.gc.x - geo.earth.x, geo.gc.y - geo.earth.y) > 40, `the centre is not behind Earth: ${JSON.stringify(geo)}`);
+  // The drawing holds the model's light: the map read back is lit.
+  const lit = await page.evaluate(async () => {
+    const px = (await import('./js/universe/mode.js')).universeReadPixels(null);
+    const b = atob(px.data); let n = 0;
+    for (let k = 0; k < b.length; k += 4) if (b.charCodeAt(k) + b.charCodeAt(k + 1) + b.charCodeAt(k + 2) > 60) n++;
+    return n;
+  });
+  assert(lit > 500, `lit pixels at the Milky Way: ${lit}`);
   assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
   await ctx.close();
 });

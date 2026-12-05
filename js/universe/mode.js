@@ -47,7 +47,8 @@ import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, ope
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
-import { META_URL, readMeta, planFiles, createLoadSession, WEB_FILL, WEB_REAL } from './data.js';
+import { META_URL, readMeta, planFiles, createLoadSession, isMilkyWayRegionJob, WEB_FILL, WEB_REAL } from './data.js';
+import { milkyWayFade } from './galaxymodel.js';
 import { latticeOf } from './layer.js';
 import { createFetchLoader } from './loader.js';
 import { createDecodePool, decodeWorkersAlive } from './decodepool.js';
@@ -394,7 +395,9 @@ function buildLadder() {
 /** @param {typeof SCALE_RUNGS[number]} rung */
 function flyToRung(rung) {
   noteExploring();
-  const { done } = flights.flyTo({ focus: VIEWS.earth.focus, logD: rung.logD });
+  // A rung with a side of view turns to it on the way (the Milky Way's: from above the disc, scale.js).
+  const side = 'yaw' in rung ? { yaw: rung.yaw, pitch: rung.pitch } : {};
+  const { done } = flights.flyTo({ focus: VIEWS.earth.focus, logD: rung.logD, ...side });
   invalidate();
   if (rung.lands) void done.then((arrived) => { if (arrived && active) exit('user'); });
 }
@@ -562,7 +565,9 @@ async function startData() {
   const { jobs } = planFiles(meta, { metaUrl, tier, layerOrder: order });
   // Loading in stages (decision 36): every layer's first step comes with the map; the web's further
   // tiers wait until the view needs them (refineWanted, judged each frame in webDemand) and fit.
-  const gate = (/** @type {import('../types/providers.js').FileJob} */ job) => job.chain !== 'web' || job.step === 0 || refineOpen(job);
+  // The Milky Way's region tiers (data.js) wait until its model is in view, then come a tier at a time while they fit.
+  const gate = (/** @type {import('../types/providers.js').FileJob} */ job) => (isMilkyWayRegionJob(job) ? galaxyOpen(job)
+    : job.chain !== 'web' || job.step === 0 || refineOpen(job));
   // The decode workers exist while there is something to decode: made on demand, ended when the load is done and with the session.
   const decodePool = () => (renderer === mine && typeof Worker === 'function' ? (pool ||= createDecodePool()) : null);
   const mineJobs = jobs.filter((j) => wanted.has(j.layer));
@@ -571,6 +576,13 @@ async function startData() {
     // The whole step must fit: the real web and the fill of that step come together.
     const stepBytes = mineJobs.filter((j) => j.chain === job.chain && j.step === job.step).reduce((n, j) => n + 8 * (j.count ?? j.bytes), 0);
     return !!demand && refineWanted({ ...demand, stepBytes });
+  };
+  /** @param {import('../types/providers.js').FileJob} job */
+  const galaxyOpen = (job) => {
+    if (!lastFs || !(milkyWayFade(lastFs) > 0) || !demand) return false;
+    // About 16 bytes a point once drawn (lattice and attributes), the whole tier at once.
+    const stepBytes = mineJobs.filter((j) => j.chain === job.chain && j.step === job.step).reduce((n, j) => n + 16 * (j.count ?? j.bytes), 0);
+    return demand.heldBytes + stepBytes <= demand.capBytes;
   };
   load = createLoadSession({ jobs: mineJobs, loader: createFetchLoader({ pool: decodePool }), gate });
   load.on('idle', () => { pool?.terminate(); pool = null; });

@@ -173,6 +173,58 @@ function tiersOf(files) {
   return run;
 }
 
+/** The Milky Way model's layers whose tiers 1 and up come in sky regions (HEALPix order 1, 48 a tier). */
+export const MILKY_WAY_REGION_LAYERS = Object.freeze(['milkyway_stars', 'milkyway_sim']);
+
+/**
+ * A planned Milky Way region job: it waits until the eye is at the Galaxy's
+ * scale (the map's gate, mode.js). @param {FileJob} job
+ */
+export const isMilkyWayRegionJob = (job) => MILKY_WAY_REGION_LAYERS.includes(job.layer) && job.step > 0;
+
+/**
+ * The Milky Way model's region tiers a device takes, before region streaming
+ * by where the eye is: at the Galaxy's scale, from Earth, every region is in
+ * view, so a tier is taken whole (all its regions) or not at all. Tiers go in
+ * order, the real stars' before the simulated ones' of the same tier, while
+ * the layers' points (tier 0 included) stay within `galaxyPoints`; a layer
+ * stops at its first tier that does not fit. Each tier is one step of its
+ * layer's chain, so it is drawn when all its regions are in, never a region
+ * at a time. Their stage is always 'refine': small as each file is, none
+ * comes with the map's first view.
+ * @param {Meta} meta @param {string} metaUrl @param {MetaFile[]} regional
+ * @param {FileJob[]} planned  the jobs planned so far (the layers' tier 0)
+ * @param {number} galaxyPoints
+ * @returns {FileJob[]}
+ */
+function milkyWayRegionJobs(meta, metaUrl, regional, planned, galaxyPoints) {
+  let points = planned.filter((j) => MILKY_WAY_REGION_LAYERS.includes(j.layer)).reduce((n, j) => n + (j.count ?? 0), 0);
+  /** @type {Map<string, number>} layer -> highest tier taken */
+  const reached = new Map(planned.filter((j) => MILKY_WAY_REGION_LAYERS.includes(j.layer) && j.tier === 0).map((j) => [j.layer, 0]));
+  const tiers = [...new Set(regional.map(tierOf))].sort((a, b) => a - b);
+  /** @type {FileJob[]} */
+  const jobs = [];
+  for (const tier of tiers) {
+    for (const layer of MILKY_WAY_REGION_LAYERS) {
+      if (reached.get(layer) !== tier - 1) continue;
+      const files = regional.filter((f) => f.layer === layer && tierOf(f) === tier);
+      const count = files.reduce((n, f) => n + (f.count ?? 0), 0);
+      if (!files.length || points + count > galaxyPoints) { reached.delete(layer); continue; }
+      points += count;
+      reached.set(layer, tier);
+      for (const f of files) {
+        jobs.push({
+          id: f.id, url: new URL(meta.base + f.path, metaUrl).href, format: f.format, layer, tier: f.tier,
+          fraction: null, bytes: f.bytes, sha256: f.sha256, decodedSha256: f.decoded_sha256 ?? null,
+          count: f.count ?? null, simulated: f.simulated, unit: f.unit ?? null, origin: f.origin ?? null,
+          creditIds: f.credit_ids || [], stage: 'refine', chain: layer, step: tier
+        });
+      }
+    }
+  }
+  return jobs;
+}
+
 /**
  * Choose and order the files for a device.
  *
@@ -203,11 +255,17 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
   if (!budget) throw new Error(`unknown tier "${tier}"`);
   /** @type {Map<string, MetaFile[]>} */
   const byLayer = new Map();
+  /** @type {MetaFile[]} */
+  const regional = [];
   for (const f of meta.files) {
     if (realOnly && f.simulated) continue;
-    // Region files (tier 1 and up of the galaxy models): which to load depends
-    // on where the eye is, the renderer stream's loading work; tier 0 is all-sky.
-    if (f.region != null) continue;
+    // Region files (tier 1 and up of the galaxy models): the Milky Way's are
+    // planned below, all regions of a tier together; Andromeda's wait for
+    // streaming by where the eye is. Tier 0 is all-sky.
+    if (f.region != null) {
+      if (MILKY_WAY_REGION_LAYERS.includes(f.layer)) regional.push(f);
+      continue;
+    }
     const list = byLayer.get(f.layer) || [];
     byLayer.set(f.layer, list);
     list.push(f);
@@ -247,6 +305,7 @@ export function planFiles(meta, { metaUrl, tier, realOnly = false, layerOrder = 
       });
     });
   }
+  jobs.push(...milkyWayRegionJobs(meta, metaUrl, regional, jobs, budget.galaxyPoints));
   const STAGE = { entry: 0, first: 1, refine: 2 };
   jobs.sort((a, b) => STAGE[a.stage] - STAGE[b.stage]
     || (a.stage === 'refine' ? a.step - b.step : 0)
@@ -363,8 +422,17 @@ export function createLoadSession({ jobs, loader, concurrency = 2, gate = () => 
         emit('file', { job: j, data });
       }
       for (const layer of new Set(group.map((j) => j.layer))) {
-        const reached = group.filter((j) => j.layer === layer).map((j) => (j.fraction ? j.fraction[1] : 1));
-        setLayer(layer, { state: 'ready', fraction: Math.max(...reached) });
+        const mine = group.filter((j) => j.layer === layer);
+        if (mine.some((j) => j.fraction)) {
+          setLayer(layer, { state: 'ready', fraction: Math.max(...mine.map((j) => (j.fraction ? j.fraction[1] : 1))) });
+          continue;
+        }
+        // A layer by priority (stars, the galaxy models): the share of its planned points delivered,
+        // so a layer whose further tiers still wait does not read as whole.
+        const all = jobs.filter((j) => j.layer === layer && j.chain === chainId);
+        const total = all.reduce((n, j) => n + (j.count ?? 0), 0);
+        const done = all.filter((j) => j.step < chain.delivered).reduce((n, j) => n + (j.count ?? 0), 0);
+        setLayer(layer, { state: 'ready', fraction: total > 0 ? done / total : 1 });
       }
     }
   }

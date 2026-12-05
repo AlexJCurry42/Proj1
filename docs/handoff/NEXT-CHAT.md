@@ -8,12 +8,13 @@ Read first, in this order: `docs/STATUS.md` (the truth, 40 lines max), the dated
 of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands, WebKit install),
 `docs/handoff/wip/README.md`.
 
-## State on 5 December 2026
-- Live: v134 (`2af8646`), deployed, live check 47440989220 passed.
-- Development: v135 (tip `7600caa` or later). Adds card extras (Measured by, size, Fly here), map-scenario
-  flake fixes, `galaxy.py --skip m31`, and the published Milky Way stars (build `u-20261205-4e8fdda`:
-  800,000 measured + 1,987,227 simulated stars, 262 files, 156.7 MB in all). Checks on the v135 tip were still
-  pending when the last chat ended: read them once before anything else. Not live.
+## State on 5 December 2026 (second chat of the day)
+- Live: v135 (`06aeb74`), deployed. The live check was dispatched at 01:51 UTC and its result was NOT read.
+- Development: v139. Since v135: WebKit trap handling, IAU frames and shapes for every body (verified on a
+  runner), cube-sphere tile maths, Saturn's rings (first version), Milky Way view fix. Last green Checks: v138
+  (`9530eda`). Read Checks on the v139 tip once before anything else.
+- The owner asked for PHOTOREAL Sun, Earth, Moon, planets and Pluto, NOW: rulings, architecture and the
+  15-item list are in `docs/handoff/BODIES-PLAN.md`. Read it after STATUS.md.
 
 ## The owner's rules
 1. Stay under ~150k tokens; near it, update STATUS.md, HANDOFF.md and this file and ask for a new chat. One
@@ -35,21 +36,13 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 10. Whenever you need something from the owner, ask with multiple-choice options.
 
 ## Next items, in order (the owner's choices)
-1. Read Checks on the development tip. If green, ask the owner (multiple choice) whether v135 goes live.
-2. Sky-engine WebKit crash. Cause is inside Aladin's wasm (`webclient_update` traps with "Out of bounds memory
-   access" or "Unreachable code", then every call says "recursive use of an object"); not our code; not
-   reproduced locally. Owner: try to fix or bypass it; if that fails, work around or skip it. Engineer brief:
-   (a) try to provoke it on WebKit with failing/404/slow tiles and resizes (a 404 tile preceded one trap; runs
-   47354888393, 47327516960, 47368649030) and stop it from our side; (b) let js/watchdog.js recognise the
-   wordings through its existing recovery path if small; (c) always: extend CRASH_RE in tests/browser/run.mjs
-   (near line 152) so both missed wordings are retried once like the existing variant and still printed.
-3. Milky Way stars, first look: open development with the real published stars on both engines, measure
-   first-open download and frame rate, send the owner pictures at Solar neighbourhood, Milky Way and Local
-   Group scales. Nobody has yet seen the real data drawn.
-4. Governor scenario on WebKit, "Spread syntax … null": `universeDebug().pointSizeRange` in
-   js/universe/mode.js spreads a null `gl.getParameter()` after a lost context. Small.
-5. Full lift-off flight; then sky -> card link. 6. Region streaming for the galaxy models.
-7. The small items and later phases listed in STATUS.md.
+1. Read the live check result and Checks on the development tip; tell the owner. Ask (multiple choice) whether
+   v139 goes live once green.
+2. Ask again the unanswered question on position accuracy (STATUS.md, "POSITIONS").
+3. Ask the owner for a verdict on the Saturn and Milky Way pictures sent on 5 Dec (files may be gone: retake
+   with the engineers' scripts if the scratchpad was cleared).
+4. Two engineers: bodies item 4 (tile stream + GPU cache), and the ring follow-ups or item 14 (living Sun),
+   whichever does not overlap. Then the list in STATUS.md "Next items".
 
 ## Waiting on the owner (remind, do not work around)
 Require "All checks passed" on the live branch (Settings > Branches); Pages source = GitHub Actions

@@ -20,6 +20,8 @@ export const TIERS = Object.freeze(['phone', 'tablet', 'desktop']);
  * @property {number} fraction          sampling fraction f of the web with the simulated fill on (DATA-DESIGN A6)
  * @property {number} realOnlyFraction  f with "Real data only": the fill's bytes are free, so a capable device may take more
  * @property {number} detailTier        highest file tier loaded for layers outside the web (stars: 0 on a phone, 1 elsewhere)
+ * @property {number} galaxyPoints      most points of the Milky Way's model (real and simulated, all tiers) a device holds:
+ *                                      its region tiers are planned while they fit, and load once the eye is at the Galaxy's scale (data.js)
  * @property {number} earthTexturePx    width of the Earth colour texture
  * @property {number} gpuCapBytes       ceiling on estimated GPU memory, all layers and targets
  * @property {number} pointsMoving      points drawn per frame while the camera moves
@@ -32,16 +34,16 @@ export const TIERS = Object.freeze(['phone', 'tablet', 'desktop']);
 /** @type {Readonly<Record<string, Readonly<TierBudget>>>} */
 export const BUDGETS = Object.freeze({
   phone: Object.freeze({
-    fraction: 0.10, realOnlyFraction: 0.10, detailTier: 0, earthTexturePx: 2048, gpuCapBytes: 110 * MB,
+    fraction: 0.10, realOnlyFraction: 0.10, detailTier: 0, galaxyPoints: 0.5e6, earthTexturePx: 2048, gpuCapBytes: 110 * MB,
     pointsMoving: 1.2e6, pointsAtRest: 2.5e6, kernelCapPx: 6, hdrScale: 0.5, maxLabels: 12
   }),
   tablet: Object.freeze({
-    fraction: 0.20, realOnlyFraction: 0.20, detailTier: 1, earthTexturePx: 4096, gpuCapBytes: 220 * MB,
+    fraction: 0.20, realOnlyFraction: 0.20, detailTier: 1, galaxyPoints: 1.2e6, earthTexturePx: 4096, gpuCapBytes: 220 * MB,
     pointsMoving: 2e6, pointsAtRest: 5e6, kernelCapPx: 8, hdrScale: 0.5, maxLabels: 24
   }),
   desktop: Object.freeze({
     // At rest a desktop draws everything it holds: Infinity is "no cap".
-    fraction: 0.40, realOnlyFraction: 1.0, detailTier: 1, earthTexturePx: 4096, gpuCapBytes: 450 * MB,
+    fraction: 0.40, realOnlyFraction: 1.0, detailTier: 1, galaxyPoints: 3e6, earthTexturePx: 4096, gpuCapBytes: 450 * MB,
     pointsMoving: 4e6, pointsAtRest: Infinity, kernelCapPx: 8, hdrScale: 0.75, maxLabels: 24
   })
 });
