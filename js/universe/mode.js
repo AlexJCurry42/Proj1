@@ -58,7 +58,7 @@ import { readoutLines, distanceText, createCosmology, SCALE_RUNGS, nearestRung, 
 import { motionOK } from '../motion.js';
 import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
 import { skyMapDissolve } from './handover.js';
-import { bodyById } from './bodies.js';
+import { bodyById, SURFACE_VIEWS } from './bodies.js';
 
 /** The event every entry control listens for. detail: { state: 'off'|'on', reason }. */
 export const UNIVERSE_STATE_EVENT = 'universe:state';
@@ -100,6 +100,10 @@ let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = nul
 let webNote = null, galaxyNote = null;
 // The card of a tapped thing (decision 17): its panel, its parts, what it is about, and the marker it was opened from by key.
 let card = null, cardTitle = null, cardBody = null, cardSky = null, cardFly = null;
+// The card's lines about how its body is drawn (scene.cardNotes), and its switch of what the globe shows (Venus).
+let cardNotesEl = null, cardViews = null;
+/** What a body's globe shows (scene.surfaceSwitch: Venus's clouds or radar surface), by body id, kept across GPU sessions. @type {Map<string, string>} */
+const surfaceViews = new Map();
 /** The card's thing, where it is, and the view its flight ends on ("Fly here" flies there again). @type {{id: string, posM: number[], to: {focus: number[], logD: number}} | null} */
 let cardOf = null;
 /** @type {HTMLElement | null} */
@@ -278,11 +282,63 @@ function buildCard() {
   close.addEventListener('click', () => closeCard());
   const actions = Object.assign(document.createElement('div'), { className: 'card-actions' });
   actions.append(cardFly, cardSky);
-  card.append(cardTitle, cardBody, actions, close);
+  // What the globe shows (Venus: "Clouds" / "Surface (radar)"), for a body the scene offers it for (showSurfaceSwitch).
+  cardViews = Object.assign(document.createElement('div'), { className: 'card-views', hidden: true });
+  cardViews.setAttribute('role', 'group');
+  cardViews.style.marginTop = '8px';
+  card.append(cardTitle, cardBody, cardViews, actions, close);
   makeDismissable(card, () => closeCard());
 }
 
 const cardOpen = () => !!card && card.style.display === 'block';
+
+/** The card's lines about how its body is drawn, as the scene says now. @param {string} markerId */
+function showCardNotes(markerId) {
+  if (!cardNotesEl) return;
+  cardNotesEl.replaceChildren(...(scene?.cardNotes(markerId) ?? []).map((t) => Object.assign(document.createElement('p'), { textContent: t, className: 'card-accuracy' })));
+}
+
+/**
+ * The card's switch of what a body's globe shows (scene.surfaceSwitch: Venus's "Clouds" / "Surface (radar)"): a group of
+ * toggle buttons, the one shown pressed (aria-pressed); hidden for any other body. Focus stays on the button used.
+ * @param {string} markerId @param {string} [name]
+ */
+function showSurfaceSwitch(markerId, name) {
+  if (!cardViews) return;
+  const sw = markerId.startsWith('body:') ? scene?.surfaceSwitch(markerId) ?? null : null;
+  const focused = cardViews.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.view : null;
+  cardViews.hidden = !sw;
+  if (!sw) { cardViews.replaceChildren(); return; }
+  const id = markerId.slice(5);
+  if (name) cardViews.setAttribute('aria-label', `What ${name}'s globe shows`);
+  const label = Object.assign(document.createElement('span'), { textContent: 'Globe: ', className: 'card-views-label' });
+  Object.assign(label.style, { fontSize: '12px', marginRight: '6px' });
+  label.setAttribute('aria-hidden', 'true');
+  const buttons = sw.options.map((o) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'glass-btn card-view', textContent: o.label });
+    b.dataset.view = o.id;
+    b.setAttribute('aria-pressed', String(o.id === sw.current));
+    Object.assign(b.style, { width: 'auto', height: '30px', padding: '0 12px', marginRight: '8px', fontSize: '12px', display: 'inline-flex' });
+    b.addEventListener('click', () => universeSetSurfaceView(id, o.id));
+    return b;
+  });
+  cardViews.replaceChildren(label, ...buttons);
+  if (focused) buttons.find((b) => b.dataset.view === focused)?.focus({ preventScroll: true });
+}
+
+/**
+ * Show one of a body's views (bodies.js SURFACE_VIEWS; Venus: 'clouds' or 'surface'): the card's switch, and a test lever.
+ * Kept across GPU sessions and card openings. False for a body or view the scene does not have.
+ * @param {string} bodyId @param {string} view
+ */
+export function universeSetSurfaceView(bodyId, view) {
+  if (!SURFACE_VIEWS[bodyId]?.options.some((o) => o.id === view) || (scene && !scene.setSurfaceView(bodyId, view))) return false;
+  surfaceViews.set(bodyId, view);
+  if (cardOpen() && cardOf?.id === `body:${bodyId}`) { showCardNotes(cardOf.id); showSurfaceSwitch(cardOf.id); }
+  renderer?.touch();
+  invalidate();
+  return true;
+}
 
 /** Open the card of a marker and fly to it with the map's one flight path. @param {import('./markers.js').Marker} marker */
 function openCard(marker) {
@@ -300,8 +356,11 @@ function openCard(marker) {
   cardBody.replaceChildren(line(c.what, 'card-what'), ...c.distance.map((t) => line(t, 'card-distance')),
     ...(c.redshift ? [line(c.redshift, 'card-distance')] : []), ...(c.size ? [line(c.size, 'card-size')] : []),
     ...(c.measuredBy ? [line(c.measuredBy, 'card-measured-by')] : []),
-    status, ...(c.accuracy ? [line(c.accuracy, 'card-accuracy')] : []),
-    ...(scene?.cardNotes(marker.id) ?? []).map((t) => line(t, 'card-accuracy')));
+    status, ...(c.accuracy ? [line(c.accuracy, 'card-accuracy')] : []));
+  cardNotesEl = Object.assign(document.createElement('div'), { className: 'card-notes' });
+  cardBody.append(cardNotesEl);
+  showCardNotes(marker.id);
+  showSurfaceSwitch(marker.id, marker.name);
   cardSky.hidden = !c.inSky;
   card.style.transform = '';
   card.style.opacity = '';
@@ -556,6 +615,7 @@ function startSession() {
     scene = createScene(renderer);
     scene.setRealOnly(realOnly);
     scene.setSlice(slice);
+    for (const [id, view] of surfaceViews) scene.setSurfaceView(id, view);
   } catch (err) {
     c.remove();
     renderer = scene = null;
@@ -1159,7 +1219,10 @@ export function universeDebug() {
     dissolve: dissolve ? { to: dissolve.to, map: Number(canvas?.style.opacity), mid: dissolve.mid } : null,
     ladder: { current: ladderCurrent, flying: flights.flying(), target: flights.target()?.logD ?? null },
     earthButton: homeBtn ? { action: homeBtn.dataset.action ?? '', label: homeBtn.textContent, aria: homeBtn.getAttribute('aria-label') ?? '' } : null,
-    card: { open: cardOpen(), id: cardOf?.id ?? null, title: cardTitle?.textContent ?? '', text: cardBody?.textContent ?? '', sky: !!cardSky && !cardSky.hidden, fly: !!cardFly && !cardFly.hidden },
+    card: { open: cardOpen(), id: cardOf?.id ?? null, title: cardTitle?.textContent ?? '', text: cardBody?.textContent ?? '', sky: !!cardSky && !cardSky.hidden, fly: !!cardFly && !cardFly.hidden,
+      views: cardViews && !cardViews.hidden ? [...cardViews.querySelectorAll('button')].map((b) => ({ view: b.dataset.view ?? '', label: b.textContent ?? '', pressed: b.getAttribute('aria-pressed') === 'true' })) : [],
+      viewsLabel: cardViews?.getAttribute('aria-label') ?? '' },
+    surfaceViews: Object.fromEntries(surfaceViews),
     marks: marks ? marks.shown() : [],
     pointSizeRange: renderer ? ((r) => (r ? Array.from(r) : null))(renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)) : null, // null on a lost context
     ...stats
@@ -1235,6 +1298,8 @@ export function universeSetRealOnly(on) {
   realOnlyBtn?.setAttribute('aria-pressed', String(realOnly));
   scene?.setRealOnly(realOnly);
   if (simulatedNote) simulatedNote.hidden = !fillReady || realOnly;
+  // An open card says what is drawn now (its notes; Venus's switch).
+  if (cardOpen() && cardOf) { showCardNotes(cardOf.id); showSurfaceSwitch(cardOf.id); }
   renderer?.touch();
   invalidate();
 }

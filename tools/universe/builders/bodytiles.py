@@ -44,6 +44,9 @@ measured and reported as "unimaged: N%", never painted. See the PLANET MAPS sect
   python tools/universe/builders/bodytiles.py --body mars --sha1 HEX --pick 0
       --longitude east_centre_0 --latitude planetocentric                 # until pinned (not publishable)
   python tools/universe/builders/bodytiles.py --from-file map.png --name pluto --fill 128,128,128
+  python tools/universe/builders/bodytiles.py --body venus --trial --sha1 HEX --pick 0   # centre sheets, no tiles
+  python tools/universe/builders/bodytiles.py --body venus --sha1 HEX --pick 0 --longitude east_centre_60.5
+      --latitude planetocentric       # a map centred anywhere: east_centre_<degrees> / west_centre_<degrees>
 """
 
 from __future__ import annotations
@@ -183,15 +186,19 @@ def _bilinear(m: np.ndarray, xk: np.ndarray, yk: np.ndarray) -> np.ndarray:
     return top * (1 - fy) + bot * fy
 
 
-def _xy(face: int, a, b, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
-    """Source pixel coordinates (column, row; 0 = centre of the first pixel) of face points."""
+def _xy(face: int, a, b, w: int, h: int, lon0: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Source pixel coordinates (column, row; 0 = centre of the first pixel) of face points. lon0: the longitude
+    (east, degrees) at the picture's centre; 0 (the app's convention) leaves every coordinate exactly as it was."""
     lon, lat = dir_to_lonlat(face_dir(face, a, b))
+    if lon0:
+        lon = lon - lon0
     return (lon / 360 + 0.5) * w - 0.5, (0.5 - lat / 180) * h - 0.5
 
 
-def render_face(mips: list[np.ndarray], face: int, n: int, strip: int = 64) -> np.ndarray:
+def render_face(mips: list[np.ndarray], face: int, n: int, strip: int = 64, lon0: float = 0.0) -> np.ndarray:
     """One face, n x n px, area-averaged from the equirectangular pyramid, in row strips. Keeps the pyramid's
-    channel count and type (uint8 rounded and clipped; float32 as averaged)."""
+    channel count and type (uint8 rounded and clipped; float32 as averaged). lon0: the east longitude at the
+    picture's centre (app_longitude's remainder of a centre that is not a whole number of columns; default 0)."""
     h, w, ch = mips[0].shape
     integer = mips[0].dtype == np.uint8
     out = np.empty((n, n, ch), mips[0].dtype)
@@ -200,8 +207,8 @@ def render_face(mips: list[np.ndarray], face: int, n: int, strip: int = 64) -> n
     kmax = len(mips) - 1
     for j0 in range(0, n, strip):
         j1 = min(n, j0 + strip)
-        xc, yc = _xy(face, centres[None, :], -centres[j0:j1, None], w, h)
-        xe, ye = _xy(face, edges[None, :], -edges[j0:j1 + 1, None], w, h)
+        xc, yc = _xy(face, centres[None, :], -centres[j0:j1, None], w, h, lon0)
+        xe, ye = _xy(face, edges[None, :], -edges[j0:j1 + 1, None], w, h, lon0)
         corners_x = [xe[:-1, :-1], xe[:-1, 1:], xe[1:, :-1], xe[1:, 1:]]
         corners_y = [ye[:-1, :-1], ye[:-1, 1:], ye[1:, :-1], ye[1:, 1:]]
         dx = [(cx - xc + w / 2) % w - w / 2 for cx in corners_x]   # unwrapped about the centre
@@ -356,23 +363,24 @@ def contact_sheet(faces: list[np.ndarray]):
 # ---------------------------------------------------------------- the build
 
 def tile_body(img: np.ndarray, body: str, out: Path, *, max_level: int | None, source: dict,
-              log=print, nodata: np.ndarray | None = None, coverage: dict | None = None) -> dict:
+              log=print, nodata: np.ndarray | None = None, coverage: dict | None = None, lon0: float = 0.0) -> dict:
     """Cut one equirectangular uint8 (H, W, 3) picture into out/<body>/; returns the index. nodata: an
     optional uint8 (H, W, 1) mask, 255 where the source has no data (unimaged_mask); the colour is cut as it
     is (nothing painted) and channel color gets `unimaged_fraction`, per tile, like `simulated_fraction`.
-    coverage: written as the index's `coverage` (what the source covers, and the unimaged share)."""
+    coverage: written as the index's `coverage` (what the source covers, and the unimaged share). lon0: the east
+    longitude at the picture's (and the mask's) centre, degrees (app_longitude; 0: the app's convention)."""
     h, w = img.shape[:2]
     auto = top_level(w, h)
     top = auto if max_level is None else max(0, min(auto, max_level))
     log(f"{body}: source {w} x {h}; finest level the source supports {auto}"
         f" ({face_px(auto)} px a face); building levels 0..{top}")
     mips = build_mips(img)
-    faces = [render_face(mips, f, face_px(top)) for f in range(6)]
+    faces = [render_face(mips, f, face_px(top), lon0=lon0) for f in range(6)]
     del mips
     holes = None
     if nodata is not None:
         hm = build_mips(nodata)
-        holes = [render_face(hm, f, face_px(top)) for f in range(6)]
+        holes = [render_face(hm, f, face_px(top), lon0=lon0) for f in range(6)]
         del hm
     unimaged = {}
     root = out / body
@@ -612,18 +620,27 @@ PLANET_MAPS: dict[str, dict] = {
                      "Mercury global map MESSENGER", "Mercury enhanced color mosaic MESSENGER"],
     },
     "venus": {
-        # The SURFACE, by radar: the card says radar. The clouds (what an eye sees) are the folder venusclouds.
-        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (6051.8, 6051.8), "build": True, "label": "radar",
+        # The SURFACE, by radar: the card says radar (the app shows it only when asked: its "Surface (radar)" switch;
+        # by default Venus is its computed cloud deck). The clouds (what an eye sees) would be the folder venusclouds.
+        # Budget: at most 5 MB (universe/ is near its cap). The candidate (5120 x 2560) supports level 2 at most
+        # (254 * 4 = 1016 px a face <= 2560 / 2): 126 tiles, about 2-4 MB of grey JPEG at quality 85, TO MEASURE on
+        # the build's log ("venus: ... total"); over 5 MB it is cut again at level 1.
+        "max_level": 3, "budget_bytes": 5_000_000, "radii_km": (6051.8, 6051.8), "build": True, "label": "radar",
         "credit_id": "nasa_magellan_sar",
         "credit": _credit("NASA/JPL (Magellan radar)", "Venus surface: NASA/JPL, Magellan synthetic aperture radar "
                           "global mosaic (radar brightness, not colour), via Wikimedia Commons."),
-        "accuracy": "Radar brightness from Magellan (1990-1994), not visible colour: Venus's surface cannot be seen "
-                    "through its clouds. Gaps in Magellan's coverage stay as they are in the mosaic.",
+        "accuracy": "Radar brightness from Magellan (1990-1994), not visible colour and not what an eye would see: "
+                    "Venus's surface cannot be seen through its clouds. Grey as the source gives it (bright: rough or "
+                    "steep ground). Gaps in Magellan's coverage stay as they are in the mosaic.",
         "candidates": [
             # NOT pinned. Probe run 47519526973 found "File:Cylindrical Map of Venus.jpg" (5120 x 2560, public
             # domain, NASA/JPL, sha1 1cc32f51adbe73dad5716b63bd9b2be668896537); on trial run 47520823079 Maxwell
             # Montes and Alpha Regio sit about 120 degrees east of their place: the map is centred near 60 E, a
-            # centre this builder does not know yet. Needs an exact centre from the source, not an eyeballed one.
+            # centre the builder can now state as a number (east_centre_<degrees>). To pin: run --trial (VENUS_TRIAL
+            # below), read where the IAU landmarks fall, then fill in sha1, longitude and latitude here.
+            _cand("File:Cylindrical Map of Venus.jpg", coverage="Magellan radar mosaic; gaps (unimaged strips) to "
+                  "verify on the trial", note="centred near 60 E by eye (trial 47520823079): exact centre TO VERIFY "
+                  "with --trial; sha1 seen on probe 47519526973: 1cc32f51adbe73dad5716b63bd9b2be668896537"),
             _cand("File:Venus Magellan global mosaic.jpg", coverage="~98% of the surface (Magellan); gaps to verify"),
             _cand("File:Magellan Venus global SAR mosaic.jpg", coverage="~98%; to verify"),
             _cand("File:Venus - Magellan SAR mosaic.jpg", coverage="~98%; to verify"),
@@ -767,11 +784,41 @@ def _longitudes() -> dict:
     return globes.LONGITUDES
 
 
+# A map's longitude convention: one of globes.LONGITUDES (east_centre_0, east_centre_180, west_centre_0,
+# west_centre_180: the pins of Mercury, Mars, Jupiter and Pluto, turned exactly as before), or the centre stated as a
+# number, "east_centre_<degrees>" / "west_centre_<degrees>" (e.g. east_centre_60 or east_centre_59.75: the
+# longitude at the picture's centre column, east- or west-positive), for a map centred elsewhere (Venus's radar map).
+LONGITUDE_FORM = "east_centre_<degrees> or west_centre_<degrees> (-360 < degrees < 360), e.g. east_centre_60"
+
+
+def parse_longitude(convention) -> tuple[bool, float] | None:
+    """(east positive?, the longitude at the picture's centre, degrees in that sense) of a convention; None when it
+    is not one (TO_VERIFY, a typo)."""
+    if not isinstance(convention, str):
+        return None
+    if convention in _longitudes():
+        east, centre = _longitudes()[convention]
+        return bool(east), float(centre)
+    import re  # noqa: PLC0415
+    m = re.fullmatch(r"(east|west)_centre_(-?\d{1,3}(?:\.\d{1,6})?)", convention)
+    if not m or not -360 < float(m.group(2)) < 360:
+        return None
+    return m.group(1) == "east", float(m.group(2))
+
+
+def longitude_arg(text: str) -> str:
+    """argparse type of --longitude: a convention parse_longitude reads."""
+    if parse_longitude(text) is None:
+        raise argparse.ArgumentTypeError(f"not a longitude convention: {text!r} (one of {', '.join(_longitudes())}, "
+                                         f"or {LONGITUDE_FORM})")
+    return text
+
+
 def map_pinned(c: dict) -> bool:
     """A candidate is pinned: a 40-hex sha1 and both conventions stated."""
     sha1 = c.get("sha1") or ""
     return (len(sha1) == 40 and all(ch in "0123456789abcdef" for ch in sha1)
-            and c.get("longitude") in _longitudes() and c.get("latitude") in LATITUDES)
+            and parse_longitude(c.get("longitude")) is not None and c.get("latitude") in LATITUDES)
 
 
 def choose_candidate(body: str, *, sha1: str | None = None, title: str | None = None, pick: int | None = None,
@@ -799,20 +846,49 @@ def choose_candidate(body: str, *, sha1: str | None = None, title: str | None = 
         base = spec["candidates"][k]
     c = {**base, "sha1": sha1.lower(), "longitude": longitude or base["longitude"],
          "latitude": latitude or base["latitude"], "pinned": False}
-    if c["longitude"] not in _longitudes() or c["latitude"] not in LATITUDES:
-        raise SystemExit(f"{body}: conventions to verify: give --longitude ({', '.join(_longitudes())}) and "
-                         f"--latitude ({', '.join(LATITUDES)}) as read from the probe's description")
+    if parse_longitude(c["longitude"]) is None or c["latitude"] not in LATITUDES:
+        raise SystemExit(f"{body}: conventions to verify: give --longitude ({', '.join(_longitudes())}, or "
+                         f"{LONGITUDE_FORM}) and --latitude ({', '.join(LATITUDES)}) as read from the probe's "
+                         "description (Venus: from the trial's sheets, --trial)")
     return c
 
 
-def to_app_longitude(img: np.ndarray, convention: str) -> np.ndarray:
-    """An equirectangular (H, W, C) array turned to the app's convention (globes.to_app_convention, in numpy):
-    east to the right, longitude 0 at the centre."""
-    east, centre = _longitudes()[convention]
+def app_longitude(img: np.ndarray, convention: str) -> tuple[np.ndarray, float]:
+    """An equirectangular (H, W, C) array turned to the app's convention (east to the right, longitude 0 at the
+    centre) and the remainder lon0: the east longitude, degrees, that is then at the picture's centre, for the
+    resampling (render_face lon0); 0 unless the stated centre is not a whole number of columns.
+    The four globes.LONGITUDES conventions are turned exactly as before (globes.to_app_convention, in numpy: mirrored
+    when west-positive, rolled half a turn when centred on 180), remainder 0. A centre C stated as a number: a
+    west-positive map is mirrored (it is then east-positive, centred on -C), then rolled by the whole columns of
+    C * W / 360 (np.roll: column j shows the source's j - k); the fraction of a column left is lon0."""
+    if convention in _longitudes():
+        east, centre = _longitudes()[convention]
+        out = img if east else img[:, ::-1]
+        if centre == 180:
+            out = np.roll(out, img.shape[1] // 2, axis=1)
+        return np.ascontiguousarray(out), 0.0
+    parsed = parse_longitude(convention)
+    if parsed is None:
+        raise ValueError(f"not a longitude convention: {convention!r}")
+    east, centre = parsed
+    w = img.shape[1]
+    c = centre if east else -centre
+    cols = c * w / 360
+    k = round(cols) if abs(cols - round(cols)) < 1e-9 else math.floor(cols)
     out = img if east else img[:, ::-1]
-    if centre == 180:
-        out = np.roll(out, img.shape[1] // 2, axis=1)
-    return np.ascontiguousarray(out)
+    if int(k) % w:
+        out = np.roll(out, int(k) % w, axis=1)
+    lon0 = (cols - k) * 360 / w
+    return np.ascontiguousarray(out), (0.0 if abs(lon0) < 1e-12 else float(lon0))
+
+
+def to_app_longitude(img: np.ndarray, convention: str) -> np.ndarray:
+    """app_longitude's picture, for a convention that leaves no remainder (the four globes.LONGITUDES ones, or a
+    numeric centre on a whole column); ValueError otherwise (use app_longitude and pass its lon0 on)."""
+    out, lon0 = app_longitude(img, convention)
+    if lon0:
+        raise ValueError(f"{convention}: the centre falls {lon0:.6f} degrees off a column: use app_longitude")
+    return out
 
 
 def to_planetocentric(img: np.ndarray, a_km: float, c_km: float, strip: int = 256) -> np.ndarray:
@@ -880,11 +956,15 @@ def shrink_for_level(img: np.ndarray, level: int, strip: int = 256) -> np.ndarra
 
 
 def prepare_map(img: np.ndarray, body: str, cand: dict, *, fill_rgb=None, log=print
-                ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """(picture in the app's convention, unimaged mask, coverage) of a planet map: longitude turned, latitude made
-    planetocentric, holes found and reported (never painted)."""
+                ) -> tuple[np.ndarray, np.ndarray, dict, float]:
+    """(picture in the app's convention, unimaged mask, coverage, lon0) of a planet map: longitude turned
+    (app_longitude; lon0 its remainder, for the resampling), latitude made planetocentric, holes found and reported
+    (never painted)."""
     spec = PLANET_MAPS.get(body, {})
-    img = to_app_longitude(img, cand["longitude"])
+    img, lon0 = app_longitude(img, cand["longitude"])
+    if lon0:
+        log(f"{body}: longitude {cand['longitude']}: rolled by whole columns, the remaining {lon0:.6f} degrees taken "
+            "in the resampling")
     if cand["latitude"] == "planetographic":
         a, c = spec.get("radii_km", (1.0, 1.0))
         img = to_planetocentric(img, a, c)
@@ -900,11 +980,11 @@ def prepare_map(img: np.ndarray, body: str, cand: dict, *, fill_rgb=None, log=pr
                 "unimaged_rule": rule, "longitude_source": cand["longitude"], "latitude_source": cand["latitude"]}
     if spec.get("label"):
         coverage["label"] = spec["label"]
-    return img, mask, coverage
+    return img, mask, coverage, lon0
 
 
 def tile_planet(img: np.ndarray, body: str, out: Path, *, max_level: int | None, budget_bytes: int | None,
-                source: dict, nodata: np.ndarray | None, coverage: dict, log=print) -> dict:
+                source: dict, nodata: np.ndarray | None, coverage: dict, log=print, lon0: float = 0.0) -> dict:
     """tile_body under a level cap and a byte budget: a body whose tiles exceed the budget is cut again one level
     lower (said so in the log; the budget is in coverage)."""
     level = max_level
@@ -912,7 +992,7 @@ def tile_planet(img: np.ndarray, body: str, out: Path, *, max_level: int | None,
         if (out / body).exists():
             shutil.rmtree(out / body)
         index = tile_body(img, body, out, max_level=level, source=source, log=log, nodata=nodata,
-                          coverage={**coverage, "budget_bytes": budget_bytes})
+                          coverage={**coverage, "budget_bytes": budget_bytes}, lon0=lon0)
         ch = index["channels"]["color"]
         total, top = sum(ch["bytes"].values()), max(ch["levels"])
         if budget_bytes is None or total <= budget_bytes or top == 0:
@@ -1012,13 +1092,13 @@ def planet_tiles(img: np.ndarray, body: str, out: Path, cand: dict, source: dict
     spec = PLANET_MAPS[body]
     cap = spec["max_level"] if max_level is None else min(spec["max_level"], max_level)
     img = shrink_for_level(img, min(cap, top_level(img.shape[1], img.shape[0])))
-    img, nodata, coverage = prepare_map(img, body, cand, fill_rgb=fill_rgb, log=log)
+    img, nodata, coverage, lon0 = prepare_map(img, body, cand, fill_rgb=fill_rgb, log=log)
     source["unimaged_percent"] = coverage["unimaged_percent"]
     if coverage["unimaged_percent"] >= 0.1 and source.get("accuracy"):
         source["accuracy"] += (f" Unimaged: {coverage['unimaged_percent']:.1f}% of the surface has no data in the "
                                "source (left as it is, not painted).")
     return tile_planet(img, body, out, max_level=cap, budget_bytes=spec["budget_bytes"], source=source,
-                       nodata=nodata, coverage=coverage, log=log)
+                       nodata=nodata, coverage=coverage, log=log, lon0=lon0)
 
 
 def planet_job(body: str, args, report_cls):
@@ -1026,6 +1106,292 @@ def planet_job(body: str, args, report_cls):
     cand = choose_candidate(body, sha1=args.sha1, title=args.title.replace("_", " ") if args.title else None,
                             pick=args.pick, longitude=args.longitude, latitude=args.latitude)
     return lambda: (*fetch_map(body, cand, report_cls(f"bodytiles {body}")), cand)
+
+
+# ---------------------------------------------------------------- the Venus trial: is the centre right?
+#
+# `--trial --body venus` (with --sha1 and --pick or --title until pinned) fetches the candidate and builds NO tiles:
+# it prints, as base64 JPEGs in the log (BEGIN-BASE64 / END-BASE64), the map turned to the app's frame for several
+# candidate centres, each with a longitude/latitude grid (every 30 degrees, labelled in east longitude 0-360) and
+# markers at IAU landmarks, so a person can see which centre puts the landmarks on their features; and close-ups
+# around each landmark for the best-fit centre. The best fit comes from the picture alone (VENUS_BEST_FIT: the
+# radar-brightest stretch of the band where Maxwell Montes lies, the brightest feature in Magellan's radar);
+# it is a heuristic, said so. Venus's longitudes are east-positive, 0-360, planetocentric (IAU); the app's frame
+# is right-handed about the IAU north pole (+Y = 90 E; Venus turns the other way, its W decreasing), so an
+# east-positive map goes on unmirrored: a mirrored map would put Beta Regio (283 E) where Ovda Regio (86 E) is.
+#
+# Landmark coordinates: IAU Gazetteer of Planetary Nomenclature values AS REMEMBERED, every one "to verify". The
+# trial also tries to read the Gazetteer's own Venus table (GAZETTEER_URLS: a shapefile zip; its .dbf is read) and
+# prints each landmark's row as the Gazetteer gives it; where that works the markers use the Gazetteer's numbers
+# (said in the log), else the remembered ones ("to verify"). A 403, 429 or 503 stops those requests.
+
+VENUS_LANDMARKS = (   # (name, latitude N, east longitude 0-360): remembered, TO VERIFY against the Gazetteer
+    ("Maxwell Montes", 65.2, 3.3),
+    ("Ariadne", 43.9, 0.0),            # the crater whose central peak defines the prime meridian
+    ("Alpha Regio", -22.0, 4.6),
+    ("Lakshmi Planum", 68.6, 339.3),
+    ("Beta Regio", 25.3, 282.8),
+    ("Ovda Regio", -2.8, 85.8),
+    ("Aphrodite Terra", -5.8, 104.8),
+    ("Thetis Regio", -11.4, 129.9),
+    ("Atalanta Planitia", 45.8, 165.8),
+)
+VENUS_BEST_FIT = {"landmark": "Maxwell Montes", "lat_band": (61.0, 69.0), "smooth_deg": 6.0}
+GAZETTEER_URLS = ("https://asc-planetarynames-data.s3.us-west-2.amazonaws.com/VENUS_nomenclature.zip",
+                  "https://planetarynames.wr.usgs.gov/shapefiles/VENUS_nomenclature.zip")
+TRIAL_W, TRIAL_H = 1440, 720
+
+
+def read_dbf(data: bytes) -> list[dict]:
+    """The records of a dBASE III table (a shapefile's .dbf): {field: text}, deleted records left out."""
+    import struct  # noqa: PLC0415
+    count, header, size = struct.unpack("<IHH", data[4:12])
+    fields, pos = [], 32
+    while pos < header - 1 and data[pos] != 0x0D:
+        name = data[pos:pos + 11].split(b"\0", 1)[0].decode("latin-1")
+        fields.append((name, data[pos + 16]))
+        pos += 32
+    rows, at = [], header
+    for _ in range(count):
+        rec = data[at:at + size]
+        at += size
+        if not rec or rec[:1] == b"*":
+            continue
+        row, off = {}, 1
+        for name, length in fields:
+            row[name] = rec[off:off + length].decode("utf-8", "replace").strip()
+            off += length
+        rows.append(row)
+    return rows
+
+
+def gazetteer_rows(rows: list[dict], names) -> dict:
+    """{landmark: (lat, east lon 0-360, the row's own text)} for the landmarks found in a Gazetteer table (columns
+    clean_name or name, center_lat, center_lon; an east longitude in -180..180 is taken to 0-360)."""
+    out = {}
+    low = {k.lower(): k for k in (rows[0] if rows else {})}
+    name_k = low.get("clean_name") or low.get("name")
+    lat_k, lon_k = low.get("center_lat"), low.get("center_lon")
+    if not (name_k and lat_k and lon_k):
+        return out
+    for r in rows:
+        if r[name_k] in names:
+            try:
+                lat, lon = float(r[lat_k]), float(r[lon_k]) % 360
+            except ValueError:
+                continue
+            out[r[name_k]] = (lat, lon, "; ".join(f"{k}={v}" for k, v in r.items() if v)[:300])
+    return out
+
+
+def fetch_gazetteer(log=print, fetch=None) -> dict:
+    """The landmarks as the Gazetteer's own Venus table gives them ({} when it cannot be read); a refusal stops."""
+    import zipfile  # noqa: PLC0415
+    if fetch is None:
+        from tools.universe.builders.nearby import net  # noqa: PLC0415
+        def fetch(u):
+            return net.fetch(u, timeout=120.0, retries=1, max_bytes=50_000_000)
+    names = {n for n, _, _ in VENUS_LANDMARKS}
+    for url in GAZETTEER_URLS:
+        try:
+            data = fetch(url)
+        except Exception as err:  # noqa: BLE001  (best effort: the remembered values stay, "to verify")
+            log(f"  gazetteer: {url}: {str(err)[:200]}")
+            if any(code in str(err) for code in REFUSALS):
+                log("  gazetteer: [STOP] refused: no more requests to it in this run")
+                return {}
+            continue
+        log(f"  gazetteer: {url}: {len(data):,} bytes, sha1 {hashlib.sha1(data).hexdigest()}")
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                dbf = next((n for n in z.namelist() if n.lower().endswith(".dbf")), None)
+                rows = read_dbf(z.read(dbf)) if dbf else []
+        except Exception as err:  # noqa: BLE001
+            log(f"  gazetteer: not a shapefile zip ({str(err)[:120]})")
+            continue
+        found = gazetteer_rows(rows, names)
+        log(f"  gazetteer: {len(rows)} rows, {len(found)} of {len(names)} landmarks found")
+        for name, (lat, lon, text) in sorted(found.items()):
+            log(f"    {name}: {lat:.2f} N, {lon:.2f} E  [row: {text}]")
+        if found:
+            return found
+    return {}
+
+
+def best_fit_centre(img: np.ndarray, east: bool = True) -> list[tuple[float, float]]:
+    """Candidate centres (east longitude at the picture's centre, the sense the source is read in) from the picture
+    alone: Maxwell Montes is the radar-brightest feature; the brightest stretch (box-smoothed over smooth_deg of
+    longitude) of the band lat_band, taken to lie at its landmark's longitude, fixes the centre. The three best
+    peaks, strongest first: [(centre, mean brightness)]. A HEURISTIC, said so in the log."""
+    h, w = img.shape[:2]
+    lat0, lat1 = VENUS_BEST_FIT["lat_band"]
+    r0, r1 = int((90 - lat1) / 180 * h), int(np.ceil((90 - lat0) / 180 * h))
+    band = img[r0:r1].astype(np.float32).mean(-1)
+    ok = band > NODATA_BLACK
+    prof = np.where(ok.sum(0) > 0, (band * ok).sum(0) / np.maximum(ok.sum(0), 1), 0.0)
+    if not east:
+        prof = prof[::-1]
+    k = max(1, int(round(VENUS_BEST_FIT["smooth_deg"] / 360 * w)))
+    smooth = np.convolve(np.concatenate([prof[-k:], prof, prof[:k]]), np.ones(k) / k, mode="same")[k:-k]
+    target = next(lon for name, _, lon in VENUS_LANDMARKS if name == VENUS_BEST_FIT["landmark"])
+    out, taken = [], np.zeros(w, bool)
+    base = float(np.median(prof))
+    for col in np.argsort(-smooth):
+        if taken[col]:
+            continue
+        # the peak's centre: the brightness-weighted mean column over +/- one smoothing width about it
+        idx = np.arange(col - k, col + k + 1)
+        wt = np.maximum(prof[idx % w] - base, 0)
+        at = float((idx * wt).sum() / wt.sum()) if wt.sum() > 0 else float(col)
+        x_lon = (at + 0.5) / w * 360 - 180                   # the column's longitude from the picture's centre
+        centre = (target - x_lon + 180) % 360 - 180
+        out.append((round(float(centre), 2), float(smooth[col])))
+        lo, hi = col - 4 * k, col + 4 * k
+        idx = np.arange(lo, hi) % w
+        taken[idx] = True
+        if len(out) == 3:
+            break
+    return out
+
+
+def _font():
+    from PIL import ImageFont  # noqa: PLC0415
+    try:
+        return ImageFont.load_default(size=13)
+    except TypeError:                     # an older Pillow: its small bitmap font
+        return ImageFont.load_default()
+
+
+def trial_sheet(app: np.ndarray, lon0: float, marks, title: str):
+    """The map in the app's frame (lon -180..180 left to right) at TRIAL_W x TRIAL_H, a grid every 30 degrees
+    labelled in east longitude 0-360, and each landmark a ring and its name. Returns a Pillow image."""
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+    im = Image.fromarray(app).convert("RGB").resize((TRIAL_W, TRIAL_H), Image.Resampling.BOX)
+    d = ImageDraw.Draw(im)
+    d.font = _font()
+    x_of = lambda lon: (((lon - lon0) + 180) % 360) / 360 * TRIAL_W           # noqa: E731
+    y_of = lambda lat: (90 - lat) / 180 * TRIAL_H                              # noqa: E731
+    for lon in range(-180, 180, 30):
+        x = x_of(lon)
+        d.line([(x, 0), (x, TRIAL_H)], fill=(0, 200, 255) if lon == 0 else (0, 120, 160), width=1)
+        d.text((x + 2, TRIAL_H - 12), f"{lon % 360}E", fill=(0, 220, 255))
+    for lat in range(-60, 90, 30):
+        y = y_of(lat)
+        d.line([(0, y), (TRIAL_W, y)], fill=(0, 200, 255) if lat == 0 else (0, 120, 160), width=1)
+        d.text((2, y + 1), f"{lat}", fill=(0, 220, 255))
+    for name, lat, lon in marks:
+        x, y = x_of(lon), y_of(lat)
+        d.ellipse([x - 9, y - 9, x + 9, y + 9], outline=(255, 60, 60), width=2)
+        d.text((x + 11, y - 6), name, fill=(255, 230, 60))
+    d.rectangle([0, 0, 8 * len(title) + 8, 14], fill=(0, 0, 0))
+    d.text((4, 1), title, fill=(255, 255, 255))
+    return im
+
+
+def trial_closeups(app: np.ndarray, lon0: float, marks, title: str, half_deg: float = 15.0):
+    """A 3 x 3 panel of close-ups, +/- half_deg about each landmark (first nine), a cross at its place."""
+    from PIL import Image, ImageDraw  # noqa: PLC0415
+    h, w = app.shape[:2]
+    cell = 320
+    sheet = Image.new("RGB", (3 * cell, 3 * cell + 16), (20, 20, 20))
+    d0 = ImageDraw.Draw(sheet)
+    d0.font = _font()
+    d0.text((4, 2), title, fill=(255, 255, 255))
+    for k, (name, lat, lon) in enumerate(marks[:9]):
+        cx = ((lon - lon0 + 180) % 360) / 360 * w - 0.5
+        cy = (90 - lat) / 180 * h - 0.5
+        half = half_deg / 360 * w
+        cols = np.arange(int(cx - half), int(cx + half)) % w
+        rows = np.clip(np.arange(int(cy - half), int(cy + half)), 0, h - 1)
+        crop = Image.fromarray(np.ascontiguousarray(app[rows][:, cols])).convert("RGB").resize((cell, cell))
+        dd = ImageDraw.Draw(crop)
+        dd.font = d0.font
+        dd.line([(cell / 2 - 14, cell / 2), (cell / 2 + 14, cell / 2)], fill=(255, 60, 60), width=2)
+        dd.line([(cell / 2, cell / 2 - 14), (cell / 2, cell / 2 + 14)], fill=(255, 60, 60), width=2)
+        dd.text((4, 4), f"{name} {lat:.1f} {lon:.1f}E", fill=(255, 230, 60))
+        sheet.paste(crop, ((k % 3) * cell, 16 + (k // 3) * cell))
+    return sheet
+
+
+def _log_jpeg(name: str, im, log=print) -> None:
+    from tools.universe.builders import globes  # noqa: PLC0415
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=80)
+    globes.log_base64(name, buf.getvalue(), log=log)
+
+
+def venus_trial(img: np.ndarray, log=print, *, gazetteer=True, fetch=None) -> dict:
+    """The trial's report on a candidate map (the picture as the source has it): its size and dark share, the
+    best-fit centres, the landmarks used, and the sheets (base64 JPEGs) for the centres 0, 60, 180, the best fit,
+    and the best fit read west-positive (a mirror check). Returns what it printed, for the tests."""
+    h, w = img.shape[:2]
+    log(f"venus trial: source {w} x {h}{'' if w == 2 * h else ' (NOT 2:1)'}")
+    dark = img.max(-1) <= NODATA_BLACK
+    log(f"venus trial: black (brightest channel <= {NODATA_BLACK}): {100 * dark.mean():.2f}% of the pixels; "
+        f"as unimaged (8 x 8 blocks, unimaged_mask): {100 * sphere_fraction(unimaged_mask(img)):.2f}% of the sphere")
+    hist = np.bincount(img.max(-1).ravel() // 8, minlength=32)
+    log("venus trial: brightest-channel histogram (bins of 8): " + " ".join(str(int(v)) for v in hist))
+    grey = img.astype(np.int16)
+    log(f"venus trial: colour spread (max - min channel), mean {float((grey.max(-1) - grey.min(-1)).mean()):.2f}: "
+        "near 0 is a grey (monochrome) picture")
+    # A printed grid would show as thin columns or rows far from their neighbours' mean (print the strongest).
+    for axis, what in ((0, "columns"), (1, "rows")):
+        prof = img.astype(np.float32).mean(-1).mean(axis)
+        padded = np.concatenate([prof[-4:], prof, prof[:4]]) if axis == 0 else np.pad(prof, 4, mode="edge")
+        dev = prof - np.convolve(padded, np.ones(9) / 9, mode="same")[4:-4]
+        top = np.argsort(-np.abs(dev))[:8]
+        log(f"venus trial: {what} most unlike their neighbours (a printed grid would show here): "
+            + ", ".join(f"{int(i)} ({float(dev[i]):+.1f})" for i in sorted(top)))
+    marks_from = "remembered (IAU Gazetteer values, TO VERIFY)"
+    marks = list(VENUS_LANDMARKS)
+    if gazetteer:
+        found = fetch_gazetteer(log, fetch)
+        if found:
+            marks = [(n, *found[n][:2]) if n in found else (n, la, lo) for n, la, lo in VENUS_LANDMARKS]
+            marks_from = (f"the Gazetteer's own table for {len(found)} of {len(marks)} (printed above); the rest "
+                          "remembered, TO VERIFY")
+    for name, lat, lon in marks:
+        log(f"venus trial: landmark {name}: {lat:.2f} N, {lon:.2f} E (latitude north-positive)")
+    log(f"venus trial: landmarks: {marks_from}")
+    fits = best_fit_centre(img, True)
+    fits_w = best_fit_centre(img, False)
+    log("venus trial: best-fit centre (HEURISTIC: the radar-brightest stretch of "
+        f"{VENUS_BEST_FIT['lat_band'][0]}-{VENUS_BEST_FIT['lat_band'][1]} N taken as {VENUS_BEST_FIT['landmark']}), "
+        "east-positive: " + ", ".join(f"east_centre_{c:g} (band brightness {b:.1f})" for c, b in fits))
+    log("venus trial: the same read west-positive (a mirrored map): "
+        + ", ".join(f"west_centre_{-c:g} ({b:.1f})" for c, b in fits_w))
+    best = fits[0][0]
+    conventions = ["east_centre_0", "east_centre_60", "east_centre_180", f"east_centre_{best:g}",
+                   f"west_centre_{-fits_w[0][0]:g}"]
+    sheets = []
+    for conv in dict.fromkeys(conventions):
+        app, lon0 = app_longitude(img, conv)
+        name = f"venus_trial_{conv.replace('.', 'p').replace('-', 'm')}.jpg"
+        _log_jpeg(name, trial_sheet(app, lon0, marks, f"Venus as {conv}: rings at the landmarks"), log)
+        sheets.append(name)
+    app, lon0 = app_longitude(img, f"east_centre_{best:g}")
+    name = f"venus_trial_closeups_east_centre_{str(best).replace('.', 'p').replace('-', 'm')}.jpg"
+    _log_jpeg(name, trial_closeups(app, lon0, marks, f"close-ups, east_centre_{best:g}"), log)
+    sheets.append(name)
+    log("venus trial: READ the sheets: under the right centre every ring sits on its feature (Maxwell Montes: the "
+        "brightest massif in the far north; Lakshmi Planum: the smooth plateau west of it; Beta Regio and Alpha "
+        "Regio: bright highlands; Ovda and Thetis Regio: Aphrodite's bright western and central blocks). Then pin "
+        "longitude east_centre_<that centre> and latitude planetocentric in PLANET_MAPS['venus'].")
+    return {"fits": fits, "fits_west": fits_w, "sheets": sheets, "marks": marks, "marks_from": marks_from}
+
+
+def trial_job(body: str, args):
+    """The candidate a trial reads: the pinned one, or --sha1 with --pick/--title (no conventions needed)."""
+    spec = PLANET_MAPS[body]
+    pinned = [c for c in spec["candidates"] if map_pinned(c)]
+    if pinned and not args.sha1:
+        return {**pinned[0], "pinned": True}
+    if not args.sha1:
+        raise SystemExit(f"{body}: --trial needs --sha1 (with --pick or --title) until a candidate is pinned")
+    title = args.title.replace("_", " ") if args.title else None
+    base = (next((c for c in spec["candidates"] if c["title"] == title), None) or _cand(title, coverage=TO_VERIFY)
+            if title else spec["candidates"][args.pick or 0])
+    return {**base, "sha1": args.sha1.lower(), "pinned": False}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1037,11 +1403,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", default="test", help="body name for --from-file")
     # planet maps (PLANET_MAPS): the probe, and a source given on the command line until it is pinned in code
     parser.add_argument("--probe", action="store_true", help="list the planet-map candidates on Commons (no build)")
+    parser.add_argument("--trial", action="store_true",
+                        help="venus: fetch the candidate and print the centre sheets (grid, IAU landmarks; no tiles)")
+    parser.add_argument("--no-gazetteer", action="store_true", help="with --trial: do not try the Gazetteer's table")
     parser.add_argument("--sha1", default=None, help="a planet map's Commons sha1, read from a probe, until pinned")
     parser.add_argument("--title", default=None, help="with --sha1: the Commons file (underscores for spaces)")
     parser.add_argument("--pick", type=int, default=None, help="with --sha1: the table's candidate number (default 0)")
-    parser.add_argument("--longitude", choices=["east_centre_0", "east_centre_180", "west_centre_0", "west_centre_180"],
-                        default=None, help="the source's longitude convention, until pinned")
+    parser.add_argument("--longitude", type=longitude_arg, default=None,
+                        help="the source's longitude convention, until pinned: east_centre_0, east_centre_180, "
+                             f"west_centre_0, west_centre_180, or {LONGITUDE_FORM}")
     parser.add_argument("--latitude", choices=list(LATITUDES), default=None, help="the source's latitude, until pinned")
     parser.add_argument("--fill", default=None, help="R,G,B: the source's flat fill colour for unimaged areas")
     parser.add_argument("--log-images", action="store_true",
@@ -1082,6 +1452,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.body in ("earth", "moon"):
             parser.error("--probe is for the planet maps; Earth and the Moon: globes.py --probe")
         return probe_maps(list(PLANET_MAPS) if args.body == "all" else [args.body])
+    if args.trial:
+        if args.body != "venus" and not (args.from_file and args.name == "venus"):
+            parser.error("--trial is Venus's centre check: --body venus (or --from-file pic --name venus)")
+        if args.from_file:
+            img = load_picture(args.from_file.read_bytes())
+        else:
+            from tools.universe.builders.nearby.report import Report  # noqa: PLC0415
+            cand = trial_job("venus", args)
+            data, _ = fetch_map("venus", cand, Report("bodytiles venus trial"))
+            img = load_picture(data)
+            del data
+        venus_trial(img, gazetteer=not args.no_gazetteer)
+        return 0
     fill = tuple(int(v) for v in args.fill.split(",")) if args.fill else None
     if fill is not None and (len(fill) != 3 or not all(0 <= v <= 255 for v in fill)):
         parser.error("--fill wants R,G,B in 0..255")

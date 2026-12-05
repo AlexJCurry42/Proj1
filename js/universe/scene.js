@@ -182,8 +182,10 @@ export function createScene(renderer) {
     approachOpen: (layer) => (layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX) ||
       (layer === SUN_DISC_LAYER && bodies.apparentPx('sun') >= SUN_DISC_APPROACH_PX) ||
       (layer === RINGS_PROFILE_LAYER && bodies.apparentPx('saturn') >= RINGS_PROFILE_APPROACH_PX),
+    surfaceSwitch: (markerId) => (markerId.startsWith('body:') ? bodies.surfaceSwitch(markerId.slice(5)) : null),
+    setSurfaceView: (id, view) => bodies.setSurfaceView(id, view),
     cardNotes(markerId) {
-      const surface = bodies.cardNote(markerId === 'home:earth' ? 'earth' : markerId.replace(/^body:/, ''));   // a tiled globe's map
+      const surface =bodies.cardNote(markerId === 'home:earth' ? 'earth' : markerId.replace(/^body:/, ''));   // a tiled globe's map
       if (markerId !== 'body:saturn') return surface ? [surface] : [];
       return [bodies.cardNote('saturn'), rings.cardNote()].filter((x) => typeof x === 'string');
     },

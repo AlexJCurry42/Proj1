@@ -380,3 +380,172 @@ def test_probe_lists_candidates_flags_artists_and_stops_when_refused():
     assert "licence: Public domain" in text and "source: NASA/JPL" in text and f"sha1 {HEX}" in text
     assert "File:Map by Jonsson.jpg  NOT FREE" in text and "4000 x 2000 px, 9 bytes, 2:1," in text
     assert not any(kind == "search" and "Pluto" in what for kind, what in calls)
+
+
+# ---------------------------------------------------------------- a map centred anywhere (Venus) and the Venus trial
+
+def _old_xy(face, a, b, w, h):
+    """bodytiles._xy as it was before a numeric centre existed (v165): the reference for 'nothing changed'."""
+    lon, lat = bt.dir_to_lonlat(bt.face_dir(face, a, b))
+    return (lon / 360 + 0.5) * w - 0.5, (0.5 - lat / 180) * h - 0.5
+
+
+def _old_to_app_longitude(img, convention):
+    """bodytiles.to_app_longitude as it was (v165)."""
+    east, centre = bt._longitudes()[convention]
+    out = img if east else img[:, ::-1]
+    if centre == 180:
+        out = np.roll(out, img.shape[1] // 2, axis=1)
+    return np.ascontiguousarray(out)
+
+
+def test_numeric_centre_parsed_and_the_pins_unchanged(monkeypatch):
+    assert bt.parse_longitude("east_centre_0") == (True, 0.0) and bt.parse_longitude("west_centre_180") == (False, 180.0)
+    assert bt.parse_longitude("east_centre_60") == (True, 60.0) and bt.parse_longitude("west_centre_-12.5") == (False, -12.5)
+    for bad in ("to verify", "east_centre_", "east_centre_400", "north_centre_0", "east_centre_6e1", None):
+        assert bt.parse_longitude(bad) is None, bad
+    # the four pinned conventions: the same picture as before, no remainder (Mercury, Mars, Jupiter, Pluto)
+    img = np.random.default_rng(1).integers(0, 255, (6, 12, 3), dtype=np.uint8)
+    for conv in bt._longitudes():
+        got, lon0 = bt.app_longitude(img, conv)
+        assert lon0 == 0.0 and np.array_equal(got, _old_to_app_longitude(img, conv)), conv
+        assert np.array_equal(bt.to_app_longitude(img, conv), got)
+    for body, spec in bt.PLANET_MAPS.items():
+        for c in spec["candidates"]:
+            if bt.map_pinned(c):
+                assert c["longitude"] in bt._longitudes(), body      # every pin keeps its exact old path
+    # the sampling coordinates: identical to the old _xy with lon0 = 0 (the default), bit for bit
+    a = np.linspace(-1, 1, 37)[None, :]
+    b = np.linspace(-1, 1, 29)[:, None]
+    for f in range(6):
+        for new, ref in zip(bt._xy(f, a, b, 4096, 2048), _old_xy(f, a, b, 4096, 2048)):
+            assert np.array_equal(new, ref)
+    # and a whole face: render_face with the old _xy gives the same bytes
+    src = _equirect(1024, 512, _smooth)
+    mips = bt.build_mips(src)
+    now = [bt.render_face(mips, f, 254) for f in (0, 4)]
+    monkeypatch.setattr(bt, "_xy", lambda face, a, b, w, h, lon0=0.0: _old_xy(face, a, b, w, h))
+    assert all(np.array_equal(x, bt.render_face(mips, f, 254)) for x, f in zip(now, (0, 4)))
+    # a numeric centre equal to a pinned one: the same picture
+    assert np.array_equal(bt.app_longitude(img, "east_centre_180.0")[0], _old_to_app_longitude(img, "east_centre_180"))
+    assert np.array_equal(bt.app_longitude(img, "west_centre_0.0")[0], _old_to_app_longitude(img, "west_centre_0"))
+    # whole columns: rolled (12 px for 360 degrees: 60 E is 2 columns); a fraction is left to the resampling
+    got, lon0 = bt.app_longitude(img, "east_centre_60")
+    assert lon0 == 0.0 and np.array_equal(got, np.roll(img, 2, axis=1))
+    got, lon0 = bt.app_longitude(img, "east_centre_65")
+    assert np.array_equal(got, np.roll(img, 2, axis=1)) and abs(lon0 - 5.0) < 1e-12
+    got, lon0 = bt.app_longitude(img, "west_centre_60")          # mirrored, then east-centred on -60
+    assert lon0 == 0.0 and np.array_equal(got, np.roll(img[:, ::-1], -2, axis=1))
+    with pytest.raises(ValueError, match="app_longitude"):
+        bt.to_app_longitude(img, "east_centre_65")
+    # the command line takes a numeric centre and refuses a malformed one
+    assert bt.choose_candidate("venus", sha1=HEX, pick=0, longitude="east_centre_60.25",
+                               latitude="planetocentric")["longitude"] == "east_centre_60.25"
+    with pytest.raises(SystemExit):
+        bt.main(["--from-file", "x.png", "--longitude", "east_centre_sixty"])
+
+
+def _venus_like(w, h, centre_east):
+    """A made-up radar-like grey map, east-positive, centred on centre_east: soft waves, a bright blob at Maxwell
+    Montes (65.2 N, 3.3 E), a dimmer one at Beta Regio, a black (unimaged) strip."""
+    lon = (np.arange(w) + 0.5) / w * 360 - 180 + centre_east
+    lat = 90 - (np.arange(h) + 0.5) / h * 180
+    lon, lat = np.meshgrid(lon, lat)
+    v = 90 + 20 * np.sin(np.radians(lon) * 7) * np.cos(np.radians(lat) * 5)
+    for lat0, lon0, amp in ((65.2, 3.3, 140), (25.3, 282.8, 60)):
+        dl = (lon - lon0 + 180) % 360 - 180
+        v += amp * np.exp(-((dl * np.cos(np.radians(lat0))) ** 2 + (lat - lat0) ** 2) / 8.0)
+    img = np.repeat(np.clip(np.rint(v), 0, 255).astype(np.uint8)[..., None], 3, -1)
+    d = (lon - 200 + 180) % 360 - 180
+    img[(d > 0) & (d < 8) & (np.abs(lat) < 50)] = 0
+    return img
+
+
+def test_numeric_centre_puts_a_mark_where_its_longitude_is(tmp_path):
+    """A map centred on 61.7 E (not a whole column of 2048) and the same map centred on 0: their tiles agree, and
+    the Maxwell blob's texel is the bright one."""
+    w, h, centre = 2048, 1024, 61.7
+    a = _venus_like(w, h, centre)
+    b = _venus_like(w, h, 0.0)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    ia = bt.planet_tiles(a, "venus", tmp_path / "a", {"longitude": f"east_centre_{centre}", "latitude": "planetocentric",
+                                                       "coverage": "c"}, {"title": "t"}, max_level=1, log=_no_log)
+    bt.planet_tiles(b, "venus", tmp_path / "b", {"longitude": "east_centre_0", "latitude": "planetocentric",
+                                                 "coverage": "c"}, {"title": "t"}, max_level=1, log=_no_log)
+    assert ia["coverage"]["longitude_source"] == "east_centre_61.7" and ia["coverage"]["label"] == "radar"
+    assert ia["coverage"]["unimaged_percent"] > 0.5             # the black strip, measured
+    diffs = []
+    for f in range(6):
+        for y in range(2):
+            for x in range(2):
+                ta = np.asarray(Image.open(tmp_path / f"a/venus/color/1/{f}/{y}_{x}.jpg")).astype(float)
+                tb = np.asarray(Image.open(tmp_path / f"b/venus/color/1/{f}/{y}_{x}.jpg")).astype(float)
+                diffs.append(np.abs(ta - tb).mean())
+    assert max(diffs) < 2.5, diffs
+    # Maxwell Montes (65.2 N, 3.3 E): its texel at level 1 is bright
+    face, fa, fb = bt.dir_to_face(bt.lonlat_to_dir(3.3, 65.2))
+    n = bt.face_px(1)
+    col, row = int((fa + 1) / 2 * n), int((1 - fb) / 2 * n)
+    tx, ty = col // bt.INNER, row // bt.INNER
+    tile = np.asarray(Image.open(tmp_path / f"a/venus/color/1/{int(face)}/{ty}_{tx}.jpg")).astype(float)
+    px, py = col - bt.INNER * tx + 1, row - bt.INNER * ty + 1
+    assert tile[py, px, 0] > 200 and tile[py, px, 0] > tile[:, :, 0].mean() + 60
+
+
+def test_venus_trial_offline_finds_the_centre_and_prints_sheets(tmp_path):
+    img = _venus_like(2048, 1024, 61.7)
+    lines = []
+    got = bt.venus_trial(img, lines.append, gazetteer=False)
+    text = "\n".join(lines)
+    assert abs(got["fits"][0][0] - 61.7) < 1.0, got["fits"]
+    assert "HEURISTIC" in text and "TO VERIFY" in text and got["marks_from"].startswith("remembered")
+    for name in ("venus_trial_east_centre_0.jpg", "venus_trial_east_centre_60.jpg", "venus_trial_east_centre_180.jpg"):
+        assert f"BEGIN-BASE64 {name}" in text and f"END-BASE64 {name}" in text
+    assert any(s.startswith("venus_trial_west_centre_") for s in got["sheets"])     # the mirror check
+    assert any(s.startswith("venus_trial_closeups_") for s in got["sheets"])
+    assert "unimaged" in text and "colour spread" in text
+    for name, lat, lon in bt.VENUS_LANDMARKS:
+        assert f"landmark {name}: {lat:.2f} N, {lon:.2f} E (latitude" in text
+    # the CLI path offline: --trial with --from-file --name venus
+    Image.fromarray(img).save(tmp_path / "v.png")
+    assert bt.main(["--trial", "--from-file", str(tmp_path / "v.png"), "--name", "venus", "--no-gazetteer"]) == 0
+    with pytest.raises(SystemExit):
+        bt.main(["--trial", "--body", "mars"])
+
+
+def _dbf(rows, fields):
+    import struct
+    header = 32 + 32 * len(fields) + 1
+    size = 1 + sum(n for _, n in fields)
+    out = bytearray(struct.pack("<BBBBIHH20x", 3, 126, 1, 1, len(rows), header, size))
+    for name, n in fields:
+        out += name.encode().ljust(11, b"\0") + b"C" + b"\0" * 4 + bytes([n, 0]) + b"\0" * 14
+    out += b"\r"
+    for r in rows:
+        out += b" " + b"".join(str(r.get(name, "")).encode().ljust(n)[:n] for name, n in fields)
+    return bytes(out) + b"\x1a"
+
+
+def test_gazetteer_table_read_and_refusal_respected():
+    import zipfile
+    fields = [("clean_name", 30), ("center_lat", 12), ("center_lon", 12), ("type", 12)]
+    rows = [{"clean_name": "Maxwell Montes", "center_lat": "65.5", "center_lon": "3.1", "type": "Mons"},
+            {"clean_name": "Beta Regio", "center_lat": "25.0", "center_lon": "-77.0", "type": "Regio"},
+            {"clean_name": "Somewhere", "center_lat": "1", "center_lon": "2"}]
+    assert bt.read_dbf(_dbf(rows, fields))[1]["center_lon"] == "-77.0"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("VENUS_nomenclature.dbf", _dbf(rows, fields))
+    asked, lines = [], []
+    found = bt.fetch_gazetteer(lines.append, lambda u: asked.append(u) or buf.getvalue())
+    assert found["Maxwell Montes"][:2] == (65.5, 3.1) and found["Beta Regio"][:2] == (25.0, 283.0)
+    assert "Somewhere" not in found and len(asked) == 1
+    got = bt.venus_trial(_venus_like(1024, 512, 0.0), lines.append, fetch=lambda u: buf.getvalue())
+    assert ("Maxwell Montes", 65.5, 3.1) in got["marks"] and "Gazetteer's own table for 2" in got["marks_from"]
+    asked.clear()
+
+    def refuse(u):
+        asked.append(u)
+        raise RuntimeError("failed after 1 attempts; last error: HTTP 403 Forbidden")
+    assert bt.fetch_gazetteer(lines.append, refuse) == {} and len(asked) == 1

@@ -1,0 +1,68 @@
+{
+ "format": "tiles1",
+ "body": "venus",
+ "frame": "body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 1,
+ "simulated": false,
+ "source": {
+  "title": "venus.png",
+  "sha256": "f1ad0576d2479466043578a79938cef6c9d0b6e830f9bafdc64177d56d095869",
+  "bytes": 159560,
+  "license": "test picture",
+  "credit_id": null,
+  "size": "2048 x 1024",
+  "unimaged_percent": 2.66,
+  "accuracy": "A FIXTURE: made-up grey stripes and two discs, centred on 60 E like the Magellan radar mosaic; a black strip (200-215 E) as unimaged."
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 28215,
+    "1": 77318
+   },
+   "simulated_fraction": null,
+   "unimaged_fraction": {
+    "0": "AAAkAAMD",
+    "1": "AAAAAAAAAAAASABIAAAAAAsAAAAAAAsA"
+   }
+  }
+ },
+ "coverage": {
+  "note": "a local test picture",
+  "unimaged_percent": 2.66,
+  "unimaged_rule": "black (brightest channel <= 6), in 8 x 8 px blocks at least 90% such pixels; left as in the source (not painted)",
+  "longitude_source": "east_centre_60",
+  "latitude_source": "planetocentric",
+  "label": "radar",
+  "budget_bytes": 5000000
+ },
+ "tiles_sha256": "4247c7b25e88caa4cd230a5aad667060930a2c4ee635fbb8663b7ed354ce8173"
+}

@@ -9,7 +9,7 @@
 // An orbit is a closed polyline on an int32 lattice about the Sun
 // (LATTICE_CHUNK): the exact path, so it stays on the body even close up.
 
-import { GIANT_LOOK, SATURN_HEXAGON, EARTH_CLOUDS } from '../bodies.js';
+import { GIANT_LOOK, SATURN_HEXAGON, EARTH_CLOUDS, VENUS_DECK } from '../bodies.js';
 import { UNIMAGED_MAX } from '../bodystream.js';
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK, LOCAL_CHUNK } from './chunks.js';
 import { RELIEF_CHUNK } from './relief.js';
@@ -248,6 +248,29 @@ float terminatorDay(float mu0) {
 }
 `;
 
+/**
+ * Venus's cloud deck (bodies.js VENUS_DECK): the brightness factor at a direction from the centre (body frame, unit),
+ * 1 everywhere but for the SIMULATED streaks and polar collars when `simulated` (off under "Real data only").
+ * The JS twin of the GLSL venusDeck.
+ * @param {readonly number[]} d @param {boolean} simulated
+ */
+export function venusDeck(d, simulated) {
+  if (!simulated) return 1;
+  const lat = Math.asin(Math.max(-1, Math.min(1, d[2]))), lon = Math.atan2(d[1], d[0]);
+  const s = 0.6 * Math.sin(lat * 9 + 1.3 * Math.sin(lon + lat * 2)) + 0.4 * Math.sin(lat * 19 - lon * 2 + 0.8 * Math.sin(lon * 3 + lat * 5));
+  const t = Math.max(0, Math.min(1, (Math.abs(d[2]) - VENUS_DECK.polarFrom) / (1 - VENUS_DECK.polarFrom)));
+  return 1 + VENUS_DECK.streak * s + VENUS_DECK.polar * t * t * (3 - 2 * t);
+}
+const VENUS_DECK_CHUNK = `
+float venusDeck(vec3 d, float simulated) {
+  if (simulated < 0.5) return 1.0;
+  float lat = asin(clamp(d.z, -1.0, 1.0)), lon = atan(d.y, d.x);
+  float s = 0.6 * sin(lat * 9.0 + 1.3 * sin(lon + lat * 2.0)) + 0.4 * sin(lat * 19.0 - lon * 2.0 + 0.8 * sin(lon * 3.0 + lat * 5.0));
+  float t = clamp((abs(d.z) - ${f(VENUS_DECK.polarFrom)}) / ${f(1 - VENUS_DECK.polarFrom)}, 0.0, 1.0);
+  return 1.0 + ${f(VENUS_DECK.streak)} * s + ${f(VENUS_DECK.polar)} * t * t * (3.0 - 2.0 * t);
+}
+`;
+
 export const BODY_FRAGMENT = `${FRAGMENT_HEAD}
 in vec3 vNormal;
 uniform vec3 uTint;      // linear RGB
@@ -266,6 +289,7 @@ uniform float uPolarFlat; // (a / c)^2: planetocentric -> planetographic latitud
 uniform vec3 uShape;     // (1, 1, c / a), as the vertex shader's
 uniform vec3 uEyeBody;   // the eye, body frame, units of a (the atmosphere)
 uniform vec3 uSunBody;   // toward the Sun, body frame, unit (the atmosphere)
+uniform vec2 uDeck;      // Venus's cloud deck: x 1 to draw it (the tint as cloud tops), y 1 for its simulated streaks
 in vec3 vBody;
 in vec3 vSurface;
 in vec3 vToEye;
@@ -289,7 +313,7 @@ float ringShadow() {
   float tau = -log(max(1.0 - prof.a, 1.0 / 255.0));
   return t > 0.0 && u >= 0.0 && u <= 1.0 ? exp(-tau / max(abs(s.z), 1e-3)) : 1.0;
 }
-${GIANT_CHUNK}
+${GIANT_CHUNK}${VENUS_DECK_CHUNK}
 void main() {
   vec3 n = normalize(vNormal);
   float mu0 = dot(n, uSunDir);
@@ -302,6 +326,7 @@ void main() {
   if (uRings > 0.5) day *= ringShadow();
   // A picture is read by planetocentric latitude (the direction from the centre to this point), as the tiles are.
   vec3 surface = uMapped > 0.5 ? picture(normalize(vSurface)) : uTint;
+  if (uDeck.x > 0.5) surface = uTint * venusDeck(normalize(vSurface), uDeck.y);
   if (uGiant > 0.5 && uFill > 0.5) {
     // The stand-in: everywhere without a map; with one, only where it has no data (black).
     float w = uMapped > 0.5 ? 1.0 - smoothstep(0.015, 0.05, max(surface.r, max(surface.g, surface.b))) : 1.0;

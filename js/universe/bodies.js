@@ -389,6 +389,27 @@ export const SATURN_HEXAGON = deepFreeze({ sides: 6, latDeg: 78, rotationRad: 0.
 export const EARTH_CLOUDS = deepFreeze({ heightKm: 8, driftDegPerDay: 6, shadow: 0.6, twilight: [1.0, 0.56, 0.36] });
 
 /**
+ * Venus's cloud deck: what its globe shows by default (layers/bodies.js, shaders/bodies.js venusDeck). No real global
+ * cloud map is published (bodytiles.py venusclouds has no source), so the deck is a COMPUTED LOOK: the flat tint of
+ * BODIES (a pale yellow-white, illustrative) under the scene's sunlight and Venus's limb haze (ATMOSPHERES.venus),
+ * nearly featureless as the eye sees Venus. On it, SIMULATED and flagged on the card: faint streaks along latitude that
+ * waver with longitude (`streak`, the brightness swing) and slightly brighter polar collars (`polar`, from |sin lat|
+ * `polarFrom` up), fixed to the planet's frame (the real cloud tops circle it in about four days, and their markings
+ * show mostly in ultraviolet). "Real data only" leaves them out: the flat tint and the computed light alone.
+ */
+export const VENUS_DECK = deepFreeze({ streak: 0.035, polar: 0.03, polarFrom: 0.8 });
+
+/**
+ * Bodies whose globe can show two things, chosen on the card (layers/bodies.js setSurfaceView): Venus shows its cloud
+ * deck (VENUS_DECK) by default; "Surface (radar)" shows its Magellan radar map from its tiles (when meta.json names
+ * them; nothing of them is fetched before the switch, and then only once Venus is TILE_START_PX on screen).
+ * @type {Readonly<Record<string, {initial: string, options: readonly {id: string, label: string, tiles: boolean}[]}>>}
+ */
+export const SURFACE_VIEWS = deepFreeze({
+  venus: { initial: 'clouds', options: [{ id: 'clouds', label: 'Clouds', tiles: false }, { id: 'surface', label: 'Surface (radar)', tiles: true }] }
+});
+
+/**
  * Planetographic latitude (of the surface normal) at a point of a spheroid
  * with polar/equatorial ratio q = c / a, from its planetocentric direction.
  * @param {readonly number[]} dir  the direction from the centre, body frame (any length)

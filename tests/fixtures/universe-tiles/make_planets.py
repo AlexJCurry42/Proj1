@@ -12,9 +12,17 @@ the body's IAU frame and spheroid.
   mosaic), planetocentric; everything south of 30 S is pure black (no data: the builder measures it, 25% of the
   sphere, and writes unimaged_fraction per tile); a mid-tone surface north of it with discs (PLUTO_MARKS).
 
-Both carry the licence "test picture" and no credit. Levels 0 and 1.
+- venus: a RADAR-LIKE grey picture centred on a longitude that is not 0 or 180 nor a whole column: 2048 x 1024,
+  east-positive longitude CENTRED ON 60 E (341.33 columns: the builder rolls 341 and resamples the rest, `east_centre_60`),
+  planetocentric. Made-up grey stripes and blotches (clearly not a map), a white disc (VENUS_MARKS white: 100 E, 20 N)
+  and a dark-grey disc (300 E, -40), each radius 3 degrees, placed by east longitude, so a mirrored or wrongly centred
+  globe misplaces them; a black strip from 200 to 215 E between 50 S and 50 N (unimaged, as Magellan's gaps): the
+  builder measures it and the app shows it grey. Its meta entry is meta-tiles-venus.json (apart from the others').
 
-  python3 tests/fixtures/universe-tiles/make_planets.py      (from the repository root; numpy and Pillow)
+All carry the licence "test picture" and no credit. Levels 0 and 1.
+
+  python3 tests/fixtures/universe-tiles/make_planets.py              (from the repository root; numpy and Pillow)
+  python3 tests/fixtures/universe-tiles/make_planets.py --only venus (one fixture: the others' files untouched)
 """
 
 from __future__ import annotations
@@ -38,6 +46,9 @@ JUPITER_Q = 66854.0 / 71492.0
 MARKS = {"red": (-60.0, -20.0, (230, 30, 30)), "green": (30.0, 45.0, (30, 200, 40)),
          "blue": (0.0, 0.0, (40, 60, 230)), "white": (120.0, -60.0, (255, 255, 255))}
 PLUTO_MARKS = {"magenta": (0.0, 20.0, (220, 40, 220)), "cyan": (180.0, 0.0, (40, 220, 220))}
+VENUS_MARKS = {"white": (100.0, 20.0, (255, 255, 255)), "dark": (300.0, -40.0, (45, 45, 45))}
+VENUS_CENTRE = 60.0
+VENUS_GAP = (200.0, 215.0, 50.0)        # east longitudes, and |latitude| below which the strip is black
 RADIUS_DEG = 3.0
 SOUTH_EDGE = -30.0
 
@@ -77,6 +88,20 @@ def pluto() -> np.ndarray:
     return np.clip(np.rint(img), 0, 255).astype(np.uint8)
 
 
+def venus() -> np.ndarray:
+    # East-positive longitude centred on 60 E: the left edge is 60 - 180 = -120 E (240 E), the centre 60 E.
+    lon = ((np.arange(W) + 0.5) / W * 360.0 - 180.0 + VENUS_CENTRE) % 360.0
+    lat = 90.0 - (np.arange(H) + 0.5) / H * 180.0
+    lon, lat = np.meshgrid(lon, lat)
+    v = 120 + 25 * np.sign(np.sin(np.radians(lon) * 12.0)) * (np.abs(lat) < 70) + 20 * np.cos(np.radians(lat) * 7.0) * np.sin(np.radians(lon) * 3.0)
+    img = np.repeat(v[..., None], 3, -1)
+    for lon0, lat0, rgb in VENUS_MARKS.values():
+        img[sep(lon, lat, lon0, lat0) < RADIUS_DEG] = rgb
+    a, b, edge = VENUS_GAP
+    img[(lon >= a) & (lon < b) & (np.abs(lat) < edge)] = 0
+    return np.clip(np.rint(img), 0, 255).astype(np.uint8)
+
+
 def build(work: Path, body: str, img: np.ndarray, longitude: str, latitude: str, accuracy: str) -> dict:
     Image.fromarray(img).save(work / f"{body}.png")
     env = {**os.environ, "UNIVERSE_OUT": str(work / "out"), "PYTHONPATH": str(ROOT)}
@@ -100,6 +125,12 @@ def build(work: Path, body: str, img: np.ndarray, longitude: str, latitude: str,
 def main() -> int:
     work = Path(tempfile.mkdtemp())
     try:
+        v = build(work, "venus", venus(), f"east_centre_{VENUS_CENTRE:g}", "planetocentric",
+                  "A FIXTURE: made-up grey stripes and two discs, centred on 60 E like the Magellan radar mosaic; a black "
+                  "strip (200-215 E) as unimaged.")
+        (HERE / "meta-tiles-venus.json").write_text(json.dumps({"tiles": [v]}, indent=1) + "\n", encoding="utf-8")
+        if sys.argv[1:] == ["--only", "venus"]:
+            return 0
         entries = [
             build(work, "jupiter", jupiter(), "west_centre_0", "planetographic",
                   "A FIXTURE: made-up bands and marks, west longitude and planetographic latitude like the Cassini map."),

@@ -46,6 +46,16 @@
 //   (bodystream.js meanColour), so the small globe matches the map it gives
 //   way to. Its card names the map's source, credit, date and accuracy from
 //   the index (tileCardNote); without tiles it says the surface is not drawn.
+// - Venus (bodies.js SURFACE_VIEWS, VENUS_DECK): by default its CLOUD DECK, what an eye would see: the
+//   pale tint as cloud tops under computed lighting and the limb haze, with faint streaks and polar collars
+//   that are SIMULATED (flagged on the card; "Real data only" leaves them out: the flat tint and the light).
+//   Its card's switch (setSurfaceView: "Clouds" / "Surface (radar)", shown when meta.json names Venus's
+//   tiles) shows instead its Magellan RADAR map from its tiles, as any tiled body (radar brightness, grey as
+//   the source has it, not what the eye sees: the card says so). While the clouds are shown nothing of the
+//   tiles is asked for (not even near); with the surface asked for, the usual rule (TILE_START_PX). The
+//   limb haze stays in both. The choice is kept per body for the layer's life (mode.js keeps it across GPU
+//   sessions). Its tiles land unmirrored: Venus's longitudes are east-positive (IAU), the app's body frame
+//   is right-handed about the IAU north pole (+Y = 90 E), Venus's retrograde spin is its W decreasing.
 // - Unimaged areas (a map's black holes, e.g. Pluto's south, dark in 2015):
 //   where the index gives a tile an unimaged_fraction, its black texels are
 //   drawn as a neutral dark grey (bodystream.js UNIMAGED_GREY) with a soft
@@ -128,7 +138,7 @@ import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bo
 import { detectTier } from '../tiers.js';
 import { sizePx, project } from '../camera.js';
 import { sizeWindowAlpha } from '../handover.js';
-import { BODIES, MOON_BODIES, SATURN_HEXAGON, EARTH_CLOUDS, bodyById } from '../bodies.js';
+import { BODIES, MOON_BODIES, SATURN_HEXAGON, EARTH_CLOUDS, SURFACE_VIEWS, VENUS_DECK, bodyById } from '../bodies.js';
 import { MOON_SYSTEMS, MOON_ORBIT_WINDOW, MOON_ORBIT_ALPHA, MOON_ORBIT_REFRESH_DAYS, moonGate, moonOrbitParentFade, moonPoint, moonCardNote, moonElementsById } from '../moons.js';
 import { AU_M, M_PER_KM } from '../units.js';
 import { ATMOSPHERE_SHELL_VERTEX, ATMOSPHERE_SHELL_FRAGMENT } from '../shaders/atmosphere.js';
@@ -239,6 +249,31 @@ export function untiledCardNote({ named, simulated, credits, mean }) {
   const by = credits.length ? ` (${andList(credits)})` : '';
   return `Surface: a ${simulated ? 'simulated' : 'real'} map${by} is drawn in tiles as you come closer; far away the globe is one flat ` +
     `colour${mean ? ', the map\'s mean' : ' (illustrative until the map has loaded)'}.`;
+}
+
+/**
+ * What Venus's card says about its globe (bodies.js SURFACE_VIEWS, VENUS_DECK), never a number typed twice.
+ * @param {{view: string, realOnly: boolean, named: boolean, surface: string | null, credits: readonly string[]}} s
+ *        view: 'clouds' or 'surface'; named: meta.json names its radar tiles (the switch is offered);
+ *        surface: the tiled map's own line (tileCardNote / untiledCardNote) when the surface is shown
+ */
+export function venusCardNote({ view, realOnly, named, surface, credits }) {
+  const by = credits.length ? ` (${andList(credits)})` : '';
+  const radar = 'It is a RADAR brightness map (Magellan), not what the eye sees: the clouds hide the ground from view; ' +
+    'grey as the source gives it (false, monochrome colour: bright is rough or steep ground). Its light is computed.';
+  if (view === 'surface' && named) {
+    return `Showing the surface (switch: Surface (radar)). ${surface ?? `Surface: a real radar map${by} is drawn in tiles as you come closer; far away the globe is one flat colour.`} ${radar} ` +
+      'The pale cloud deck that hides it is not drawn now; the limb haze stays (illustrative).';
+  }
+  const deck = 'Globe: Venus\'s cloud deck, as the eye would see it: nearly featureless, pale yellow-white. Not a picture (no real cloud ' +
+    'map is drawn): its colour is an illustrative tint and its light is computed.';
+  const sim = realOnly
+    ? ' Real data only: its simulated streaks are left out; one flat colour under the computed light.'
+    : ` Its faint streaks and slightly brighter polar collars (about ${Math.round(VENUS_DECK.streak * 100)}% in brightness) are SIMULATED, ` +
+      'not measured, fixed to the planet (the real cloud tops circle it in about four days); left out under Real data only.';
+  const sw = named ? ` The surface under the clouds: a real radar map${by}, shown with the switch "Surface (radar)" (radar brightness, not what the eye sees).`
+    : ' Its surface (radar) map is not published yet.';
+  return `${deck}${sim}${sw}`;
 }
 
 /** Relief (aux) is dropped as soon as the governor's tile scale passes this (1: at its first step down). */
@@ -355,6 +390,8 @@ export function cloudsCardNote(channel, { realOnly, shadows, dropped }) {
  *            apparentPx: (id: string) => number, cardNote: (id: string) => string | null, illustrative: (id: string) => boolean,
  *            setGovernorScale: (scale: number) => void, tiles: () => (object | null), farTint: (id: string) => (readonly number[] | null),
  *            setTileSources: (list: readonly import('../../types/providers.js').TileSource[]) => void,
+ *            setSurfaceView: (id: string, view: string) => boolean, surfaceView: (id: string) => (string | null),
+ *            surfaceSwitch: (id: string) => ({current: string, options: readonly {id: string, label: string}[]} | null),
  *            setSunDisc: (image: TexImageSource | null, description: import('../sun.js').SunDisc | null) => (Promise<void> | undefined)}} */
 export function createBodiesLayer(opts = {}) {
   /** @type {Renderer} */ let renderer;
@@ -381,6 +418,8 @@ export function createBodiesLayer(opts = {}) {
   /** @type {WebGLTexture | null} */ let ringProfile = null;
   let ringBytes = 0;
   let realOnly = false;
+  /** What a body of SURFACE_VIEWS shows (its card's switch), by id; a body not here shows its initial view. @type {Map<string, string>} */
+  const views = new Map();
   // The tiled globes.
   /** @type {Program} */ let tileProgram;
   /** @type {WebGLVertexArrayObject} */ let gridVao;
@@ -517,6 +556,30 @@ export function createBodiesLayer(opts = {}) {
 
     pictureCount: () => pictures.size,
 
+    /**
+     * What a body of SURFACE_VIEWS shows (Venus: 'clouds' or 'surface'); false for a body or view it does not have.
+     * @param {string} id @param {string} view
+     */
+    setSurfaceView(id, view) {
+      if (!SURFACE_VIEWS[id]?.options.some((o) => o.id === view)) return false;
+      views.set(id, view);
+      return true;
+    },
+
+    /** What a body of SURFACE_VIEWS shows now, or null for another body. @param {string} id */
+    surfaceView: (id) => (SURFACE_VIEWS[id] ? viewOf(id) : null),
+
+    /**
+     * The card's switch for a body (its options and what is shown), or null: only a body of SURFACE_VIEWS whose tiles
+     * meta.json names (and that "Real data only" does not leave out: a map it calls simulated).
+     * @param {string} id
+     */
+    surfaceSwitch(id) {
+      const v = SURFACE_VIEWS[id], src = stream?.source(id);
+      if (!v || !src || !TILED_BODIES.includes(id) || (realOnly && src.simulated)) return null;
+      return { current: viewOf(id), options: v.options.map((o) => ({ id: o.id, label: o.label })) };
+    },
+
     /** "Real data only": Saturn's illustrative stand-in is not drawn. */
     setRealOnly(on) { realOnly = !!on; sunPainter?.setRealOnly(realOnly); },
 
@@ -536,6 +599,11 @@ export function createBodiesLayer(opts = {}) {
       const air = atmosphereCardNote(id, { hazeDropped: !atmosphereLevel(tier, governorScale).haze, realOnly });
       if (id === 'saturn') return [saturnCardNote({ mapped: pictures.has(id), realOnly }), air].filter(Boolean).join(' ');
       if (id === 'uranus') return [globeCardNote(id, air), URANUS_RINGS_CARD_NOTE].filter(Boolean).join(' ');
+      if (SURFACE_VIEWS[id]) {
+        const src = stream?.source(id), named = !!src && TILED_BODIES.includes(id) && !(realOnly && src.simulated);
+        const surface = viewOf(id) === 'surface' && named && stream?.info(id) ? globeCardNote(id, null) : null;
+        return [venusCardNote({ view: viewOf(id), realOnly, named, surface, credits: src?.credits ?? [] }), air].filter(Boolean).join(' ');
+      }
       return globeCardNote(id, air);
     },
 
@@ -551,8 +619,8 @@ export function createBodiesLayer(opts = {}) {
     /** The tile stream's counters (for the debug hook and tests). */
     tiles: () => (stream ? { ...stream.stats(), frame: tileFrame } : null),
 
-    /** Whether a body's globe shows something illustrative (Saturn's stand-in). A real map's unimaged grey is not. @param {string} id */
-    illustrative: (id) => id === 'saturn' && !realOnly,
+    /** Whether a body's globe shows something illustrative (Saturn's stand-in, Venus's simulated cloud streaks). A real map's unimaged grey is not. @param {string} id */
+    illustrative: (id) => (id === 'saturn' || deckShown(id)) && !realOnly,
 
     /** The flat colour a body's far globe is drawn in (its map's mean once loaded, else bodies.js tint). @param {string} id */
     farTint: (id) => { const b = BODIES.find((x) => x.id === id); return b ? farTint(b) : null; },
@@ -625,6 +693,9 @@ export function createBodiesLayer(opts = {}) {
         const giant = GIANT_IDS.includes(b.id);
         gl.uniform1f(u.uGiant, giant ? 1 : 0);
         gl.uniform1f(u.uFill, giant && !realOnly ? 1 : 0);
+        // Venus's cloud deck (its streaks simulated: not under "Real data only"); the surface view draws its tiles (or, far, the flat colour).
+        const deck = deckShown(b.id);
+        gl.uniform2f(u.uDeck, deck ? 1 : 0, deck && !realOnly ? 1 : 0);
         gl.uniform1f(u.uPolarFlat, (aKm / (b.polarRadiusKm ?? aKm)) ** 2);
         const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(...d) || 1;
         if (b.id === 'saturn') {
@@ -709,6 +780,7 @@ export function createBodiesLayer(opts = {}) {
     },
 
     stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn,
+      views: Object.fromEntries(Object.keys(SURFACE_VIEWS).map((id) => [id, viewOf(id)])),
       bytes: bytes + ringBytes + airBytes() + (sunPainter?.bytes() ?? 0) + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined,
       atmosphere: { ...airFrame, rims: airFrame.rims.map((r) => ({ ...r })), luts: [...airs.keys()] }, sun: sunPainter?.stats() ?? null,
       moons: { parents: [...moonFrame.parents], globes: moonFrame.globes.map((g) => ({ id: g.b.id, truePx: g.truePx, light: g.light })),
@@ -779,6 +851,7 @@ export function createBodiesLayer(opts = {}) {
     gl.uniform1f(u.uFill, 0);
     gl.uniform1f(u.uGlow, 0);
     gl.uniform1f(u.uMapped, 0);
+    gl.uniform2f(u.uDeck, 0, 0);
     for (const { b, at, drawM, light } of moonFrame.globes) {
       const [a, bb, c] = b.shapeKm;
       renderer.bindLocal(bodyProgram, fs, at, drawM);
@@ -836,6 +909,18 @@ export function createBodiesLayer(opts = {}) {
       .filter(Boolean).join(' ');
   }
 
+  /** What a body of SURFACE_VIEWS shows (its initial view until the card's switch is used). @param {string} id */
+  function viewOf(id) { return views.get(id) ?? SURFACE_VIEWS[id]?.initial ?? ''; }
+
+  /** Whether a body's tiles may be asked for and drawn: every tiled body, but a SURFACE_VIEWS body only in a view with tiles. @param {string} id */
+  function tilesWanted(id) {
+    const v = SURFACE_VIEWS[id];
+    return !v || !!v.options.find((o) => o.id === viewOf(id))?.tiles;
+  }
+
+  /** Whether a body is drawn as Venus's cloud deck now (its clouds view). @param {string} id */
+  function deckShown(id) { return id === 'venus' && viewOf(id) === 'clouds'; }
+
   /** GPU bytes of the atmospheres' LUTs (RGBA16F). */
   function airBytes() { return airs.size * LUT_W * LUT_H * 8; }
 
@@ -846,7 +931,7 @@ export function createBodiesLayer(opts = {}) {
    * @param {typeof BODIES[number]} b
    */
   function farTint(b) {
-    if (!stream || !TILED_BODIES.includes(b.id)) return b.tint;
+    if (!stream || !TILED_BODIES.includes(b.id) || !tilesWanted(b.id)) return b.tint;
     const src = stream.source(b.id);
     return (src && !(realOnly && src.simulated) && stream.meanColour(b.id)) || b.tint;
   }
@@ -1078,8 +1163,9 @@ export function createBodiesLayer(opts = {}) {
     let active = false;
     for (const id of TILED_BODIES) {
       const at = state.positionsM[id], b = BODIES.find((x) => x.id === id), src = stream.source(id);
-      // Only a body meta.json names; "Real data only" leaves a map it calls simulated undrawn (the picture stays).
-      if (!at || !b || !src || (realOnly && src.simulated)) { tilesOn.delete(id); continue; }
+      // Only a body meta.json names; "Real data only" leaves a map it calls simulated undrawn (the picture stays);
+      // Venus's tiles only while its card's switch shows the surface (its clouds: nothing asked for).
+      if (!at || !b || !src || (realOnly && src.simulated) || !tilesWanted(id)) { tilesOn.delete(id); continue; }
       const aM = b.equatorialRadiusKm * M_PER_KM;
       const rel = [fs.eye[0] - at[0], fs.eye[1] - at[1], fs.eye[2] - at[2]];
       const dist = Math.hypot(rel[0], rel[1], rel[2]);

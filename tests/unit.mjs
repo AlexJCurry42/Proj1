@@ -7789,7 +7789,8 @@ await test('planets from tiles: the cards: source, credit, date and accuracy fro
   layer.prepare(fs('earth', 3e7));
   await settle();
   assert.deepEqual(asked, [], 'first open: no request, with four planets named');
-  for (const id of ['venus', 'uranus', 'neptune']) assert.match(layer.cardNote(id) ?? '', /^Globe: shape real; surface not drawn \(a flat illustrative tint\)\./, id);
+  for (const id of ['uranus', 'neptune']) assert.match(layer.cardNote(id) ?? '', /^Globe: shape real; surface not drawn \(a flat illustrative tint\)\./, id);
+  assert.match(layer.cardNote('venus') ?? '', /^Globe: Venus's cloud deck, as the eye would see it/, 'Venus: its cloud deck card');
   assert.match(layer.cardNote('mars'), /^Surface: a real map \(NASA\) is drawn in tiles as you come closer; far away the globe is one flat colour \(illustrative until the map has loaded\)\./);
   assert.doesNotMatch(layer.cardNote('mars'), /not drawn/);
   assert.equal(layer.cardNote('moon'), null);
@@ -8486,6 +8487,136 @@ await test('universe/layers/bodies: the moons cost nothing in the overview; near
   layer.prepare(fsJfar);
   const far = layer.stats().moons.globes;
   assert.ok(far.length === 4 && far.every((g) => g.truePx < 1.5 && g.light < 1), JSON.stringify(far));
+});
+
+await test('Venus: its tiles land the right way round: the IAU frame is right-handed about the north pole (+Y = 90 E), Venus turns retrograde (W decreasing), and an east-positive map is put on unmirrored', async () => {
+  const SS = await import('../js/universe/solarsystem.js');
+  const { BODIES: B } = await import('../js/universe/bodies.js');
+  const BTJ = await import('../js/universe/bodytiles.js');
+  const venus = B.find((b) => b.id === 'venus');
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const col = (m, i) => [m[3 * i], m[3 * i + 1], m[3 * i + 2]];
+  const t0 = new Date('2026-12-05T00:00:00Z'), t1 = new Date('2026-12-06T00:00:00Z');
+  const m0 = SS.iauRotation(venus.rotation, t0), m1 = SS.iauRotation(venus.rotation, t1);
+  const x = col(m0, 0), y = col(m0, 1), z = col(m0, 2);
+  // Right-handed (det +1): longitude 90 E (+Y) is the pole crossed with longitude 0 (+X).
+  cross(x, y).forEach((v, i) => near(v, z[i], 1e-12, 'x cross y = z'));
+  cross(z, x).forEach((v, i) => near(v, y[i], 1e-12, '+Y = pole x prime meridian: east is counter-clockwise seen from the north'));
+  // +Z is the IAU north pole (alpha0 272.76, delta0 67.16: the pole north of the invariable plane, not the spin's own).
+  const r = Math.PI / 180, a0 = 272.76 * r, d0 = 67.16 * r;
+  [Math.cos(d0) * Math.cos(a0), Math.cos(d0) * Math.sin(a0), Math.sin(d0)].forEach((v, i) => near(v, z[i], 1e-12, 'pole'));
+  // Retrograde: in a day the prime meridian turns clockwise about that pole (W falls by 1.48 degrees); Mars's turns the other way.
+  const turn = dot(cross(x, col(m1, 0)), z);
+  assert.ok(turn < 0, `Venus turns retrograde: ${turn}`);
+  near(Math.asin(-turn) / r, 1.4813688, 1e-6, 'by its W rate a day');
+  const mars = B.find((b) => b.id === 'mars');
+  const mm0 = SS.iauRotation(mars.rotation, t0), mm1 = SS.iauRotation(mars.rotation, new Date(t0.getTime() + 3600e3));
+  assert.ok(dot(cross(col(mm0, 0), col(mm1, 0)), col(mm0, 2)) > 0, 'Mars turns prograde');
+  // A texel the builder files at east longitude lon (bodytiles.py lonlat_to_dir: x = cos lat cos lon, y = cos lat sin lon) is
+  // found by the app's tile maths at that body direction: Ovda Regio (86 E) on the +Y face, Beta Regio (283 E) on -Y.
+  // A mirrored (west-positive) reading would swap them.
+  const dirOf = (lonDeg, latDeg) => [Math.cos(latDeg * r) * Math.cos(lonDeg * r), Math.cos(latDeg * r) * Math.sin(lonDeg * r), Math.sin(latDeg * r)];
+  assert.equal(BTJ.dirToFace(...dirOf(85.8, -2.8)).face, 1, 'Ovda Regio: face +Y (90 E)');
+  assert.equal(BTJ.dirToFace(...dirOf(282.8, 25.3)).face, 3, 'Beta Regio: face -Y (90 W)');
+  // In the world: Beta Regio's direction is the prime meridian turned 282.8 degrees east (counter-clockwise) about the pole.
+  const beta = dirOf(282.8, 0), w = [0, 1, 2].map((i) => m0[i] * beta[0] + m0[3 + i] * beta[1] + m0[6 + i] * beta[2]);
+  near(Math.atan2(dot(cross(x, w), z), dot(x, w)) / r, 282.8 - 360, 1e-9, 'east longitude is the angle counter-clockwise from the prime meridian');
+});
+
+await test('Venus: its cloud deck by default (computed light; faint SIMULATED streaks, gone under Real data only), the card\'s switch to its radar surface tiles (no tile asked for before it, then only near), state kept, card texts', async () => {
+  const { createBodiesLayer, venusCardNote } = await import('../js/universe/layers/bodies.js');
+  const { BODIES: B, VENUS_DECK, SURFACE_VIEWS } = await import('../js/universe/bodies.js');
+  const { venusDeck, BODY_FRAGMENT } = await import('../js/universe/shaders/bodies.js');
+  // The deck: 1 without its simulated streaks; within its stated swing with them, and not flat.
+  assert.equal(venusDeck([0.3, 0.4, Math.sqrt(0.75)], false), 1);
+  const vals = [];
+  for (let k = 0; k < 400; k++) { const lat = (k % 20 - 9.5) * 0.15, lon = k * 0.37; vals.push(venusDeck([Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)], true)); }
+  assert.ok(Math.max(...vals) <= 1 + VENUS_DECK.streak + VENUS_DECK.polar + 1e-12 && Math.min(...vals) >= 1 - VENUS_DECK.streak - 1e-12, 'within its swing');
+  assert.ok(Math.max(...vals) - Math.min(...vals) > VENUS_DECK.streak, 'faint structure there');
+  assert.match(BODY_FRAGMENT, /uniform vec2 uDeck;/);
+  assert.match(BODY_FRAGMENT, /if \(uDeck\.x > 0\.5\) surface = uTint \* venusDeck\(normalize\(vSurface\), uDeck\.y\);/);
+  assert.deepEqual(SURFACE_VIEWS.venus.options.map((o) => o.label), ['Clouds', 'Surface (radar)']);
+  // The layer, with fake GL: every uDeck the bodies get, and every request.
+  const noop = () => {};
+  const deckCalls = [];
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false
+    : k === 'uniform2f' ? (u, a, b) => { if (u === 'uDeck') deckCalls.push([a, b]); } : noop) });
+  const uniforms = new Proxy({}, { get: (t, k) => k });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms }), vertexArray: () => ({}), buffer: () => ({}),
+    free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop });
+  const asked = [];
+  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'phone', gpu: fakeGpu(), fetchJson: async (u) => { asked.push(u); return { ...fullIndex('venus', 1), coverage: { label: 'radar', unimaged_percent: 3.2 } }; },
+    fetchImage: async (u) => { asked.push(u); return {}; }, measure: () => ({ sum: [0.3 * 256, 0.3 * 256, 0.3 * 256], n: 256, black: 0 }) } }));
+  layer.init(renderer);
+  const tint = B.find((b) => b.id === 'venus').tint;
+  // Not named in meta.json: no switch; the deck; the card says the radar map is not published.
+  assert.equal(layer.surfaceSwitch('venus'), null);
+  assert.match(layer.cardNote('venus'), /not published yet/);
+  layer.setTileSources([{ body: 'venus', url: 'T/venus/index.json', sha256: '0'.repeat(64), simulated: false, license: 'PD', credits: ['NASA/JPL'] }]);
+  const at = { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0], venus: [5e10, 0, 0] };
+  layer.setState({ positionsM: at, orbitsAu: {} });
+  const fs = (dist) => ({ eye: [at.venus[0] + dist, 0, 0], d: dist, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 });
+  const R = 6051800;
+  const sw = layer.surfaceSwitch('venus');
+  assert.deepEqual(sw, { current: 'clouds', options: [{ id: 'clouds', label: 'Clouds' }, { id: 'surface', label: 'Surface (radar)' }] });
+  // Close to Venus, clouds shown: nothing asked for, the deck drawn with its streaks; under Real data only without them.
+  for (let i = 0; i < 6; i++) { layer.prepare(fs(2 * R)); await settle(); }
+  assert.deepEqual(asked, [], 'no tile request while the clouds are shown, even near');
+  assert.ok(layer.stats().tiles.frame.patches === 0 && layer.stats().views.venus === 'clouds');
+  deckCalls.length = 0;
+  { const f = fs(2 * R); layer.prepare(f); layer.opaque(f, { kind: 'opaque' }); }
+  assert.deepEqual(deckCalls.filter(([a]) => a === 1), [[1, 1]], `one deck, its streaks on: ${JSON.stringify(deckCalls)}`);
+  assert.ok(layer.illustrative('venus'), 'simulated streaks: flagged');
+  const card = layer.cardNote('venus');
+  assert.match(card, /^Globe: Venus's cloud deck, as the eye would see it: nearly featureless, pale yellow-white\. Not a picture/);
+  assert.match(card, /SIMULATED, not measured/);
+  assert.match(card, /left out under Real data only/);
+  assert.match(card, /real radar map \(NASA\/JPL\), shown with the switch "Surface \(radar\)"/);
+  assert.match(card, /pale haze above the cloud deck/, 'the limb haze, said');
+  layer.setRealOnly(true);
+  deckCalls.length = 0;
+  { const f = fs(2 * R); layer.prepare(f); layer.opaque(f, { kind: 'opaque' }); }
+  assert.deepEqual(deckCalls.filter(([a]) => a === 1), [[1, 0]], 'Real data only: the deck without its streaks');
+  assert.ok(!layer.illustrative('venus'));
+  assert.match(layer.cardNote('venus'), /Real data only: its simulated streaks are left out; one flat colour under the computed light\./);
+  assert.doesNotMatch(layer.cardNote('venus'), /SIMULATED/);
+  assert.ok(layer.surfaceSwitch('venus'), 'the real radar map stays offered under Real data only');
+  layer.setRealOnly(false);
+  // The switch: refused for a view or body without one; far from Venus, still nothing asked for.
+  assert.equal(layer.setSurfaceView('venus', 'bogus'), false);
+  assert.equal(layer.setSurfaceView('mars', 'surface'), false);
+  assert.equal(layer.setSurfaceView('venus', 'surface'), true);
+  assert.equal(layer.surfaceSwitch('venus').current, 'surface');
+  for (let i = 0; i < 4; i++) { layer.prepare(fs(400 * R)); await settle(); }
+  assert.deepEqual(asked, [], 'surface asked for, Venus far: nothing yet (TILE_START_PX)');
+  assert.match(layer.cardNote('venus'), /^Showing the surface \(switch: Surface \(radar\)\)\. Surface: a real radar map \(NASA\/JPL\) is drawn in tiles as you come closer/);
+  // Near: its index and tiles; the far colour is the radar map's mean once level 0 is in; the card is the map's, radar said.
+  for (let i = 0; i < 40 && !layer.cardNote('venus').includes('A test map'); i++) { layer.prepare(fs(2 * R)); await settle(); }
+  for (let i = 0; i < 10; i++) { layer.prepare(fs(2 * R)); await settle(); }
+  assert.ok(asked[0] === 'T/venus/index.json' && asked.length > 1 && asked.every((u) => u.startsWith('T/venus/')), asked.slice(0, 3).join(' '));
+  assert.ok(layer.stats().tiles.frame.patches > 0, 'drawn from its tiles');
+  deckCalls.length = 0;
+  { const f = fs(2 * R); layer.prepare(f); layer.opaque(f, { kind: 'opaque' }); }
+  assert.equal(deckCalls.filter(([a]) => a === 1).length, 0, 'no deck while the surface is shown');
+  const surf = layer.cardNote('venus');
+  assert.match(surf, /Surface: A test map \(2002\)\./);
+  assert.match(surf, /It is a radar map\./);
+  assert.match(surf, /RADAR brightness map \(Magellan\), not what the eye sees/);
+  assert.match(surf, /grey as the source gives it \(false, monochrome colour/);
+  assert.match(surf, /3\.2% of the surface has never been imaged: shown blank \(a plain dark grey\)/);
+  assert.match(surf, /the limb haze stays/);
+  assert.deepEqual(layer.farTint('venus').map((v) => +v.toFixed(6)), [0.3, 0.3, 0.3], 'far: the radar map\'s mean');
+  // Back to the clouds: the deck and its tint again; the tiles are no longer drawn nor asked for.
+  layer.setSurfaceView('venus', 'clouds');
+  const before = asked.length;
+  for (let i = 0; i < 4; i++) { layer.prepare(fs(2 * R)); await settle(); }
+  assert.equal(asked.length, before, 'clouds again: nothing more asked for');
+  assert.equal(layer.stats().tiles.frame.patches, 0);
+  assert.deepEqual(layer.farTint('venus'), tint);
+  // The note itself: with and without the map named.
+  assert.match(venusCardNote({ view: 'surface', realOnly: false, named: false, surface: null, credits: [] }), /^Globe: Venus's cloud deck/, 'no map: the deck whatever the view');
+  layer.dispose();
 });
 
 // ------------------------------------------------------------- summary ---

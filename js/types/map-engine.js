@@ -244,6 +244,10 @@
  *           For a picture fetched only near its body (scene.js SCENE_APPROACH_LAYERS): true once it is approached.
  * @property {(markerId: string) => string[]} cardNotes
  *           Lines the card adds about how a body is drawn (what is real, what illustrative or simulated).
+ * @property {(markerId: string) => ({current: string, options: readonly {id: string, label: string}[]} | null)} surfaceSwitch
+ *           The card's switch of what a body's globe shows (Venus: its clouds or its radar surface), or null for none.
+ * @property {(bodyId: string, view: string) => boolean} setSurfaceView
+ *           Show one of a body's views (bodies.js SURFACE_VIEWS); false for a body or view it does not have.
  * @property {(fs: FrameState) => boolean} solarSystemInView
  *           True while the Solar System is part of the view (the eye within the belts' fade, rule H4).
  * @property {(file: import('../universe/sbf.js').SbfFile) => void} addSmallBodies

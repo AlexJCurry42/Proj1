@@ -1,0 +1,19 @@
+{
+ "tiles": [
+  {
+   "id": "venus_tiles",
+   "layer": "venus_tiles",
+   "body": "venus",
+   "format": "tiles1",
+   "path": "tiles/venus/index.json",
+   "bytes": 1577,
+   "sha256": "8ebfa18b3b136ad626b7979f07fb9191ec07702bbf507d66343bec5d8bb6d97a",
+   "count": 30,
+   "tile_bytes": 105533,
+   "tiles_sha256": "4247c7b25e88caa4cd230a5aad667060930a2c4ee635fbb8663b7ed354ce8173",
+   "simulated": false,
+   "license": "test picture",
+   "credit_ids": []
+  }
+ ]
+}

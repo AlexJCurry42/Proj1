@@ -10474,6 +10474,214 @@ await scenario('universe map: the planets\' moons: the Galilean four in a line t
   }
 });
 
+// Venus (bodies.js SURFACE_VIEWS, VENUS_DECK; layers/bodies.js; mode.js card switch), on the fixture
+// tests/fixtures/universe-tiles/venus (make_planets.py: a MADE-UP grey picture, NOT a map, east-positive and centred on
+// 60 E like the Magellan mosaic, cut by the real builder; a white disc at 100 E 20 N; a black strip 200-215 E, unimaged).
+// Read from the drawing buffer (universeReadPixels). By default the cloud deck: pale yellow-white, nearly featureless,
+// the white disc not drawn, and no tile asked for even close up. The card's switch ("Clouds" / "Surface (radar)", a group
+// of toggle buttons, by keyboard) shows the tiles: the disc's centre where universeProject puts its point (so neither
+// mirrored nor off-centre); the unimaged strip a neutral grey; the card says radar. The choice survives reselecting Venus;
+// "Real data only" leaves out the deck's simulated streaks. VENUS_SHOTS=<folder> writes the pictures.
+await scenario('universe map: Venus: its cloud deck by default (no tile asked for), the card\'s switch shows the radar surface tiles the right way round with unimaged grey, the card says radar, the choice kept; Real data only drops the deck\'s simulated streaks', async () => {
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  /** @type {string[]} */ const tileRequests = [];
+  const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1 });
+  try {
+    await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+    await routeUniverseFixture(ctx);
+    const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+    meta.tiles = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles-venus.json'), 'utf8')).tiles;
+    const metaBody = JSON.stringify(meta);
+    await ctx.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+    ctx.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
+    await ctx.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+      const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+      try {
+        await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: rel.endsWith('.json') ? 'application/json' : 'image/jpeg' });
+      } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+    });
+    const page = await ctx.newPage();
+    lastPage = page;
+    page.__errors = [];
+    page.on('pageerror', (e) => page.__errors.push(e.message));
+    await page.goto(`${baseURL}/map-lab.html`);
+    await page.evaluate(async () => { window.__map = await import('./js/universe/mode.js'); await window.__map.setUniverseMap(true); });
+    const debug = () => page.evaluate(() => window.__map.universeDebug());
+    for (let i = 0; i < 80 && !(await debug()).data?.totalBytes; i++) await page.waitForTimeout(125);
+    await page.waitForTimeout(1000);
+    assert(tileRequests.length === 0, `first open asks for no tile: ${tileRequests.join(', ')}`);
+    const tiles = async () => (await debug()).layers.bodies.tiles;
+    const settled = (x) => x.bodies.venus === 'ready' && x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 && x.inFlight === 0;
+    const until = async (what, ok) => {
+      let t;
+      for (let i = 0; i < 200; i++) { t = await tiles(); if (ok(t)) return t; await page.waitForTimeout(125); }
+      throw new Error(`${what}: ${JSON.stringify(t)}`);
+    };
+    const read = async () => {
+      const r = await page.evaluate(() => window.__map.universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const px = (img, x, y) => { const q = (Math.round(y) * img.w + Math.round(x)) * 4; return [img.data[q], img.data[q + 1], img.data[q + 2]]; };
+    const lum = (p) => 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    const shots = process.env.VENUS_SHOTS;
+    const shoot = async (name, img) => {
+      if (!shots) return;
+      const raw = Buffer.alloc((img.w * 3 + 1) * img.h);
+      for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) for (let k = 0; k < 3; k++) raw[y * (img.w * 3 + 1) + 1 + 3 * x + k] = img.data[4 * (y * img.w + x) + k];
+      const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8); b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+      const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 2;
+      await mkdir(shots, { recursive: true });
+      const { writeFile } = await import('node:fs/promises');
+      await writeFile(path.join(shots, `venus-${name}-${ENGINE}.png`), Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+    };
+    const dirBody = (lon, lat) => { const a = lon * Math.PI / 180, b = lat * Math.PI / 180; return [Math.cos(b) * Math.cos(a), Math.cos(b) * Math.sin(a), Math.sin(b)]; };
+    const litAt = (d, minElev, startMs, stepMs, n) => page.evaluate(async ({ d, minElev, startMs, stepMs, n }) => {
+      const { solarSystemAt } = await import('./js/universe/solarsystem.js');
+      for (let k = 0; k < n; k++) {
+        const date = new Date(startMs + k * stepMs), ss = solarSystemAt(date), m = ss.rotations.venus, at = ss.positionsM.venus, sun = ss.positionsM.sun;
+        const w = [0, 1, 2].map((i) => m[i] * d[0] + m[3 + i] * d[1] + m[6 + i] * d[2]);
+        const s = [0, 1, 2].map((i) => sun[i] - at[i]), nn = Math.hypot(...s);
+        const elev = Math.asin((w[0] * s[0] + w[1] * s[1] + w[2] * s[2]) / nn) * 180 / Math.PI;
+        if (elev > minElev) return { date: date.toISOString(), elev, at, rot: Array.from(m) };
+      }
+      return null;
+    }, { d, minElev, startMs, stepMs, n });
+    const toW = (rot, v) => [0, 1, 2].map((i) => rot[i] * v[0] + rot[3 + i] * v[1] + rot[6 + i] * v[2]);
+    const project = (p) => page.evaluate((q) => window.__map.universeProject(q), p);
+    const look = async (found, eyeDir, dist) => {
+      await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(t)), found.date);
+      await page.evaluate((v) => window.__map.universeSetView(v), { focus: found.at, logD: Math.log10(dist), yaw: Math.atan2(eyeDir[1], eyeDir[0]), pitch: Math.asin(eyeDir[2]) });
+      await page.waitForTimeout(300);
+    };
+    const R = 6051.8e3;
+    const MARK = dirBody(100, 20);
+    const found = await litAt(MARK, 60, Date.UTC(2025, 0, 1), 86400e3, 250);
+    assert(found, 'a day with the Sun high over the white disc');
+    const markW = toW(found.rot, MARK);
+    const markAt = async () => project(markW.map((x, i) => found.at[i] + x * R));
+    const whiteNear = (img, P, half) => {
+      let sx = 0, sy = 0, n = 0;
+      for (let y = Math.round(P.y - half); y <= P.y + half; y++) for (let x = Math.round(P.x - half); x <= P.x + half; x++) {
+        if (x < 0 || y < 0 || x >= img.w || y >= img.h) continue;
+        const [r, g, b] = px(img, x, y);
+        if (b > 150 && b > 0.9 * r && g > 0.9 * r) { sx += x; sy += y; n++; }
+      }
+      return { n, cx: sx / n, cy: sy / n };
+    };
+
+    // 1. Close to Venus, over the disc: the cloud deck, no tile asked for.
+    await look(found, markW, 2.4 * R);
+    await page.waitForTimeout(800);
+    let d = await debug();
+    assert(d.layers.bodies.views.venus === 'clouds', `clouds by default: ${JSON.stringify(d.layers.bodies.views)}`);
+    assert(tileRequests.length === 0, `no tile asked for while the clouds are shown, even close: ${tileRequests.join(', ')}`);
+    let img = await read();
+    await shoot('clouds', img);
+    const P = await markAt(), C = await project(found.at);
+    const deck = px(img, C.x, C.y);
+    console.log(`      Venus cloud deck at the centre ${deck}, at the disc's place ${px(img, P.x, P.y)}`);
+    assert(deck[0] >= deck[1] && deck[1] >= deck[2] && deck[2] > 0.6 * deck[0] && lum(deck) > 120, `pale yellow-white: ${deck}`);
+    assert(whiteNear(img, P, 60).n < 20, 'the radar map\'s white disc is not drawn under the clouds');
+    // Nearly featureless: around the disc's place the deck varies by a few per cent at most.
+    const ring = [];
+    for (let k = 0; k < 16; k++) { const a = k * Math.PI / 8; ring.push(lum(px(img, P.x + 50 * Math.cos(a), P.y + 50 * Math.sin(a)))); }
+    const spread = (Math.max(...ring) - Math.min(...ring)) / (ring.reduce((x, y) => x + y, 0) / ring.length);
+    console.log(`      deck spread over a 50 px ring: ${(100 * spread).toFixed(1)}%`);
+    assert(spread < 0.2, `nearly featureless: ${spread}`);
+
+    // 2. The card: a tap on Venus's name; its switch, by keyboard.
+    // Its name is shown from a little farther (a globe filling the view carries no label).
+    let venusMark = null;
+    for (const k of [20, 60, 200, 600]) { await look(found, markW, k * R); d = await debug(); venusMark = d.marks.find((m) => m.id === 'body:venus'); if (venusMark) break; }
+    assert(venusMark, `Venus is named: ${d.marks.map((m) => m.id).slice(0, 12)}`);
+    const rect = await page.evaluate(() => { const r = document.getElementById('cosmos-canvas').getBoundingClientRect(); return { x: r.left, y: r.top }; });
+    await page.mouse.click(rect.x + venusMark.x, rect.y + venusMark.y);
+    d = await debug();
+    assert(d.card.open && d.card.id === 'body:venus', `Venus's card: ${JSON.stringify(d.card)}`);
+    assert(JSON.stringify(d.card.views) === JSON.stringify([{ view: 'clouds', label: 'Clouds', pressed: true }, { view: 'surface', label: 'Surface (radar)', pressed: false }]), `the switch: ${JSON.stringify(d.card.views)}`);
+    assert(d.card.viewsLabel === 'What Venus\'s globe shows', d.card.viewsLabel);
+    for (const want of ['cloud deck, as the eye would see it', 'SIMULATED', 'Surface (radar)', 'radar map']) assert(d.card.text.includes(want), `the card says "${want}": ${d.card.text}`);
+    const role = await page.evaluate(() => document.querySelector('#universe-card .card-views')?.getAttribute('role'));
+    assert(role === 'group', 'a group of toggle buttons');
+    await page.focus('#universe-card button.card-view[data-view="surface"]');
+    await page.keyboard.press('Enter');
+    d = await debug();
+    assert(d.card.views[1].pressed && !d.card.views[0].pressed && d.surfaceViews.venus === 'surface', `switched by keyboard: ${JSON.stringify(d.card.views)}`);
+    assert(await page.evaluate(() => document.activeElement?.dataset?.view) === 'surface', 'the focus stays on the button used');
+    for (const want of ['Showing the surface', 'RADAR brightness map', 'not what the eye sees', 'monochrome', 'radar map']) assert(d.card.text.includes(want), `the card says "${want}": ${d.card.text}`);
+
+    // 3. The surface: tiles, the white disc where universeProject puts its point.
+    await look(found, markW, 2.4 * R);
+    await until('Venus\'s tiles', settled);
+    img = await read();
+    await shoot('surface-fixture', img);
+    const P2 = await markAt();
+    const w = whiteNear(img, P2, 90);
+    assert(w.n > 200, `the white disc is drawn near its place: ${w.n} px`);
+    const off = Math.hypot(w.cx - P2.x, w.cy - P2.y);
+    // Where a mirrored map (east read as west) or a map taken as centred on 0 would have put it.
+    const Pm = await project(toW(found.rot, dirBody(-100, 20)).map((x, i) => found.at[i] + x * R));
+    console.log(`      Venus surface (fixture): white disc ${w.n} px, centre ${off.toFixed(2)} px from universeProject's (100 E, 20 N); a mirrored map's place ${Pm ? Math.hypot(Pm.x - P2.x, Pm.y - P2.y).toFixed(0) : 'behind'} px away`);
+    assert(off < 2.5, `the disc sits on its point: ${off.toFixed(2)} px off`);
+    // The card with the surface shown (its map's own line now that the tiles are in).
+    if (shots) { await mkdir(shots, { recursive: true }); await page.locator('#universe-card').screenshot({ path: path.join(shots, `venus-card-switch-${ENGINE}.png`) }); }
+
+    // 4. The unimaged strip (200-215 E): a neutral grey, not black.
+    const GAP = dirBody(207.5, 0);
+    const gf = await litAt(GAP, 50, Date.UTC(2025, 0, 1), 86400e3, 250);
+    assert(gf, 'a day with the strip lit');
+    const gW = toW(gf.rot, GAP);
+    await look(gf, gW, 2.4 * R);
+    await until('Venus\'s tiles over the strip', settled);
+    img = await read();
+    await shoot('surface-unimaged', img);
+    const gp = await project(gW.map((x, i) => gf.at[i] + x * R)), side = await project(toW(gf.rot, dirBody(190, 0)).map((x, i) => gf.at[i] + x * R));
+    const hole = px(img, gp.x, gp.y), ground = px(img, side.x, side.y);
+    const t = await tiles();
+    console.log(`      Venus unimaged strip ${hole}, ground beside it ${ground}; patches with holes ${t.frame.holes}`);
+    assert(t.frame.holes > 0, 'the tiles with holes are drawn as such');
+    assert(Math.max(...hole) - Math.min(...hole) <= 10 && lum(hole) > 12, `neutral grey, not black: ${hole}`);
+
+    // 5. Reselecting Venus keeps the choice; back to the clouds by a click; Real data only drops the streaks.
+    await page.click('#universe-card .legend-close');
+    d = await debug();
+    assert(!d.card.open, 'closed');
+    let vm2 = null;
+    for (const k of [20, 60, 200, 600]) { await look(found, markW, k * R); d = await debug(); vm2 = d.marks.find((m) => m.id === 'body:venus'); if (vm2) break; }
+    assert(vm2, 'Venus is named again');
+    await page.mouse.click(rect.x + vm2.x, rect.y + vm2.y);
+    d = await debug();
+    assert(d.card.open && d.card.id === 'body:venus' && d.card.views[1].pressed, `reselected: the surface still shown: ${JSON.stringify(d.card.views)}`);
+    await page.click('#universe-card button.card-view[data-view="clouds"]');
+    const before = tileRequests.length;
+    await look(found, markW, 2.4 * R);
+    await page.waitForTimeout(500);
+    img = await read();
+    assert(whiteNear(img, await markAt(), 60).n < 20, 'clouds again: the disc gone');
+    const deckSpread = async () => {
+      const im = await read(), Q = await markAt(), v = [];
+      for (let k = 0; k < 24; k++) { const a = k * Math.PI / 12; for (const r of [30, 60, 90]) v.push(lum(px(im, Q.x + r * Math.cos(a), Q.y + r * Math.sin(a)) )); }
+      const m = v.reduce((x, y) => x + y, 0) / v.length;
+      return Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / v.length) / m;
+    };
+    const withStreaks = await deckSpread();
+    await page.evaluate(() => window.__map.universeSetRealOnly(true));
+    await page.waitForTimeout(300);
+    const realOnly = await deckSpread();
+    img = await read();
+    await shoot('clouds-real-only', img);
+    d = await debug();
+    console.log(`      deck spread: ${(100 * withStreaks).toFixed(2)}% with its simulated streaks, ${(100 * realOnly).toFixed(2)}% under Real data only`);
+    assert(realOnly <= withStreaks + 0.002, 'Real data only: no streaks');
+    assert(d.card.text.includes('Real data only: its simulated streaks are left out'), `the card says so: ${d.card.text}`);
+    assert(d.card.views.length === 2, 'the real radar map stays offered under Real data only');
+    await page.evaluate(() => window.__map.universeSetRealOnly(false));
+    assert(tileRequests.length === before, 'nothing more asked for once the clouds are back');
+    assert(tileRequests.every((p) => p.startsWith('/universe/tiles/venus/')) && tileRequests.filter((p) => p === '/universe/tiles/venus/index.json').length === 1, `only Venus's, its index once: ${tileRequests.slice(0, 4)}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await ctx.close(); }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();
