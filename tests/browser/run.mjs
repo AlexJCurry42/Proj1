@@ -214,8 +214,20 @@ async function scenario(name, fn) {
   if (ONLY && !ONLY.test(name)) { filteredOut++; return; }
   if (SHARD && (shardSeq++ % SHARD.n) !== SHARD.i) { shardedOut++; return; }
   for (let attempt = 1; ; attempt++) {
+    // A scenario that throws skips its own ctx.close(): its pages would keep
+    // running (WebGL contexts, timers, tile requests) in the same browser
+    // under every later scenario of the run. Whatever this attempt opened
+    // and left open is closed once it ends, pass or fail.
+    const openBefore = new Set(browser.contexts());
+    const closeLeftovers = async () => {
+      const left = browser.contexts().filter((c) => !openBefore.has(c));
+      await Promise.all(left.map((c) => c.close().catch(() => {})));
+      return left.length;
+    };
     try {
       await fn();
+      const left = await closeLeftovers();
+      if (left) console.log(`      left ${left} browser context(s) open: closed`);
       passed++;
       console.log(`  ok  ${name}${attempt > 1 ? ` (after ${attempt - 1} renderer-crash retr${attempt > 2 ? 'ies' : 'y'})` : ''}`);
       return;
@@ -223,17 +235,20 @@ async function scenario(name, fn) {
       if (err instanceof Skip) {
         skips.push(name);
         console.warn(`SKIP  ${name}\n      ${err.message}`);
+        await closeLeftovers();
         return;
       }
       if (attempt <= MAX_CRASH_RETRIES && CRASH_RE.test(err.message)) {
         const hit = CRASH_RE.exec(err.message);
         const at = hit && hit.index >= 100 ? ` … ${hit[0]}` : '';
         console.warn(`  retry ${name} (${attempt}/${MAX_CRASH_RETRIES}) — renderer crashed: ${err.message.slice(0, 100)}${at}`);
+        await closeLeftovers();
         continue;
       }
       failures.push(name);
       console.error(`FAIL  ${name}\n      ${err.message}`);
-      await debugDump(name);
+      await debugDump(name);   // reads the failed page: before it is closed
+      await closeLeftovers();
       return;
     }
   }
@@ -615,6 +630,15 @@ const pressRail = async (page, key, n = 1) => {
     await page.keyboard.press(key);
     await page.waitForTimeout(120);
   }
+};
+// A tap on the open rail at band `idx`'s stop: one commit straight to that
+// band (js/spectrum.js: a tap away from the thumb fades to the nearest stop;
+// on the thumb it is a drag that settles there), nothing passed through.
+// PAD is the rail's thumb-travel inset at each end (js/spectrum.js).
+const tapRailStop = async (page, idx) => {
+  const PAD = 15;
+  const box = await page.locator('#spectrum-track').boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + PAD + (box.height - 2 * PAD) * idx / (SURVEYS.length - 1));
 };
 const openRail = async (page) => {
   await page.click('#spectrum-collapse');
@@ -1495,8 +1519,15 @@ await scenario('rail: a CDS outage — each CDS-only band says so and the rail g
   assert(cdsOnly.length === 3, `expected three CDS-only bands, found ${cdsOnly.map((s) => s.name).join(', ')}`);
   for (const sv of cdsOnly) {
     const before = (await railState(page)).toasts.length;
-    const want = SURVEYS.indexOf(sv), from = SURVEYS.indexOf(homeSv);
-    await pressRail(page, want > from ? 'ArrowDown' : 'ArrowUp', Math.abs(want - from));
+    // Straight to the band with ONE tap at its stop, never by arrow steps:
+    // each step commits the band it lands on (js/spectrum.js), so stepping
+    // from 2MASS up to DESI LS passes Gaia and DSS2, and whenever a step
+    // waits long enough for DSS2 to arrive (a slow keypress on a loaded
+    // runner: reproduced every time with 1.5 s between steps), DSS2 is
+    // rightly what is on screen when DESI LS fails, and the toast says
+    // "Still showing DSS2". The claim here is about the band on screen
+    // before the pick, so nothing may be passed through on the way.
+    await tapRailStop(page, SURVEYS.indexOf(sv));
     const msg = `${sv.name} isn't loading right now. Still showing ${homeSv.name}.`;
     await page.waitForFunction((m) => window.__toasts.some((t) => t.includes(m)), msg, { timeout: 20000 })
       .catch(async () => { throw new Error(`${sv.name}: a band that never loads must be announced; toasts: ${(await railState(page)).toasts.join(' | ')}`); });
@@ -1932,7 +1963,16 @@ await scenario('coordinate grid: draws, rescales with zoom, keeps edge labels', 
   // The star bloom and the center-ID bubble also ink this view — settle
   // the bubble first, then compare grid-on vs grid-off LIKE FOR LIKE.
   await page.evaluate(() => { window.__aladin.gotoRaDec(83.6, 22.0); window.__aladin.setFoV(1.5); });
-  await page.waitForFunction(() => /crab/i.test(window.__testhooks.facts.bubble || ''), null, { timeout: 20000 });
+  await page.waitForFunction(() => /crab/i.test(window.__testhooks.facts.bubble || ''), null, { timeout: 20000 })
+    .catch(async () => {
+      // Say where the view is and what the identification shows (WebKit CI diagnosis).
+      const d = await page.evaluate(() => ({
+        bubble: window.__testhooks.facts.bubble ?? null,
+        card: document.getElementById('center-card').hidden ? null : document.getElementById('center-name').textContent,
+        at: [...window.__aladin.getRaDec(), window.__aladin.getFov()[0]].map((x) => +x.toFixed(3))
+      })).catch(() => null);
+      throw new Error(`the Crab's sky bubble never showed at deep zoom: ${JSON.stringify(d)}; console tail: ${page.__console.slice(-6).join(' | ')}`);
+    });
   await page.waitForTimeout(500);
   const deepOn = await overlayInk();
   await flipRow(page, 'Coordinate grid');
@@ -2423,6 +2463,12 @@ await scenario('navigation: Back and Forward restore the view and the selection;
   await page.waitForTimeout(900);
   const panned = await skyNow(page);
   assert(panned.entries === atM31.entries, `a pan replaces the entry, never adds one (${panned.entries})`);
+  // The pan is not a tap: the M31 panel is still up, so this entry holds it
+  // and Back below must bring it back. (Said here by name: the one WebKit
+  // CI failure of that Back check left no trace of what the entry held.)
+  const afterPan = await page.evaluate(() => ({ hidden: document.getElementById('detail-panel').hidden,
+    h3: document.querySelector('#detail-content h3')?.textContent || '', state: history.state?.detail?.name ?? null }));
+  assert(!afterPan.hidden && /Andromeda/.test(afterPan.h3), `a pan must leave the M31 panel up: ${JSON.stringify(afterPan)}`);
   assert(/[#&]v=1(&|$)/.test(panned.hash) && /^#ra=/.test(panned.hash), `the address follows the view, versioned: ${panned.hash}`);
   await search('M42', M42, 'Orion');
   const atM42 = await skyNow(page);
@@ -2431,7 +2477,12 @@ await scenario('navigation: Back and Forward restore the view and the selection;
 
   await page.evaluate(() => history.back());
   await settledAt(page, panned, 0.01, 'Back to where the pan left M31');
-  await waitFor(page, () => /Andromeda/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 3000, 'Back brings the M31 panel back');
+  await waitFor(page, () => /Andromeda/.test(document.querySelector('#detail-content h3')?.textContent || ''), null, 3000, 'Back brings the M31 panel back')
+    .catch(async (err) => {
+      const d = await page.evaluate(() => ({ hidden: document.getElementById('detail-panel').hidden,
+        h3: document.querySelector('#detail-content h3')?.textContent || '', entry: history.state?.detail?.name ?? null })).catch(() => null);
+      throw new Error(`${err.message}; panel and entry ${JSON.stringify(d)}`);
+    });
   const back1 = await skyNow(page);
   assert(Math.abs(back1.fov - panned.fov) / panned.fov < 0.01, `Back restores the zoom too: ${back1.fov} vs ${panned.fov}`);
   assert(back1.entries === atM42.entries, 'Back never adds history');
