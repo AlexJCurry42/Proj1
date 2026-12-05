@@ -163,7 +163,7 @@
    "encoding": "grey: cloud cover of the texel = V / 255 (0 clear, 1 opaque), derived from true-colour pictures by the rules in `rule`, `ice_rule`, `glint_rule`, `fill_rule` and `gap_rule`, area-averaged; not a measured optical depth",
    "date": "2025-09-22",
    "snapshot": "a composite of one UTC day, 2025-09-22: Terra (MODIS), Aqua (MODIS) and NOAA-20 (VIIRS), each place seen once by each, not one instant; gaps filled from 2025-09-21; not live; any motion the app shows is simulated",
-   "cover_fraction": 0.3184,
+   "cover_fraction": 0.3475,
    "source_level_max": 3,
    "source": {
     "title": "NASA GIBS MODIS_Terra_CorrectedReflectance_TrueColor, 2025-09-22, with MODIS_Aqua_CorrectedReflectance_TrueColor, VIIRS_NOAA20_CorrectedReflectance_TrueColor and MODIS_Terra_CorrectedReflectance_Bands721",
@@ -197,7 +197,7 @@
      "text": "Clouds: derived from MODIS Terra and Aqua and VIIRS NOAA-20 corrected-reflectance imagery (true colour; MODIS bands 7-2-1). We acknowledge the use of imagery provided by services from NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth Science Data and Information System (ESDIS).",
      "url": "https://gibs.earthdata.nasa.gov/"
     },
-    "accuracy": "Cloud cover derived by stated rules from 3 true-colour pictures of 2025-09-22 (UTC) from NASA GIBS (Terra in the morning, Aqua and NOAA-20 in the early afternoon; clouds moved between them): Terra's, with sun-glint bands replaced by the middle of the three and the polar regions averaged; snow and ice told apart by MODIS's 2.1 micron band, only in the polar seas and on snow-white land, where an ice cloud that stays two days is taken for ice and the cover is less certain. Gaps filled from 2025-09-21 (0.03% of the sphere), unseen places interpolated from around them (0.35%, not measured) or clear (0.02%); opacity from brightness, not a measured optical depth; smoothed over 3 x 3 source pixels (about 15 km) to fit the repository's size cap.",
+    "accuracy": "Cloud cover derived by stated rules from 3 true-colour pictures of 2025-09-22 (UTC) from NASA GIBS (Terra in the morning, Aqua and NOAA-20 in the early afternoon; clouds moved between them): Terra's, its swath gaps filled from the others matched to its brightness, sun-glint bands replaced by the middle of the three, the polar regions averaged; snow and ice told apart by MODIS's 2.1 micron band, only in the polar seas and on snow-white land, where an ice cloud that stays two days is taken for ice and the cover is less certain. Gaps filled from 2025-09-21 (0.03% of the sphere), unseen places interpolated from around them (0.35%, not measured) or clear (0.02%); opacity from brightness, not a measured optical depth; smoothed over 3 x 3 source pixels (about 15 km) to fit the repository's size cap.",
     "derived": true,
     "pinned": true
    },
@@ -220,15 +220,15 @@
     "3": 384
    },
    "bytes": {
-    "0": 298335,
-    "1": 1070921,
-    "2": 3652815,
-    "3": 11538890
+    "0": 297495,
+    "1": 1068292,
+    "2": 3638056,
+    "3": 11454915
    },
    "simulated_fraction": null,
    "derived": true,
    "rule": "derived from a true-colour daily mosaic: with V the mean of R, G and B over 255 and S = (max - min) / max of the pixel, cover = ramp(V from 0.45 to 0.80) x (1 - ramp(S from 0.15 to 0.30)): bright, colourless pixels are cloud; area-averaged like the colour",
-   "glint_rule": "Terra's picture, except where it is brighter than the day's other pictures over about 3 degrees by 0.10 to 0.22 (a sun-glint band: weight ramping 0 to 1), where it is replaced by the per-place lower median of all the pictures (glint lies in a different place in each, clouds mostly do not); where Terra did not see, the lower median of the others; poleward of 55 to 65 degrees (ramp) the mean of the pictures, each weighted down to 0 within 2 degrees of its own no-data edge; clouds moved between the pictures",
+   "glint_rule": "Terra's picture, except where it is brighter than the day's other pictures over about 3 degrees by 0.15 to 0.30 over the sea while they see clear sea there (their mean cover below 0.15 to 0.35): a sun-glint band (weight ramping 0 to 1), where it is replaced by the per-place lower median of all the pictures (glint lies in a different place in each, clouds mostly do not); in Terra's swath gaps the lower of the others, matched to Terra's brightness around the gap (their difference over about 3 degrees, at most 0.3) and blended in over 2 degrees from the gap's edge; poleward of 55 to 65 degrees (ramp) the mean of the pictures, each weighted down to 0 within 2 degrees of its own no-data edge; clouds moved between the pictures",
    "fill_rule": "what none of the day's pictures saw is taken from the previous UTC day's Terra picture (its own 7-2-1 picture for the ice) where that day saw it",
    "gap_rule": "what no picture of the day or the previous day saw is interpolated from the surrounding cover (a smooth pyramid fill, within 12 degrees of a pole on a polar grid): in full up to 3 degrees from a seen place, fading to clear by 6 degrees; interpolated, not measured",
    "fill_date": "2025-09-21",
@@ -244,25 +244,26 @@
    "ice_masked_percent": 10.6,
    "ice_zone_percent": 12.74,
    "ice_zone_rule": "the ice test acts only where surface ice can be: land the Blue Marble colour map shows snow-white (V >= 0.75, S <= 0.12, smoothed over about 0.7 degrees), and poleward of a ramp from 62 to 67 N and from 55 to 60 S (sea ice and seasonal snow in September); elsewhere ice clouds stay clouds; inside the zone a cloud of ice crystals that stays two days is removed as surface ice, and the cover there is less certain",
-   "glint_zone_percent": 12.08,
-   "combined_changed_percent": 10.37,
+   "glint_zone_percent": 1.85,
+   "gap_bias_mean": 0.09,
+   "combined_changed_percent": 9.0,
    "same_day_filled_percent": 5.02,
    "filled_percent": 0.03,
    "interpolated_percent": 0.35,
    "nodata_percent": 0.02,
-   "cover_where_seen": 0.3187,
-   "cover_mean": 0.3184,
+   "cover_where_seen": 0.348,
+   "cover_mean": 0.3475,
    "cover_by_latitude": [
-    0.33,
-    0.3534,
-    0.2712,
-    0.2546,
-    0.5071,
-    0.1101
+    0.3319,
+    0.372,
+    0.2962,
+    0.2993,
+    0.552,
+    0.1103
    ],
    "ice_rule": "snow and ice told from cloud by MODIS Terra's bands 7-2-1 pictures of the day and the day before (ice is dark at 2.1 um, a water cloud is not): with r and b a pixel's red (2.1 um) and blue (0.65 um) over 255, icy = ramp(b - r from 0.10 to 0.22) x ramp(b from 0.40 to 0.60); ice = the lower of the two days' icy (ice stays, clouds move; the day before's as its largest over 3 x 3 pixels); Terra's cover is multiplied by (1 - ice); over ice the true-colour-only pictures take Terra's value; only inside the ice zone (ice_zone_rule)",
    "smoothed_px": 3
   }
  },
- "tiles_sha256": "dbd62fc57f7526790254e54497b1d61c944703293225308588f135ee414ed9fe"
+ "tiles_sha256": "60faabc07fd597588854b02940429a7c647ff6a5e6c4a1f849a5d7ee5104785e"
 }
