@@ -162,11 +162,11 @@ def test_fragment_refuses_unpinned_lights(tmp_path):
     assert frag["accuracy"]["earth_tiles"] == "Lights: 2016 lights. Water: Derived water."
 
 
-def test_lights_source_is_left_to_verify():
-    # Nothing was seen from the sandbox: no title, sha1 or licence is pinned; the year is the composite's.
-    assert not bx.pinned(bx.LIGHTS) and bx.LIGHTS["license"] is None and bx.LIGHTS["date"] == "2016"
+def test_lights_source_is_pinned_from_a_probe():
+    # Pinned from probe run 47503676500 (the 2012 composite); the water has no pinned product yet.
+    assert bx.pinned(bx.LIGHTS) and bx.LIGHTS["license"] and bx.LIGHTS["date"] == "2012"
     assert not bx.pinned(bx.WATER)
-    assert "TO VERIFY" in bx.LIGHTS["credit"]["text"]
+    assert "2012" in bx.LIGHTS["credit"]["text"]
     assert any("Black Marble 2016" in s or "BlackMarble 2016" in s for s in bx.CANDIDATES["lights"]["searches"])
 
 

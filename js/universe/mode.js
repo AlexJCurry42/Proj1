@@ -1168,12 +1168,19 @@ export function universeDebug() {
 
 /**
  * Jump the camera to a pose: the test suite's and a measurer's lever (a
- * person moves the camera with the input module and the flights).
+ * person moves the camera with the input module and the flights). The pose
+ * is drawn before this returns.
  * @param {Partial<import('../types/map-engine.js').View>} view
  */
 export function universeSetView(view) {
   flights.stop();
   camera.set(view);
+  // Draw the pose now: universeProject and universeDebug read the last frame, and on a busy machine the
+  // loop may not have drawn one by the time the caller reads (CI: "the Moon is 0 px in radius").
+  if ((active || dissolve) && renderer) {
+    lastFs = camera.frameState(renderer.viewport(), { time: appNow().getTime(), sunM });
+    renderer.frame(lastFs, scene.layers, governor.budget({ moving: false }));
+  }
   invalidate();
 }
 

@@ -56,7 +56,7 @@
 // kept, and the response goes through either way.
 
 // Bump together with js/version.js (shown in the About panel).
-const VERSION = 'dsa-shell-v154';
+const VERSION = 'dsa-shell-v155';
 // Runtime data, kept across deploys. Named under this app's own `dsa-`
 // prefix (sibling projects share the origin), and deliberately NOT under
 // `dsa-shell-`, which activation clears.

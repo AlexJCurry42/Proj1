@@ -249,8 +249,8 @@ levels, `--earthx-max-level`) (the coarser source is resampled bilinearly to tha
 takes earthx from the nearest ancestor that has it). Per texel, each an area average (levels below
 the top: 2 x 2 box averages, of the linear quantities):
 - R: night lights, relative radiance = (R / 255)^2 (square-root coded). 1 is the source's brightest
-  lights (its 99.99th percentile above a floor); the source is a display picture (NASA Black Marble
-  2016, the composite of the year's cloud-free nights), so this is its linear brightness above the
+  lights (its 99.99th percentile above a floor); the source is a display picture (NASA's Earth at
+  night 2012, a composite of that year's cloud-free nights; its date is in the index), so this is its linear brightness above the
   floor (`lights.floor_linear`), not calibrated radiance.
 - G: water, the fraction of the texel that is sea or lake, G / 255. From a pinned land/water product,
   or, while none is pinned, DERIVED from the Blue Marble colour map by the rule in `water.rule`

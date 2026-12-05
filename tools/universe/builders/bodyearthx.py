@@ -45,21 +45,23 @@ LICENSE_TO_VERIFY = "TO VERIFY ON A RUNNER (not yet read by a person)"
 # Until title and sha1 are set the build refuses, unless both are given on the command line (--lights-title,
 # --lights-sha1; then index.json says "pinned": false and the body gets no manifest fragment: not publishable).
 LIGHTS: dict = {
-    "title": None,              # TO VERIFY ON A RUNNER: a Commons file of the Black Marble 2016 global map
-    "sha1": None,               # TO VERIFY ON A RUNNER: the Commons sha1 the probe prints
-    "commons_licence": "Public domain",   # TO VERIFY: what Commons states for the chosen file
+    # Read on a runner (probe run 47503676500, 5 Dec 2026): 13500 x 6750, 7,813,537 bytes, Commons "Public domain".
+    # No Black Marble 2016 global map was found on Commons; this is NASA's 2012 "Earth at night" composite.
+    "title": "File:The earth at night.jpg",
+    "sha1": "56e946df013b79d2abed501f06d9533b4f75667e",
+    "commons_licence": "Public domain",
     "max_source_bytes": 400_000_000,
-    "date": "2016",             # the composite's year: the nights of 2016, not live
-    "license": None,            # TO VERIFY: NASA's media guidelines and the Commons page, read by a person
-    "credit_id": "nasa_black_marble_2016",
+    "date": "2012",             # the composite's year: nights of April and October 2012, not live
+    "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'",
+    "credit_id": "nasa_earth_at_night_2012",
     "credit": {
-        "short": "NASA Black Marble 2016",
-        "text": "Night lights: NASA Earth Observatory, Black Marble 2016, a composite of cloud-free nights in 2016 "
-                "from the VIIRS day/night band on the Suomi NPP satellite (NASA/NOAA), via Wikimedia Commons "
-                "(wording TO VERIFY against the file's page).",
+        "short": "NASA Earth at night 2012",
+        "text": "Night lights: NASA Earth Observatory / NOAA NGDC, Earth at night 2012, a composite of cloud-free "
+                "nights in April and October 2012 from the VIIRS day/night band on the Suomi NPP satellite, "
+                "via Wikimedia Commons.",
         "url": None,            # the file's Commons page (the build writes the page it read)
     },
-    "accuracy": "City lights as seen on cloud-free nights through 2016 (a composite of that year, not live); "
+    "accuracy": "City lights as seen on cloud-free nights in 2012 (a composite of that year, not live); "
                 "brightness from a display picture, not calibrated radiance.",
 }
 # Linear-light floor taken off the lights picture (the faint ground and sea of the composite), in 0..1 of the

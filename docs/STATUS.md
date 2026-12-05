@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v154**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v155**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -16,8 +16,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   names it. EARTH and MOON colour tiles PUBLISHED (build u-20261205-47515d7: Earth 510, Moon 2046 tiles).
   OWNER 5 Dec: the real tiled Earth "looks good"; v148 star dimming "looks good". Open: no mipmaps.
 - EARTH LIGHTS v153 (item 7): `earthx` channel (R lights, G water, B simulated), bodyearthx.py; night lights,
-  water glint, card. Fixture only: Black Marble NOT pinned (dispatch bodyearthx.py --probe, then bodytiles.py
-  --body earth --earthx --lights-title .. --lights-sha1 ..). Water derived from colour (flagged). Far Earth has
+  water glint, card. Fixture only: lights PINNED (NASA Earth at night 2012, probe 47503676500); real build: bodytiles.py
+  --body earth --earthx, NOT yet built or published. Water derived from colour (flagged). Far Earth has
   no night picture yet (needs scene.js PICTURE_LAYERS + contract layer; contract.TILES1_EXTENSION lacks earthx).
 - MOON RELIEF v152: wired (bodystream.js resolveAux, TILE_RELIEF_FRAGMENT; aux behind colour, governor drops aux
   first; card credits the index; fixture tests/fixtures/universe-tiles/moon, heights made up). LOLA probe run
