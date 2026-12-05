@@ -3007,6 +3007,66 @@ await test('universe/scale: a card says what a thing is, how far in the unit lad
   noParsecs(l);
 });
 
+await test('universe/scale: a card\'s "Measured by" and size lines come from the published manifest and the item, never invented', async () => {
+  const S = await import('../js/universe/scale.js');
+  const M = await import('../js/universe/markers.js');
+  const { MPC_M } = U.units;
+  const meta = JSON.parse(readFileSync(new URL('../universe/meta.json', import.meta.url), 'utf8'));
+  // A cluster: only the surveys that saw it, by their short credit; the layer's others are not named.
+  const virgo = { id: 'cl-virgo', name: 'Virgo Cluster', kind: 'clusters', origin: 'SSB', posM: [16.5 * MPC_M, 0, 0] };
+  assert.equal(S.measuredByLine('clusters', { catalogs: ['MCXC'] }, meta), 'Measured by MCXC.');
+  assert.equal(S.measuredByLine('clusters', { catalogs: ['ACT-DR5', 'PSZ2', 'MCXC'] }, meta), 'Measured by MCXC, ACT-DR5 and PSZ2.', 'the manifest\'s order, joined in words');
+  const v = S.objectCard(virgo, { catalogs: ['MCXC'], M500_1e14Msun: 1.21 }, { posM: virgo.posM, manifest: meta });
+  assert.equal(v.measuredBy, 'Measured by MCXC.');
+  assert.equal(v.size, null, 'a cluster file carries no size: no size line (a mass is not a size)');
+  // A Local Volume galaxy: LVDB, and RC3 only where RC3 gave it something; its size on the sky as the item gives it.
+  const m31 = { id: 'lvdb:m_031', name: 'Andromeda', kind: 'localvolume', origin: 'SSB', posM: [0.6 * MPC_M, 0.11 * MPC_M, 0.53 * MPC_M] };
+  const a = S.objectCard(m31, { kind: 'spiral', lvdb_key: 'm_031', rc3_name: 'NGC 224', rhalf_arcmin: null, r25_arcmin: 95.3 }, { posM: m31.posM, manifest: meta });
+  assert.equal(a.measuredBy, 'Measured by Local Volume Database and RC3.');
+  assert.equal(a.size, 'Size on the sky: its disc reaches 95.3 arcminutes from its centre');
+  const dwarf = S.objectCard(m31, { kind: 'ultra_faint', lvdb_key: 'andromeda_16', rhalf_arcmin: 1 }, { posM: m31.posM, manifest: meta });
+  assert.equal(dwarf.measuredBy, 'Measured by Local Volume Database.', 'no RC3 entry, no RC3 credit');
+  assert.equal(dwarf.size, 'Size on the sky: half its light lies within 1 arcminute of its centre');
+  assert.equal(S.measuredByLine('localvolume', { lvdb_key: null }, meta), null, 'a curated entry is not LVDB\'s');
+  // A record holder carries its as-of date; the landmarks credit NED.
+  assert.equal(S.measuredByLine('landmarks', { record: 'most distant galaxy', as_of: '2026-12-03' }, meta), 'Measured by NED; record as of December 2026.');
+  assert.equal(S.measuredByLine('landmarks', { record: null, as_of: '2026-12-03' }, meta), 'Measured by NED.');
+  // Earth's picture is credited; the planets' places are computed, the Milky Way's centre is no file's, and the fill is simulated: no line.
+  const earth = M.FIXED_MARKERS.find((x) => x.id === 'home:earth');
+  const e = S.objectCard(earth, null, { posM: [0, 0, 0], manifest: meta });
+  assert.deepEqual([e.measuredBy, e.size], ['Measured by NASA Visible Earth (Blue Marble).', 'Radius: 6,371 km']);
+  const mars = { id: 'body:mars', name: 'Mars', kind: 'planet', origin: 'geocentre', posM: [2e11, 0, 0], radiusM: 3.3895e6 };
+  const p = S.objectCard(mars, null, { posM: mars.posM, manifest: meta });
+  assert.deepEqual([p.measuredBy, p.size], [null, 'Radius: 3,389.5 km'], 'the radius exactly as meta.json gives it');
+  assert.equal(S.objectCard({ id: 'body:moon', name: 'Moon', kind: 'planet', origin: 'geocentre', posM: [3.8e8, 0, 0] }, null, { posM: [3.8e8, 0, 0], manifest: meta }).size, 'Radius: 1,737.4 km');
+  assert.equal(S.objectCard({ id: 'body:sun', name: 'Sun', kind: 'sun', origin: 'geocentre', posM: [1.5e11, 0, 0] }, null, { posM: [1.5e11, 0, 0], manifest: meta }).size, 'Radius: 695,700 km');
+  assert.equal(S.objectCard({ id: 'body:pluto', name: 'Pluto', kind: 'planet', origin: 'geocentre', posM: [5e12, 0, 0] }, null, { posM: [5e12, 0, 0], manifest: meta }).size, 'Radius: 1,188.3 km');
+  const mw = M.FIXED_MARKERS.find((x) => x.id === 'galaxy:milky-way');
+  assert.deepEqual(['measuredBy', 'size'].map((k) => S.objectCard(mw, null, { posM: mw.posM, manifest: meta })[k]), [null, null]);
+  const fill = S.objectCard({ id: 'fill', kind: 'simulated' }, null, { posM: [1e25, 0, 0], manifest: meta });
+  assert.deepEqual([fill.measuredBy, fill.size], [null, null], 'a simulated point is nobody\'s measurement');
+  // Not in the data, not said: no manifest, a layer with no file, a credit without a short name, a body with no radius.
+  assert.equal(S.objectCard(mars, null, { posM: mars.posM }).size, null);
+  assert.equal(S.objectCard(virgo, { catalogs: ['MCXC'] }, { posM: virgo.posM }).measuredBy, null);
+  assert.equal(S.measuredByLine('stars_named', null, meta), null, 'no stars_named file in this build');
+  assert.equal(S.measuredByLine('x', null, { files: [{ layer: 'x', credit_ids: ['a'] }], credits: { a: { text: 'no short' } } }), null);
+  assert.equal(S.sizeLine({ id: 'body:ceres', kind: 'planet' }, null, meta.constants), null);
+  assert.equal(S.sizeLine({ id: 'lvdb:x', kind: 'localvolume' }, { rhalf_arcmin: 0, r25_arcmin: null }, meta.constants), null);
+});
+
+await test('universe/camera: "Fly here" shows on an open card only once the camera is away from its view, never on the way there', () => {
+  const C = U.camera;
+  const to = { focus: [2e11, 0, 0], logD: Math.log10(5 * 3.3895e6) };
+  const view = (focus, logD) => ({ focus, logD, yaw: 0.6, pitch: 0.3 });
+  assert.equal(C.flyHereShown(view(to.focus, to.logD), to), false, 'there: hidden');
+  assert.equal(C.flyHereShown(view([2e11 + 100e3, 0, 0], to.logD + 0.03), to), false, 'a nudge after arriving still counts as there');
+  assert.equal(C.flyHereShown(view(to.focus, to.logD + 1), to), true, 'zoomed out: shown');
+  assert.equal(C.flyHereShown(view([2e11 + 5e6, 0, 0], to.logD), to), true, 'panned away: shown');
+  assert.equal(C.flyHereShown(view([0, 0, 0], 12), to, { focus: [...to.focus], logD: to.logD }), false, 'on the way there: hidden');
+  assert.equal(C.flyHereShown(view([0, 0, 0], 12), to, { focus: [0, 0, 0], logD: 7.5 }), true, 'flying somewhere else: shown');
+  assert.equal(C.flyHereShown(view([0, 0, 0], 12), null), false, 'no card: hidden');
+});
+
 await test('universe/smallbodies: Kepler motion at the clock, on the lattice; spacecraft extended in a straight line', async () => {
   const SB = await import('../js/universe/smallbodies.js');
   const { AU_M } = U.units;

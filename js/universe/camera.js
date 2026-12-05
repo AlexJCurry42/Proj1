@@ -438,6 +438,32 @@ export function atEarthView(view) {
 }
 
 /**
+ * True when the camera is at a view: within EARTH_VIEW_BAND of its log
+ * distance, its focus within that band's fraction of its distance (the Earth
+ * view's tolerances, so a nudge after arriving still counts as there).
+ * @param {View} view  the camera now @param {{focus: readonly number[], logD: number}} to
+ */
+export function atView(view, to) {
+  const f = view.focus, g = to.focus;
+  return Math.abs(view.logD - to.logD) <= EARTH_VIEW_BAND.logD &&
+    Math.hypot(f[0] - g[0], f[1] - g[1], f[2] - g[2]) <= EARTH_VIEW_BAND.focusFrac * 10 ** to.logD;
+}
+
+/**
+ * Whether an open card offers "Fly here" (ENGINE-DESIGN 6.4): only once the
+ * camera is away from the card's view (a pan, a pinch, a stopped flight), and
+ * not while a flight to that view is under way.
+ * @param {View} view  the camera now
+ * @param {{focus: readonly number[], logD: number} | null} to  the card's view (where its flight ends); null: no card
+ * @param {{focus?: readonly number[], logD?: number} | null} [flyingTo]  the navigator's flight target, if one is under way
+ */
+export function flyHereShown(view, to, flyingTo = null) {
+  if (!to) return false;
+  const heading = !!flyingTo && flyingTo.logD === to.logD && !!flyingTo.focus && flyingTo.focus.every((x, i) => x === to.focus[i]);
+  return !heading && !atView(view, to);
+}
+
+/**
  * What the Earth button offers for a camera view: "Land" at the Earth view
  * with no flight under way, otherwise "Dive to Earth" (also mid-flight: a
  * dive offers "Land" once it has arrived; a press during another flight turns

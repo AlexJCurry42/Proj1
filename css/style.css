@@ -1752,9 +1752,9 @@ body.cosmos-legend-open #toast-container{ bottom: calc(var(--cosmos-legend-clear
 #universe-card .card-what{ color: var(--text-primary); }
 #universe-card .card-status{ margin-top: 6px; color: var(--text-primary); }
 #universe-card .card-accuracy{ color: var(--text-tertiary); font-size: 11px; }
-#universe-card .card-actions{ margin-top: 10px; }
-#universe-card .card-sky{ width: auto; height: 36px; padding: 0 14px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
-#universe-card .card-sky[hidden]{ display: none; }
+#universe-card .card-actions{ margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+#universe-card :is(.card-sky, .card-fly){ width: auto; height: 36px; padding: 0 14px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+#universe-card :is(.card-sky, .card-fly)[hidden]{ display: none; }
 @media (max-width: 580px){
   #universe-card{ right: calc(12px + var(--safe-right)); width: auto; }
   body.universe-card-open #universe-ladder{ display: none !important; }

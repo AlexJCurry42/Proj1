@@ -1,6 +1,6 @@
 {
  "_comment": "Written by node tools/shell-lock.mjs. Hash of the cache-first service-worker shell (sw.js SHELL minus data/) at this VERSION; tests/unit.mjs fails when the shell changes and VERSION does not.",
- "version": "v134",
+ "version": "v135",
  "files": 133,
- "hash": "a780880425c53d6e06b77341c0c20cab05ce00fc86d21961bafa1071a897e715"
+ "hash": "96e33ba28a301d90d4ccbaeac6e9f1f2e772734c11b14bb3cba59b827e678a2c"
 }

@@ -6813,6 +6813,115 @@ await scenario('service worker: an update fetches every shell file by version, s
   } finally { resetServer(); await ctx.close(); }
 });
 
+await scenario('universe map: card extras: "Measured by" from the manifest\'s credits and a size only where the data hold one; "Fly here" once the view has left the thing, hidden on the way and when there', async () => {
+  // CARDEXTRA_SHOTS=<dir>: phone pictures at 2x (a planet's card, a galaxy's card) with the new lines.
+  const SHOTS = process.env.CARDEXTRA_SHOTS;
+  const PHONE = { width: 390, height: 844 };
+  // The fixture's M31 carries no size and its layer no RC3 credit; the published build has both. Its M31
+  // record and its localvolume credits replace the fixture's (read from universe/ in the repository, never made up).
+  const pub = JSON.parse(await readFile(path.join(ROOT, 'universe/meta.json'), 'utf8'));
+  const pubLvFile = pub.files.find((f) => f.layer === 'localvolume');
+  const pubLv = JSON.parse(await readFile(path.join(ROOT, 'universe', `${pub.base || ''}${pubLvFile.path}`), 'utf8'));
+  const pubM31 = pubLv.items.find((it) => it.id === 'lvdb:m_031');
+  const FIX = path.join(ROOT, 'tests/fixtures/universe');
+  const fixMeta = JSON.parse(await readFile(path.join(FIX, 'meta.json'), 'utf8'));
+  const lvEntry = fixMeta.files.find((f) => f.layer === 'localvolume');
+  const lvRel = `${fixMeta.base}${lvEntry.path}`.replace(/^\/+/, '');
+  const lv = JSON.parse(await readFile(path.join(FIX, lvRel), 'utf8'));
+  const m31Item = lv.items.find((it) => it.id === 'lvdb:m31');
+  for (const k of ['lvdb_key', 'rc3_name', 'rhalf_arcmin', 'r25_arcmin']) m31Item[k] = pubM31[k];
+  const lvBody = Buffer.from(JSON.stringify(lv));
+  // The loader checks every file against meta.json's sha256 and bytes.
+  Object.assign(lvEntry, { credit_ids: pubLvFile.credit_ids, bytes: lvBody.length, sha256: createHash('sha256').update(lvBody).digest('hex') });
+  for (const id of pubLvFile.credit_ids) fixMeta.credits[id] = pub.credits[id];
+  const metaBody = JSON.stringify(fixMeta);
+  const withPublishedM31 = async (ctx) => {
+    await routeUniverseFixture(ctx);
+    await ctx.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+    await ctx.route((url) => url.pathname === `/universe/${lvRel}`, (route) => route.fulfill({ body: lvBody, contentType: 'application/json' }));
+  };
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', geolocation: false, viewport: PHONE, deviceScaleFactor: 2, beforeGoto: withPublishedM31 });
+  try {
+    await cosmosOn(page);
+    await page.evaluate(async () => { window.__um = await import('./js/universe/mode.js'); });
+    const meta = await page.evaluate(async () => (await fetch('universe/meta.json')).json());
+    const dbg = () => page.evaluate(() => window.__um.universeDebug());
+    const named = async (ids, view) => {
+      await page.evaluate((v) => window.__um.universeSetView(v), view);
+      let d;
+      for (let i = 0; i < 80; i++) {
+        d = await dbg();
+        const m = ids.map((id) => d.marks.find((k) => k.id === id)).find(Boolean);
+        if (m) {
+          const o = await page.evaluate(() => { const b = document.getElementById('cosmos-canvas').getBoundingClientRect(); return { x: b.left, y: b.top }; });
+          return { ...m, px: m.x + o.x, py: m.y + o.y };
+        }
+        await page.waitForTimeout(250);
+      }
+      throw new Error(`none of ${ids.join(', ')} is named at ${JSON.stringify(view)}: ${JSON.stringify(d.marks.map((k) => k.id))}`);
+    };
+    const arrived = async () => {
+      let d;
+      for (let i = 0; i < 60; i++) { d = await dbg(); if (!d.ladder.flying) return d; await page.waitForTimeout(250); }
+      throw new Error(`the flight never arrived: ${JSON.stringify(d.view)}`);
+    };
+    const lines = () => page.evaluate(() => [...document.querySelectorAll('#universe-card-body p')].map((p) => p.textContent));
+    const fly = '#universe-card .card-fly';
+
+    // 1. A planet: its radius exactly as meta.json's constants give it; its place is computed, so no "Measured by".
+    const m = await named(['body:jupiter', 'body:mars', 'body:venus', 'body:saturn', 'body:mercury'], { focus: [0, 0, 0], logD: 12.3, yaw: 0.6, pitch: 0.3 });
+    await page.mouse.click(m.px + 2, m.py);
+    let d = await dbg();
+    assert(d.card.open && d.card.id === m.id && !d.card.fly && !(await visible(page, fly)), `on the way there "Fly here" is hidden: ${JSON.stringify(d.card)}`);
+    d = await arrived();
+    const km = meta.constants.planet_radius_km[m.id.slice(5)];
+    let l = await lines();
+    assert(l.includes(`Radius: ${km.toLocaleString('en-US')} km`), `${m.name}'s radius from meta.json (${km} km): ${JSON.stringify(l)}`);
+    assert(!l.some((t) => /^Measured by/.test(t)), `a planet's place is computed: no "Measured by": ${JSON.stringify(l)}`);
+    assert(!d.card.fly && !(await visible(page, fly)), 'there: "Fly here" is hidden');
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/card-planet.png` });
+
+    // 2. A pinch-out by wheel leaves the planet: "Fly here" shows; a press flies back, hidden on the way and once there.
+    const there = d.view;
+    await page.mouse.move(PHONE.width / 2, 200);
+    for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 400); await page.waitForTimeout(60); }
+    await page.waitForFunction(() => window.__um.universeDebug().card.fly, null, { timeout: 5000 });
+    d = await dbg();
+    assert(d.card.open && d.view.logD > there.logD + 0.3 && await visible(page, fly), `zoomed out, the card offers "Fly here": ${JSON.stringify({ logD: d.view.logD, card: d.card })}`);
+    const label = await page.evaluate((s) => { const b = document.querySelector(s); return { tag: b.tagName, text: b.textContent, inCard: document.getElementById('universe-card').contains(b) }; }, fly);
+    assert(label.tag === 'BUTTON' && label.text === 'Fly here' && label.inCard, `a "Fly here" button in the card: ${JSON.stringify(label)}`);
+    await page.click(fly);
+    d = await dbg();
+    assert(d.ladder.flying && !d.card.fly && d.card.open, `"Fly here" starts the flight and steps aside: ${JSON.stringify({ flying: d.ladder.flying, card: d.card })}`);
+    d = await arrived();
+    assert(Math.abs(d.view.logD - there.logD) < 0.01 && Math.hypot(...d.view.focus.map((x, i) => x - there.focus[i])) < 1e-3 * 10 ** there.logD,
+      `back on ${m.name} as the card first framed it: ${JSON.stringify({ view: d.view, there })}`);
+    assert(d.card.open && !d.card.fly && !(await visible(page, fly)), 'there again: "Fly here" is hidden');
+    assert(await page.evaluate(() => document.getElementById('universe-card').contains(document.activeElement)), 'focus stays in the card as the button goes');
+    await page.keyboard.press('Escape');
+
+    // 3. A galaxy: "Measured by" its layer's credit as meta.json names it, and its measured size on the sky.
+    const lvShort = meta.files.find((f) => f.layer === 'localvolume').credit_ids.map((id) => meta.credits[id].short);
+    assert(lvShort.length === 2, `the published localvolume credits (LVDB, RC3): ${lvShort}`);
+    const g = await named(['lvdb:m31'], { focus: [0.5621, 0.106, 0.5019].map((x) => x * 3.0856775814913673e22), logD: 21.6, yaw: 2.6, pitch: 0.3 });
+    await page.mouse.click(g.px + 2, g.py);
+    d = await arrived();
+    l = await lines();
+    assert(d.card.open && d.card.id === g.id, `${g.name}'s card: ${JSON.stringify(d.card)}`);
+    assert(l.includes(`Measured by ${lvShort.join(' and ')}.`), `"Measured by" ${lvShort.join(', ')} from meta.json: ${JSON.stringify(l)}`);
+    assert(l.includes(`Size on the sky: its disc reaches ${pubM31.r25_arcmin} arcminutes from its centre`), `its size on the sky as the data give it (${pubM31.r25_arcmin}'): ${JSON.stringify(l)}`);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/card-galaxy.png` });
+    // A cluster whose surveys this build does not credit gets no "Measured by" (never invented).
+    const cl = await page.evaluate(async () => {
+      const S = await import('./js/universe/scale.js');
+      const meta = await (await fetch('universe/meta.json')).json();
+      return S.measuredByLine('clusters', { catalogs: ['MCXC'] }, meta);
+    });
+    assert(cl === null, `the fixture credits its clusters to "curated", not MCXC: ${cl}`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await ctx.close(); }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

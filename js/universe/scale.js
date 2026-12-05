@@ -335,13 +335,15 @@ const KIND_WORDS = Object.freeze({
 /**
  * What a card says about a named thing.
  * @param {import('./markers.js').Marker | {id: string, name?: string, kind: 'simulated', origin?: string, posM?: readonly number[]}} marker  `simulated`: a point of the simulated fill
- * @param {{kind?: string, z?: number, z_kind?: string, dist_method?: string | null, status?: string} | null} info  the item's record in its JSON layer, if any
- * @param {{posM: readonly number[], cosmology?: ReturnType<typeof createCosmology> | null, accuracy?: Record<string, string> | null}} at
- *        posM: where it is now, metres from Earth's centre; accuracy: meta.json's line per layer
- * @returns {{title: string, what: string, distance: string[], redshift: string | null,
- *            status: 'measured'|'modelled'|'simulated', statusLine: string, accuracy: string | null, inSky: boolean}}
+ * @param {{kind?: string, z?: number, z_kind?: string, dist_method?: string | null, status?: string, [k: string]: any} | null} info  the item's record in its JSON layer, if any
+ * @param {{posM: readonly number[], cosmology?: ReturnType<typeof createCosmology> | null, accuracy?: Record<string, string> | null,
+ *          manifest?: {files?: readonly any[], credits?: Record<string, {short?: string}>, constants?: any} | null}} at
+ *        posM: where it is now, metres from Earth's centre; accuracy: meta.json's line per layer; manifest: meta.json
+ *        (its credits and constants give the "Measured by" and size lines)
+ * @returns {{title: string, what: string, distance: string[], redshift: string | null, size: string | null,
+ *            status: 'measured'|'modelled'|'simulated', statusLine: string, accuracy: string | null, measuredBy: string | null, inSky: boolean}}
  */
-export function objectCard(marker, info, { posM, cosmology = undefined, accuracy = null }) {
+export function objectCard(marker, info, { posM, cosmology = undefined, accuracy = null, manifest = null }) {
   const kind = marker.kind;
   const body = kind === 'planet' || kind === 'sun' ? bodyById(marker.id.replace(/^body:/, '')) : undefined;
   const words = /** @type {Record<string, string>} */ (KIND_WORDS);
@@ -388,10 +390,98 @@ export function objectCard(marker, info, { posM, cosmology = undefined, accuracy
     what,
     distance,
     redshift: info ? redshiftText(info.z, info.z_kind) : null,
+    size: kind === 'simulated' ? null : sizeLine(marker, info, manifest?.constants),
     status,
     statusLine,
     accuracy: (layer && accuracy?.[layer]) || null,
+    // The layer the thing came from credits its measurement; a body's place is computed and a model's is drawn, so they name none.
+    measuredBy: measuredByLine(layer, info, manifest),
     // A thing with a direction from Earth can be seen in the sky; Earth itself, and a simulated point, cannot.
     inSky: kind !== 'simulated' && r > EARTH_FOCUS_M
   };
+}
+
+// ---- the card's "Measured by" and size lines (ENGINE-DESIGN 6.4) ----
+// Both come from the published manifest (meta.json) and the layer's own
+// item: a credit is a file entry's `credit_ids` resolved through `credits`
+// to its `short`; a size is a radius in `constants` or a size field of the
+// item. What the files do not hold is not said: no credit, no line; no size,
+// no line.
+
+/**
+ * Item fields that say which of a layer's credits measured this one item:
+ * a Local Volume item is LVDB's only if it has an LVDB key (a curated entry
+ * has `lvdb_key: null`), and RC3's only if RC3 gave it brightness or size.
+ * (A cluster's `catalogs` names its surveys by their short credit.)
+ * @type {Readonly<Record<string, (info: any) => boolean>>}
+ */
+const ITEM_CREDIT = Object.freeze({
+  lvdb: (/** @type {any} */ it) => it.lvdb_key !== null,
+  rc3: (/** @type {any} */ it) => !!it.rc3_name
+});
+
+/** "A", "A and B", "A, B and C". @param {string[]} list */
+const andList = (list) => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** "December 2026" from "2026-12-03"; null for anything else. @param {unknown} iso */
+function monthYear(iso) {
+  const m = typeof iso === 'string' ? /^(\d{4})-(\d{2})-\d{2}$/.exec(iso) : null;
+  return m && MONTHS[Number(m[2]) - 1] ? `${MONTHS[Number(m[2]) - 1]} ${m[1]}` : null;
+}
+
+/**
+ * The card's "Measured by" line: the short credits of the files of the layer
+ * the thing came from (meta.json `files[].layer` and `credit_ids`, resolved
+ * through `credits`), narrowed to those the item itself names; a record
+ * holder adds its as-of date ("record as of December 2026", DATA-DESIGN).
+ * A simulated file credits nobody's measurement. Null when nothing is credited.
+ * @param {string} layer  the layer id ('' for a thing from no file)
+ * @param {any} info  the item's record in that layer, if any
+ * @param {{files?: readonly any[], credits?: Record<string, {short?: string}>} | null | undefined} manifest  meta.json
+ * @returns {string | null}
+ */
+export function measuredByLine(layer, info, manifest) {
+  if (!layer || !Array.isArray(manifest?.files) || !manifest?.credits) return null;
+  const credits = manifest.credits;
+  /** @type {Set<string>} */
+  const ids = new Set();
+  for (const f of manifest.files) if (f && f.layer === layer && !f.simulated) for (const id of f.credit_ids || []) ids.add(id);
+  /** @param {string} id */
+  const short = (id) => { const s = credits[id]?.short; return typeof s === 'string' ? s : ''; };
+  let shown = [...ids].filter(short);
+  if (info) {
+    shown = shown.filter((id) => !Object.hasOwn(ITEM_CREDIT, id) || ITEM_CREDIT[id](info));
+    if (Array.isArray(info.catalogs)) shown = shown.filter((id) => info.catalogs.includes(short(id)));
+  }
+  if (!shown.length) return null;
+  const asOf = info?.record ? monthYear(info.as_of) : null;
+  return `Measured by ${andList(shown.map(short))}${asOf ? `; record as of ${asOf}` : ''}.`;
+}
+
+/** @param {number} x @param {string} unit */
+const plural = (x, unit) => `${group(x)} ${unit}${x === 1 ? '' : 's'}`;
+
+/**
+ * The card's size line, from the data only: a Solar System body's radius
+ * from meta.json `constants` (the Sun, Earth, the Moon, the planets and
+ * Pluto), or a galaxy's measured size on the sky from its item (LVDB's
+ * half-light radius, else RC3's isophotal radius, in arcminutes as given).
+ * Null when the data carry no size.
+ * @param {{id: string, kind: string}} marker
+ * @param {any} info  the item's record in its JSON layer, if any
+ * @param {any} constants  meta.json `constants`
+ * @returns {string | null}
+ */
+export function sizeLine(marker, info, constants) {
+  const body = marker.id === 'home:earth' ? 'earth' : marker.id.startsWith('body:') ? marker.id.slice(5) : null;
+  if (body) {
+    const km = body === 'sun' ? constants?.sun_radius_km : body === 'earth' ? constants?.earth_radius_km
+      : body === 'moon' ? constants?.moon_radius_km : constants?.planet_radius_km?.[body];
+    return typeof km === 'number' && Number.isFinite(km) && km > 0 ? `Radius: ${group(km)} km` : null;
+  }
+  const ok = (/** @type {unknown} */ x) => typeof x === 'number' && Number.isFinite(x) && x > 0;
+  if (ok(info?.rhalf_arcmin)) return `Size on the sky: half its light lies within ${plural(info.rhalf_arcmin, 'arcminute')} of its centre`;
+  if (ok(info?.r25_arcmin)) return `Size on the sky: its disc reaches ${plural(info.r25_arcmin, 'arcminute')} from its centre`;
+  return null;
 }

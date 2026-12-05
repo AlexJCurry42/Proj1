@@ -43,7 +43,7 @@ import { computeSunPosition } from '../planets.js';
 import { raDecToVec } from '../astro.js';
 import { cachedObserver } from '../observer.js';
 import { createRenderer } from './gl.js';
-import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan, earthButton, atEarthView, diveTarget } from './camera.js';
+import { createCamera, createNavigator, project, sizePx, metresPerPx, VIEWS, openingPlan, poseFor, openingLine, landingPlan, earthButton, atEarthView, diveTarget, flyHereShown } from './camera.js';
 import { createScene, POINT_LAYERS, SCENE_JSON_LAYERS, SCENE_OTHER_LAYERS, SPACECRAFT } from './scene.js';
 import { detectTier, lowerTier, createGovernor, refineWanted, BUDGETS } from './tiers.js';
 import { AU_M, EARTH_RADIUS_M } from './units.js';
@@ -97,8 +97,8 @@ let sliceBtn = null, realOnlyBtn = null;
 let legend = null, exitBtn = null, infoBtn = null, homeBtn = null, readout = null, simulatedNote = null, dataNote = null, solarNote = null;
 let webNote = null, galaxyNote = null;
 // The card of a tapped thing (decision 17): its panel, its parts, what it is about, and the marker it was opened from by key.
-let card = null, cardTitle = null, cardBody = null, cardSky = null;
-/** @type {{id: string, posM: number[]} | null} */
+let card = null, cardTitle = null, cardBody = null, cardSky = null, cardFly = null;
+/** The card's thing, where it is, and the view its flight ends on ("Fly here" flies there again). @type {{id: string, posM: number[], to: {focus: number[], logD: number}} | null} */
 let cardOf = null;
 /** @type {HTMLElement | null} */
 let cardOpener = null;
@@ -136,10 +136,12 @@ let madeInert = [];
 const objectSets = new Map();
 /** @type {Map<string, string[]>} */
 const otherNames = new Map();
-/** The cards' facts from the JSON layers' items, by id (kind, measured redshift, how the distance was found). @type {Map<string, any>} */
+/** The cards' facts from the JSON layers' items, by id (kind, measured redshift, how the distance was found, which surveys, size). @type {Map<string, any>} */
 const itemInfo = new Map();
 /** meta.json's accuracy line per layer, once it has loaded. @type {Record<string, string> | null} */
 let metaAccuracy = null;
+/** meta.json itself, once it has loaded: its files' credits and its constants give the card's "Measured by" and size lines. @type {any} */
+let metaManifest = null;
 /** @type {import('./camera.js').SkyHandoff | null} */
 let openedFrom = null;
 /** @type {import('./camera.js').OpeningPlan | null} */
@@ -266,11 +268,14 @@ function buildCard() {
   cardBody = Object.assign(document.createElement('div'), { id: 'universe-card-body' });
   cardSky = Object.assign(document.createElement('button'), { type: 'button', className: 'glass-btn card-sky', textContent: 'See it in the sky' });
   cardSky.addEventListener('click', seeInSky);
+  // "Fly here" (ENGINE-DESIGN 6.4): back to the thing once the view has left it; hidden while there.
+  cardFly = Object.assign(document.createElement('button'), { type: 'button', className: 'glass-btn card-fly', textContent: 'Fly here', hidden: true });
+  cardFly.addEventListener('click', flyHere);
   const close = Object.assign(document.createElement('button'), { type: 'button', className: 'legend-close', innerHTML: ICON_X });
   close.setAttribute('aria-label', 'Close the card');
   close.addEventListener('click', () => closeCard());
   const actions = Object.assign(document.createElement('div'), { className: 'card-actions' });
-  actions.append(cardSky);
+  actions.append(cardFly, cardSky);
   card.append(cardTitle, cardBody, actions, close);
   makeDismissable(card, () => closeCard());
 }
@@ -282,9 +287,8 @@ function openCard(marker) {
   if (!active) return;
   const o = marker.origin === 'geocentre' ? [0, 0, 0] : sunM;
   const posM = [o[0] + marker.posM[0], o[1] + marker.posM[1], o[2] + marker.posM[2]];
-  const c = objectCard(marker, itemInfo.get(marker.id) ?? null, { posM, cosmology, accuracy: metaAccuracy });
+  const c = objectCard(marker, itemInfo.get(marker.id) ?? null, { posM, cosmology, accuracy: metaAccuracy, manifest: metaManifest });
   if (legendOpen()) hideLegend();
-  cardOf = { id: marker.id, posM };
   const active0 = document.activeElement;
   cardOpener = active0 instanceof HTMLElement && active0.closest('#universe-marks') ? active0 : null;
   cardTitle.textContent = c.title;
@@ -292,15 +296,40 @@ function openCard(marker) {
   const status = line(c.statusLine, 'card-status');
   status.dataset.status = c.status;
   cardBody.replaceChildren(line(c.what, 'card-what'), ...c.distance.map((t) => line(t, 'card-distance')),
-    ...(c.redshift ? [line(c.redshift, 'card-distance')] : []), status, ...(c.accuracy ? [line(c.accuracy, 'card-accuracy')] : []));
+    ...(c.redshift ? [line(c.redshift, 'card-distance')] : []), ...(c.size ? [line(c.size, 'card-size')] : []),
+    ...(c.measuredBy ? [line(c.measuredBy, 'card-measured-by')] : []),
+    status, ...(c.accuracy ? [line(c.accuracy, 'card-accuracy')] : []));
   cardSky.hidden = !c.inSky;
   card.style.transform = '';
   card.style.opacity = '';
   card.style.display = 'block';
   document.body.classList.add('universe-card-open');
   flights.flyTo({ focus: posM, ...(marker.radiusM ? { logD: Math.log10(marker.radiusM * CARD_FRAME_RADII) } : {}) });
+  // The view the flight ends on, as the navigator holds it (with Animations off it is already there).
+  const to = flights.target() ?? camera.view();
+  cardOf = { id: marker.id, posM, to: { focus: [...(to.focus ?? posM)], logD: to.logD ?? camera.view().logD } };
+  showFlyHere(camera.view());
   invalidate();
   card.focus({ preventScroll: true });
+}
+
+/** "Fly here" while the camera is away from the card's view (camera.js flyHereShown); each drawn frame asks. @param {import('../types/map-engine.js').View} view */
+function showFlyHere(view) {
+  const shown = cardOpen() && flyHereShown(view, cardOf?.to ?? null, flights.target());
+  if (cardFly.hidden !== !shown) {
+    // Focus on the button as it goes stays in the card.
+    if (!shown && document.activeElement === cardFly) card.focus({ preventScroll: true });
+    cardFly.hidden = !shown;
+  }
+}
+
+/** "Fly here": the card's own flight again, from wherever the camera now is. */
+function flyHere() {
+  if (!cardOf || !active) return;
+  noteExploring();
+  flights.flyTo(cardOf.to);
+  showFlyHere(camera.view());
+  invalidate();
 }
 
 /** Close the card; focus that was in it goes back to the name it was opened from. */
@@ -527,6 +556,7 @@ async function startData() {
   if (renderer !== mine) return;   // the session ended while meta.json was in flight
   try { cosmology = createCosmology(meta.distance_table); } catch (err) { cosmology = null; }
   metaAccuracy = meta.accuracy && typeof meta.accuracy === 'object' ? /** @type {Record<string, string>} */ (meta.accuracy) : null;
+  metaManifest = meta;
   const order = [...POINT_LAYERS, ...SCENE_JSON_LAYERS, ...SCENE_OTHER_LAYERS, ...MARKER_LAYERS];
   const wanted = new Set(order);
   const { jobs } = planFiles(meta, { metaUrl, tier, layerOrder: order });
@@ -555,7 +585,8 @@ async function startData() {
       for (const it of data?.items || []) {
         if (!it || typeof it.id !== 'string') continue;
         otherNames.set(it.id, [it.name, ...(it.names || [])].filter((n) => typeof n === 'string'));
-        itemInfo.set(it.id, { kind: it.kind, z: it.z, z_kind: it.z_kind, dist_method: it.dist_method, status: it.status });
+        itemInfo.set(it.id, { kind: it.kind, z: it.z, z_kind: it.z_kind, dist_method: it.dist_method, status: it.status,
+          catalogs: it.catalogs, lvdb_key: it.lvdb_key, rc3_name: it.rc3_name, rhalf_arcmin: it.rhalf_arcmin, r25_arcmin: it.r25_arcmin, record: it.record, as_of: it.as_of });
       }
       setMarks(job.layer, scene.addJson(job.layer, data) ?? markersFromEnvelope(job.layer, data));
       if (job.layer === SPACECRAFT) updateSun();
@@ -785,6 +816,7 @@ function frame() {
     showReadout(lastFs);
     showLadder(lastFs.logD);
     showEarthButton(v);
+    showFlyHere(v);
   }
   if (dirty) raf = requestAnimationFrame(frame);
   else lastFrameMs = 0;
@@ -1075,7 +1107,7 @@ export function universeDebug() {
     dissolve: dissolve ? { to: dissolve.to, map: Number(canvas?.style.opacity), mid: dissolve.mid } : null,
     ladder: { current: ladderCurrent, flying: flights.flying(), target: flights.target()?.logD ?? null },
     earthButton: homeBtn ? { action: homeBtn.dataset.action ?? '', label: homeBtn.textContent, aria: homeBtn.getAttribute('aria-label') ?? '' } : null,
-    card: { open: cardOpen(), id: cardOf?.id ?? null, title: cardTitle?.textContent ?? '', text: cardBody?.textContent ?? '', sky: !!cardSky && !cardSky.hidden },
+    card: { open: cardOpen(), id: cardOf?.id ?? null, title: cardTitle?.textContent ?? '', text: cardBody?.textContent ?? '', sky: !!cardSky && !cardSky.hidden, fly: !!cardFly && !cardFly.hidden },
     marks: marks ? marks.shown() : [],
     pointSizeRange: renderer ? [...renderer.gl.getParameter(renderer.gl.ALIASED_POINT_SIZE_RANGE)] : null,
     ...stats
