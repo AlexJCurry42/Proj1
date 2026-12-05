@@ -29,8 +29,7 @@ Updated: 5 December 2026 (chat 3). Development: `claude/universe-map-v119` (**v1
    runner; check users of radiusKm now that globes are drawn flattened (equatorial radius is the unit).
 2. MILKY WAY SECOND PASS (owner 5 Dec, on v143: "certainly an improvement", but): fill and real data must be
    SEAMLESS (no separate brown patch near the Sun), and the disc filled until it looks like artists' renditions
-   (glowing arms, warm bar and core, blue outer arms, pink knots, dust); simulated parts stay flagged.
-   v143 notes: gain 8 on simulated light; phone budget and GPU frame time unchecked.
+   (glowing arms, warm bar and core, blue outer arms, pink knots, dust); flagged. Phone budget unchecked.
 3. Bodies item 4 (tile stream + GPU cache), then 5 (first sharp Earth/Moon in the app), then 14, 7-13.
 4. MOONS (owner 5 Dec): large round moons with global maps, gaps filled and flagged, orbits at the app clock.
 5. v140 governor null guard (mode.js; NOT reproduced locally, confirm on CI WebKit). Lift-off flight; sky ->
