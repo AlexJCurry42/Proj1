@@ -7,8 +7,8 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v135**). Li
   deployed v134: PASSED. Owner approved the looks of belt, ladder, dissolve, card, Earth button (4 Dec).
 - Development v135 = v134 + card extras (Measured by, size, Fly here), map-scenario flake fixes (tests only),
   `galaxy.py --skip m31`, landmarks test follows the manifest. Not live; a live push needs the owner's word.
-- Engineer out: sky-engine WebKit crash (branch eng/wkfix): try a bypass, then class the two missed crash
-  wordings in CRASH_RE (retry once). Cause is inside Aladin's wasm (`webclient_update`), not our code.
+- NOT FINISHED: sky-engine WebKit crash; partial patch in docs/handoff/wip/, brief in docs/handoff/NEXT-CHAT.md.
+  Cause is inside Aladin's wasm (`webclient_update`), not our code. Chat closed 5 Dec: next manager starts there.
 - Engineers' commits are refused by the permission check; owner's standing word (5 Dec): the manager reviews
   the diff and commits it on development, and tells the owner each time.
 
@@ -19,7 +19,7 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v135**). Li
   Andromeda (PHAT at datalab.noirlab.edu timed out twice; respected) is on the backlog.
 
 ## Next items, in order (owner's choice; two engineers at a time)
-1. Read Checks on the v135 tip (`b322c20` or later); merge eng/wkfix when it hands back.
+1. Read Checks on the v135 tip (`b322c20` or later); then the WebKit crash item, then a first look at the real Milky Way stars.
 2. Governor scenario on WebKit "Spread syntax … null": `universeDebug().pointSizeRange` (js/universe/mode.js)
    spreads a null `gl.getParameter()` after a lost context. Small.
 3. Full lift-off flight (2.5 s from 100 m, over-pull, pinch to land): needs View fovDeg, eye to 10 m,

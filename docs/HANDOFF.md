@@ -17,13 +17,17 @@ Written by the project-manager session when the owner moved to a new chat. Read 
 (the governing specification) and `docs/ROADMAP-IMPLEMENTATION.md` (the progress ledger, 297 rows).
 
 ## 1. Where the two branches stand
-> **4 December 2026, evening: sections 1 to 3 below are history. `docs/STATUS.md` is the truth.** Live is v124
-> (`8c217a5`); the release candidate is `8525100` (v125, green); development is v131. No patches are paused.
-> Quirks learned today: run one browser suite at a time per worktree (two at once delete each other's
-> engine-test.html); do not set `UNIVERSE_DATA_DIR` for the whole 'universe map' filter (the galaxy fixture
-> breaks the Local Group scenario); every merge of shipped code needs a VERSION bump in sw.js and
-> js/version.js plus `node tools/shell-lock.mjs`; a push cancels the queued Checks run, so batch pushes;
-> a failed universe-build run uploads nothing, so `reuse_runs` cannot reuse it.
+> **5 December 2026: sections 1 to 3 below are history. `docs/STATUS.md` is the truth; the next manager's
+> opening brief is `docs/handoff/NEXT-CHAT.md`.** Live is v134 (`2af8646`); development is v135. Quirks learned:
+> run one browser suite at a time per worktree (two at once delete each other's engine-test.html); do not set
+> `UNIVERSE_DATA_DIR` for the whole 'universe map' filter (the galaxy fixture breaks the Local Group scenario);
+> every merge of shipped code needs a VERSION bump in sw.js and js/version.js plus `node tools/shell-lock.mjs`;
+> a push cancels the queued Checks run, so batch pushes and read Checks only on the final tip; a failed
+> universe-build run uploads nothing, so `reuse_runs` cannot reuse it; a publish run commits to the branch, so
+> pull before the next push; engineers' `git commit` is refused by the permission check (the owner's standing
+> word: the manager reviews the diff, commits it, and says so); engineers' worktrees die with the session, so
+> unfinished work is saved as a patch under `docs/handoff/wip/`; dispatch the live check only after "pages build
+> and deployment" has completed.
 
 - **Live** = `claude/deep-sky-atlas-81s2ak` (default branch; GitHub Pages deploys every push): commit
   `427b922`, **v123**. The map of the universe is on it only behind the development switch `?universe=1`.
