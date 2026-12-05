@@ -31,7 +31,8 @@ and prints the tile count and bytes per level.
   python tools/universe/builders/bodytiles.py --body moon --max-level 3
   python tools/universe/builders/bodytiles.py --body moon --aux --aux-max-level 3 --elevation-sha1 HEX   # + relief
   python tools/universe/builders/bodytiles.py --body earth --earthx     # + night lights, water (bodyearthx.py)
-  python tools/universe/builders/bodytiles.py --body earth --clouds     # + clouds (bodyclouds.py)
+  python tools/universe/builders/bodytiles.py --body earth --clouds     # + clouds (bodyclouds.py; GIBS, derived)
+  python tools/universe/builders/bodytiles.py --body earth --earthx --clouds --clouds-date 2025-06-21   # until pinned
   python tools/universe/builders/bodytiles.py --from-file pic.png --name test   # a local equirectangular picture
 
 Planet maps (PLANET_MAPS, BODIES-PLAN items 11 and 12: mercury, venus (radar), venusclouds, mars, jupiter, saturn,
@@ -1068,6 +1069,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --from-file: a local mask of simulated lights and water (white = simulated)")
     parser.add_argument("--clouds", nargs="?", const=True, default=None, metavar="PICTURE",
                         help="also build Earth's clouds channel (bodyclouds.py); with --from-file, a local cloud picture")
+    parser.add_argument("--clouds-date", default=None,
+                        help="the GIBS UTC day (YYYY-MM-DD) until pinned in bodyclouds.CLOUDS (not publishable); "
+                             "with --from-file, the date written")
+    parser.add_argument("--clouds-layer", default=None, help="the GIBS true-colour layer, until pinned")
+    parser.add_argument("--clouds-truecolour", action="store_true",
+                        help="with --from-file: the --clouds picture is a true-colour mosaic; derive the cover")
+    parser.add_argument("--clouds-previous", type=Path, default=None,
+                        help="with --from-file --clouds-truecolour: the previous day's mosaic (fills gaps)")
     args = parser.parse_args(argv)
     if args.probe:
         if args.body in ("earth", "moon"):
@@ -1116,7 +1125,9 @@ def main(argv: list[str] | None = None) -> int:
             sheets.append(f"{body}_earthx_contact.png")
         if args.clouds:
             from tools.universe.builders import bodyclouds  # noqa: PLC0415
-            sheets.append(bodyclouds.build(args.clouds, body, out, Report, from_file=bool(args.from_file)))
+            sheets.append(bodyclouds.build(args.clouds, body, out, Report, from_file=bool(args.from_file), colour=img,
+                                           date=args.clouds_date, layer=args.clouds_layer,
+                                           truecolour=args.clouds_truecolour, previous=args.clouds_previous))
         del img
         if args.aux:
             from tools.universe.builders import bodyrelief  # noqa: PLC0415

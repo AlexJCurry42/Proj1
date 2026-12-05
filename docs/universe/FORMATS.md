@@ -137,6 +137,12 @@ add `healpix_order` and `region` to their entries (section 2a).
 The image layers (earth_color, moon_color) are equirectangular JPEG or PNG, 2:1, centred on
 longitude 0, top row north; the Moon's longitude 0 is the mean sub-Earth point (built by
 tools/universe/builders/globes.py, which names them in `images` of its manifest fragment).
+The image layer `sun_disc` (tools/universe/builders/sundisc.py; js/universe/sun.js parseSunDisc) is ONE real
+full-disc picture of the Sun (SDO HMI continuum, limb-darkened as measured, grey JPEG, at most 2048 px, solar
+north up, outside 1.02 radii black). Its entry adds `date` (ISO 8601 UTC, YYYY-MM-DDTHH:MM:SSZ, when it was
+taken) and `disc` {cx, cy, r}: the disc's centre as shares of the width and height from the top-left corner
+(pixel i spans [i, i+1)) and its radius as a share of the width (contract.IMAGE_EXTRA_KEYS; the fragment's
+`images` entry carries them and gather keeps them).
 Apply the equal-fraction rule only to web_real and web_fill; every web_fill tier boundary is
 also a web_real tier boundary. Both are written at the edges 0, .01, .05, .10, .20, .30, .40, .70, 1.0
 (contract.WEB_TIER_EDGES); the fill stops at 0.10.
@@ -267,7 +273,13 @@ source picture's grey value taken as opacity (NASA's Blue Marble cloud mosaic is
 made to be laid over the surface map), area-averaged; levels below the top are 2 x 2 box averages. Not a
 measured optical depth. `date` (YYYY, YYYY-MM or YYYY-MM-DD) is the snapshot's date as the source states
 it; the app draws the clouds where they are at that date and, flagged simulated, turns the layer slowly
-about the axis with the app clock ("Real data only" stops it). Unknown channels are ignored by readers.
+about the axis with the app clock ("Real data only" stops it). A cover DERIVED from a true-colour daily
+mosaic (NASA GIBS; bodyclouds.COVER_RULE, bright and colourless pixels) says `derived: true`, `rule`,
+`fill_rule`, `ice_rule`, `fill_date` (gaps filled from the day before, or null), `nodata_percent`,
+`filled_percent`, `ice_masked_percent` (of the sphere's area; no data and the ice sheets are left clear),
+`cover_where_seen`; its `snapshot` says it is a mosaic of one UTC day's passes, not one instant, and its
+source carries `layer`, `mosaic_sha1` (of the decoded mosaic, for the record: GIBS may reprocess, a change is a
+build warning) and `reprocessing`. Unknown channels are ignored by readers.
 There are no per-tile checksums in the index; meta.json carries the index's sha256 and one digest
 over every tile (`tiles_sha256`, above).
 

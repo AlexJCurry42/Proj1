@@ -33,6 +33,10 @@ they were written, and every stamped file is decoded again here. OUT also
 gets the fragment OUT/<build>/manifest-gathered.json, for assemble, and
 OUT/extras/ (this run's builder side files: logs, reports; never published).
 
+An image (earth_color, moon_color, saturn_color, sun_disc) is a layer file only when a fragment of its run names
+it in `images` with its layer, licence and credits, and for sun_disc its date and disc (contract.IMAGE_EXTRA_KEYS),
+which travel with it into meta.json.
+
 A tiles1 layer (earth_tiles, moon_tiles, the planet maps mercury_tiles ...
 pluto_tiles, venusclouds_tiles; contract.LAYERS; FORMATS.md 6) is a whole body
 folder, not a file: the published build names it in meta.json's `tiles`
@@ -57,7 +61,7 @@ from pathlib import Path
 from . import jsonlayer, meta, sbf, tiles1, upc
 from ._container import FormatError, pack_header, unpack_header
 from .assemble import _is_fragment, _is_layer_file
-from .contract import BUILD_RE, LAYERS
+from .contract import BUILD_RE, LAYERS, image_info_keys
 
 # The cap on everything one build publishes under universe/ (data files and body tile folders; BODIES-PLAN:
 # "capped at about 300 MB in all"). A build over it stops here, naming its largest tile folders.
@@ -103,7 +107,7 @@ def _image_info(entry: dict):
     """What an image cannot say itself, from its manifest entry."""
     if entry['format'] != 'image':
         return None
-    return {k: entry[k] for k in ('layer', 'license', 'credit_ids')}
+    return {k: entry[k] for k in image_info_keys(entry['layer']) if k in entry}
 
 
 # ------------------------------------------------------------ sources ------
@@ -154,7 +158,8 @@ def _scan(source: Source, allowed) -> Source:
         if _is_fragment(path):
             continue
         if path.suffix in ('.jpg', '.png') and path.name in images and _is_layer_file(path):
-            info = {k: images[path.name][k] for k in ('layer', 'license', 'credit_ids')}
+            given = images[path.name]
+            info = {k: given[k] for k in image_info_keys(given['layer']) if k in given}
             if allowed is None or info['layer'] in allowed:
                 source.layers.setdefault(info['layer'], []).append((path, 'image', info))
         elif _is_layer_file(path) and path.suffix != '.jpg' and path.suffix != '.png':

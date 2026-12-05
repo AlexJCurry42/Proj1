@@ -30,13 +30,15 @@ The manifest entry of each file is read back from the file itself
 
 import hashlib
 import json
+import re
 import struct
 from pathlib import Path
 
 from . import MAX_FILE_BYTES, cosmo, frames, jsonlayer, sbf, tiles1, upc
 from ._container import (FormatError, canonical_json, is_int, is_number, need_bool, need_choice,
                          need_int, need_number, need_str, only_keys)
-from .contract import BUILD_RE, FILE_RE, FORMAT_BY_EXTENSION, STAMPED_PATH_RE, GALAXY_LAYERS, ID_RE, LAYERS, ORIGINS, UNITS
+from .contract import (BUILD_RE, FILE_RE, FORMAT_BY_EXTENSION, STAMPED_PATH_RE, GALAXY_LAYERS, ID_RE, IMAGE_EXTRA_KEYS,
+                       LAYERS, ORIGINS, UNITS)
 from .healpix import npix
 
 FORMAT = 1
@@ -138,7 +140,7 @@ def _image_size(data: bytes):
 def describe_file(path, image_info=None) -> tuple:
     """Read and fully check one file of a build. Returns (manifest entry,
     build id the file names, decoded object). image_info gives what an image
-    cannot carry itself: {'layer', 'license', 'credit_ids'}."""
+    cannot carry itself: {'layer', 'license', 'credit_ids'} (and contract.IMAGE_EXTRA_KEYS of its layer)."""
     path = Path(path)
     if not FILE_RE.fullmatch(path.name):
         raise FormatError(f'file name {path.name!r} is not lower-case name.(upc|bin|json|jpg|png)')
@@ -169,6 +171,10 @@ def describe_file(path, image_info=None) -> tuple:
              'license': image_info['license'], 'credit_ids': list(image_info['credit_ids']), 'build': None}
         entry.update(layer=image_info['layer'], tier=None, fraction=None, count=None)
         extra = {'width': width, 'height': height, 'media_type': media}
+        for key in IMAGE_EXTRA_KEYS.get(image_info['layer'], ()):    # e.g. sun_disc: date, disc
+            if key not in image_info:
+                raise FormatError(f'{path.name}: a {image_info["layer"]} image needs its {key} passed in')
+            extra[key] = image_info[key]
     entry.update(unit=h['unit'], origin=h['origin'], simulated=h['simulated'], bytes=len(data),
                  sha256=hashlib.sha256(data).hexdigest(), license=h['license'],
                  credit_ids=list(h['credit_ids']))
@@ -303,7 +309,8 @@ def _check_file(e, i):
     need_choice(e.get('format'), tuple(FILE_KEYS_BY_FORMAT), f'{what}.format')
     fmt = e['format']
     by_region = e.get('layer') in LAYERS and LAYERS[e['layer']].tiering == 'regions'
-    only_keys(e, FILE_KEYS + FILE_KEYS_BY_FORMAT[fmt] + (REGION_KEYS if by_region else ()), (), what)
+    picture_keys = IMAGE_EXTRA_KEYS.get(e.get('layer'), ()) if fmt == 'image' else ()
+    only_keys(e, FILE_KEYS + FILE_KEYS_BY_FORMAT[fmt] + (REGION_KEYS if by_region else ()) + picture_keys, (), what)
     what = f'files[{i}] ({e["id"]})'
     need_str(e['id'], f'{what}.id', ID_RE)
     need_str(e['path'], f'{what}.path')
@@ -332,6 +339,8 @@ def _check_file(e, i):
         need_int(e['width'], f'{what}.width', 1)
         need_int(e['height'], f'{what}.height', 1)
         need_choice(e['media_type'], ('image/jpeg', 'image/png'), f'{what}.media_type')
+        if 'disc' in picture_keys:
+            _check_disc_picture(e, what)
     else:
         need_int(e['count'], f'{what}.count', 1)
     if fmt == 'upc1':
@@ -340,6 +349,23 @@ def _check_file(e, i):
         _need_sha(e['decoded_sha256'], f'{what}.decoded_sha256')
     elif e['tier'] is not None or e['fraction'] is not None:
         raise FormatError(f'{what}: only UPC1 files have a tier and fraction')
+
+
+ISO_UTC_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z')
+
+
+def _check_disc_picture(e, what):
+    """A full-disc picture's `date` (ISO 8601 UTC) and `disc` {cx, cy, r}: the centre as shares of the width and
+    height (0..1, from the top-left corner), the radius as a share of the width (0..0.5]; js/universe/sun.js
+    parseSunDisc draws nothing from an entry that fails these."""
+    need_str(e['date'], f'{what}.date', ISO_UTC_RE)
+    d = e['disc']
+    if not isinstance(d, dict):
+        raise FormatError(f'{what}.disc must be an object')
+    only_keys(d, ('cx', 'cy', 'r'), (), f'{what}.disc')
+    for k, lo, hi in (('cx', 0, 1), ('cy', 0, 1), ('r', 0, 0.5)):
+        if not is_number(d[k]) or not (lo < d[k] < hi or (k == 'r' and d[k] == hi)):
+            raise FormatError(f'{what}.disc.{k} must be a number in ({lo}, {hi}{"]" if k == "r" else ")"}')
 
 
 def _check_tiles_entry(e, i):

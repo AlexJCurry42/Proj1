@@ -55,6 +55,8 @@ LAYERS = {layer.id: layer for layer in (
     Layer('earth_color',    'image', None,  'geocentre',   False, None,       True),
     Layer('moon_color',     'image', None,  'geocentre',   False, None,       False),
     Layer('saturn_color',   'image', None,  'geocentre',   False, None,       False),
+    # the Sun's real full-disc picture of one date (builders/sundisc.py; js/universe/sun.js SUN_DISC_LAYER)
+    Layer('sun_disc',       'image', None,  'heliocentre', False, None,       False),
     # tiles1 body folders (FORMATS.md 6): named in meta.json's `tiles` list, never in `files`;
     # published at universe/tiles/<body>/ (tiles1.py).
     Layer('earth_tiles',    'tiles1', None, 'geocentre',   False, None,       False),
@@ -83,6 +85,18 @@ LAYERS = {layer.id: layer for layer in (
 )}
 
 FORMAT_BY_EXTENSION = {'upc': 'upc1', 'bin': 'sbf1', 'json': 'json', 'jpg': 'image', 'png': 'image'}
+
+# What an image cannot say itself, handed over by its builder's fragment (`images`) and kept in its meta.json
+# entry: every image its layer, licence and credits; some layers more (FORMATS.md 4). The Sun's full-disc
+# picture: `date` (ISO 8601 UTC, when it was taken) and `disc` {cx, cy, r} (the disc's centre as shares of the
+# picture's width and height from its top-left corner, its radius as a share of the width), which
+# js/universe/sun.js parseSunDisc reads.
+IMAGE_INFO_KEYS = ('layer', 'license', 'credit_ids')
+IMAGE_EXTRA_KEYS = {'sun_disc': ('date', 'disc')}
+
+
+def image_info_keys(layer: str) -> tuple:
+    return IMAGE_INFO_KEYS + IMAGE_EXTRA_KEYS.get(layer, ())
 
 
 # ------------------------------------------------ the galaxy-model layers --
