@@ -32,6 +32,16 @@ and prints the tile count and bytes per level.
   python tools/universe/builders/bodytiles.py --body moon --aux --aux-max-level 3 --elevation-sha1 HEX   # + relief
   python tools/universe/builders/bodytiles.py --body earth --earthx     # + night lights, water (bodyearthx.py)
   python tools/universe/builders/bodytiles.py --from-file pic.png --name test   # a local equirectangular picture
+
+Planet maps (PLANET_MAPS, BODIES-PLAN items 11 and 12: mercury, venus (radar), venusclouds, mars, jupiter, saturn,
+uranus, neptune, pluto; sun listed for the probe only): candidates on Commons, each pinned by a person from a probe
+(sha1, longitude and latitude conventions); per-body level cap and byte budget; holes (black or a stated fill)
+measured and reported as "unimaged: N%", never painted. See the PLANET MAPS section.
+  python tools/universe/builders/bodytiles.py --probe --body all            # every candidate and search (network)
+  python tools/universe/builders/bodytiles.py --body mars                   # needs a pinned candidate
+  python tools/universe/builders/bodytiles.py --body mars --sha1 HEX --pick 0
+      --longitude east_centre_0 --latitude planetocentric                 # until pinned (not publishable)
+  python tools/universe/builders/bodytiles.py --from-file map.png --name pluto --fill 128,128,128
 """
 
 from __future__ import annotations
@@ -58,6 +68,8 @@ FRAMES = {
     "earth": "Earth body-fixed (ITRF-like): longitude 0 Greenwich, east positive; +Z the north pole",
     "moon": "Moon body-fixed (mean Earth / polar axis): longitude 0 the mean sub-Earth point, east positive; "
             "+Z the north pole",
+    "venusclouds": "Venus body-fixed (IAU) axes; the cloud tops super-rotate, so their longitudes hold only for "
+                   "the source's moment",
 }
 RESERVED_CHANNELS = ("aux", "earthx", "clouds")
 
@@ -342,8 +354,11 @@ def contact_sheet(faces: list[np.ndarray]):
 # ---------------------------------------------------------------- the build
 
 def tile_body(img: np.ndarray, body: str, out: Path, *, max_level: int | None, source: dict,
-              log=print) -> dict:
-    """Cut one equirectangular uint8 (H, W, 3) picture into out/<body>/; returns the index."""
+              log=print, nodata: np.ndarray | None = None, coverage: dict | None = None) -> dict:
+    """Cut one equirectangular uint8 (H, W, 3) picture into out/<body>/; returns the index. nodata: an
+    optional uint8 (H, W, 1) mask, 255 where the source has no data (unimaged_mask); the colour is cut as it
+    is (nothing painted) and channel color gets `unimaged_fraction`, per tile, like `simulated_fraction`.
+    coverage: written as the index's `coverage` (what the source covers, and the unimaged share)."""
     h, w = img.shape[:2]
     auto = top_level(w, h)
     top = auto if max_level is None else max(0, min(auto, max_level))
@@ -352,12 +367,26 @@ def tile_body(img: np.ndarray, body: str, out: Path, *, max_level: int | None, s
     mips = build_mips(img)
     faces = [render_face(mips, f, face_px(top)) for f in range(6)]
     del mips
+    holes = None
+    if nodata is not None:
+        hm = build_mips(nodata)
+        holes = [render_face(hm, f, face_px(top)) for f in range(6)]
+        del hm
+    unimaged = {}
     root = out / body
     levels = {}
     contact_written = False
     for level in range(top, -1, -1):
         if level < top:
             faces = [halve(f) for f in faces]
+            holes = [halve(f) for f in holes] if holes is not None else None
+        if holes is not None:
+            t = 1 << level
+            frac = np.zeros(6 * t * t, np.uint8)
+            for f, hf in enumerate(holes):
+                per = hf[..., 0].reshape(t, INNER, t, INNER).mean((1, 3))      # [y, x], 0..255
+                frac[f * t * t:(f + 1) * t * t] = np.clip(np.rint(per), 0, 255).astype(np.uint8).ravel()
+            unimaged[level] = frac
         if level == min(CONTACT_LEVEL, top) and not contact_written:
             contact_sheet(faces).save(out / f"{body}_contact.png", optimize=True)
             contact_written = True
@@ -405,6 +434,12 @@ def tile_body(img: np.ndarray, body: str, out: Path, *, max_level: int | None, s
             },
         },
     }
+    if holes is not None:
+        index["channels"]["color"]["unimaged_fraction"] = (
+            {str(k): base64.b64encode(unimaged[k].tobytes()).decode("ascii") for k in order}
+            if any(int(v.max()) > 0 for v in unimaged.values()) else None)
+    if coverage is not None:
+        index["coverage"] = coverage
     root.mkdir(parents=True, exist_ok=True)
     (root / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return index
@@ -508,12 +543,467 @@ def fetch_chosen(layer: str, report) -> tuple[bytes, dict]:
     return data, source
 
 
+# ---------------------------------------------------------------- planet maps (BODIES-PLAN items 11 and 12)
+#
+# Mercury, Venus (radar surface; cloud tops as the separate folder `venusclouds`), Mars, Jupiter, Saturn, Uranus,
+# Neptune, Pluto and the Sun: global equirectangular maps from NASA/USGS/JPL missions, taken from Wikimedia Commons
+# (NASA hosts are unreachable from runners). EVERY title below is a guess until a probe shows it (`--probe`), and
+# every sha1, longitude and latitude convention is "to verify": a person reads a probe and pins one candidate per
+# body by filling in its sha1 (40 hex), "longitude" (a globes.LONGITUDES key) and "latitude" ("planetocentric" or
+# "planetographic"). Until then a body is refused, unless --sha1 is given (then index.json says "pinned": false
+# and the body gets no manifest fragment: not publishable, as Earth's lights given on the command line).
+# Never listed: Bjorn Jonsson's maps and any other artist's map (not free). A source's unimaged areas (black, or a
+# stated flat fill colour) are measured and reported ("unimaged: N%" in the log, `coverage` in index.json, per tile
+# `unimaged_fraction`), never painted here.
+#
+# Budget (universe/ is capped at about 300 MB; it held ~178 MB on 5 Dec 2026, so ~100 MB for these): level 4
+# (2,046 tiles, ~20-25 MB at the Moon's density) for Mercury and Mars, level 3 (510 tiles, ~4-8 MB) for the rest;
+# a body over its byte budget is cut again one level lower. Sum of the budgets: 2 x 25 + 7 x 6 = 92 MB (Mercury,
+# Mars; Venus, Venus's clouds, Jupiter, Saturn, Uranus, Neptune, Pluto; the Sun is never cut from a disc).
+
+MAP_LICENSE = ("U.S. Government work (NASA/JPL/USGS); public domain, credit requested. Wikimedia Commons states "
+               "'Public domain' (checked per file by the build)")
+MAP_COMMONS_LICENCE = "Public domain"
+TO_VERIFY = "to verify"
+LATITUDES = ("planetocentric", "planetographic")
+NODATA_BLACK = 6        # a pixel is unimaged black when its brightest channel is <= this (JPEG noise above 0)
+NODATA_FILL_TOL = 3     # a pixel matches a stated flat fill colour within this, per channel
+NODATA_BLOCK = 8        # ... and only inside an 8 x 8 block that is at least 90% such pixels (not a dark crater)
+REFUSALS = ("HTTP 403", "HTTP 429", "HTTP 503")
+BUDGET_L4 = 25_000_000
+BUDGET_L3 = 6_000_000
+
+
+def _cand(title: str, *, coverage: str, longitude: str = TO_VERIFY, latitude: str = TO_VERIFY, note: str = "") -> dict:
+    """One candidate file: the title is a guess until the probe finds it; sha1 and conventions are to verify."""
+    return {"title": title, "sha1": TO_VERIFY, "licence_expected": MAP_COMMONS_LICENCE, "longitude": longitude,
+            "latitude": latitude, "coverage": coverage, "note": note, "max_source_bytes": 400_000_000}
+
+
+def _credit(short: str, text: str) -> dict:
+    return {"short": short, "text": text, "url": None}    # url None: the build writes the Commons page it read
+
+
+PLANET_MAPS: dict[str, dict] = {
+    "mercury": {
+        "max_level": 4, "budget_bytes": BUDGET_L4, "radii_km": (2440.53, 2438.26), "build": True,
+        "credit_id": "nasa_messenger_mdis",
+        "credit": _credit("NASA/JHUAPL/CIW (MESSENGER)", "Mercury: NASA/Johns Hopkins University Applied Physics "
+                          "Laboratory/Carnegie Institution of Washington, MESSENGER MDIS global mosaic, via "
+                          "Wikimedia Commons."),
+        "accuracy": "A global mosaic from MESSENGER's cameras (2011-2015); brightness and colour as the mosaic was "
+                    "processed, not a single photograph.",
+        "candidates": [
+            _cand("File:Mercury MESSENGER MDIS Basemap Enhanced Color Global Mosaic.jpg",
+                  coverage="global (MESSENGER orbital mapping); poles to verify",
+                  note="USGS Astrogeology product; east-positive planetocentric per USGS, centre to verify"),
+            _cand("File:Mercury global map MESSENGER.jpg", coverage="global; to verify"),
+            _cand("File:Mercury MDIS global mosaic.jpg", coverage="global; to verify"),
+        ],
+        "searches": ["Mercury MESSENGER global mosaic", "Mercury MDIS basemap equirectangular",
+                     "Mercury global map MESSENGER", "Mercury enhanced color mosaic MESSENGER"],
+    },
+    "venus": {
+        # The SURFACE, by radar: the card says radar. The clouds (what an eye sees) are the folder venusclouds.
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (6051.8, 6051.8), "build": True, "label": "radar",
+        "credit_id": "nasa_magellan_sar",
+        "credit": _credit("NASA/JPL (Magellan radar)", "Venus surface: NASA/JPL, Magellan synthetic aperture radar "
+                          "global mosaic (radar brightness, not colour), via Wikimedia Commons."),
+        "accuracy": "Radar brightness from Magellan (1990-1994), not visible colour: Venus's surface cannot be seen "
+                    "through its clouds. Gaps in Magellan's coverage stay as they are in the mosaic.",
+        "candidates": [
+            _cand("File:Venus Magellan global mosaic.jpg", coverage="~98% of the surface (Magellan); gaps to verify"),
+            _cand("File:Magellan Venus global SAR mosaic.jpg", coverage="~98%; to verify"),
+            _cand("File:Venus - Magellan SAR mosaic.jpg", coverage="~98%; to verify"),
+        ],
+        "searches": ["Venus Magellan global mosaic", "Magellan SAR mosaic Venus equirectangular",
+                     "Venus radar map Magellan", "Venus surface map Magellan cylindrical"],
+    },
+    "venusclouds": {
+        # Venus's cloud tops (they super-rotate: not fixed to the surface). Built only if a real, free global
+        # cloud-top map exists (Akatsuki, Venus Express VMC, Pioneer Venus UV?); none is known by title.
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (6051.8, 6051.8), "build": True,
+        "credit_id": "venus_cloud_tops",
+        "credit": _credit("Venus cloud tops (TO VERIFY)", "Venus cloud tops: source TO VERIFY from a probe."),
+        "accuracy": "Venus's cloud tops at one moment; the clouds circle the planet in about four days, not with "
+                    "the surface. TO VERIFY with the chosen source.",
+        "candidates": [],       # none known by title: the searches look; a person reads the probe
+        "searches": ["Venus cloud tops global map", "Venus Akatsuki global map", "Venus ultraviolet cylindrical map",
+                     "Venus Express VMC cloud map", "Pioneer Venus cloud map"],
+    },
+    "mars": {
+        "max_level": 4, "budget_bytes": BUDGET_L4, "radii_km": (3396.19, 3376.20), "build": True,
+        "credit_id": "usgs_viking_mdim21",
+        "credit": _credit("NASA/USGS (Viking MDIM 2.1)", "Mars: NASA/USGS Astrogeology, Viking Orbiter Mars Digital "
+                          "Image Model 2.1 colour mosaic, via Wikimedia Commons."),
+        "accuracy": "A colour mosaic of Viking Orbiter pictures (1976-1980), colour-balanced by USGS; dust storms "
+                    "and seasons since have changed some albedo features.",
+        "candidates": [
+            _cand("File:Mars Viking MDIM21 ClrMosaic global 1024ppd.jpg", coverage="global; to verify",
+                  note="USGS 'Mars_Viking_MDIM21_ClrMosaic_global_232m'; east-positive planetocentric per USGS"),
+            _cand("File:Mars Viking MDIM21 ClrMosaic 1km.jpg", coverage="global; to verify"),
+            _cand("File:Mars Viking MDIM21 color mosaic.jpg", coverage="global; to verify"),
+        ],
+        "searches": ["Mars Viking MDIM 2.1 colour mosaic", "Mars Viking MDIM21 ClrMosaic",
+                     "Mars global color mosaic Viking", "Mars equirectangular map Viking"],
+    },
+    "jupiter": {
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (71492.0, 66854.0), "build": True,
+        "credit_id": "nasa_cassini_jupiter_pia07782",
+        "credit": _credit("NASA/JPL/SSI (Cassini)", "Jupiter: NASA/JPL/Space Science Institute, Cassini Imaging "
+                          "Science Subsystem cylindrical map of December 2000 (PIA07782), via Wikimedia Commons."),
+        "accuracy": "Cassini's cloud map of December 2000, made during its flyby; Jupiter's clouds change within "
+                    "days, and the map turns with System III, not with any cloud band.",
+        "candidates": [
+            _cand("File:PIA07782 Jupiter global map.jpg", coverage="about +/-80 degrees latitude; poles to verify",
+                  note="Cassini 2000 cylindrical map; planetographic latitude and west longitude likely, TO VERIFY"),
+            _cand("File:Jupiter cylindrical map Cassini.jpg", coverage="to verify"),
+            _cand("File:Map of Jupiter.jpg", coverage="to verify"),
+        ],
+        "searches": ["PIA07782", "Jupiter Cassini cylindrical map", "Jupiter global map Cassini 2000",
+                     "Jupiter map equirectangular"],
+    },
+    "saturn": {
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (60268.0, 54364.0), "build": True,
+        "credit_id": "nasa_cassini_iss_saturn",
+        "credit": _credit("NASA/JPL-Caltech/SSI (Cassini)", "Saturn: NASA/JPL-Caltech/Space Science Institute, "
+                          "Cassini Imaging Science Subsystem global map, via Wikimedia Commons."),
+        "accuracy": "A colour map from Cassini's cameras; it turns with System III, not with any cloud band.",
+        "candidates": [
+            _cand("File:Saturn global map Cassini.jpg", coverage="to verify (polar gaps likely)"),
+            _cand("File:PIA18438 Saturn map.jpg", coverage="to verify"),
+        ],
+        "searches": ["Saturn global map Cassini", "Saturn cylindrical map Cassini ISS",
+                     "Saturn map PIA Cassini Imaging Team", "Saturn equirectangular map Cassini"],
+    },
+    "uranus": {
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (25559.0, 24973.0), "build": True,
+        "credit_id": "nasa_voyager2_uranus",
+        "credit": _credit("NASA/JPL (Voyager 2)", "Uranus: NASA/JPL, Voyager 2 (1986) map, via Wikimedia Commons."),
+        "accuracy": "From Voyager 2's 1986 flyby: only the southern hemisphere was sunlit; the rest has no data.",
+        "candidates": [
+            _cand("File:Uranus Voyager 2 map.jpg", coverage="southern hemisphere only (1986 geometry); to verify"),
+        ],
+        "searches": ["Uranus Voyager 2 map", "Uranus global map Voyager", "Uranus cylindrical map"],
+    },
+    "neptune": {
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (24764.0, 24341.0), "build": True,
+        "credit_id": "nasa_voyager2_neptune",
+        "credit": _credit("NASA/JPL (Voyager 2)", "Neptune: NASA/JPL, Voyager 2 (1989) map, via Wikimedia Commons."),
+        "accuracy": "From Voyager 2's 1989 flyby; Neptune's storms have changed since (the Great Dark Spot is gone).",
+        "candidates": [
+            _cand("File:Neptune Voyager 2 map.jpg", coverage="to verify (northern high latitudes unseen)"),
+        ],
+        "searches": ["Neptune Voyager 2 map", "Neptune global map Voyager", "Neptune cylindrical map"],
+    },
+    "pluto": {
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (1188.3, 1188.3), "build": True,
+        "credit_id": "nasa_new_horizons_pluto",
+        "credit": _credit("NASA/JHUAPL/SwRI (New Horizons)", "Pluto: NASA/Johns Hopkins University Applied Physics "
+                          "Laboratory/Southwest Research Institute, New Horizons global mosaic, via Wikimedia Commons."),
+        "accuracy": "New Horizons' 2015 flyby: the encounter hemisphere is sharp, the far side coarse, and the south "
+                    "below about 30 degrees S was in darkness (no data).",
+        "candidates": [
+            _cand("File:Pluto New Horizons global mosaic.jpg", coverage="encounter hemisphere fine, far side coarse, "
+                  "south of ~30 S unimaged; to verify", note="pole convention TO VERIFY (IAU north vs right-hand rule)"),
+            _cand("File:Pluto global map New Horizons.jpg", coverage="to verify"),
+        ],
+        "searches": ["Pluto New Horizons global mosaic", "Pluto global map New Horizons", "Pluto equirectangular map"],
+    },
+    "sun": {
+        # A full-disc picture (SDO HMI continuum) is NOT a map: listed for a later item (the living Sun), never cut
+        # into tiles. Tiles only from a real synoptic (Carrington) map in equirectangular form, if a probe finds one
+        # (many synoptic maps are in sine latitude, not equirectangular: to verify) and the code is changed for it.
+        "max_level": 3, "budget_bytes": BUDGET_L3, "radii_km": (695700.0, 695700.0), "build": False,
+        "refuse": "no synoptic map is pinned; a full-disc picture is not a map (later item: the living Sun)",
+        "credit_id": "nasa_sdo_hmi",
+        "credit": _credit("NASA/SDO (HMI)", "Sun: NASA Solar Dynamics Observatory, HMI, via Wikimedia Commons."),
+        "accuracy": "TO VERIFY.",
+        "candidates": [
+            _cand("File:Sun white.jpg", coverage="a full disc of one date: not a map",
+                  note="disc (HMI continuum?), for the living-Sun item; not tiled"),
+        ],
+        "searches": ["SDO HMI continuum full disk", "HMI intensitygram Sun", "Sun synoptic map Carrington",
+                     "HMI synoptic map equirectangular"],
+    },
+}
+
+
+def _longitudes() -> dict:
+    from tools.universe.builders import globes  # noqa: PLC0415
+    return globes.LONGITUDES
+
+
+def map_pinned(c: dict) -> bool:
+    """A candidate is pinned: a 40-hex sha1 and both conventions stated."""
+    sha1 = c.get("sha1") or ""
+    return (len(sha1) == 40 and all(ch in "0123456789abcdef" for ch in sha1)
+            and c.get("longitude") in _longitudes() and c.get("latitude") in LATITUDES)
+
+
+def choose_candidate(body: str, *, sha1: str | None = None, title: str | None = None, pick: int | None = None,
+                     longitude: str | None = None, latitude: str | None = None) -> dict:
+    """The candidate a build uses: the pinned one; else, only with --sha1, --title or the --pick'th candidate
+    (default the first) with conventions from the table or the command line ("pinned": False). SystemExit with
+    the reason when the body cannot be built."""
+    spec = PLANET_MAPS[body]
+    if not spec.get("build", True):
+        raise SystemExit(f"{body}: refused: {spec.get('refuse', 'not buildable')}")
+    pinned = [c for c in spec["candidates"] if map_pinned(c)]
+    if pinned and not sha1:
+        return {**pinned[0], "pinned": True}
+    if not sha1:
+        raise SystemExit(f"{body}: no pinned source (sha1 '{TO_VERIFY}'): run --probe --body {body}, read it, then "
+                         "pin a candidate in bodytiles.PLANET_MAPS, or give --sha1 (with --title or --pick)")
+    if title:
+        base = next((c for c in spec["candidates"] if c["title"] == title), None) or _cand(title, coverage=TO_VERIFY)
+    else:
+        if not spec["candidates"]:
+            raise SystemExit(f"{body}: no candidate in the table: give --title with --sha1")
+        k = pick or 0
+        if not 0 <= k < len(spec["candidates"]):
+            raise SystemExit(f"{body}: --pick {k}: the table has {len(spec['candidates'])} candidates")
+        base = spec["candidates"][k]
+    c = {**base, "sha1": sha1.lower(), "longitude": longitude or base["longitude"],
+         "latitude": latitude or base["latitude"], "pinned": False}
+    if c["longitude"] not in _longitudes() or c["latitude"] not in LATITUDES:
+        raise SystemExit(f"{body}: conventions to verify: give --longitude ({', '.join(_longitudes())}) and "
+                         f"--latitude ({', '.join(LATITUDES)}) as read from the probe's description")
+    return c
+
+
+def to_app_longitude(img: np.ndarray, convention: str) -> np.ndarray:
+    """An equirectangular (H, W, C) array turned to the app's convention (globes.to_app_convention, in numpy):
+    east to the right, longitude 0 at the centre."""
+    east, centre = _longitudes()[convention]
+    out = img if east else img[:, ::-1]
+    if centre == 180:
+        out = np.roll(out, img.shape[1] // 2, axis=1)
+    return np.ascontiguousarray(out)
+
+
+def to_planetocentric(img: np.ndarray, a_km: float, c_km: float, strip: int = 256) -> np.ndarray:
+    """An equirectangular picture in planetographic latitude resampled (linearly between rows) to planetocentric
+    latitude, the app's body-fixed frame: tan(graphic) = (a / c)^2 tan(centric). A sphere is returned unchanged."""
+    if a_km == c_km:
+        return img
+    h = img.shape[0]
+    lat_c = np.radians(90 - (np.arange(h) + 0.5) / h * 180)
+    lat_g = np.degrees(np.arctan((a_km / c_km) ** 2 * np.tan(lat_c)))
+    rows = np.clip((90 - lat_g) / 180 * h - 0.5, 0, h - 1)
+    r0 = np.floor(rows).astype(np.int64)
+    r1 = np.minimum(r0 + 1, h - 1)
+    f = (rows - r0).astype(np.float32)
+    out = np.empty_like(img)
+    for j0 in range(0, h, strip):
+        j1 = min(h, j0 + strip)
+        ff = f[j0:j1, None, None]
+        v = img[r0[j0:j1]].astype(np.float32) * (1 - ff) + img[r1[j0:j1]].astype(np.float32) * ff
+        out[j0:j1] = np.clip(np.rint(v), 0, 255).astype(img.dtype)
+    return out
+
+
+def unimaged_mask(img: np.ndarray, fill_rgb: tuple[int, int, int] | None = None) -> np.ndarray:
+    """uint8 (H, W, 1): 255 where the source has no data: pixels black (brightest channel <= NODATA_BLACK), or
+    within NODATA_FILL_TOL of a stated flat fill colour, that lie in an 8 x 8 block at least 90% such pixels
+    (a dark crater or a shadow is not a hole: only wide flat areas count)."""
+    h, w = img.shape[:2]
+    hole = np.empty((h, w), bool)
+    for r0 in range(0, h, 512):
+        part = img[r0:r0 + 512]
+        m = part.max(-1) <= NODATA_BLACK
+        if fill_rgb is not None:
+            m |= (np.abs(part.astype(np.int16) - np.array(fill_rgb, np.int16)) <= NODATA_FILL_TOL).all(-1)
+        hole[r0:r0 + 512] = m
+    b = NODATA_BLOCK
+    hb, wb = -(-h // b), -(-w // b)
+    padded = np.zeros((hb * b, wb * b), bool)
+    padded[:h, :w] = hole
+    wide = padded.reshape(hb, b, wb, b).mean((1, 3)) >= 0.9
+    wide = np.repeat(np.repeat(wide, b, 0), b, 1)[:h, :w]
+    return np.where(hole & wide, 255, 0).astype(np.uint8)[:, :, None]
+
+
+def sphere_fraction(mask_u8: np.ndarray) -> float:
+    """The share of the sphere's area where an equirectangular uint8 (H, W, 1) mask is 255."""
+    h = mask_u8.shape[0]
+    wt = np.cos(np.radians(90 - (np.arange(h) + 0.5) / h * 180))
+    return float((mask_u8[..., 0].mean(1) / 255.0 * wt).sum() / wt.sum())
+
+
+def shrink_for_level(img: np.ndarray, level: int, strip: int = 256) -> np.ndarray:
+    """Halve a large source (2 x 2 box, rounded half up) while it keeps at least twice the rows level `level`
+    needs (2 * 254 * 2^L; one octave kept for the area average): a 46k-wide mosaic fits a runner's memory."""
+    need = 2 * 2 * face_px(level)
+    while img.shape[0] % 2 == 0 and img.shape[0] // 2 >= need:
+        h, w, ch = img.shape
+        out = np.empty((h // 2, w // 2, ch), img.dtype)
+        for r0 in range(0, h // 2, strip):
+            r1 = min(h // 2, r0 + strip)
+            s = img[2 * r0:2 * r1].reshape(r1 - r0, 2, w // 2, 2, ch).sum((1, 3), dtype=np.uint16)
+            out[r0:r1] = ((s + 2) // 4).astype(img.dtype)
+        img = out
+    return img
+
+
+def prepare_map(img: np.ndarray, body: str, cand: dict, *, fill_rgb=None, log=print
+                ) -> tuple[np.ndarray, np.ndarray, dict]:
+    """(picture in the app's convention, unimaged mask, coverage) of a planet map: longitude turned, latitude made
+    planetocentric, holes found and reported (never painted)."""
+    spec = PLANET_MAPS.get(body, {})
+    img = to_app_longitude(img, cand["longitude"])
+    if cand["latitude"] == "planetographic":
+        a, c = spec.get("radii_km", (1.0, 1.0))
+        img = to_planetocentric(img, a, c)
+        log(f"{body}: planetographic latitude resampled to planetocentric (a {a} km, c {c} km)")
+    mask = unimaged_mask(img, fill_rgb)
+    frac = sphere_fraction(mask)
+    rule = (f"black (brightest channel <= {NODATA_BLACK})"
+            + (f" or the fill colour {list(fill_rgb)} +/- {NODATA_FILL_TOL}" if fill_rgb is not None else "")
+            + f", in {NODATA_BLOCK} x {NODATA_BLOCK} px blocks at least 90% such pixels; left as in the source "
+              "(not painted)")
+    log(f"{body}: unimaged: {100 * frac:.1f}% of the surface ({rule})")
+    coverage = {"note": cand.get("coverage") or TO_VERIFY, "unimaged_percent": round(100 * frac, 2),
+                "unimaged_rule": rule, "longitude_source": cand["longitude"], "latitude_source": cand["latitude"]}
+    if spec.get("label"):
+        coverage["label"] = spec["label"]
+    return img, mask, coverage
+
+
+def tile_planet(img: np.ndarray, body: str, out: Path, *, max_level: int | None, budget_bytes: int | None,
+                source: dict, nodata: np.ndarray | None, coverage: dict, log=print) -> dict:
+    """tile_body under a level cap and a byte budget: a body whose tiles exceed the budget is cut again one level
+    lower (said so in the log; the budget is in coverage)."""
+    level = max_level
+    while True:
+        if (out / body).exists():
+            shutil.rmtree(out / body)
+        index = tile_body(img, body, out, max_level=level, source=source, log=log, nodata=nodata,
+                          coverage={**coverage, "budget_bytes": budget_bytes})
+        ch = index["channels"]["color"]
+        total, top = sum(ch["bytes"].values()), max(ch["levels"])
+        if budget_bytes is None or total <= budget_bytes or top == 0:
+            if budget_bytes is not None and total > budget_bytes:
+                log(f"{body}: {total:,} bytes at level 0 still exceed the budget {budget_bytes:,}")
+            return index
+        log(f"{body}: {total:,} bytes exceed the budget {budget_bytes:,}: cutting again at level {top - 1}")
+        level = top - 1
+
+
+def fetch_map(body: str, cand: dict, report) -> tuple[bytes, dict]:
+    """A planet map's original from Commons, checked against the candidate's sha1 and licence, cached on disk."""
+    from tools.universe.builders import bodyearthx  # noqa: PLC0415  (its Commons fetch, shared)
+    spec = PLANET_MAPS[body]
+    entry = {"commons_licence": cand["licence_expected"], "max_source_bytes": cand["max_source_bytes"]}
+    report.check(f"{body}: a source to check against", True, "pinned in code" if cand["pinned"]
+                 else "sha1 given on the command line, NOT yet pinned in code (not publishable)")
+    data, src = bodyearthx.fetch_commons(entry, cand["title"], cand["sha1"], report, body)
+    credit = {**spec["credit"], "url": spec["credit"]["url"] or src["url"]}
+    return data, {**src, "license": MAP_LICENSE, "credit_id": spec["credit_id"], "credit": credit,
+                  "accuracy": spec["accuracy"], "pinned": cand["pinned"], "longitude": cand["longitude"],
+                  "latitude": cand["latitude"]}
+
+
+def describe_map(page: dict, log, k: int | None = None) -> None:
+    """One probe entry: title, size, bytes, sha1, licence, the uploader's stated source and author, 2:1 or not."""
+    from tools.universe.builders import globes  # noqa: PLC0415
+    tag = f"[{k}]" if k is not None else "[s]"
+    if "imageinfo" not in page:
+        log(f"  {tag} {page.get('title')}: not on Commons")
+        return
+    ii = page["imageinfo"][0]
+    meta = {key: globes.plain(ii.get("extmetadata", {}).get(key, {}).get("value", ""))
+            for key in ("LicenseShortName", "Credit", "Artist", "ImageDescription", "DateTimeOriginal")}
+    w, h = ii.get("width", 0), ii.get("height", 0)
+    aspect = "2:1" if w and w == 2 * h else (f"NOT 2:1 ({w / h:.4f}:1)" if h else "no size")
+    warn = "  NOT FREE (an artist's map): never use" if "jonsson" in (meta["Artist"] + meta["Credit"]).lower() else ""
+    log(f"  {tag} {page['title']}{warn}\n      {w} x {h} px, {ii.get('size', 0):,} bytes, {aspect}, "
+        f"sha1 {ii.get('sha1')}\n      licence: {meta['LicenseShortName'] or 'none stated'}; "
+        f"page {ii.get('descriptionurl')}")
+    for key, label in (("Credit", "source"), ("Artist", "author"), ("DateTimeOriginal", "date"),
+                       ("ImageDescription", "description")):
+        if meta[key]:
+            log(f"      {label}: {meta[key][:300]}")
+
+
+def probe_maps(bodies: list[str], log=print, *, commons=None, file_info=None, pause: float = 1.0, sleep=None) -> int:
+    """Ask Commons about every candidate of every body and run each body's searches; print what a person needs to
+    pin one (describe_map). Nothing is downloaded but the API's answers. A 403, 429 or 503 stops the probe at
+    once (exit 1): no more requests to a server that refused."""
+    import time  # noqa: PLC0415
+    from tools.universe.builders import globes  # noqa: PLC0415
+    commons = commons or globes.commons
+    file_info = file_info or globes.file_info
+    sleep = sleep or time.sleep
+    for body in bodies:
+        spec = PLANET_MAPS[body]
+        log(f"{body}: max level {spec['max_level']}, budget {spec['budget_bytes']:,} bytes"
+            + ("" if spec.get("build", True) else f"; NOT BUILT: {spec.get('refuse')}"))
+        try:
+            cands = spec["candidates"]
+            if cands:
+                by_title = {p.get("title"): p for p in file_info([c["title"] for c in cands])}
+                for k, c in enumerate(cands):
+                    describe_map(by_title.get(c["title"], {"title": c["title"]}), log, k)
+                    log(f"      table: licence expected '{c['licence_expected']}', longitude {c['longitude']}, "
+                        f"latitude {c['latitude']}, coverage: {c['coverage']}" + (f"; {c['note']}" if c["note"] else ""))
+            for words in spec["searches"]:
+                sleep(pause)
+                found = commons({"action": "query", "list": "search", "srnamespace": "6", "srlimit": "10",
+                                 "srsearch": words})
+                hits = [x["title"] for x in found.get("query", {}).get("search", [])]
+                log(f"  Commons search '{words}': {len(hits)} files")
+                for page in file_info(hits) if hits else []:
+                    describe_map(page, log)
+        except Exception as err:  # noqa: BLE001  (a probe reports and carries on, unless refused)
+            if any(code in str(err) for code in REFUSALS):
+                log(f"  [STOP] Commons refused ({str(err)[:200]}): no more requests in this run")
+                return 1
+            log(f"  [FAIL] {str(err)[:300]}")
+    return 0
+
+
+def planet_tiles(img: np.ndarray, body: str, out: Path, cand: dict, source: dict, *, max_level: int | None = None,
+                 fill_rgb=None, log=print) -> dict:
+    """A planet map (equirectangular, the source's conventions) checked 2:1, shrunk to what its level cap needs,
+    turned to the app's frame, its holes measured, and cut under the body's level cap and byte budget."""
+    if img.shape[1] != 2 * img.shape[0]:
+        raise SystemExit(f"{body}: not an equirectangular 2:1 picture: {img.shape[1]} x {img.shape[0]}")
+    spec = PLANET_MAPS[body]
+    cap = spec["max_level"] if max_level is None else min(spec["max_level"], max_level)
+    img = shrink_for_level(img, min(cap, top_level(img.shape[1], img.shape[0])))
+    img, nodata, coverage = prepare_map(img, body, cand, fill_rgb=fill_rgb, log=log)
+    source["unimaged_percent"] = coverage["unimaged_percent"]
+    if coverage["unimaged_percent"] >= 0.1 and source.get("accuracy"):
+        source["accuracy"] += (f" Unimaged: {coverage['unimaged_percent']:.1f}% of the surface has no data in the "
+                               "source (left as it is, not painted).")
+    return tile_planet(img, body, out, max_level=cap, budget_bytes=spec["budget_bytes"], source=source,
+                       nodata=nodata, coverage=coverage, log=log)
+
+
+def planet_job(body: str, args, report_cls):
+    """(body, get) for main's loop: fetch the chosen candidate; get returns (data, source, candidate)."""
+    cand = choose_candidate(body, sha1=args.sha1, title=args.title.replace("_", " ") if args.title else None,
+                            pick=args.pick, longitude=args.longitude, latitude=args.latitude)
+    return lambda: (*fetch_map(body, cand, report_cls(f"bodytiles {body}")), cand)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--body", choices=["earth", "moon", "all"], default="all")
+    parser.add_argument("--body", choices=["earth", "moon", *PLANET_MAPS, "all"], default="all",
+                        help="all: earth and moon (with --probe: every planet map)")
     parser.add_argument("--max-level", type=int, default=None, help="cap the finest level (default: the source's)")
     parser.add_argument("--from-file", type=Path, help="tile a local equirectangular picture instead (no network)")
     parser.add_argument("--name", default="test", help="body name for --from-file")
+    # planet maps (PLANET_MAPS): the probe, and a source given on the command line until it is pinned in code
+    parser.add_argument("--probe", action="store_true", help="list the planet-map candidates on Commons (no build)")
+    parser.add_argument("--sha1", default=None, help="a planet map's Commons sha1, read from a probe, until pinned")
+    parser.add_argument("--title", default=None, help="with --sha1: the Commons file (underscores for spaces)")
+    parser.add_argument("--pick", type=int, default=None, help="with --sha1: the table's candidate number (default 0)")
+    parser.add_argument("--longitude", choices=["east_centre_0", "east_centre_180", "west_centre_0", "west_centre_180"],
+                        default=None, help="the source's longitude convention, until pinned")
+    parser.add_argument("--latitude", choices=list(LATITUDES), default=None, help="the source's latitude, until pinned")
+    parser.add_argument("--fill", default=None, help="R,G,B: the source's flat fill colour for unimaged areas")
     parser.add_argument("--log-images", action="store_true",
                         help="also print each contact sheet (faces 256 px, JPEG) base64 in the log")
     parser.add_argument("--aux", action="store_true",
@@ -538,6 +1028,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--simulated-from-file", type=Path,
                         help="with --from-file: a local mask of simulated lights and water (white = simulated)")
     args = parser.parse_args(argv)
+    if args.probe:
+        if args.body in ("earth", "moon"):
+            parser.error("--probe is for the planet maps; Earth and the Moon: globes.py --probe")
+        return probe_maps(list(PLANET_MAPS) if args.body == "all" else [args.body])
+    fill = tuple(int(v) for v in args.fill.split(",")) if args.fill else None
+    if fill is not None and (len(fill) != 3 or not all(0 <= v <= 255 for v in fill)):
+        parser.error("--fill wants R,G,B in 0..255")
     from tools.universe.builders.nearby import adapter  # noqa: PLC0415
     from tools.universe.builders.nearby.report import Report  # noqa: PLC0415
     top = adapter.out_dir()
@@ -546,19 +1043,28 @@ def main(argv: list[str] | None = None) -> int:
     jobs = []
     if args.from_file:
         data = args.from_file.read_bytes()
+        test = {"coverage": "a local test picture", "longitude": args.longitude or "east_centre_0",
+                "latitude": args.latitude or "planetocentric"}     # conventions of a --name <planet> picture
         jobs.append((args.name, lambda d=data: (d, {"title": args.from_file.name, "sha256": hashlib.sha256(d).hexdigest(),
-                                                     "bytes": len(d), "license": "test picture", "credit_id": None})))
+                                                     "bytes": len(d), "license": "test picture", "credit_id": None},
+                                                test)))
     else:
         for body in (["earth", "moon"] if args.body == "all" else [args.body]):
-            jobs.append((body, lambda b=body: fetch_chosen(BODIES[b], Report(f"bodytiles {b}"))))
+            if body in PLANET_MAPS:
+                jobs.append((body, planet_job(body, args, Report)))
+            else:
+                jobs.append((body, lambda b=body: (*fetch_chosen(BODIES[b], Report(f"bodytiles {b}")), None)))
     for body, get in jobs:
-        data, source = get()
+        data, source, cand = get()
         img = load_picture(data)
         del data
         source["size"] = f"{img.shape[1]} x {img.shape[0]}"
-        if (out / body).exists():
-            shutil.rmtree(out / body)           # no tile of an earlier run may stay beside this one's
-        tile_body(img, body, out, max_level=args.max_level, source=source)
+        if body in PLANET_MAPS:
+            planet_tiles(img, body, out, cand, source, max_level=args.max_level, fill_rgb=fill)
+        else:
+            if (out / body).exists():
+                shutil.rmtree(out / body)           # no tile of an earlier run may stay beside this one's
+            tile_body(img, body, out, max_level=args.max_level, source=source)
         sheets = [f"{body}_contact.png"]
         if args.earthx:
             if body != "earth":

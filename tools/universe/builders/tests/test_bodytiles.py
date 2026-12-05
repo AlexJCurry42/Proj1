@@ -177,3 +177,203 @@ def test_bitmap_round_trip():
     bits = [bool(k % 3 == 0) for k in range(96)]
     assert bt.read_bitmap(bt.bitmap(bits), 96) == bits
     assert bt.bitmap([True] * 6) == "Pw=="
+
+
+# ---------------------------------------------------------------- planet maps (BODIES-PLAN items 11 and 12)
+
+HEX = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _no_log(*_):
+    return None
+
+
+def test_planet_table_is_honest():
+    """Every candidate unpinned until a probe is read; no artist's map; budgets fit the ~100 MB left for them."""
+    assert set(bt.PLANET_MAPS) == {"mercury", "venus", "venusclouds", "mars", "jupiter", "saturn", "uranus",
+                                   "neptune", "pluto", "sun"}
+    total = 0
+    for body, spec in bt.PLANET_MAPS.items():
+        assert spec["credit_id"] and spec["credit"]["text"] and spec["accuracy"] and spec["searches"], body
+        assert spec["max_level"] in (3, 4) and spec["budget_bytes"] > 0, body
+        total += spec["budget_bytes"] if spec["build"] else 0
+        for c in spec["candidates"]:
+            assert c["title"].startswith("File:") and c["sha1"] == bt.TO_VERIFY and c["coverage"], (body, c)
+            assert c["licence_expected"] == "Public domain"
+            assert not bt.map_pinned(c)
+        assert "jonsson" not in json.dumps(spec).lower(), body
+    assert total <= 100_000_000
+    assert bt.PLANET_MAPS["sun"]["build"] is False and bt.PLANET_MAPS["venus"]["label"] == "radar"
+    assert any("PIA07782" in c["title"] for c in bt.PLANET_MAPS["jupiter"]["candidates"])
+    from tools.universe import contract
+    for body in bt.PLANET_MAPS:
+        assert contract.LAYERS[f"{body}_tiles"].format == "tiles1"
+
+
+def test_unpinned_body_is_refused_unless_sha1_given():
+    with pytest.raises(SystemExit, match="no pinned source"):
+        bt.choose_candidate("mars")
+    with pytest.raises(SystemExit, match="refused"):
+        bt.choose_candidate("sun", sha1=HEX, longitude="east_centre_0", latitude="planetocentric")
+    with pytest.raises(SystemExit, match="conventions to verify"):
+        bt.choose_candidate("mars", sha1=HEX)
+    with pytest.raises(SystemExit, match="--title"):
+        bt.choose_candidate("venusclouds", sha1=HEX, longitude="east_centre_0", latitude="planetocentric")
+    c = bt.choose_candidate("mars", sha1=HEX.upper(), pick=1, longitude="east_centre_180", latitude="planetocentric")
+    assert c["pinned"] is False and c["sha1"] == HEX and c["title"] == bt.PLANET_MAPS["mars"]["candidates"][1]["title"]
+    c = bt.choose_candidate("venusclouds", sha1=HEX, title="File:X y.png", longitude="west_centre_0",
+                            latitude="planetographic")
+    assert c["title"] == "File:X y.png" and c["coverage"] == bt.TO_VERIFY
+    # once pinned in the table, the pinned candidate is used without any flag
+    spec = bt.PLANET_MAPS["mars"]
+    saved = spec["candidates"][2]
+    try:
+        spec["candidates"][2] = {**saved, "sha1": HEX, "longitude": "east_centre_0", "latitude": "planetocentric"}
+        got = bt.choose_candidate("mars")
+        assert got["pinned"] is True and got["title"] == saved["title"]
+    finally:
+        spec["candidates"][2] = saved
+
+
+def test_longitude_and_latitude_conventions():
+    img = np.arange(4 * 8, dtype=np.uint8).reshape(4, 8, 1)
+    assert np.array_equal(bt.to_app_longitude(img, "east_centre_0"), img)
+    assert np.array_equal(bt.to_app_longitude(img, "west_centre_0"), img[:, ::-1])
+    assert np.array_equal(bt.to_app_longitude(img, "east_centre_180"), np.roll(img, 4, axis=1))
+    # planetographic -> planetocentric: a line at graphic latitude g moves to centric atan((c / a)^2 tan g)
+    h, a, c = 1800, 71492.0, 66854.0
+    graphic = np.zeros((h, 2 * h, 3), np.uint8)
+    graphic[500] = 255
+    g = 90 - 500.5 / h * 180                                 # that row's centre, 39.95 degrees
+    want = np.degrees(np.arctan((c / a) ** 2 * np.tan(np.radians(g))))
+    centric = bt.to_planetocentric(graphic, a, c)
+    got = 90 - (np.argmax(centric[:, 0, 0].astype(int)) + 0.5) / h * 180
+    assert abs(got - want) < 0.15 and abs(got - g) > 3       # Jupiter: about 3.8 degrees at 40
+    assert bt.to_planetocentric(graphic, 10.0, 10.0) is graphic
+
+
+def test_unimaged_mask_finds_holes_not_dark_craters():
+    w, h = 1024, 512
+    img = _equirect(w, h, _smooth)
+    img[h * 3 // 4:] = 0                                     # the south quarter unimaged (black)
+    img[100:104, 200:204] = 0                                # a small dark crater: not a hole
+    img[200:240, 600:704] = (90, 90, 90)                     # a flat grey fill
+    img[200:240, 610:614] = (91, 92, 88)                     # within the fill tolerance
+    m = bt.unimaged_mask(img)
+    assert m[100:104, 200:204].max() == 0 and m[h * 3 // 4:].min() == 255 and m[200:240, 600:704].max() == 0
+    south = bt.sphere_fraction(m)
+    assert abs(south - (1 - np.sin(np.radians(45))) / 2) < 0.005     # the cap south of 45 S
+    m2 = bt.unimaged_mask(img, (90, 90, 90))
+    assert m2[200:240, 600:704].min() == 255 and bt.sphere_fraction(m2) > south
+    assert abs(bt.sphere_fraction(np.full((h, w, 1), 255, np.uint8)) - 1) < 1e-9
+
+
+def test_shrink_keeps_two_to_one_and_an_octave():
+    img = _equirect(8192, 4096, _smooth)
+    assert bt.shrink_for_level(img, 1).shape == (2048, 4096, 3)   # level 1 needs 1016 rows; one octave kept
+    assert bt.shrink_for_level(img, 3) is img                       # 4096 < 2 * 2 * 2032: unchanged
+
+
+def test_planet_tiles_report_unimaged_and_obey_the_budget(tmp_path):
+    import base64
+    img = _equirect(2048, 1024, _smooth)
+    img[768:] = 0                                            # Pluto-like: no data south of 45 S
+    cand = {"longitude": "east_centre_0", "latitude": "planetocentric", "coverage": "test coverage"}
+    lines = []
+    src = {"title": "t", "accuracy": "A test."}
+    index = bt.planet_tiles(img, "pluto", tmp_path, cand, src, log=lines.append)
+    cov = index["coverage"]
+    assert cov["note"] == "test coverage" and abs(cov["unimaged_percent"] - 14.64) < 0.5
+    assert any(line.startswith("pluto: unimaged: 14.") for line in lines), lines
+    assert "Unimaged: 14." in src["accuracy"] and index["simulated"] is False
+    ch = index["channels"]["color"]
+    assert ch["levels"] == [0, 1] and set(ch["unimaged_fraction"]) == {"0", "1"}
+    per = np.frombuffer(base64.b64decode(ch["unimaged_fraction"]["0"]), np.uint8)
+    # the south face is mostly hole (its corners reach 35 S), the others none (their bottom edges reach 45 S at most)
+    assert per.size == 6 and 200 < per[5] < 255 and not per[:5].any()
+    per1 = np.frombuffer(base64.b64decode(ch["unimaged_fraction"]["1"]), np.uint8).reshape(6, 2, 2)
+    assert (per1[5] > 150).all() and abs(per1[5].mean() - per[5]) < 2
+    tile = np.asarray(Image.open(tmp_path / "pluto/color/0/5/0_0.jpg"))
+    assert tile[80:176, 80:176].max() <= 8                   # holes are not painted (the face's middle, south of 45 S)
+    # over its budget: cut again one level lower, said so
+    spec = bt.PLANET_MAPS["pluto"]
+    saved = spec["budget_bytes"]
+    try:
+        spec["budget_bytes"] = ch["bytes"]["0"] + 1
+        lines.clear()
+        index = bt.planet_tiles(img, "pluto", tmp_path, cand, {"title": "t"}, log=lines.append)
+        assert index["channels"]["color"]["levels"] == [0]
+        assert any("exceed the budget" in line for line in lines)
+        assert not (tmp_path / "pluto/color/1").exists()
+    finally:
+        spec["budget_bytes"] = saved
+    with pytest.raises(SystemExit, match="2:1"):
+        bt.planet_tiles(img[:, :1500], "pluto", tmp_path, cand, {}, log=_no_log)
+
+
+def test_cli_planet_from_file_and_unpinned_fragment(tmp_path, monkeypatch):
+    img = _equirect(1016, 508, _smooth)
+    Image.fromarray(img).save(tmp_path / "p.png")
+    monkeypatch.setenv("UNIVERSE_OUT", str(tmp_path / "out"))
+    assert bt.main(["--from-file", str(tmp_path / "p.png"), "--name", "mars", "--longitude", "west_centre_0",
+                    "--fill", "1,2,3"]) == 0
+    index = json.loads((tmp_path / "out/bodytiles/mars/index.json").read_text())
+    cov = index["coverage"]
+    assert cov["longitude_source"] == "west_centre_0" and "[1, 2, 3]" in cov["unimaged_rule"]
+    assert cov["budget_bytes"] == bt.PLANET_MAPS["mars"]["budget_bytes"] and cov["unimaged_percent"] == 0
+    # mirrored: the app's face 1 (90 E) shows what the source drew at 90 W (face 3), left and right swapped
+    face1 = np.asarray(Image.open(tmp_path / "out/bodytiles/mars/color/0/1/0_0.jpg")).astype(float)
+    want = _smooth(_face_centre_dirs(3, 254))[:, ::-1]
+    assert np.abs(face1[1:-1, 1:-1] - want).mean() < 3
+    frag = json.loads((tmp_path / "out/manifest-bodytiles-mars.json").read_text())
+    assert frag["tiles"]["mars_tiles"]["license"] == "test picture"
+    # a real source given only on the command line ("pinned": false) gets no fragment: not publishable
+    path = tmp_path / "out/bodytiles/mars/index.json"
+    doc = json.loads(path.read_text())
+    doc["source"] = {"title": "File:x.jpg", "license": bt.MAP_LICENSE, "credit_id": "usgs_viking_mdim21",
+                     "credit": bt.PLANET_MAPS["mars"]["credit"], "pinned": False}
+    path.write_text(json.dumps(doc))
+    lines = []
+    assert bt.fragment(tmp_path / "out", "mars", log=lines.append) is None
+    assert any("not publishable" in line for line in lines)
+    with pytest.raises(SystemExit, match="no pinned source"):
+        bt.main(["--body", "pluto"])
+    with pytest.raises(SystemExit):
+        bt.main(["--probe", "--body", "earth"])
+
+
+def test_probe_lists_candidates_flags_artists_and_stops_when_refused():
+    calls = []
+
+    def file_info(titles):
+        calls.append(("info", tuple(titles)))
+        pages = []
+        for t in titles:
+            if "Jonsson" in t:
+                pages.append({"title": t, "imageinfo": [{"width": 4000, "height": 2000, "size": 9, "sha1": HEX,
+                                                         "descriptionurl": "u",
+                                                         "extmetadata": {"Artist": {"value": "Bjorn Jonsson"}}}]})
+            elif t.endswith("1.jpg") or "Uranus Voyager" in t:
+                pages.append({"title": t, "imageinfo": [{"width": 3000, "height": 1400, "size": 12345, "sha1": HEX,
+                                                         "descriptionurl": "page", "extmetadata": {
+                                                             "LicenseShortName": {"value": "Public domain"},
+                                                             "Credit": {"value": "<a>NASA/JPL</a>"}}}]})
+            else:
+                pages.append({"title": t, "missing": True})
+        return pages
+
+    def commons(params):
+        calls.append(("search", params["srsearch"]))
+        if params["srsearch"] == "Neptune Voyager 2 map":
+            raise RuntimeError("https://commons: failed after 2 attempts; last error: HTTP 429 Too Many Requests")
+        return {"query": {"search": [{"title": "File:Map by Jonsson.jpg"}, {"title": "File:Map 1.jpg"}]}}
+
+    lines = []
+    rc = bt.probe_maps(["uranus", "neptune", "pluto"], lines.append, commons=commons, file_info=file_info,
+                       sleep=_no_log)
+    text = "\n".join(lines)
+    assert rc == 1 and "[STOP]" in text and "pluto" not in text      # nothing asked after the refusal
+    assert "[0] File:Uranus Voyager 2 map.jpg" in text and "3000 x 1400 px, 12,345 bytes, NOT 2:1" in text
+    assert "licence: Public domain" in text and "source: NASA/JPL" in text and f"sha1 {HEX}" in text
+    assert "File:Map by Jonsson.jpg  NOT FREE" in text and "4000 x 2000 px, 9 bytes, 2:1," in text
+    assert not any(kind == "search" and "Pluto" in what for kind, what in calls)

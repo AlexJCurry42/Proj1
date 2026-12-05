@@ -170,6 +170,56 @@ class TilesToUniverse(unittest.TestCase):
             validate.validate_build(out)
 
 
+@unittest.skipIf(Image is None, 'needs Pillow')
+class PlanetMapsPublish(TilesToUniverse):
+    """BODIES-PLAN items 11 and 12: a planet map's folder publishes like the Moon's, a body not rebuilt is carried
+    forward from the published build, and a build over the cap of universe/ stops at gather."""
+
+    def build_planet(self, name, *args) -> Path:
+        from tools.universe.builders import bodytiles
+        self.runs += 1
+        fresh = self.tmp / f'fresh{self.runs}'
+        pic = self.tmp / f'planet{self.runs}.png'
+        _picture(pic)
+        img = np.asarray(Image.open(pic)).copy()
+        img[img.shape[0] * 3 // 4:] = 0                       # no data south of 45 S, as New Horizons' Pluto
+        Image.fromarray(img).save(pic)
+        with mock.patch.dict(os.environ, {'UNIVERSE_OUT': str(fresh)}), redirect_stdout(StringIO()):
+            self.assertEqual(bodytiles.main(['--from-file', str(pic), '--name', name, *args]), 0)
+        return fresh
+
+    def test_planet_published_beside_a_carried_body(self):
+        self.publish([gather._scan(gather.Source('this run', 1, self.build_tiles()), None)])
+        earth_index = (self.universe / 'tiles' / 'earth' / 'index.json').read_bytes()
+        fresh = self.build_planet('pluto')
+        frag = json.loads((fresh / 'manifest-bodytiles-pluto.json').read_text())
+        self.assertEqual(frag['tiles']['pluto_tiles']['dir'], 'bodytiles/pluto')
+        _, report, _ = self.publish([gather._scan(gather.Source('this run', 1, fresh), None)], date='20261206')
+        m = json.loads((self.universe / 'meta.json').read_text())
+        self.assertEqual([e['layer'] for e in m['tiles']], ['earth_tiles', 'pluto_tiles'])
+        self.assertEqual((self.universe / 'tiles' / 'earth' / 'index.json').read_bytes(), earth_index, 'carried')
+        self.assertFalse(any(p.startswith('tiles/earth/') for p in report['added'] + report['replaced']))
+        pluto = json.loads((self.universe / 'tiles' / 'pluto' / 'index.json').read_text())
+        self.assertAlmostEqual(pluto['coverage']['unimaged_percent'], 14.6, delta=0.5)
+        self.assertIn('unimaged_fraction', pluto['channels']['color'])
+        if shutil.which('node'):
+            js = subprocess.run(['node', str(REPO / 'tools' / 'universe' / 'check_build.mjs'), str(self.universe)],
+                                capture_output=True, text=True)
+            self.assertEqual(js.returncode, 0, js.stdout + js.stderr)
+
+    def test_a_build_over_the_cap_stops_at_gather(self):
+        fresh = self.build_planet('mars', '--max-level', '0')
+        sources = [gather.published_source(self.universe), gather._scan(gather.Source('this run', 1, fresh), None)]
+        with mock.patch.object(gather, 'MAX_BUILD_BYTES', 1000), redirect_stdout(StringIO()), \
+                self.assertRaisesRegex(FormatError, r'over the 1,000 cap of universe/ \(largest tile folders: mars_tiles'):
+            gather.gather(self.tmp / 'out', sources)
+        self.assertEqual(gather.MAX_BUILD_BYTES, 300_000_000)
+
+    test_build_gather_assemble_publish_reuse_and_stale_tiles = None
+    test_a_folder_that_is_not_its_index_stops_the_build = None
+    test_a_tile_changed_after_assembly_stops_the_publish = None
+
+
 class TilesEntrySchema(unittest.TestCase):
     """meta.json's `tiles` list: only tiles1 layers, at their fixed path, credited."""
 

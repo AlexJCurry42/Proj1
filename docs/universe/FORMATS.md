@@ -289,6 +289,18 @@ earthx adds: "encoding" (text), "lights": {date (the composite's year), relative
 - `simulated_fraction` (reserved): null means no tile holds simulated content. Later a channel
   that fills gaps with modelled pixels sets `{"<L>": base64 of one uint8 per tile in bit order,
   value = round(255 * fraction of simulated pixels)}`. Unknown top-level and channel fields are tolerated.
+- **Planet maps** (`mercury`, `venus` = Magellan radar, labelled radar; `venusclouds` = Venus's cloud
+  tops, which super-rotate; `mars`, `jupiter`, `saturn`, `uranus`, `neptune`, `pluto`; layers
+  `<body>_tiles`; the Sun only from a real equirectangular synoptic map, none pinned: a full disc is
+  not a map): `color` only, cut by `bodytiles.py --body <body>` from a Commons original pinned in
+  `PLANET_MAPS` (sha1, longitude convention turned to east-positive centred on 0, planetographic
+  latitude resampled to planetocentric). Levels capped per body (Mercury, Mars 4; the rest 3) and by a
+  byte budget (25 MB / 6 MB; over it, one level lower), about 92 MB for all, so universe/ stays under
+  the 300 MB that gather enforces (`MAX_BUILD_BYTES`). Areas the source has no data for (black, or a
+  stated flat fill, in 8 x 8 px blocks at least 90% such) are left as they are, never painted, and
+  reported: the index's `"coverage": {note, unimaged_percent (of the sphere's area), unimaged_rule,
+  longitude_source, latitude_source, budget_bytes, label?}`, and per tile the colour channel's
+  `"unimaged_fraction"` (as `simulated_fraction`; null when none). `simulated` stays false.
 - Contact sheet (not part of the format): `<body>_contact.png` next to the body folder, the six
   level-2 faces (or the top level, if lower) as a cross: faces 3, 0, 1, 2 left to right
   (longitude 90 W, 0, 90 E, 180) with face 4 above and face 5 below face 0; with aux also

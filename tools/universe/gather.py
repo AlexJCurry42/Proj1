@@ -33,12 +33,16 @@ they were written, and every stamped file is decoded again here. OUT also
 gets the fragment OUT/<build>/manifest-gathered.json, for assemble, and
 OUT/extras/ (this run's builder side files: logs, reports; never published).
 
-A tiles1 layer (earth_tiles, moon_tiles; FORMATS.md 6) is a whole body
+A tiles1 layer (earth_tiles, moon_tiles, the planet maps mercury_tiles ...
+pluto_tiles, venusclouds_tiles; contract.LAYERS; FORMATS.md 6) is a whole body
 folder, not a file: the published build names it in meta.json's `tiles`
 list (universe/tiles/<body>/), a run's fragment in its own `tiles` key
 ({layer: {"dir": folder relative to the fragment, "license", "credit_ids",
 ...}}, as builders/bodytiles.py writes it). It is chosen like any layer and
 copied whole to OUT/tiles/<body>/; it names no build, so nothing is stamped.
+A body this run does not build is carried forward from the published build.
+The whole build (files and tile folders) must stay under MAX_BUILD_BYTES
+(about 300 MB, the cap of universe/): over it, gather stops.
 """
 
 import argparse
@@ -54,6 +58,10 @@ from . import jsonlayer, meta, sbf, tiles1, upc
 from ._container import FormatError, pack_header, unpack_header
 from .assemble import _is_fragment, _is_layer_file
 from .contract import BUILD_RE, LAYERS
+
+# The cap on everything one build publishes under universe/ (data files and body tile folders; BODIES-PLAN:
+# "capped at about 300 MB in all"). A build over it stops here, naming its largest tile folders.
+MAX_BUILD_BYTES = 300_000_000
 
 # What builders put in headers while the real id is not known yet.
 PROVISIONAL_BUILD = 'u-00000000-0000000'
@@ -304,6 +312,14 @@ def gather(out, sources: list, *, date: str = None) -> str:
                 store[layer] = value
                 if by is not s:
                     print(f'    {what} of {layer} taken from {by.name}')
+
+    total = sum(len(data) for data, _, _ in files.values()) + sum(
+        e['bytes'] + e['tile_bytes'] for _, _, e in tiles.values())
+    print(f'size: {total:,} bytes of {MAX_BUILD_BYTES:,} allowed ({len(files)} files, {len(tiles)} tile folders)')
+    if total > MAX_BUILD_BYTES:
+        biggest = sorted(((e['bytes'] + e['tile_bytes'], layer) for layer, (_, _, e) in tiles.items()), reverse=True)
+        raise FormatError(f'the build is {total:,} bytes, over the {MAX_BUILD_BYTES:,} cap of universe/ '
+                          f'(largest tile folders: {", ".join(f"{layer} {b:,}" for b, layer in biggest[:3]) or "none"})')
 
     blank = hashlib.sha256()
     for name in sorted(files):

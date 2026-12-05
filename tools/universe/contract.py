@@ -59,6 +59,11 @@ LAYERS = {layer.id: layer for layer in (
     # published at universe/tiles/<body>/ (tiles1.py).
     Layer('earth_tiles',    'tiles1', None, 'geocentre',   False, None,       False),
     Layer('moon_tiles',     'tiles1', None, 'geocentre',   False, None,       False),
+    # planet maps (bodytiles.PLANET_MAPS; venus = Magellan radar, venusclouds = cloud tops; sun only from a
+    # synoptic map, none pinned)
+    *(Layer(f'{body}_tiles', 'tiles1', None, 'geocentre', False, None, False)
+      for body in ('mercury', 'venus', 'venusclouds', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune', 'pluto',
+                   'sun')),
     Layer('smallbodies',    'sbf1',  'AU',  'heliocentre', False, None,       True),
     Layer('spacecraft',     'json',  'AU',  'heliocentre', False, None,       True),
     Layer('stars_near',     'upc1',  'pc',  'SSB',         False, 'priority', True),
