@@ -8,9 +8,9 @@ Updated: 5 December 2026 (chat 5). Development: `claude/universe-map-v119` (**v1
   OWNER: keep v143 live; the WebKit first-visit crash is the NEXT engineer item.
 - SATURN'S GLOBE v145 (third pass, a middle ground): OWNER 5 Dec: "Saturn looks good". Simulated, flagged.
   Real map NOT pinned (globes.py --probe). The owner's reference pictures were in chat 4 only.
-- RING EDGES: all 16 edges VERIFIED on the NSSDC page (run 47484755665; v150 stores gaps and the F ring as
-  inner edge + width). The page gives NO widths, no Huygens row, and 77,871 is its "Titan ringlet" (Colombo
-  gap): six widths + Huygens edge have no checked source: OWNER TO DECIDE. Old edges LIVE in v143.
+- RING EDGES: all 16 edges VERIFIED on the NSSDC page (run 47484755665; v150: gaps and F ring as inner edge +
+  width). The page has no widths and no Huygens row; OWNER (5 Dec, chat 5): "I dont care about the source":
+  the gap widths stay as they are, no second-source item. Old edges LIVE in v143.
 - PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. v149: tile stream + tiled globe (bodystream.js; Earth on
   a FIXTURE). TILE PUBLISHING PATH MERGED (tools/universe/tiles1.py; meta.json `tiles` list; publish mirrors
   universe/tiles/<body>/): universe-build.yml scripts "tools/universe/builders/bodytiles.py --body earth
@@ -37,5 +37,4 @@ Updated: 5 December 2026 (chat 5). Development: `claude/universe-map-v119` (**v1
    card link; Andromeda streaming; first-look leftovers. Backlog: arcsecond positions (vs JPL Horizons).
 
 ## Waiting on the owner
-- Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete branch
-  `data-refresh/47274451659-1`. iPhone checks. `main`: keep as is. Backlog: `docs/handoff/ADDITIONAL-ITEMS.txt`.
+- Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete branch `data-refresh/47274451659-1`. iPhone checks. `main`: keep as is. Backlog: `docs/handoff/ADDITIONAL-ITEMS.txt`.
