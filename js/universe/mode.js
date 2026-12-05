@@ -641,7 +641,7 @@ async function startData() {
       scene.addSmallBodies(data);
       updateSun();
     } else if (job.format === 'image') {
-      scene.addPicture(job.layer, data);
+      scene.addPicture(job.layer, data, { file: metaManifest?.files?.find((/** @type {any} */ f) => f?.id === job.id), credits: metaManifest?.credits });
     }
     invalidate();
   });

@@ -5626,7 +5626,7 @@ await test('universe/layers/rings (2nd pass): the rings\' shadow on the globe, t
   assert.deepEqual(shape.slice(2, 4), [1, 1]); near(shape[4], q, 1e-12, 'c / a');
   assert.equal(rings[2], 1);
   const ringFlags = calls.filter((c) => c[0] === 'uniform1f' && c[1] === 'uRings').map((c) => c[2]);
-  assert.deepEqual(ringFlags.sort(), [0, 1], 'the Sun takes no ring shadow');
+  assert.deepEqual(ringFlags, [1], 'only Saturn takes the rings\' shadow (the Sun has its own program: sun.js)');
   // A real profile: accepted with rings.py's meta, refused with anything else; the card says which.
   const layer = R.createRingsLayer();
   layer.init(renderer);
@@ -7320,6 +7320,275 @@ await test('clouds: the Earth tile fixture (make_clouds.py) lists clouds beside 
   const png = readFileSync(new URL('./fixtures/universe-tiles/earth/clouds/0/0/0_0.png', import.meta.url));
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25]], [256, 256, 8, 0]);
   assert.equal(entry.count, 90, 'colour, earthx and clouds: 30 tiles each');
+});
+
+// ---------------------------------------------------------------- the living Sun (BODIES-PLAN item 14) ---
+
+await test('sun: the limb law: a grey atmosphere (Eddington) seen through Eddington-Barbier: bolometric (2 + 3 mu) / 5 exactly, centre 6103 K and limb 4853 K from Teff 5772 K, darker and redder toward the limb; the table the shader reads interpolates it', async () => {
+  const S = await import('../js/universe/sun.js');
+  assert.equal(S.SUN_TEFF_K, 5772);
+  assert.equal(S.SUN_RADIUS_KM, 695700);
+  assert.ok(Math.abs(S.greyTemperature(1) - 6103) < 1 && Math.abs(S.greyTemperature(0) - 4853) < 1, `${S.greyTemperature(1)} ${S.greyTemperature(0)}`);
+  assert.ok(Math.abs(S.greyTemperature(2 / 3) - 5772) < 1e-9, 'T = Teff at tau = 2/3');
+  for (const mu of [0, 0.1, 0.25, 0.5, 0.8, 1]) {
+    assert.ok(Math.abs((S.greyTemperature(mu) / S.greyTemperature(1)) ** 4 - S.eddingtonLaw(mu)) < 1e-12, 'Planck light integrated over wavelength (T^4) is the Eddington law');
+  }
+  assert.deepEqual([S.eddingtonLaw(1), S.eddingtonLaw(0)], [1, 0.4]);
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const c1 = S.limbRgb(1), c5 = S.limbRgb(0.5), c0 = S.limbRgb(0);
+  assert.ok(Math.abs(Math.max(...c1) - S.DISC_PEAK) < 1e-12 && c1[0] === Math.max(...c1), 'the centre\'s red channel is the peak');
+  assert.ok(luma(c5) < 0.8 * luma(c1) && luma(c0) < 0.45 * luma(c1), `darker toward the limb: ${luma(c1)} ${luma(c5)} ${luma(c0)}`);
+  assert.ok(c0[2] / c0[0] < c5[2] / c5[0] && c5[2] / c5[0] < c1[2] / c1[0] - 0.05, 'redder toward the limb (blue falls faster)');
+  // At 550 nm (the green channel's middle) the visible limb is darker than the bolometric law, as the Sun's is.
+  assert.ok(c0[1] / c1[1] < S.eddingtonLaw(0), 'the visible limb is darker than the bolometric law');
+  const table = S.limbTable();
+  assert.equal(table.length, 3 * S.LIMB_TABLE_N);
+  for (let i = 0; i < S.LIMB_TABLE_N - 1; i++) {
+    const mu = (i + 0.5) / (S.LIMB_TABLE_N - 1), exact = S.limbRgb(mu);
+    for (let c = 0; c < 3; c++) {
+      const lerp = (table[3 * i + c] + table[3 * i + 3 + c]) / 2;
+      assert.ok(Math.abs(lerp - exact[c]) < 0.004 * S.DISC_PEAK, `the table interpolates the law at mu ${mu}: ${lerp} against ${exact[c]}`);
+    }
+  }
+  assert.equal(S.toDisplay(1), 1);
+  assert.ok(Math.abs(S.toDisplay(0.5) - 0.5 ** (1 / 2.2)) < 1e-12);
+});
+
+await test('sun: colour from Planck light through the CIE 1931 functions: 6504 K near white, the disc\'s flux colour that of a 5772 K black body within 1%, warmer than the centre', async () => {
+  const S = await import('../js/universe/sun.js');
+  const n = (c) => { const m = Math.max(...c); return c.map((x) => x / m); };
+  const white = n(S.blackbodyRgb(6504));
+  assert.ok(white.every((x) => x > 0.93), `6504 K is near white in sRGB: ${white}`);
+  const flux = S.discFluxRgb(), teff = n(S.blackbodyRgb(S.SUN_TEFF_K));
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(flux[c] - teff[c]) < 0.01, `the whole disc's light has the colour of ${S.SUN_TEFF_K} K: ${flux} against ${teff}`);
+  const centre = n(S.limbRgb(1));
+  assert.ok(centre[2] > flux[2], 'the centre is whiter than the whole disc');
+  // The fit at its lobes' peaks: y-bar near 1 at 555-560 nm, x-bar's red lobe near 1.06 at 600 nm.
+  assert.ok(Math.abs(S.cie1931(557)[1] - 1) < 0.01 && Math.abs(S.cie1931(600)[0] - 1.06) < 0.02);
+});
+
+await test('sun: sizes on screen: the computed disc fades in from 6 to 16 px (a far Sun is the old tint), the corona from 8 to 28 px (none on the Sun seen from Earth); granulation only once its cells nearest the eye span 2 px, faded per pixel', async () => {
+  const S = await import('../js/universe/sun.js');
+  assert.deepEqual([S.limbFade(1), S.limbFade(6), S.limbFade(11), S.limbFade(16), S.limbFade(1e4)], [0, 0, 0.5, 1, 1]);
+  assert.deepEqual([S.coronaStrength(5), S.coronaStrength(8), S.coronaStrength(18), S.coronaStrength(28)], [0, 0, 0.5, 1]);
+  assert.deepEqual([S.granulationFade(1), S.granulationFade(2), S.granulationFade(3.5), S.granulationFade(5), S.granulationFade(50)], [0, 0, 0.5, 1, 1]);
+  // Cells of 1,000 km: 695.7 a radius. A whole Sun 380 px in radius (3.6 radii away): under a pixel. The closest approach
+  // (1.15 radii, about 1,200 px in radius with a 40-degree view): the nearest cells span about 13 px.
+  assert.ok(Math.abs(S.granuleCellPx(695.7) - 1) < 1e-9);
+  assert.equal(S.granulationOn(380, 3.6), false);
+  assert.ok(S.granulationOn(1194, 1.15) && Math.abs(S.granuleCellPx(1194, 1.15) - 13.16) < 0.05, `${S.granuleCellPx(1194, 1.15)}`);
+  assert.equal(S.granulationOn(1300), false, 'a far eye: the disc\'s centre is what counts');
+  assert.deepEqual([S.GRANULATION.cellKm, S.GRANULATION.lifetimeS], [1000, 480]);
+  assert.ok(Math.abs(S.granuleTime(Date.UTC(2026, 11, 5) + 480000) - S.granuleTime(Date.UTC(2026, 11, 5)) - 1) < 1e-6, 'one lifetime in 8 minutes of app clock');
+});
+
+await test('sun: the granulation pattern (twin of the shader\'s): its stated mean and spread, so the drawn contrast is GRANULATION.rms; it moves continuously through each cell\'s lives (no jump)', async () => {
+  const S = await import('../js/universe/sun.js');
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  let s = 0, s2 = 0;
+  const N = 6000;
+  for (let i = 0; i < N; i++) {
+    const z = 2 * rnd() - 1, ph = 2 * Math.PI * rnd(), r = Math.sqrt(1 - z * z);
+    const v = S.granulationValue([r * Math.cos(ph), r * Math.sin(ph), z].map((x) => x * 695.7), 100 * rnd());
+    s += v; s2 += v * v;
+  }
+  const mean = s / N, std = Math.sqrt(s2 / N - mean * mean);
+  assert.ok(Math.abs(mean - S.GRANULATION.mean) < 0.02 && Math.abs(std - S.GRANULATION.std) < 0.02, `mean ${mean} std ${std}`);
+  let worst = 0;
+  for (let i = 0; i < 200; i++) {
+    const q = [rnd() * 500, rnd() * 500, rnd() * 500], t = rnd() * 50;
+    worst = Math.max(worst, Math.abs(S.granulationValue(q, t + 1e-4) - S.granulationValue(q, t)));
+  }
+  assert.ok(worst < 0.02, `continuous in time: ${worst}`);
+  // The shader and its twin say the same formula.
+  const SH = await import('../js/universe/shaders/sun.js');
+  const src = SH.sunDiscFragment({ limbN: S.LIMB_TABLE_N, gamma: S.DISPLAY_GAMMA, granulation: S.GRANULATION, discFade: S.DISC_PICTURE_FADE });
+  assert.ok(src.includes(`return (v - ${S.GRANULATION.mean}) / ${S.GRANULATION.std};`) && src.includes('float v = lane * (1.0 - 0.8 * d1 * d1) * (0.55 + 0.45 * life);'));
+  assert.ok(src.includes(`uniform vec3 uLimb[${S.LIMB_TABLE_N}];`) && src.includes('if (disc < 0.0) discard;'));
+});
+
+await test('sun: the corona: the Baumbach law\'s terms, the line-of-sight tables (whole line 1, half 0.5), a far ray gives the law, a ray from inside it only the part in front of the eye (finite looking straight out), compressed for the screen and nothing beyond 4 radii', async () => {
+  const S = await import('../js/universe/sun.js');
+  assert.ok(Math.abs(S.coronaLaw(1) - (0.0532 + 1.425 + 2.565)) < 1e-12);
+  assert.ok(Math.abs(S.coronaLaw(2) - (0.0532 * 2 ** -2.5 + 1.425 * 2 ** -7 + 2.565 * 2 ** -17)) < 1e-15);
+  const t = S.coronaTables();
+  assert.equal(t.a.length, 3 * S.CORONA.tableA);
+  const mid = (S.CORONA.tableA - 1) / 2;
+  for (let j = 0; j < 3; j++) {
+    assert.ok(Math.abs(t.a[j] - 1) < 1e-4 && Math.abs(t.a[3 * mid + j] - 0.5) < 1e-4 && Math.abs(t.a[3 * (S.CORONA.tableA - 1) + j]) < 1e-6, 'from the whole line to none');
+    assert.ok(Math.abs(t.b[j] - 0.5) < 1e-4, 'B at 0: half the line');
+    const k = S.CORONA.terms[j][1], last = S.CORONA.tableB - 1;
+    assert.ok(Math.abs(t.b[3 * last + j] / t.b[3 * (last - 1) + j] - 1) < 0.02, `B is continuous into its limit for r^-${k}`);
+  }
+  // A far eye along -x, rays passing b radii from the centre: the law itself (within the tables' interpolation).
+  for (const b of [1.05, 1.5, 2, 3.5]) {
+    const K = S.coronaRay([-1e4, b, 0], [1, 0, 0], t);
+    assert.ok(Math.abs(K / S.coronaLaw(b) - 1) < 0.01, `far, b ${b}: ${K} against ${S.coronaLaw(b)}`);
+  }
+  assert.ok(Number.isNaN(S.coronaRay([-10, 0.5, 0], [1, 0, 0], t)), 'a ray that meets the Sun: the disc is drawn there');
+  // The eye at 1.15 radii: tangent rays take about half the line, a ray straight out far less, finite.
+  const e = [1.15, 0, 0];
+  const tangent = S.coronaRay(e, [0, 1, 0], t), out = S.coronaRay(e, [1, 0, 0], t), slant = S.coronaRay(e, [Math.SQRT1_2, Math.SQRT1_2, 0], t);
+  assert.ok(Math.abs(tangent / S.coronaLaw(1.15) - 0.5) < 0.01, `tangent: half the line: ${tangent / S.coronaLaw(1.15)}`);
+  assert.ok(Number.isFinite(out) && out > 0 && out < slant && slant < tangent, `${out} < ${slant} < ${tangent}`);
+  // The display: the peak at the limb, falling, nothing from 4 radii.
+  const show = [1, 1.2, 1.6, 2, 3, 3.5, 3.99, 4, 5].map((b) => S.coronaDisplay(S.coronaLaw(b), b));
+  assert.ok(Math.abs(show[0] - S.CORONA.peak) < 1e-12);
+  for (let i = 1; i < show.length; i++) assert.ok(show[i] <= show[i - 1], `falls: ${show}`);
+  assert.deepEqual(show.slice(-2), [0, 0]);
+  assert.equal(S.CORONA.outerR, 4);
+});
+
+await test('sun: the simulated streamers: brighter along a tilted equatorial belt, darker over the poles, varying with longitude (so they turn with the Sun)', async () => {
+  const S = await import('../js/universe/sun.js');
+  const at = (latDeg, lonDeg) => { const a = latDeg * Math.PI / 180, o = lonDeg * Math.PI / 180; return [Math.cos(a) * Math.cos(o), Math.cos(a) * Math.sin(o), Math.sin(a)]; };
+  const belt = [], pole = [];
+  for (let lon = 0; lon < 360; lon += 10) { belt.push(S.streamerWeight(at(S.STREAMERS.tilt * 180 / Math.PI * Math.sin(lon * Math.PI / 180 + S.STREAMERS.phase), lon), 2)); pole.push(S.streamerWeight(at(80, lon), 2)); }
+  assert.ok(Math.min(...belt) > Math.max(...pole), 'the belt outshines the poles');
+  assert.ok(Math.max(...belt) > 3 * Math.min(...belt), 'helmets along the belt, not a smooth ring');
+  assert.ok(S.streamerWeight(at(0, 30), 1.0) < S.streamerWeight(at(0, 30), 2), 'they grow out of the low corona');
+});
+
+await test('sun: levels: the governor drops the streamers, then the granulation\'s octaves, never the disc; phones draw one octave', async () => {
+  const S = await import('../js/universe/sun.js');
+  assert.deepEqual(S.sunLevel('desktop', 1), { streamers: true, octaves: 2 });
+  assert.deepEqual(S.sunLevel('tablet', 1), { streamers: true, octaves: 2 });
+  assert.deepEqual(S.sunLevel('phone', 1), { streamers: true, octaves: 1 });
+  assert.deepEqual(S.sunLevel('desktop', 1.1), { streamers: false, octaves: 2 });
+  assert.deepEqual(S.sunLevel('desktop', 1.3), { streamers: false, octaves: 1 });
+  assert.deepEqual(S.sunLevel('phone', 1.3), { streamers: false, octaves: 1 });
+  assert.deepEqual(S.sunLevel('desktop', 2), { streamers: false, octaves: 0 });
+  assert.deepEqual(S.discTextureSize('phone', 4096, 4096), { w: 1024, h: 1024 });
+  assert.deepEqual(S.discTextureSize('desktop', 4096, 4096), { w: 2048, h: 2048 });
+  assert.deepEqual(S.discTextureSize('desktop', 512, 512), { w: 512, h: 512 });
+});
+
+await test('sun: the card: computed disc and corona; granulation and streamers flagged SIMULATED; no sunspot invented; Real data only says what is gone; a real picture is named with its date and credit; no "to verify" on it', async () => {
+  const S = await import('../js/universe/sun.js');
+  const plain = S.sunCardNote({ realOnly: false, disc: null });
+  assert.match(plain, /^Disc: computed, not a picture: limb darkening from a model of the Sun's atmosphere, colour from its 5,772 K effective temperature \(IAU 2015\)\./);
+  assert.match(plain, /No sunspots are drawn: none is invented/);
+  assert.match(plain, /Granulation: SIMULATED cells about 1,000 km across, each living about 8 minutes at the app clock, not observed; seen only close up\./);
+  assert.match(plain, /Corona: .*computed lighting.*Its streamers are SIMULATED, not observed\.$/);
+  const real = S.sunCardNote({ realOnly: true, disc: null });
+  assert.match(real, /Real data only: the simulated granulation and streamers are not drawn\.$/);
+  assert.ok(!/SIMULATED/.test(real));
+  const disc = S.parseSunDisc({ layer: 'sun_disc', date: '2026-12-01T00:00:00Z', disc: { cx: 0.5, cy: 0.5, r: 0.45 }, width: 128, height: 128, credit_ids: ['sdo'] },
+    { sdo: { short: 'NASA/SDO (HMI)' } });
+  assert.ok(disc);
+  const pictured = S.sunCardNote({ realOnly: false, disc });
+  assert.match(pictured, /Sunspots and bright patches: a real picture \(NASA\/SDO \(HMI\)\) of 1 December 2026, turned with the Sun's rotation since then; the side not seen that day is plain\./);
+  assert.match(S.sunCardNote({ realOnly: false, disc: null, dropped: { streamers: true, granulation: true } }), /granulation is off to keep the frame rate\..*streamers are off to keep the frame rate\./);
+  for (const t of [plain, real, pictured]) assert.ok(!/verify|Baumbach|Eddington|0\.0532/.test(t), 'no unchecked number or source on the card');
+});
+
+await test('sun: the disc picture seam: its meta.json entry checked; its frame at its date (toward Earth, solar north up, west to the right) turns with the Sun: a feature at the centre has moved west a day later; picture and Sun map both ways', async () => {
+  const S = await import('../js/universe/sun.js');
+  const good = { layer: 'sun_disc', date: '2026-12-01T00:00:00Z', disc: { cx: 0.5, cy: 0.52, r: 0.45 }, width: 200, height: 100, credit_ids: [] };
+  const d = S.parseSunDisc(good, null);
+  assert.ok(d && d.ru === 0.45 && d.rv === 0.9 && d.cy === 0.52 && d.dateMs === Date.UTC(2026, 11, 1) && d.dateLabel === '1 December 2026' && d.credit === '');
+  for (const bad of [{ ...good, date: 'soon' }, { ...good, disc: { cx: 0.5, cy: 0.5, r: 0.7 } }, { ...good, disc: null }, { ...good, width: 0 }, { ...good, layer: 'earth_color' },
+    { ...good, simulated: true }, null]) assert.equal(S.parseSunDisc(bad, null), null, JSON.stringify(bad));
+  const f = S.discFrame(d.dateMs);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const v of [f.obs, f.ex, f.ey]) assert.ok(Math.abs(dot(v, v) - 1) < 1e-12);
+  assert.ok(Math.abs(dot(f.obs, f.ex)) < 1e-12 && Math.abs(dot(f.obs, f.ey)) < 1e-12 && Math.abs(dot(f.ex, f.ey)) < 1e-12);
+  assert.ok(f.ey[2] > 0.99, 'solar north up (the Sun\'s pole is within 7.25 degrees of the sky plane)');
+  assert.ok(Math.abs(f.obs[2]) < Math.sin(7.3 * Math.PI / 180), 'Earth within the Sun\'s B0 angle of its equator');
+  for (const [u, v] of [[0.5, 0.52], [0.3, 0.4], [0.7, 0.9], [0.6, 0.2]]) {
+    const p = S.discToBody(u, v, d, f);
+    assert.ok(p && Math.abs(Math.hypot(...p) - 1) < 1e-12);
+    const back = S.bodyToDisc(p, d, f);
+    assert.ok(Math.abs(back.u - u) < 1e-12 && Math.abs(back.v - v) < 1e-12 && back.mu > 0);
+  }
+  assert.equal(S.discToBody(0.99, 0.52, d, f), null, 'off the disc');
+  // A point fixed on the Sun at the centre of the picture, one day later, seen from Earth: moved west (to the right) by
+  // about the Sun's rotation (14.18 degrees a day, less Earth's motion about 1 degree), and still near the equator's height.
+  const p0 = S.discToBody(0.5, 0.52, d, f);
+  const later = S.bodyToDisc(/** @type {number[]} */ (p0), d, S.discFrame(d.dateMs + 86400000));
+  const deg = Math.asin((later.u - 0.5) / 0.45) * 180 / Math.PI;
+  assert.ok(deg > 12 && deg < 14.5, `west by ${deg} degrees a day`);
+  assert.ok(Math.abs(later.v - 0.52) < 0.01);
+});
+
+await test('sun: the layer draws the Sun with its own programs (the disc in the opaque pass, the corona added in the blended pass), granulation only close up and streamers only off "Real data only"; the governor sheds them; a given disc picture is bound; the old way when switched off', async () => {
+  const { createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+  const S = await import('../js/universe/sun.js');
+  const noop = () => {};
+  /** @type {Record<string, any>} */ let set = {};
+  /** @type {any[]} */ let draws = [];
+  let current = '', blend = '';
+  const gl = new Proxy({}, { get: (t, k) => (k === 'ONE' ? 'one' : k === 'SRC_ALPHA' ? 'src' : typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false
+    : k === 'useProgram' ? (h) => { current = h.name; } : k === 'blendFunc' ? (a, b) => { blend = `${a},${b}`; }
+      : k === 'drawElements' ? () => draws.push({ program: current, blend, granOn: set[`${current}.uGranOn`]?.[0], octaves: set[`${current}.uOctaves`]?.[0],
+        streamers: set[`${current}.uStreamers`]?.[0], limbOn: set[`${current}.uLimbOn`]?.[0], discOn: set[`${current}.uDiscOn`]?.[0], strength: set[`${current}.uStrength`]?.[0] })
+        : /^uniform/.test(String(k)) ? (loc, ...v) => { if (loc) set[loc] = v.length === 1 && v[0] && typeof v[0] === 'object' && typeof v[0].length === 'number' ? [...v[0]] : v; } : noop) });
+  const renderer = /** @type {any} */ ({ gl, vertexArray: () => ({}), buffer: () => ({}), free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop,
+    program: (vs, fs) => {
+      const name = fs.includes('uGranOn') ? 'disc' : fs.includes('uCdfA') ? 'corona' : fs.includes('uRingProfile') ? 'body' : 'other';
+      return { handle: { name }, attributes: {}, uniforms: new Proxy({}, { get: (t, k) => `${name}.${String(k)}` }) };
+    } });
+  const R = S.SUN_RADIUS_KM * 1000, sun = [1.5e11, 0, 0];
+  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(), fetchJson: async () => ({}), fetchImage: async () => ({}) } }));
+  layer.init(renderer);
+  layer.setState({ positionsM: { sun, earth: [0, 0, 0], moon: [0, 0, 3.8e8] }, orbitsAu: {} });
+  const frame = (dist) => {
+    const eye = [sun[0] - dist, 0, 0];
+    const FS = { eye, d: dist, forward: [1, 0, 0], fy: 1 / Math.tan(0.35), cssW: 1000, cssH: 1000, dpr: 1, time: Date.UTC(2026, 11, 5), origins: { heliocentre: [0, 0, 0] } };
+    layer.prepare(FS);
+    set = {}; draws = [];
+    layer.opaque(FS, { kind: 'opaque', depthOnly: false });
+    const opaque = draws;
+    draws = [];
+    layer.lines(FS, { kind: 'lines' });
+    return { opaque, lines: draws, disc: opaque.find((x) => x.program === 'disc'), corona: draws.find((x) => x.program === 'corona') };
+  };
+  // At the closest approach: the disc with granulation (two octaves), the corona added with streamers.
+  let f = frame(1.15 * R);
+  assert.equal(f.opaque.filter((x) => x.program === 'disc').length, 1);
+  assert.ok(f.disc.granOn === 1 && f.disc.octaves === 2 && f.disc.limbOn === 1 && f.disc.discOn === 0, JSON.stringify(f.disc));
+  assert.equal(set['disc.uLimb[0]'].length, 3 * S.LIMB_TABLE_N, 'the limb table is set by its array\'s first element');
+  assert.ok(f.corona && f.corona.blend === 'one,one' && f.corona.streamers === 1 && f.corona.strength === 1, JSON.stringify(f.corona));
+  assert.equal(set['corona.uCdfA[0]'].length, 3 * S.CORONA.tableA);
+  assert.equal(layer.stats().sun.granulation, 1);
+  assert.match(layer.cardNote('sun'), /Granulation: SIMULATED/);
+  // The body program does not draw the Sun (only Earth and the Moon here).
+  const bodyCount = f.opaque.filter((x) => x.program === 'body').length;
+  // Real data only: no granulation, no streamers; the corona's law stays.
+  layer.setRealOnly(true);
+  f = frame(1.15 * R);
+  assert.ok(f.disc.granOn === 0 && f.corona.streamers === 0 && f.corona.strength === 1);
+  assert.match(layer.cardNote('sun'), /Real data only: the simulated granulation and streamers are not drawn\./);
+  layer.setRealOnly(false);
+  // The governor: streamers first, then an octave, then the granulation; the disc always.
+  layer.setGovernorScale(1.3);
+  f = frame(1.15 * R);
+  assert.ok(f.corona.streamers === 0 && f.disc.octaves === 1 && f.disc.granOn === 1);
+  layer.setGovernorScale(2);
+  f = frame(1.15 * R);
+  assert.ok(f.disc && f.disc.granOn === 0 && f.corona);
+  assert.match(layer.cardNote('sun'), /off to keep the frame rate/);
+  layer.setGovernorScale(1);
+  // The whole Sun at about 400 px: no granulation; far (about 3 px): the old tint, no corona.
+  f = frame(9.2 * R);
+  assert.ok(f.disc.granOn === 0 && f.disc.limbOn === 1 && f.corona);
+  f = frame(1200 * R);
+  assert.ok(f.disc.limbOn === 0 && !f.corona, 'a far Sun: the flat tint, no corona');
+  // A disc picture: bound, its uniforms set; the card names it.
+  const disc = S.parseSunDisc({ layer: 'sun_disc', date: '2026-12-01T00:00:00Z', disc: { cx: 0.5, cy: 0.5, r: 0.45 }, width: 64, height: 64, credit_ids: ['x'] }, { x: { short: 'Fixture' } });
+  await layer.setSunDisc({ width: 64, height: 64 }, disc);
+  f = frame(1.15 * R);
+  assert.equal(f.disc.discOn, 1);
+  assert.equal(set['disc.uDiscUv'].join(','), '0.5,0.5,0.45,0.45');
+  assert.ok(layer.stats().sun.disc && layer.stats().bytes > 64 * 64 * 4);
+  assert.match(layer.cardNote('sun'), /a real picture \(Fixture\) of 1 December 2026/);
+  // Switched off (the debug lever): the Sun drawn by the body program as before, no corona.
+  S.setSunEnabled(false);
+  f = frame(1.15 * R);
+  assert.ok(!f.disc && !f.corona && f.opaque.filter((x) => x.program === 'body').length === bodyCount + 1);
+  S.setSunEnabled(true);
+  layer.dispose();
 });
 
 // ------------------------------------------------------------- summary ---

@@ -17,6 +17,7 @@ import { markersFromEnvelope } from './markers.js';
 import { createBodiesLayer } from './layers/bodies.js';
 import { createRingsLayer } from './layers/rings.js';
 import { SATURN_MAP_APPROACH_PX } from './layers/bodies.js';
+import { SUN_DISC_LAYER, SUN_DISC_APPROACH_PX, parseSunDisc } from './sun.js';
 import { solarSystemAt } from './solarsystem.js';
 import { SUN_ABS_MAG } from './bodies.js';
 import { CLS_SOURCE_SHIFT } from './data.js';
@@ -64,7 +65,7 @@ export const SCENE_JSON_LAYERS = Object.freeze([LOCALVOLUME, STARS_NAMED, SPACEC
 /** The bodies' pictures: image layer -> body id (equirectangular maps, centred on longitude 0). */
 const PICTURE_LAYERS = Object.freeze({ earth_color: 'earth', moon_color: 'moon', saturn_color: 'saturn' });
 /** Pictures fetched only once their body is approached (approachOpen): not part of the first open. */
-export const SCENE_APPROACH_LAYERS = Object.freeze(['saturn_color']);
+export const SCENE_APPROACH_LAYERS = Object.freeze(['saturn_color', SUN_DISC_LAYER]);
 /** Other files the scene draws (SBF1 small bodies, the globes' pictures loaded with the map). */
 export const SCENE_OTHER_LAYERS = Object.freeze([SMALLBODIES, ...Object.keys(PICTURE_LAYERS).filter((l) => !SCENE_APPROACH_LAYERS.includes(l))]);
 // Rule H4 for the belts of small bodies, anchored on the Sun wherever the
@@ -175,7 +176,8 @@ export function createScene(renderer) {
     },
     setTiles: (list) => bodies.setTileSources(list),
     setGovernorScale: (scale) => bodies.setGovernorScale(scale),
-    approachOpen: (layer) => layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX,
+    approachOpen: (layer) => (layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX) ||
+      (layer === SUN_DISC_LAYER && bodies.apparentPx('sun') >= SUN_DISC_APPROACH_PX),
     cardNotes(markerId) {
       const surface = bodies.cardNote(markerId === 'home:earth' ? 'earth' : markerId.replace(/^body:/, ''));   // a tiled globe's map
       if (markerId !== 'body:saturn') return surface ? [surface] : [];
@@ -199,7 +201,13 @@ export function createScene(renderer) {
       return { sunM: ss.positionsM.sun, markers: [...ss.markers, ...craft] };
     },
     solarSystemInView(fs) { return beltsOut(fs) > 0; },
-    addPicture(layer, image) {
+    addPicture(layer, image, info) {
+      // The Sun's full-disc picture: drawn only with a valid description (date, disc) from its meta.json entry.
+      if (layer === SUN_DISC_LAYER) {
+        const disc = parseSunDisc(info?.file, info?.credits);
+        if (disc) bodies.setSunDisc(image, disc);
+        return !!disc;
+      }
       const body = /** @type {Record<string, string>} */ (PICTURE_LAYERS)[layer];
       if (!body) return false;
       bodies.setPicture(body, image);

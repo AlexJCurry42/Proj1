@@ -8829,6 +8829,281 @@ await scenario('universe map: Earth\'s clouds: they stream behind the colour; li
   }
 });
 
+// The living Sun (BODIES-PLAN item 14; js/universe/sun.js, shaders/sun.js). Read from the drawing buffer
+// (universeReadPixels), each view drawn with the Sun as it is and as the previous build drew it (sun.js setSunEnabled
+// false: the flat tint, no corona). The photosphere's limb follows the stated law (grey Eddington atmosphere seen
+// through the Eddington-Barbier relation: sun.js limbRgb); the simulated granulation shows close up only, changes with
+// the app clock, never between two draws of one moment, and is gone under "Real data only"; the corona falls with
+// height, stops at CORONA.outerR, keeps its radial law under "Real data only" without the simulated streamers, and is
+// lit at the closest approach; a far Sun's light is the previous build's. A generated fixture full-disc picture (a
+// MADE-UP limb-darkened grey disc with one dark spot, dated 1 December 2026; NOT an SDO picture) is listed in meta.json
+// as `sun_disc`: nothing asks for it at first open, it loads once the Sun is approached and its spot is drawn where the
+// Sun's rotation has carried it. SUN_SHOTS=<folder> writes the pictures.
+await scenario('universe map: the living Sun: a limb darkened by the stated law, simulated granulation close up only (gone under "Real data only"), a corona falling with height to 4 radii, a far Sun as bright as before, and a real disc picture drawn where it is when given', async () => {
+  const S = await import('../../js/universe/sun.js');
+  const DATE = '2026-12-05T12:00:00Z', R = S.SUN_RADIUS_KM * 1000, W = 1000, H = 1000, HALF = Math.tan(20 * Math.PI / 180);
+  // The fixture disc picture: 128 px, the disc's centre in the middle, radius 0.45 of the width, grey by the stated law's
+  // luminance (so the quiet Sun's relative brightness is 1), one dark spot north-east of centre.
+  const PIC = 128, DISC = { cx: 0.5, cy: 0.5, r: 0.45 }, SPOT = { u: 0.36, v: 0.4, r: 0.05 };
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const law = (mu) => luma(S.limbRgb(mu)) / luma(S.limbRgb(1));
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  const pngOf = (w, h, rgba) => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    const raw = Buffer.alloc((w * 4 + 1) * h);
+    for (let y = 0; y < h; y++) rgba.copy(raw, y * (w * 4 + 1) + 1, y * w * 4, (y + 1) * w * 4);
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  };
+  const pic = Buffer.alloc(PIC * PIC * 4);
+  for (let y = 0; y < PIC; y++) for (let x = 0; x < PIC; x++) {
+    const u = (x + 0.5) / PIC, v = (y + 0.5) / PIC, dx = (u - DISC.cx) / DISC.r, dy = (v - DISC.cy) / DISC.r, rr = dx * dx + dy * dy;
+    let g = rr < 1 ? 255 * law(Math.sqrt(1 - rr)) ** (1 / 2.2) : 0;
+    if (Math.hypot(u - SPOT.u, v - SPOT.v) < SPOT.r) g *= 0.3;
+    pic.fill(Math.round(g), (y * PIC + x) * 4, (y * PIC + x) * 4 + 3);
+    pic[(y * PIC + x) * 4 + 3] = 255;
+  }
+  const picBody = pngOf(PIC, PIC, pic);
+  const picPath = 'u-20261205-sunfixture/sun_disc_128.png';
+  /** @type {string[]} */ const discRequests = [];
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: W, height: H }, deviceScaleFactor: 1,
+    beforeGoto: async (c) => {
+      await routeUniverseFixture(c);
+      const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+      meta.files.push({ id: 'sun_disc_128', path: picPath, format: 'image', layer: 'sun_disc', tier: null, fraction: null, count: null, unit: null,
+        origin: 'heliocentre', simulated: false, bytes: picBody.length, sha256: createHash('sha256').update(picBody).digest('hex'),
+        license: 'Public domain', credit_ids: ['sun_fixture'], width: PIC, height: PIC, media_type: 'image/png',
+        date: '2026-12-01T00:00:00Z', disc: DISC });
+      meta.credits.sun_fixture = { short: 'Sun fixture', text: 'A made-up test picture, not SDO data.', url: 'https://example.org/', license: 'Public domain' };
+      const metaBody = JSON.stringify(meta);
+      await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+      c.on('request', (r) => { if (new URL(r.url()).pathname.endsWith('/sun_disc_128.png')) discRequests.push(r.url()); });
+      await c.route((url) => url.pathname.endsWith('/sun_disc_128.png'), (route) => route.fulfill({ body: picBody, contentType: 'image/png' }));
+    } });
+  const shots = process.env.SUN_SHOTS;
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    await mkdir(shots, { recursive: true });
+    await (await import('node:fs/promises')).writeFile(path.join(shots, `sun-${name}-${ENGINE}.png`), pngOf(img.w, img.h, img.data));
+  };
+  const norm = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const add = (a, b, k = 1) => a.map((x, i) => x + k * b[i]);
+  const lumAt = (img, x, y, half = 1) => {
+    let s = 0, n = 0;
+    for (let j = -half; j <= half; j++) for (let i = -half; i <= half; i++) {
+      const q = ((Math.round(y) + j) * img.w + Math.round(x) + i) * 4;
+      s += luma([img.data[q], img.data[q + 1], img.data[q + 2]]); n++;
+    }
+    return s / n;
+  };
+  const rgbAt = (img, x, y) => {
+    const s = [0, 0, 0];
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = ((Math.round(y) + j) * img.w + Math.round(x) + i) * 4; for (let c = 0; c < 3; c++) s[c] += img.data[q + c] / 9; }
+    return s;
+  };
+  const fmt = (c) => c.map((x) => x.toFixed(0)).join(',');
+  const enable = (on) => page.evaluate(async (o) => (await import('./js/universe/sun.js')).setSunEnabled(o), on);
+  const realOnly = (on) => page.evaluate(async (o) => (await import('./js/universe/mode.js')).universeSetRealOnly(o), on);
+  const sunStats = async () => (await page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug())).layers.bodies.sun;
+  const read = async () => {
+    const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+    return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+  };
+  const both = async () => { await enable(false); const off = await read(); await enable(true); const on = await read(); return { on, off }; };
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    const setTime = (t) => page.evaluate(async (x) => (await import('./js/clock.js')).setAppTime(new Date(x)), t);
+    await setTime(DATE);
+    await page.waitForTimeout(1500);
+    assert(discRequests.length === 0, `first open asks for no disc picture: ${discRequests}`);
+    const g = await page.evaluate(async (t) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t));
+      return { sun: ss.positionsM.sun, rot: ss.rotations.sun };
+    }, DATE);
+    const toEarth = norm(g.sun.map((x) => -x));
+    let eye = null;
+    const set = async (dir, dist, focus = g.sun) => {
+      await setTime(DATE);
+      await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), { focus, logD: Math.log10(dist), yaw: Math.atan2(dir[1], dir[0]), pitch: Math.asin(dir[2]) });
+      eye = add(focus, dir, dist);
+      await page.waitForTimeout(200);
+    };
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    const distFor = (px) => R / (px / (H / 2) * HALF);
+
+    // 1. The whole Sun, about 380 px in radius, seen from Earth's side: the limb by the stated law (granulation off: its
+    //    cells are under a pixel). The disc picture is asked for now (the Sun is approached) and loads.
+    await set(toEarth, distFor(380));
+    for (let i = 0; i < 100 && !(await sunStats())?.disc; i++) await page.waitForTimeout(100);
+    let st = await sunStats();
+    console.log(`      whole Sun: ${JSON.stringify(st)}; disc picture requests ${discRequests.length}`);
+    assert(discRequests.length === 1 && st.disc && st.discDate === '2026-12-01T00:00:00.000Z', `the disc picture loads once the Sun is approached: ${discRequests.length} ${JSON.stringify(st)}`);
+    assert(st.limb === 1 && st.granulation === 0 && st.corona === 1, `the whole Sun: the computed disc, no granulation at this size, the corona on: ${JSON.stringify(st)}`);
+    let { on, off } = await both();
+    await shoot('whole', on); await shoot('whole-previous', off);
+    const C = await project(g.sun);
+    const Dn = distFor(380) / R;
+    // The angle from the sub-eye point at which the limb angle is mu (eye Dn radii from the centre).
+    const alphaFor = (mu) => { let lo = 0, hi = Math.acos(1 / Dn); for (let k = 0; k < 60; k++) { const a = (lo + hi) / 2, m = (Dn * Math.cos(a) - 1) / Math.sqrt(1 + Dn * Dn - 2 * Dn * Math.cos(a)); if (m > mu) lo = a; else hi = a; } return (lo + hi) / 2; };
+    const sides = [[0, 0, 1], [0, 0, -1], cross(toEarth, [0, 0, 1]), cross([0, 0, 1], toEarth)].map((v) => norm(add(v, toEarth, -dot(v, toEarth))));
+    const rows = [];
+    for (const mu of [1, 0.8, 0.6, 0.4, 0.25]) {
+      const a = alphaFor(mu);
+      const got = [];
+      for (const s of sides) { const p = await project(g.sun.map((x, i) => x + R * (Math.cos(a) * toEarth[i] + Math.sin(a) * s[i]))); got.push(rgbAt(on, p.x, p.y)); }
+      got.sort((x, y) => luma(x) - luma(y));
+      const med = got[1].map((x, i) => (x + got[2][i]) / 2);
+      const want = S.limbRgb(mu).map((x) => 255 * S.toDisplay(x));
+      rows.push({ mu, med, want });
+    }
+    console.log(`      limb (measured / the law): ${rows.map((r) => `mu ${r.mu}: ${fmt(r.med)} / ${fmt(r.want)}`).join('; ')}`);
+    for (const r of rows) for (let c = 0; c < 3; c++) assert(Math.abs(r.med[c] - r.want[c]) <= 3 + 0.02 * r.want[c], `mu ${r.mu}: channel ${c} ${r.med[c].toFixed(1)} against the law's ${r.want[c].toFixed(1)}`);
+    const centreL = luma(rows[0].med), limbL = luma(rows[4].med);
+    assert(limbL < 0.8 * centreL && rows[4].med[2] / rows[4].med[0] < rows[0].med[2] / rows[0].med[0] - 0.05, `the limb is darker and redder than the centre: ${fmt(rows[4].med)} against ${fmt(rows[0].med)}`);
+    assert(Math.abs(luma(rgbAt(off, C.x, C.y)) - luma([255, 0.93 * 255, 0.8 * 255])) < 3, 'the previous build drew the flat tint');
+
+    // 2. The disc picture's spot: where its point of the Sun is now (the picture's date + the Sun's rotation since).
+    const spot = await page.evaluate(async ([t, sp, pic]) => {
+      const sun = await import('./js/universe/sun.js');
+      const disc = sun.parseSunDisc({ layer: 'sun_disc', date: '2026-12-01T00:00:00Z', disc: pic.disc, width: pic.w, height: pic.h }, {});
+      const p = sun.discToBody(sp.u, sp.v, disc);
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t));
+      const m = ss.rotations.sun;
+      return [0, 1, 2].map((i) => m[i] * p[0] + m[3 + i] * p[1] + m[6 + i] * p[2]);
+    }, [DATE, SPOT, { disc: DISC, w: PIC, h: PIC }]);
+    const spotDir = norm(spot);
+    await set(spotDir, distFor(380));
+    ({ on, off } = await both());
+    await shoot('disc-picture', on);
+    const sc = await project(g.sun.map((x, i) => x + R * spotDir[i]));
+    const beside = await project(g.sun.map((x, i) => x + R * norm(add(spotDir, sides[0], 0.25))[i]));
+    const spotL = lumAt(on, sc.x, sc.y, 2), besideL = lumAt(on, beside.x, beside.y, 2);
+    console.log(`      the picture's spot: ${spotL.toFixed(1)} at its place (${sc.x.toFixed(0)}, ${sc.y.toFixed(0)}), ${besideL.toFixed(1)} beside it; previous build ${lumAt(off, sc.x, sc.y, 2).toFixed(1)}`);
+    assert(spotL < 0.55 * besideL, `the picture's dark spot is drawn where the Sun's rotation has carried it: ${spotL} against ${besideL}`);
+
+    // 3. Granulation: at the closest approach (1.15 radii) the disc's centre shows cells; the same moment drawn twice is
+    //    the same; four app minutes later it has changed; under "Real data only" it is gone. High-pass contrast: each
+    //    pixel against the mean of the 9 x 9 round it, over the middle 300 x 300.
+    const highPass = (img) => {
+      const L = new Float64Array(img.w * img.h);
+      for (let q = 0; q < L.length; q++) L[q] = luma([img.data[4 * q], img.data[4 * q + 1], img.data[4 * q + 2]]);
+      const out = [];
+      let mean = 0;
+      for (let y = 350; y < 650; y += 2) for (let x = 350; x < 650; x += 2) {
+        let s = 0;
+        for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) s += L[(y + j) * img.w + x + i];
+        out.push(L[y * img.w + x] - s / 81); mean += L[y * img.w + x];
+      }
+      mean /= out.length;
+      return { v: out, rms: Math.sqrt(out.reduce((a, b) => a + b * b, 0) / out.length) / mean };
+    };
+    const corr = (a, b) => { let ab = 0, aa = 0, bb = 0; for (let i = 0; i < a.length; i++) { ab += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i]; } return ab / Math.sqrt(aa * bb); };
+    await set(toEarth, 1.15 * R);
+    st = await sunStats();
+    const close1 = await read(), close2 = await read();
+    await shoot('granulation', close1);
+    const h1 = highPass(close1), h2 = highPass(close2);
+    await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(Date.parse(t) + 4 * 60000)), DATE);
+    const later = highPass(await read());
+    await realOnly(true);
+    await setTime(DATE);
+    const realClose = await read();
+    const stReal = await sunStats();
+    await shoot('granulation-realonly', realClose);
+    const hReal = highPass(realClose);
+    await realOnly(false);
+    await set(toEarth, distFor(380));
+    const farGran = highPass(await read());
+    console.log(`      granulation: close ${JSON.stringify(st)} contrast ${h1.rms.toFixed(4)} (again ${h2.rms.toFixed(4)}, correlation ${corr(h1.v, h2.v).toFixed(3)}; 4 app minutes later ${corr(h1.v, later.v).toFixed(3)}); ` +
+      `Real data only ${hReal.rms.toFixed(4)} (${stReal.granulation}); the whole Sun ${farGran.rms.toFixed(4)}`);
+    assert(st.granulation === 1 && st.octaves >= 1 && h1.rms > 0.02, `granulation close up: ${h1.rms} ${JSON.stringify(st)}`);
+    assert(corr(h1.v, h2.v) > 0.99, `one moment drawn twice is the same (no shimmer): ${corr(h1.v, h2.v)}`);
+    assert(corr(h1.v, later.v) < 0.8, `the cells change with the app clock: ${corr(h1.v, later.v)}`);
+    assert(stReal.granulation === 0 && hReal.rms < 0.006, `"Real data only": no granulation: ${hReal.rms}`);
+    assert(farGran.rms < 0.006, `none on the whole Sun: ${farGran.rms}`);
+
+    // 4. The corona, the Sun 90 px in radius: added light (against the previous build) by height, the mean of 48 angles.
+    await set(toEarth, distFor(90));
+    const corona = async () => {
+      const { on: a, off: b } = await both();
+      const c = await project(g.sun), Dc = distFor(90) / R;
+      const ring = (bb) => {
+        const rpx = Math.tan(Math.asin(bb / Dc)) / HALF * (H / 2), vals = [];
+        for (let k = 0; k < 48; k++) { const t = 2 * Math.PI * k / 48; vals.push(lumAt(a, c.x + rpx * Math.cos(t), c.y + rpx * Math.sin(t), 0) - lumAt(b, c.x + rpx * Math.cos(t), c.y + rpx * Math.sin(t), 0)); }
+        const m = vals.reduce((x, y) => x + y, 0) / vals.length;
+        return { b: bb, mean: m, spread: Math.sqrt(vals.reduce((x, y) => x + (y - m) ** 2, 0) / vals.length) };
+      };
+      return { img: a, rings: [1.06, 1.15, 1.3, 1.6, 2, 2.6, 3.3, 3.8, 4.3, 5].map(ring) };
+    };
+    const co = await corona();
+    await shoot('corona', co.img);
+    await realOnly(true);
+    const coReal = await corona();
+    await shoot('corona-realonly', coReal.img);
+    await realOnly(false);
+    const show = (list) => list.map((r) => `${r.b}: ${r.mean.toFixed(1)}±${r.spread.toFixed(1)}`).join(' ');
+    console.log(`      corona added light by height: ${show(co.rings)}`);
+    console.log(`      Real data only: ${show(coReal.rings)}`);
+    for (const list of [co.rings, coReal.rings]) {
+      const inner = list.filter((r) => r.b < 4);
+      assert(inner[0].mean > 40, `the corona is bright at the limb: ${inner[0].mean}`);
+      for (let i = 1; i < inner.length; i++) assert(inner[i].mean < inner[i - 1].mean + 0.5, `it falls with height: ${show(inner)}`);
+      assert(list.filter((r) => r.b > 4).every((r) => Math.abs(r.mean) < 0.5 && r.spread < 0.5), `nothing beyond ${S.CORONA.outerR} radii: ${show(list)}`);
+    }
+    const at2 = co.rings.find((r) => r.b === 2), at2r = coReal.rings.find((r) => r.b === 2);
+    assert(at2.spread > at2r.spread + 2, `the simulated streamers shape it, and not under "Real data only": spread ${at2.spread} against ${at2r.spread}`);
+
+    // 5. The limb at the closest approach, side on: the corona over the sky beyond the limb, brighter nearer it; nothing undefined.
+    const side = sides[2];
+    await set(norm(add(toEarth, side, 0)), 0.6 * R, g.sun.map((x, i) => x + R * side[i]));
+    ({ on, off } = await both());
+    await shoot('limb-close', on);
+    const lc = await project(g.sun.map((x, i) => x + R * side[i]));
+    const outward = await project(g.sun.map((x, i) => x + 1.3 * R * side[i]));
+    const step = [outward.x - lc.x, outward.y - lc.y], sl = Math.hypot(...step), u2 = step.map((x) => x / sl);
+    const prof = [];
+    for (const k of [6, 40, 120, 300]) { const x = lc.x + u2[0] * k, y = lc.y + u2[1] * k; if (x > 2 && y > 2 && x < W - 3 && y < H - 3) prof.push({ k, add: lumAt(on, x, y) - lumAt(off, x, y) }); }
+    console.log(`      the limb close up: added light outward from the limb ${prof.map((p) => `${p.k} px ${p.add.toFixed(1)}`).join(', ')}; ${JSON.stringify(await sunStats())}`);
+    assert(prof.length >= 2 && prof[0].add > 20 && prof.every((p, i) => i === 0 || p.add < prof[i - 1].add + 1), `close up, the corona beyond the limb falls outward: ${JSON.stringify(prof)}`);
+
+    // 6. A far Sun: about 1.5, 4 and 8 px in radius, moved across the screen by thirds of a pixel. In linear light its
+    //    whole light is the previous build's within 3% (never brighter), and varies no more as it moves (no flicker).
+    for (const rPx of [1.5, 4, 8]) {
+      const dist = distFor(rPx), pixelM = dist * HALF / (H / 2);
+      const across = norm(add(sides[2], toEarth, -dot(sides[2], toEarth)));
+      const lin = (v) => 1000 * (v / 255) ** 2.2;
+      const ons = [], offs = [];
+      for (let k = 0; k < 4; k++) {
+        await set(toEarth, dist, add(g.sun, across, (k / 3 + 0.1) * pixelM));
+        const img = await both();
+        if (k === 0) { await shoot(`far${rPx}`, img.on); await shoot(`far${rPx}-previous`, img.off); }
+        const c = await project(g.sun);
+        const box = Math.ceil(5 * rPx + 16);
+        let a = 0, b = 0;
+        for (let y = Math.floor(c.y - box); y <= c.y + box; y++) for (let x = Math.floor(c.x - box); x <= c.x + box; x++) {
+          const q = (y * W + x) * 4;
+          for (let ch = 0; ch < 3; ch++) { a += lin(img.on.data[q + ch]); b += lin(img.off.data[q + ch]); }
+        }
+        ons.push(a); offs.push(b);
+      }
+      const spread = (list) => { const m = list.reduce((x, y) => x + y, 0) / list.length; return (Math.max(...list) - Math.min(...list)) / m; };
+      const ratio = ons.reduce((x, y) => x + y, 0) / offs.reduce((x, y) => x + y, 0);
+      console.log(`      far Sun ${rPx} px: its light against the previous build ${ratio.toFixed(4)}; spread ${spread(ons).toFixed(3)} (previous ${spread(offs).toFixed(3)}); ${JSON.stringify(await sunStats())}`);
+      if (rPx < 6) assert(ratio <= 1.03 && ratio >= 0.9, `a far Sun's light is the previous build's: ${ratio}`);
+      else assert(ratio <= 1.03, `a far Sun is never brighter: ${ratio}`);
+      assert(spread(ons) < spread(offs) + 0.02, `no flicker: ${spread(ons)} against ${spread(offs)}`);
+    }
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally {
+    await enable(true).catch(() => {});
+    await ctx.close();
+  }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

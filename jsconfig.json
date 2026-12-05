@@ -90,6 +90,8 @@
     "js/universe/shaders/relief.js",
     "js/universe/atmosphere.js",
     "js/universe/shaders/atmosphere.js",
+    "js/universe/sun.js",
+    "js/universe/shaders/sun.js",
     "js/universe/layers/rings.js",
     "js/universe/shaders/rings.js",
     "js/motion.js",

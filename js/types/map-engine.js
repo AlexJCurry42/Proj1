@@ -233,8 +233,9 @@
  * @property {(date: Date) => {sunM: Vec3, markers: import('../universe/markers.js').Marker[]}} setTime
  *           Put the Solar System at `date` (the app clock); returns the Sun's position, for the
  *           frame state's heliocentre, and the bodies' markers.
- * @property {(layer: string, image: TexImageSource) => boolean} addPicture
- *           A body's picture (earth_color, moon_color, saturn_color); false for a layer it does not draw.
+ * @property {(layer: string, image: TexImageSource, info?: {file?: any, credits?: any}) => boolean} addPicture
+ *           A body's picture (earth_color, moon_color, saturn_color), or the Sun's full-disc picture (sun_disc, described
+ *           by its meta.json file entry and the manifest's credits); false for a layer it does not draw.
  * @property {(list: readonly import('./providers.js').TileSource[]) => void} setTiles
  *           The bodies meta.json names surface tiles for (data.js tileSources): only these are streamed.
  * @property {(scale: number) => void} setGovernorScale

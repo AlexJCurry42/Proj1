@@ -81,6 +81,11 @@
 //   ground haze; the rim stays. "Real data only" keeps it (lighting, not data;
 //   the card says so).
 //
+// - The Sun (js/universe/sun.js, shaders/sun.js): its own painter draws the
+//   computed photosphere (limb darkening, colour, simulated granulation, a
+//   real disc picture once given: setSunDisc) in the opaque pass and the
+//   corona in the blended pass; its card line is sun.js sunCardNote.
+//
 // The scene positions everything through setTime(date), called by the mode
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
 
@@ -99,6 +104,7 @@ import { ATMOSPHERE_SHELL_VERTEX, ATMOSPHERE_SHELL_FRAGMENT } from '../shaders/a
 import { atmosphereOf, atmosphereUnits, transmittanceLut, transmittance, toHalf, atmosphereLevel, analyticShare, atmosphereCardNote,
   LUT_W, LUT_H, MIN_PX } from '../atmosphere.js';
 import { profileTexture, illustrativeProfile, RING_INNER_KM, RING_OUTER_KM } from './rings.js';
+import { createSunPainter } from '../sun.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
 /** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
@@ -275,7 +281,8 @@ export function cloudsCardNote(channel, { realOnly, shadows, dropped }) {
  *            setRingProfile: (image: TexImageSource) => void, setRealOnly: (on: boolean) => void,
  *            apparentPx: (id: string) => number, cardNote: (id: string) => string | null, illustrative: (id: string) => boolean,
  *            setGovernorScale: (scale: number) => void, tiles: () => (object | null),
- *            setTileSources: (list: readonly import('../../types/providers.js').TileSource[]) => void}} */
+ *            setTileSources: (list: readonly import('../../types/providers.js').TileSource[]) => void,
+ *            setSunDisc: (image: TexImageSource | null, description: import('../sun.js').SunDisc | null) => (Promise<void> | undefined)}} */
 export function createBodiesLayer(opts = {}) {
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
@@ -314,6 +321,7 @@ export function createBodiesLayer(opts = {}) {
   /** @type {WebGLBuffer | null} */ let spherePositions = null;
   /** @type {WebGLBuffer | null} */ let sphereIndices = null;
   let tier = 'desktop';
+  /** @type {ReturnType<typeof createSunPainter> | null} */ let sunPainter = null;
   // What the last frame drew of the air: the rims (id, radius on screen, analytic share), the steps, the haze.
   /** @type {{rims: {id: string, px: number, analytic: number}[], steps: number, haze: boolean}} */
   let airFrame = { rims: [], steps: 0, haze: true };
@@ -386,7 +394,11 @@ export function createBodiesLayer(opts = {}) {
       tier = t.tier ?? (typeof globalThis.window?.matchMedia === 'function' ? detectTier() : 'desktop');
       stream = createTileStream({ ...t, tier, gpu: t.gpu ?? createTileArrays(r) });
       stream.setSources(tileSources.filter((x) => TILED_BODIES.includes(x.body)));
+      sunPainter = createSunPainter(r, { positions, indices, count: sphereIndexCount, tier });
     },
+
+    /** The Sun's real full-disc picture and its description (sun.js parseSunDisc); null takes it away. */
+    setSunDisc(image, description) { return sunPainter?.setDisc(image, description); },
 
     /** The rings' real profile (rings.py's PNG), for their shadow on Saturn: the scene gives it with the rings layer's. */
     setRingProfile(image) {
@@ -418,7 +430,7 @@ export function createBodiesLayer(opts = {}) {
     pictureCount: () => pictures.size,
 
     /** "Real data only": Saturn's illustrative stand-in is not drawn. */
-    setRealOnly(on) { realOnly = !!on; },
+    setRealOnly(on) { realOnly = !!on; sunPainter?.setRealOnly(realOnly); },
 
     /** A body's radius on screen in the last prepared frame (CSS px; 0 behind the eye or unknown). @param {string} id */
     apparentPx(id) {
@@ -430,6 +442,7 @@ export function createBodiesLayer(opts = {}) {
 
     /** The card's line about a body's globe, or null when it has none to add. @param {string} id */
     cardNote(id) {
+      if (id === 'sun' && sunPainter?.on()) return sunPainter.cardNote();
       if (id === 'saturn') return saturnCardNote({ mapped: pictures.has(id), realOnly });
       const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
       const air = atmosphereCardNote(id, { hazeDropped: !atmosphereLevel(tier, governorScale).haze, realOnly });
@@ -452,7 +465,7 @@ export function createBodiesLayer(opts = {}) {
     },
 
     /** The frame-rate governor's factor (>= 1 coarsens the tiles' level of detail). @param {number} scale */
-    setGovernorScale(scale) { governorScale = scale >= 1 ? scale : 1; },
+    setGovernorScale(scale) { governorScale = scale >= 1 ? scale : 1; sunPainter?.setGovernorScale(governorScale); },
 
     /** The tile stream's counters (for the debug hook and tests). */
     tiles: () => (stream ? { ...stream.stats(), frame: tileFrame } : null),
@@ -498,7 +511,7 @@ export function createBodiesLayer(opts = {}) {
       }
       prepared = { fs, orbitAlpha };
       const animating = prepareTiles(fs);
-      return { want: 0, bytes: bytes + ringBytes + airBytes() + (stream?.bytes() ?? 0), animating };
+      return { want: 0, bytes: bytes + ringBytes + airBytes() + (sunPainter?.bytes() ?? 0) + (stream?.bytes() ?? 0), animating };
     },
 
     opaque(fs, pass) {
@@ -517,6 +530,8 @@ export function createBodiesLayer(opts = {}) {
         if (!at) continue;
         // A tiled globe is its patches (below); the depth-only pass keeps the coarse sphere.
         if (!pass.depthOnly && patches.has(b.id)) continue;
+        // The Sun: its own painter, after the others (it changes the program).
+        if (!pass.depthOnly && b.kind === 'star' && sunPainter?.on()) continue;
         const aKm = b.equatorialRadiusKm ?? b.radiusKm;
         renderer.bindLocal(bodyProgram, fs, at, aKm * M_PER_KM);
         gl.uniform3f(u.uShape, 1, 1, (b.polarRadiusKm ?? aKm) / aKm);
@@ -544,11 +559,17 @@ export function createBodiesLayer(opts = {}) {
         if (!pass.depthOnly) drawn++;
       }
       if (!pass.depthOnly) for (const [id, list] of patches) { drawPatches(fs, id, list); drawn++; }
+      const star = BODIES.find((b) => b.kind === 'star');
+      if (!pass.depthOnly && star && sunPainter?.on() && state.positionsM[star.id]) {
+        sunPainter.disc(fs, state.positionsM[star.id], state.rotations?.[star.id] ?? IDENTITY, star.tint);
+        drawn++;
+      }
     },
 
     lines(fs) {
       if (prepared?.fs !== fs) return;
       for (const [id, c] of cloudPatches) drawClouds(fs, id, c);
+      if (sunPainter?.on() && state?.positionsM.sun) sunPainter.corona(fs, state.positionsM.sun, state.rotations?.sun ?? IDENTITY);
       drawRims(fs);
       if (!prepared.orbitAlpha.size) return;
       gl.useProgram(orbitProgram.handle);
@@ -570,6 +591,8 @@ export function createBodiesLayer(opts = {}) {
     },
 
     dispose() {
+      sunPainter?.dispose();
+      sunPainter = null;
       stream?.dispose();
       stream = null;
       patches = new Map();
@@ -594,8 +617,8 @@ export function createBodiesLayer(opts = {}) {
     },
 
     stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn,
-      bytes: bytes + ringBytes + airBytes() + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined,
-      atmosphere: { ...airFrame, rims: airFrame.rims.map((r) => ({ ...r })), luts: [...airs.keys()] } })
+      bytes: bytes + ringBytes + airBytes() + (sunPainter?.bytes() ?? 0) + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined,
+      atmosphere: { ...airFrame, rims: airFrame.rims.map((r) => ({ ...r })), luts: [...airs.keys()] }, sun: sunPainter?.stats() ?? null })
   };
 
   /** GPU bytes of the atmospheres' LUTs (RGBA16F). */
