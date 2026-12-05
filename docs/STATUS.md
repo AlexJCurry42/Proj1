@@ -26,9 +26,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - v171: the "white sheet over Africa" and the "wedges" were the simulated cloud drift (6 deg/day unbounded: 114
   deg east after 439 days). Now a sway of at most 2 deg about the snapshot. Left in the TILES: a clear ring 62-77 S
   with a hard edge, a grey veil at 86 S, a soft straight strip near 6 E 20-31 S. Running: Milky Way phone pass.
-- Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
-  ends its turn mid-run is messaged to carry on. Sandbox cannot reach artifact storage, NASA/PDS or Commons:
-  read runs through job logs. One universe-dev.yml run at a time (a new dispatch cancels the running one).
+- Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit. Sandbox cannot
+  reach artifact storage, NASA/PDS or Commons: read runs through job logs. One universe-dev.yml run at a time.
 
 ## Next items, in order (two engineers at a time; layers/bodies.js work is one at a time)
 1. WebKit Checks green (above). 2. Moon surface maps (Commons: Triton, Titania, Oberon, Ariel, Umbriel, Miranda,
