@@ -4,9 +4,9 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v139**). Li
 
 ## Now
 - Live is v135 (`06aeb74`), pushed 5 Dec on the owner's word, green (47459170354), deployed 01:23 UTC.
-  LIVE CHECK 47463960257 FAILED on WebKit only: "Target crashed" while loading the site (Chromium passed).
-  Re-dispatched once at ~02:05 UTC: READ IT FIRST. If WebKit crashes again, ask the owner (roll back by a
-  revert commit, or fix forward); iPhones may be affected. v134's live check passed on WebKit.
+  Live check 47463960257 failed on WebKit ("Target crashed" on load); the re-run 47464552130 PASSED on both
+  engines: no rollback. OWNER (5 Dec, chat 3): v139 GOES LIVE once "All checks passed" is green on the exact
+  commit; this session may push to development. Moons scope: the large round moons (BODIES-PLAN item 16).
 - Development v139 = v135 + WebKit trap handling (v136) + IAU body frames/shapes, verified against NAIF on a
   runner (v137) + cube-sphere tile maths js/universe/bodytiles.js (v138) + Saturn's rings and the Milky Way view
   fix (v139). Last green Checks: v138 `9530eda` (47459960372). v139 not yet checked. Not live.
@@ -30,8 +30,8 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v139**). Li
    oblate globe so the shadow meets the limb, ring shadow on the globe. Pictures to the owner early.
 2. Milky Way: simulated disc as a spiral (arms, bar, dust; flagged simulated). Pictures to the owner.
 3. Bodies item 4 (tile stream + GPU cache), then 5 (first sharp Earth/Moon in the app), then 14, 7-13.
-4. MOONS of every planet (new, owner 5 Dec): ask the owner the scope first (which moons, how detailed);
-   BODIES-PLAN item 16.
+4. MOONS (owner 5 Dec): the large round moons with global maps, gaps artist-filled and flagged, orbits at
+   the app clock; BODIES-PLAN item 16.
 5. Governor on WebKit "Spread syntax … null" (mode.js pointSizeRange); lift-off flight; sky -> card link;
    Andromeda streaming; first-look leftovers (NEXT-CHAT history). Backlog: arcsecond positions (vs JPL Horizons).
 
