@@ -63,3 +63,44 @@ export function latticeSphere(lonSegments = 96, latSegments = 48) {
   const { xyz, indices } = sphereGrid(lonSegments, latSegments);
   return { points: Int32Array.from(xyz, (v) => Math.round(v * SPHERE_LATTICE_RADIUS)), indices };
 }
+
+/** Vertices along a tile patch's edge (bodystream.js): 32 segments, so a level-0 tile (90 degrees) bends every 2.8 degrees. */
+export const TILE_GRID = 33;
+
+/**
+ * The one grid every tile patch of every body is drawn from: n x n vertices (p, q, 0), p from the tile's
+ * left and q from its top, 0..1, then a skirt: each edge vertex again with z = 1, which the vertex shader
+ * hangs below the surface, so no crack shows between neighbouring patches of different levels.
+ * @returns {{grid: Float32Array, indices: Uint16Array}} (p, q, skirt) per vertex; triangles
+ */
+export function tileGrid(n = TILE_GRID) {
+  const edge = 4 * (n - 1);
+  const grid = new Float32Array((n * n + edge) * 3);
+  const indices = new Uint16Array(((n - 1) * (n - 1) + edge) * 6);
+  let p = 0, i = 0;
+  for (let j = 0; j < n; j++) {
+    for (let k = 0; k < n; k++) { grid[p++] = k / (n - 1); grid[p++] = j / (n - 1); grid[p++] = 0; }
+  }
+  for (let j = 0; j < n - 1; j++) {
+    for (let k = 0; k < n - 1; k++) {
+      const a = j * n + k, b = a + 1, c = a + n, d = c + 1;
+      indices[i++] = a; indices[i++] = c; indices[i++] = b;
+      indices[i++] = b; indices[i++] = c; indices[i++] = d;
+    }
+  }
+  // The rim, once round (top left to right, right side down, bottom right to left, left side up), each
+  // vertex followed by its skirt copy.
+  /** @type {number[]} */ const rim = [];
+  for (let k = 0; k < n - 1; k++) rim.push(k);
+  for (let j = 0; j < n - 1; j++) rim.push(j * n + n - 1);
+  for (let k = n - 1; k > 0; k--) rim.push((n - 1) * n + k);
+  for (let j = n - 1; j > 0; j--) rim.push(j * n);
+  const base = n * n;
+  rim.forEach((v, r) => { grid[(base + r) * 3] = grid[v * 3]; grid[(base + r) * 3 + 1] = grid[v * 3 + 1]; grid[(base + r) * 3 + 2] = 1; });
+  for (let r = 0; r < edge; r++) {
+    const a = rim[r], b = rim[(r + 1) % edge], sa = base + r, sb = base + (r + 1) % edge;
+    indices[i++] = a; indices[i++] = sa; indices[i++] = b;
+    indices[i++] = b; indices[i++] = sa; indices[i++] = sb;
+  }
+  return { grid, indices };
+}

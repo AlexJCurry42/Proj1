@@ -22,11 +22,22 @@
 //   drops the stand-in: the flat tint, or the map alone. The card says which
 //   (saturnCardNote).
 //
+// - Earth and the Moon (bodystream.js TILED_BODIES), once more than
+//   TILE_START_PX in radius on screen, are drawn from their surface tiles
+//   (tiles1): one patch per tile the selector picks by screen-space error,
+//   each from the shared grid (geometry.js tileGrid) with its own origin.
+//   A patch whose tile is still loading shows its nearest loaded ancestor,
+//   or the small picture; a tile fades in over what stood in for it. Far
+//   away (and in the depth-only pass) the globe is the sphere and picture.
+//
 // The scene positions everything through setTime(date), called by the mode
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
 
-import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT } from '../shaders/bodies.js';
-import { unitSphere } from '../geometry.js';
+import { BODY_VERTEX, BODY_FRAGMENT, ORBIT_VERTEX, ORBIT_FRAGMENT, TILE_VERTEX, TILE_FRAGMENT } from '../shaders/bodies.js';
+import { unitSphere, tileGrid, TILE_GRID } from '../geometry.js';
+import { createTileStream, createTileArrays, TILED_BODIES, TILE_START_PX, TILE_STOP_PX, TILE_FOLDER, SLOTS_PER_ARRAY } from '../bodystream.js';
+import { faceAxes, tileBounds, faceToDir, tileUvWindow, texelAngle } from '../bodytiles.js';
+import { detectTier } from '../tiers.js';
 import { sizePx, project } from '../camera.js';
 import { sizeWindowAlpha } from '../handover.js';
 import { BODIES, SATURN_HEXAGON } from '../bodies.js';
@@ -71,11 +82,30 @@ export function saturnCardNote({ mapped, realOnly }) {
   return `Globe: shape real; its soft bands with gently waving edges, faint streaks, the thin bright ribbon, a few small eddies and white storm spots, and the polar colours (a pale blue collar, smooth blue inside the hexagon, a dark eye) are an illustrative stand-in until a Cassini map is loaded: simulated, not measured, none of them a real storm. The north polar hexagon's ${SATURN_HEXAGON.sides} sides and latitude (about ${SATURN_HEXAGON.latDeg} N) are real. ${look}`;
 }
 
-/** @returns {Layer & {setState: (state: SolarSystemState) => void, setPicture: (id: string, image: TexImageSource) => void,
+/**
+ * What a tiled body's card says about its surface: from the tile index (source, credit, date), never typed here.
+ * @param {{source: any, simulated: boolean, maxLevel: number}} info @param {number} radiusKm
+ */
+export function tileCardNote({ source, simulated, maxLevel }, radiusKm) {
+  const s = source && typeof source === 'object' ? source : {};
+  const what = typeof s.credit?.text === 'string' ? s.credit.text
+    : `${typeof s.title === 'string' ? s.title : 'a map without a stated source'}${typeof s.license === 'string' ? ` (${s.license})` : ''}.`;
+  const km = texelAngle(maxLevel) * radiusKm;
+  return `Surface: ${what}${typeof s.size === 'string' ? ` Source picture ${s.size} px.` : ''} Shown in tiles as you come closer, ` +
+    `down to about ${km < 10 ? km.toFixed(1) : Math.round(km)} km a texel.` +
+    `${typeof s.accuracy === 'string' ? ` ${s.accuracy}` : ''}${simulated ? ' Parts of this map are simulated, not measured.' : ''}`;
+}
+
+/**
+ * @param {{tiles?: {tier?: string, base?: string, gpu?: import('../bodystream.js').TileGpu,
+ *          fetchJson?: (url: string) => Promise<any>, fetchImage?: (url: string, signal: AbortSignal) => Promise<any>}}} [opts]
+ *        tiles: the tile stream's tier (default: this device's) and folder (default universe/tiles/ from the page)
+ * @returns {Layer & {setState: (state: SolarSystemState) => void, setPicture: (id: string, image: TexImageSource) => void,
  *            pictureCount: () => number, screenOf: (id: string) => ({x: number, y: number, w: number} | null),
  *            setRingProfile: (image: TexImageSource) => void, setRealOnly: (on: boolean) => void,
- *            apparentPx: (id: string) => number, cardNote: (id: string) => string | null, illustrative: (id: string) => boolean}} */
-export function createBodiesLayer() {
+ *            apparentPx: (id: string) => number, cardNote: (id: string) => string | null, illustrative: (id: string) => boolean,
+ *            setGovernorScale: (scale: number) => void, tiles: () => (object | null)}} */
+export function createBodiesLayer(opts = {}) {
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
   /** @type {Program} */ let bodyProgram;
@@ -92,6 +122,20 @@ export function createBodiesLayer() {
   /** @type {WebGLTexture | null} */ let ringProfile = null;
   let ringBytes = 0;
   let realOnly = false;
+  // The tiled globes.
+  /** @type {Program} */ let tileProgram;
+  /** @type {WebGLVertexArrayObject} */ let gridVao;
+  let gridIndexCount = 0;
+  /** @type {ReturnType<typeof createTileStream> | null} */ let stream = null;
+  let governorScale = 1;
+  /** @type {Set<string>} */ const tilesOn = new Set();
+  /** @typedef {{level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw}} Patch */
+  /** @type {Map<string, Patch[]>} */ let patches = new Map();
+  const FACE = [0, 1, 2, 3, 4, 5].map((f) => { const { c, r, u } = faceAxes(f); return new Float32Array([...c, ...r, ...u]); });
+  const bounds = { a0: 0, a1: 0, b0: 0, b1: 0 }, win = { level: 0, x: 0, y: 0, scale: 0, offsetS: 0, offsetT: 0 };
+  const centre = new Float64Array(3);
+  // What the last frame's patches showed: their own tile, an ancestor standing in, or the small picture.
+  let tileFrame = { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1 };
 
   function freeOrbits() {
     for (const o of orbits) { renderer.free(o.buffer); renderer.free(o.vao); bytes -= o.count * 12; }
@@ -120,6 +164,23 @@ export function createBodiesLayer() {
       const made = profileTexture(r, illustrativeProfile());
       ringProfile = made.texture;
       ringBytes = made.bytes;
+      // The tiled globes: one shared patch grid, and the stream (nothing is fetched until a body is approached).
+      tileProgram = r.program(TILE_VERTEX, TILE_FRAGMENT);
+      const g = tileGrid(TILE_GRID);
+      gridVao = r.vertexArray();
+      gl.bindVertexArray(gridVao);
+      const gridBuffer = r.buffer(gl.ARRAY_BUFFER, g.grid);
+      gl.enableVertexAttribArray(tileProgram.attributes.aPos);
+      gl.vertexAttribPointer(tileProgram.attributes.aPos, 3, gl.FLOAT, false, 0, 0);
+      const gridIndices = r.buffer(gl.ELEMENT_ARRAY_BUFFER, g.indices);
+      gl.bindVertexArray(null);
+      owned.push(gridBuffer, gridIndices);
+      gridIndexCount = g.indices.length;
+      bytes += g.grid.byteLength + g.indices.byteLength;
+      const t = opts.tiles ?? {};
+      const base = t.base ?? (globalThis.document ? new URL(TILE_FOLDER, globalThis.document.baseURI).href : TILE_FOLDER);
+      const tier = t.tier ?? (typeof globalThis.window?.matchMedia === 'function' ? detectTier() : 'desktop');
+      stream = createTileStream({ ...t, tier, base, gpu: t.gpu ?? createTileArrays(r) });
     },
 
     /** The rings' real profile (rings.py's PNG), for their shadow on Saturn: the scene gives it with the rings layer's. */
@@ -163,7 +224,17 @@ export function createBodiesLayer() {
     },
 
     /** The card's line about a body's globe, or null when it has none to add. @param {string} id */
-    cardNote: (id) => (id === 'saturn' ? saturnCardNote({ mapped: pictures.has(id), realOnly }) : null),
+    cardNote(id) {
+      if (id === 'saturn') return saturnCardNote({ mapped: pictures.has(id), realOnly });
+      const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
+      return info && b ? tileCardNote(info, b.equatorialRadiusKm) : null;
+    },
+
+    /** The frame-rate governor's factor (>= 1 coarsens the tiles' level of detail). @param {number} scale */
+    setGovernorScale(scale) { governorScale = scale >= 1 ? scale : 1; },
+
+    /** The tile stream's counters (for the debug hook and tests). */
+    tiles: () => (stream ? { ...stream.stats(), frame: tileFrame } : null),
 
     /** Whether a body's globe shows something illustrative (Saturn's stand-in). @param {string} id */
     illustrative: (id) => id === 'saturn' && !realOnly,
@@ -205,7 +276,8 @@ export function createBodiesLayer() {
         }
       }
       prepared = { fs, orbitAlpha };
-      return { want: 0, bytes: bytes + ringBytes };
+      const animating = prepareTiles(fs);
+      return { want: 0, bytes: bytes + ringBytes + (stream?.bytes() ?? 0), animating };
     },
 
     opaque(fs, pass) {
@@ -222,6 +294,8 @@ export function createBodiesLayer() {
       for (const b of BODIES) {
         const at = state.positionsM[b.id];
         if (!at) continue;
+        // A tiled globe is its patches (below); the depth-only pass keeps the coarse sphere.
+        if (!pass.depthOnly && patches.has(b.id)) continue;
         const aKm = b.equatorialRadiusKm ?? b.radiusKm;
         renderer.bindLocal(bodyProgram, fs, at, aKm * M_PER_KM);
         gl.uniform3f(u.uShape, 1, 1, (b.polarRadiusKm ?? aKm) / aKm);
@@ -247,6 +321,7 @@ export function createBodiesLayer() {
         // A depth-only pass draws nothing visible: only the visible pass counts.
         if (!pass.depthOnly) drawn++;
       }
+      if (!pass.depthOnly) for (const [id, list] of patches) { drawPatches(fs, id, list); drawn++; }
     },
 
     lines(fs) {
@@ -270,16 +345,123 @@ export function createBodiesLayer() {
     },
 
     dispose() {
+      stream?.dispose();
+      stream = null;
+      patches = new Map();
       freeOrbits();
       for (const t of pictures.values()) renderer.free(t);
       pictures.clear();
       if (ringProfile) renderer.free(ringProfile);
       ringProfile = null;
-      for (const o of [...owned, sphereVao, bodyProgram, orbitProgram]) renderer.free(o);
+      for (const o of [...owned, sphereVao, bodyProgram, orbitProgram, gridVao, tileProgram]) renderer.free(o);
       owned.length = 0;
       prepared = null;
     },
 
-    stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn, bytes: bytes + ringBytes })
+    stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn,
+      bytes: bytes + ringBytes + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined })
   };
+
+  /**
+   * Choose the tiles of every tiled body large enough on screen, and what stands in for those still
+   * loading; queue their loads and upload what arrived. Returns whether anything is still changing.
+   * @param {FrameState} fs
+   */
+  function prepareTiles(fs) {
+    patches = new Map();
+    tileFrame = { patches: 0, own: 0, ancestor: 0, picture: 0, fading: 0, finest: -1 };
+    if (!stream || !state || !fs.eye || !stream.beginFrame()) return false;
+    let active = false;
+    for (const id of TILED_BODIES) {
+      const at = state.positionsM[id], b = BODIES.find((x) => x.id === id);
+      if (!at || !b) { tilesOn.delete(id); continue; }
+      const aM = b.equatorialRadiusKm * M_PER_KM;
+      const rel = [fs.eye[0] - at[0], fs.eye[1] - at[1], fs.eye[2] - at[2]];
+      const dist = Math.hypot(rel[0], rel[1], rel[2]);
+      // The radius on screen as seen from the eye (wherever the centre is in the view).
+      const px = dist > aM ? sizePx(fs, aM, dist / fs.d) : Infinity;
+      if (px >= TILE_START_PX) tilesOn.add(id);
+      else if (px < TILE_STOP_PX) tilesOn.delete(id);
+      if (!tilesOn.has(id)) continue;
+      active = true;
+      if (stream.activate(id) !== 'ready') continue;
+      // The eye and the view direction in the body's frame (rotation body -> world, column-major).
+      const m = state.rotations?.[id] ?? IDENTITY;
+      const toBody = (/** @type {readonly number[]} */ v) => [0, 1, 2].map((i) => m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2]);
+      const list = stream.select(id, { radius: aM, eye: toBody(rel), forward: toBody(fs.forward), fovY: 2 * Math.atan(1 / fs.fy),
+        aspect: fs.cssW / fs.cssH, viewportPx: fs.cssH * fs.dpr, governorScale });
+      /** @type {Patch[]} */ const out = [];
+      for (let i = 0; i < list.count; i++) {
+        const level = list.level[i], face = list.face[i], x = list.x[i], y = list.y[i];
+        const draw = stream.resolve(id, level, face, x, y, i);
+        out.push({ level, face, x, y, draw });
+        const t = tileFrame;
+        t.patches++;
+        if (draw.src < 0) t.picture++; else if (draw.srcLevel === level) t.own++; else t.ancestor++;
+        if (draw.src >= 0 && draw.fade < 1) t.fading++;
+        if (draw.src >= 0) t.finest = Math.max(t.finest, draw.srcLevel);
+      }
+      patches.set(id, out);
+    }
+    stream.endFrame();
+    return active && stream.busy();
+  }
+
+  /**
+   * One body's patches, each from its own origin (the tile's centre on the spheroid, float64).
+   * @param {FrameState} fs @param {string} id @param {Patch[]} list
+   */
+  function drawPatches(fs, id, list) {
+    const b = /** @type {typeof BODIES[number]} */ (BODIES.find((x) => x.id === id));
+    const at = /** @type {Vec3} */ (state?.positionsM[id]);
+    const sun = /** @type {Vec3} */ (state?.positionsM.sun);
+    const m = state?.rotations?.[id] ?? IDENTITY;
+    const aM = b.equatorialRadiusKm * M_PER_KM, q = (b.polarRadiusKm ?? b.equatorialRadiusKm) / b.equatorialRadiusKm;
+    const u = tileProgram.uniforms;
+    gl.useProgram(tileProgram.handle);
+    renderer.bindFrame(tileProgram, fs);
+    gl.bindVertexArray(gridVao);
+    gl.uniform3f(u.uShape, 1, 1, q);
+    gl.uniformMatrix3fv(u.uBodyRot, false, m);
+    const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(d[0], d[1], d[2]) || 1;
+    gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
+    gl.uniform3fv(u.uTint, b.tint);
+    const picture = pictures.get(id);
+    gl.uniform1f(u.uMapped, picture ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, picture ?? null);
+    gl.uniform1i(u.uMap, 0);
+    gl.uniform1i(u.uSrc, 2);
+    gl.uniform1i(u.uUnder, 3);
+    for (const p of list) {
+      tileBounds(p.level, p.x, p.y, bounds);
+      gl.uniformMatrix3fv(u.uFace, false, FACE[p.face]);
+      gl.uniform4f(u.uBounds, bounds.a0, bounds.a1, bounds.b0, bounds.b1);
+      faceToDir(p.face, (bounds.a0 + bounds.a1) / 2, (bounds.b0 + bounds.b1) / 2, centre);
+      centre[2] *= q;
+      gl.uniform3f(u.uOrigin, centre[0], centre[1], centre[2]);
+      const w = [0, 1, 2].map((i) => m[i] * centre[0] + m[3 + i] * centre[1] + m[6 + i] * centre[2]);
+      renderer.bindLocal(tileProgram, fs, [at[0] + aM * w[0], at[1] + aM * w[1], at[2] + aM * w[2]], aM);
+      // The skirt hangs a little deeper than the largest gap between this patch's edge and a coarser neighbour's.
+      const seg = Math.PI / 2 / 2 ** p.level / (TILE_GRID - 1);
+      gl.uniform1f(u.uSkirt, 0.5 * seg * seg + 1e-6);
+      const dr = p.draw;
+      if (dr.src >= 0) {
+        tileUvWindow(p.level, p.x, p.y, dr.srcLevel, win);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, stream?.texture(dr.src) ?? null);
+        gl.uniform4f(u.uSrcWin, dr.src % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
+      }
+      gl.uniform1f(u.uFade, dr.src >= 0 ? dr.fade : 0);
+      if (dr.under >= 0) {
+        tileUvWindow(p.level, p.x, p.y, dr.underLevel, win);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, stream?.texture(dr.under) ?? null);
+        gl.uniform4f(u.uUnderWin, dr.under % SLOTS_PER_ARRAY, win.scale, win.offsetS, win.offsetT);
+      }
+      gl.uniform1f(u.uUnderPicture, dr.under >= 0 ? 0 : 1);
+      gl.drawElements(gl.TRIANGLES, gridIndexCount, gl.UNSIGNED_SHORT, 0);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+  }
 }

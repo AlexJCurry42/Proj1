@@ -7716,6 +7716,168 @@ await scenario('universe map: the Milky Way disc is one continuous illustrative 
   }
 });
 
+// The tiled Earth (js/universe/bodystream.js, layers/bodies.js, shaders/bodies.js TILE_*; BODIES-PLAN items 4
+// and 5), on the tile fixture tests/fixtures/universe-tiles/earth (bodytiles.py from the 2048 px Earth picture
+// already published in universe/: a fixture, NOT the real tile set). Read from the drawing buffer
+// (universeReadPixels). First open and a far view ask for no tile; past 400 px in radius the index and the
+// tiles load, the level-0 parents standing in while the level-1 tiles are held back; the same view drawn
+// from the tiles is sharper than from the far picture (the fixture build's 128 px one) by a measure the far
+// picture fails; across a face edge (longitude 45) and a tile edge (longitude 0) the picture runs on with no
+// seam. EARTH_TILES_SHOTS=<folder> also writes far, mid and close pictures.
+await scenario('universe map: the tiled Earth: first open asks for no tile; close up its tiles load, parents standing in meanwhile, sharper than the far picture, with no seam at a tile or a face edge', async () => {
+  const DATE = '2025-03-20T10:40:00Z', R = 6378137;
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  /** @type {string[]} */ const tileRequests = [];
+  /** @type {(() => void)[]} */ const held = [];
+  let holdLevel1 = true;
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 1200, height: 900 }, deviceScaleFactor: 1,
+    beforeGoto: async (c) => {
+      await routeUniverseFixture(c);
+      c.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
+      // Registered last, so it answers before the fixture's route.
+      await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+        const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+        if (holdLevel1 && /^earth\/color\/1\//.test(rel)) await new Promise((resolve) => held.push(resolve));
+        try {
+          await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: rel.endsWith('.json') ? 'application/json' : 'image/jpeg' });
+        } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+      });
+    } });
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.waitForTimeout(2500);
+    const debug = () => page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug());
+    let d = await debug();
+    assert(tileRequests.length === 0, `first open asks for no tile: ${tileRequests.join(', ')}`);
+    assert(d.layers.bodies?.tiles && Object.keys(d.layers.bodies.tiles.bodies).length === 0, `no body's tiles are wanted at first open: ${JSON.stringify(d.layers.bodies?.tiles)}`);
+    await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(t)), DATE);
+    const g = await page.evaluate(async (t) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t));
+      return { earth: ss.positionsM.earth, rot: ss.rotations.earth };
+    }, DATE);
+    const toW = (v) => [0, 1, 2].map((i) => g.rot[i] * v[0] + g.rot[3 + i] * v[1] + g.rot[6 + i] * v[2]);
+    const dirBody = (lon, lat) => { const a = lon * Math.PI / 180, b = lat * Math.PI / 180; return [Math.cos(b) * Math.cos(a), Math.cos(b) * Math.sin(a), Math.sin(b)]; };
+    const Q = 6356752.3 / 6378136.6;
+    const surface = (lon, lat) => { const v = dirBody(lon, lat); return toW([v[0], v[1], v[2] * Q]).map((x, i) => g.earth[i] + R * x); };
+    // Looking down on 22 E, 8 N, about where the Sun is overhead at this time.
+    const b = toW(dirBody(22, 8));
+    const view = (dist, e = b) => ({ focus: g.earth, logD: Math.log10(dist), yaw: Math.atan2(e[1], e[0]), pitch: Math.asin(e[2]) });
+    const set = async (dist, e = b) => { await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), view(dist, e)); await page.waitForTimeout(300); };
+    const read = async () => {
+      const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const tiles = async () => (await debug()).layers.bodies.tiles;
+    const until = async (what, ok) => {
+      let t;
+      for (let i = 0; i < 160; i++) { t = await tiles(); if (ok(t)) return t; await page.waitForTimeout(125); }
+      throw new Error(`${what}: ${JSON.stringify(t)}`);
+    };
+    // Earth's radius on screen is proportional to 1 / distance: measure once, then place the eye by radius.
+    await set(20 * R);
+    d = await debug();
+    const k = d.earth.r * 20 * R;
+    const at = (px) => k / px;                                       // by the layer's own measure, radius / distance
+    const atTrue = (px) => R * Math.sqrt(1 + (k / R / px) ** 2);     // by the globe's true outline on screen
+    const shots = process.env.EARTH_TILES_SHOTS;
+    const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+    const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+    const shoot = async (name, img) => {
+      if (!shots) return;
+      await mkdir(shots, { recursive: true });
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+      const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+      for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+      for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+      const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+      await (await import('node:fs/promises')).writeFile(path.join(shots, `earth-${name}-${ENGINE}.png`), png);
+    };
+    const lum = (img, x, y) => {
+      const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const at1 = (i, j) => { const q = (j * img.w + i) * 4; return 0.2126 * img.data[q] + 0.7152 * img.data[q + 1] + 0.0722 * img.data[q + 2]; };
+      return (1 - fy) * ((1 - fx) * at1(x0, y0) + fx * at1(x0 + 1, y0)) + fy * ((1 - fx) * at1(x0, y0 + 1) + fx * at1(x0 + 1, y0 + 1));
+    };
+    // Sharpness: the mean absolute Laplacian of luminance over the middle of the disc.
+    const sharpness = (img, cx, cy, half) => {
+      let s = 0, n = 0;
+      for (let y = Math.round(cy - half); y < cy + half; y++) for (let x = Math.round(cx - half); x < cx + half; x++) {
+        s += Math.abs(4 * lum(img, x, y) - lum(img, x - 1, y) - lum(img, x + 1, y) - lum(img, x, y - 1) - lum(img, x, y + 1)); n++;
+      }
+      return s / n;
+    };
+    // Far: a small globe, and no tile asked for.
+    await set(at(25));
+    const far = await read();
+    await shoot('far', far);
+    // Just under the threshold: the far picture, still no tile.
+    await set(at(370));
+    const pictureImg = await read();
+    const centre = (await debug()).earth;
+    assert(tileRequests.length === 0, `no tile below ${370} px: ${tileRequests.join(', ')}`);
+    // Past 400 px: the index and the tiles. The level-1 tiles are held back: their level-0 parents stand in.
+    await set(at(480));
+    let t = await until('the level-0 parents stand in for the held level-1 tiles', (x) => x.bodies.earth === 'ready' && x.frame.patches > 0 &&
+      x.frame.picture === 0 && x.frame.ancestor === x.frame.patches && x.frame.fading === 0);
+    console.log(`      held level 1: ${JSON.stringify(t.frame)}; requests ${tileRequests.length}, in flight ${t.inFlight}`);
+    assert(held.length > 0 && t.frame.own === 0, 'every drawn tile is a parent standing in while its own tile loads');
+    const parentImg = await read();
+    holdLevel1 = false;
+    for (const r of held.splice(0)) r();
+    t = await until('the level-1 tiles load and fade in', (x) => x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 && x.inFlight === 0);
+    console.log(`      loaded: ${JSON.stringify(t.frame)}; resident ${t.resident}, slots made ${t.slotsMade}, GPU ${(t.bytes / 2 ** 20).toFixed(0)} MB (estimate), peak fetches ${t.peak}`);
+    assert(t.peak <= 8, `at most 8 tiles at once on a desktop: ${t.peak}`);
+    const mid = await read();
+    await shoot('mid', mid);
+    // The same view as the far picture's, now from the tiles (still on: the tiles stop only under 340 px).
+    await set(at(370));
+    t = await until('the tiles draw at 370 px', (x) => x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0);
+    const tiledImg = await read();
+    const half = 0.45 * centre.r;
+    const sp = sharpness(pictureImg, centre.x, centre.y, half), st = sharpness(tiledImg, centre.x, centre.y, half);
+    const spParent = sharpness(parentImg, (await debug()).earth.x, (await debug()).earth.y, half);
+    console.log(`      sharpness (mean |Laplacian|): far picture ${sp.toFixed(2)}, tiles ${st.toFixed(2)}; parents alone at 480 px ${spParent.toFixed(2)}`);
+    assert(st > 2 * sp && st > 3, `the tiles are sharper than the far picture: ${st.toFixed(2)} against ${sp.toFixed(2)}`);
+    // Closer (the globe 650 px in radius): no seam across the face edge at longitude 45 (faces 0 and 1) nor the tile edge at
+    // longitude 0 (level 1, face 0): the step between the two pixels straddling the edge is no larger than its neighbours'.
+    await set(atTrue(650));
+    t = await until('closer, every tile its own', (x) => x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 && x.inFlight === 0);
+    const close = await read();
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    for (const lon of [45, 0]) {
+      let edge = 0, ref = 0, n = 0, dark = 0;
+      for (let lat = -30; lat <= 36; lat += 1) {
+        const P = await project(surface(lon, lat)), P2 = await project(surface(lon + 0.3, lat));
+        if (!P || !P2) continue;
+        const ux = P2.x - P.x, uy = P2.y - P.y, ul = Math.hypot(ux, uy);
+        if (P.x < 4 || P.y < 4 || P.x > close.w - 5 || P.y > close.h - 5 || ul < 0.2) continue;
+        const L = (s) => lum(close, P.x + s * ux / ul, P.y + s * uy / ul);
+        if (L(0) < 25) continue;   // the night side or the sky
+        edge += Math.abs(L(0.5) - L(-0.5));
+        ref += (Math.abs(L(1.5) - L(0.5)) + Math.abs(L(-0.5) - L(-1.5)) + Math.abs(L(2.5) - L(1.5)) + Math.abs(L(-1.5) - L(-2.5))) / 4;
+        if (L(0) < 0.6 * Math.min(L(-2), L(2))) dark++;
+        n++;
+      }
+      console.log(`      ${lon === 45 ? 'face' : 'tile'} edge at longitude ${lon}: ${n} crossings, mean step across ${(edge / n).toFixed(2)}, beside it ${(ref / n).toFixed(2)}, dark ${dark}`);
+      assert(n >= 25, `the edge at longitude ${lon} is on the lit globe: ${n} crossings`);
+      assert(edge / n < 1.6 * (ref / n) + 1.5, `no seam at longitude ${lon}: step ${(edge / n).toFixed(2)} against ${(ref / n).toFixed(2)}`);
+      assert(dark === 0, `no dark crack at longitude ${lon}`);
+    }
+    // Close up over the Nile delta and Sinai (the globe 1,200 px in radius): the picture for the owner (the fixture's
+    // finest level, about 20 km a texel, magnified).
+    await set(atTrue(1200), toW(dirBody(32, 28)));
+    await until('close up', (x) => x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0 && x.inFlight === 0);
+    await shoot('close', await read());
+    assert(tileRequests.every((p) => /^\/universe\/tiles\/earth\//.test(p)), 'only Earth\'s tiles were asked for');
+    assert(!tileRequests.some((p) => /\/color\/[2-9]\//.test(p)), 'no level the index does not hold');
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally {
+    for (const r of held.splice(0)) r();
+    await ctx.close();
+  }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

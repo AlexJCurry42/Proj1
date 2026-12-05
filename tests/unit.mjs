@@ -5940,6 +5940,250 @@ await test('universe/solarsystem: the Moon\'s near side faces Earth; the sub-Ear
   assert.ok(Math.abs(fullLon) < 10, `full Moon: the Sun over longitude ${fullLon}`);
 });
 
+// ------------------------------------------- bodystream: the tile stream ---
+// js/universe/bodystream.js: the slot pool (LRU, budget, a lost context), the
+// fetch queue (its limit, priorities, no retry), the parent fallback and the
+// fade, the selector's level of detail per tier; geometry.js tileGrid; the
+// bodies layer asks for nothing until a body is large on screen.
+const BS = await import('../js/universe/bodystream.js');
+/** A tiles1 index with every tile of levels 0..top present. @param {string} body @param {number} top */
+function fullIndex(body, top) {
+  const presence = {}, tiles = {};
+  for (let l = 0; l <= top; l++) {
+    const n = 6 * 4 ** l, bytes = new Uint8Array(Math.ceil(n / 8));
+    for (let k = 0; k < n; k++) bytes[k >> 3] |= 1 << (k & 7);
+    presence[l] = Buffer.from(bytes).toString('base64');
+    tiles[l] = n;
+  }
+  return { format: 'tiles1', body, projection: 'cube-equal-angle', faces: ['+X', '+Y', '-X', '-Y', '+Z', '-Z'], tile_px: 256, border_px: 1,
+    face_px_level0: 254, source_level_max: top, simulated: false, source: { title: 'test', credit: { text: 'A test map (2002).' }, size: '8 x 4' },
+    channels: { color: { extension: 'jpg', levels: [...Array(top + 1).keys()], presence, tiles, simulated_fraction: null } } };
+}
+/** A GPU stand-in: records uploads; `lost` can be switched. */
+function fakeGpu() {
+  const g = { made: 0, uploads: /** @type {number[]} */ ([]), isLost: false, resets: 0 };
+  return Object.assign(g, {
+    ensure: (/** @type {number} */ n) => { g.made = Math.max(g.made, Math.ceil(n / BS.SLOTS_PER_ARRAY)); },
+    upload: (/** @type {number} */ slot) => { g.uploads.push(slot); },
+    texture: () => null, bytes: () => g.made * BS.SLOTS_PER_ARRAY * BS.SLOT_BYTES,
+    lost: () => g.isLost, reset: () => { g.made = 0; g.resets++; }, dispose: () => {}
+  });
+}
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+await test('bodystream: the slot pool keeps the tier\'s budget (estimates), recycles the least recently used, never a slot drawn this frame, and empties on a lost context', () => {
+  for (const tier of ['phone', 'tablet', 'desktop']) {
+    const slots = BS.tileSlots(tier);
+    assert.ok(slots * BS.SLOT_BYTES <= BS.TILE_BUDGETS[tier].gpuBytesEstimate && slots % BS.SLOTS_PER_ARRAY === 0, tier);
+  }
+  assert.deepEqual([36, 80, 160].map((mb, i) => BS.TILE_BUDGETS[['phone', 'tablet', 'desktop'][i]].gpuBytesEstimate / 2 ** 20), [36, 80, 160]);
+  assert.deepEqual([BS.TILE_BUDGETS.phone.fetches, BS.TILE_BUDGETS.desktop.fetches], [4, 8]);
+  assert.deepEqual([BS.TILE_BUDGETS.phone.pixelTarget, BS.TILE_BUDGETS.desktop.pixelTarget], [2, 1]);
+  const pool = BS.createSlotPool(3);
+  assert.deepEqual(['a', 'b', 'c'].map((k, i) => pool.acquire(k, i + 1)), [0, 1, 2].map((slot) => ({ slot, evicted: null })));
+  assert.equal(pool.highWater(), 3);
+  pool.touch('a', 4);                                   // a used again: b is now the least recently used
+  assert.deepEqual(pool.acquire('d', 5), { slot: 1, evicted: 'b' });
+  assert.equal(pool.slot('b'), -1);
+  assert.equal(pool.slot('d'), 1);
+  // Every slot drawn in frame 6: nothing can be taken in that frame.
+  for (const k of ['a', 'c', 'd']) pool.touch(k, 6);
+  assert.equal(pool.acquire('e', 6), null);
+  assert.deepEqual(pool.acquire('e', 7), { slot: 0, evicted: 'a' });
+  pool.release('c');
+  assert.deepEqual(pool.acquire('f', 8), { slot: 2, evicted: null }, 'a released slot is reused first');
+  // A lost context: every slot empty, the arrays to be made again from slot 0; the pool works as before.
+  pool.drop();
+  assert.equal(pool.size(), 0);
+  assert.equal(pool.highWater(), 0);
+  assert.equal(pool.slot('e'), -1);
+  assert.deepEqual(pool.acquire('e', 9), { slot: 0, evicted: null });
+});
+
+await test('bodystream: the fetch queue runs at most its limit at once, best priority first, forgets what is no longer wanted, and never retries a failure', async () => {
+  /** @type {Map<string, {resolve: (v: string) => void, reject: (e: Error) => void}>} */
+  const pending = new Map();
+  const started = [];
+  const q = BS.createFetchQueue({ limit: 2, load: (key) => new Promise((resolve, reject) => { started.push(key); pending.set(key, { resolve, reject }); }) });
+  q.request([{ key: 'c', priority: 3 }, { key: 'a', priority: 1 }, { key: 'b', priority: 2 }, { key: 'a', priority: 9 }]);
+  await settle();
+  assert.deepEqual(started, ['a', 'b']);
+  assert.equal(q.inFlight(), 2);
+  assert.equal(q.waiting(), 1);
+  q.request([{ key: 'd', priority: 0 }, { key: 'a', priority: 1 }]);   // c no longer wanted; a is in flight already
+  assert.equal(q.waiting(), 1);
+  pending.get('a')?.resolve('A');
+  await settle(); await settle();
+  assert.deepEqual(started, ['a', 'b', 'd']);
+  assert.ok(q.has('a'));
+  assert.equal(q.take('a'), 'A');
+  pending.get('b')?.reject(new Error('404'));
+  await settle(); await settle();
+  assert.ok(q.failed('b'));
+  q.request([{ key: 'b', priority: 0 }]);
+  assert.equal(q.waiting(), 0, 'a failed tile is not asked for again');
+  assert.ok(q.stats().peak <= 2);
+});
+
+await test('bodystream: a loading tile shows its nearest loaded ancestor (or the picture), fades in over it, and loads coarse first; a lost context drops the slots and the stream recovers', async () => {
+  let t = 0, fetched = [], indexAsked = 0;
+  /** @type {Map<string, () => void>} */ const release = new Map();
+  const gpu = fakeGpu();
+  const s = BS.createTileStream({ tier: 'desktop', gpu, base: 'T/', now: () => t,
+    fetchJson: async (url) => { indexAsked++; assert.equal(url, 'T/earth/index.json'); return fullIndex('earth', 2); },
+    fetchImage: (url) => { fetched.push(url); return new Promise((resolve) => release.set(url, () => resolve({ url }))); }, closeImage: () => {} });
+  assert.equal(indexAsked, 0, 'nothing is asked for before activate');
+  assert.equal(s.activate('earth'), 'index');
+  await settle();
+  assert.equal(s.state('earth'), 'ready');
+  assert.equal(indexAsked, 1);
+  const frame = () => { s.beginFrame(); const d = s.resolve('earth', 2, 0, 3, 1, 0); s.endFrame(); return { ...d }; };
+  let d = frame();
+  await settle();
+  assert.deepEqual([d.src, d.under], [-1, -1], 'nothing loaded: the picture');
+  assert.deepEqual(fetched, ['T/earth/color/0/0/0_0.jpg', 'T/earth/color/1/0/0_1.jpg', 'T/earth/color/2/0/1_3.jpg'], 'coarse first');
+  release.get('T/earth/color/0/0/0_0.jpg')?.();
+  await settle(); await settle();
+  t = 10;
+  frame();                                              // uploaded at the end of this frame
+  d = frame();
+  assert.equal(d.srcLevel, 0);
+  assert.ok(d.src >= 0 && d.under === -1 && d.fade === 0, 'the root is uploaded and starts fading in over the picture');
+  t = 10 + BS.TILE_FADE_MS / 2;
+  d = frame();
+  assert.ok(Math.abs(d.fade - 0.5) < 1e-9, `half faded: ${d.fade}`);
+  assert.ok(s.busy());
+  release.get('T/earth/color/2/0/1_3.jpg')?.();
+  await settle(); await settle();
+  t = 1000;
+  frame();
+  d = frame();
+  assert.equal(d.srcLevel, 2);
+  assert.equal(d.underLevel, 0, 'the level-1 parent is not there yet: the root stands under the new tile');
+  assert.equal(d.fade, 0);
+  t = 2000;
+  d = frame();
+  assert.equal(d.fade, 1);
+  assert.equal(d.under, -1, 'fully faded in: nothing under it');
+  // The window into an ancestor skips the 1 px border (bodytiles.js tileUvWindow), as the shader reads it.
+  const w = BT.tileUvWindow(2, 3, 1, 0);
+  assert.ok(Math.abs(w.scale - 254 / 4 / 256) < 1e-12 && Math.abs(w.offsetS - (1 + 3 * 254 / 4) / 256) < 1e-12);
+  // Lost context: the slots go, the arrays are forgotten; the next frames ask for the tiles again.
+  gpu.isLost = true;
+  assert.equal(s.beginFrame(), false);
+  s.endFrame();
+  assert.equal(s.stats().resident, 0);
+  assert.equal(s.stats().lost, 1);
+  assert.equal(gpu.resets, 1);
+  gpu.isLost = false;
+  fetched = [];
+  d = frame();
+  await settle();
+  assert.equal(d.src, -1, 'after the loss the picture stands in again');
+  assert.equal(fetched[0], 'T/earth/color/0/0/0_0.jpg', 'and the tiles are asked for again, coarse first');
+  s.dispose();
+});
+
+await test('bodystream: uploads are capped per frame, and only the tiles still wanted are uploaded', async () => {
+  const gpu = fakeGpu();
+  const closed = [];
+  const s = BS.createTileStream({ tier: 'phone', gpu, base: 'T/', now: () => 0, fetchJson: async () => fullIndex('moon', 1),
+    fetchImage: async (url) => ({ url }), closeImage: (im) => closed.push(im) });
+  s.activate('moon');
+  await settle();
+  s.beginFrame();
+  for (let f = 0; f < 6; f++) s.resolve('moon', 0, f, 0, 0, f);
+  s.endFrame();
+  await settle(); await settle(); await settle();
+  s.beginFrame();
+  for (let f = 0; f < 6; f++) s.resolve('moon', 0, f, 0, 0, f);
+  s.endFrame();
+  assert.equal(gpu.uploads.length, BS.TILE_BUDGETS.phone.uploadsPerFrame, 'a phone uploads two tiles a frame');
+  assert.ok(s.stats().peak <= BS.TILE_BUDGETS.phone.fetches);
+  // The view moved on: faces 4 and 5 are no longer wanted; what arrived for them is handed back, not uploaded.
+  s.beginFrame();
+  for (let f = 0; f < 4; f++) s.resolve('moon', 0, f, 0, 0, f);
+  s.endFrame();
+  assert.equal(gpu.uploads.length, 4);
+  assert.ok(closed.length >= 2 + 4, `decoded tiles not wanted are closed: ${closed.length}`);
+  s.dispose();
+});
+
+await test('bodystream: the level of detail follows the selector: finer close up, coarse far away, coarser on a phone (2 px) than a desktop (1 px)', async () => {
+  const make = async (tier) => {
+    const s = BS.createTileStream({ tier, gpu: fakeGpu(), base: 'T/', fetchJson: async () => fullIndex('earth', 6), fetchImage: () => new Promise(() => {}) });
+    s.activate('earth');
+    await settle();
+    return s;
+  };
+  const R = 6378137;
+  const view = (h) => ({ radius: R, eye: [R + h, 0, 0], forward: [-1, 0, 0], fovY: 0.8, aspect: 1.5, viewportPx: 900 });
+  const desk = await make('desktop'), phone = await make('phone');
+  const maxOf = (l) => Math.max(...l.level.slice(0, l.count));
+  const far = desk.select('earth', view(60 * R));
+  assert.equal(maxOf(far), 0, 'far away: the roots alone');
+  const close = desk.select('earth', view(0.05 * R));
+  assert.ok(maxOf(close) >= 4, `close up: level ${maxOf(close)}`);
+  assert.equal(close.level[0], maxOf(close), 'the finest tile is the nearest');
+  // (A selector's list is reused by its next select: read each before the next.)
+  const p = maxOf(phone.select('earth', view(0.5 * R))), dk = maxOf(desk.select('earth', view(0.5 * R)));
+  assert.ok(p < dk, `a phone takes coarser tiles: ${p} against ${dk}`);
+  const governed = maxOf(desk.select('earth', { ...view(0.5 * R), governorScale: 4 }));
+  assert.ok(governed <= dk - 1, `the governor coarsens the tiles: ${governed} against ${dk}`);
+  desk.dispose(); phone.dispose();
+});
+
+await test('bodystream: the patch grid is 33 x 33 with a skirt round it; the tiled globe asks for nothing until a body is 400 px across in radius; its card reads the index', async () => {
+  const { tileGrid, TILE_GRID } = await import('../js/universe/geometry.js');
+  const g = tileGrid();
+  const n = TILE_GRID, edge = 4 * (n - 1);
+  assert.equal(n, 33);
+  assert.equal(g.grid.length, (n * n + edge) * 3);
+  assert.ok(g.indices.every((i) => i < n * n + edge));
+  let skirt = 0;
+  for (let i = 0; i < g.grid.length; i += 3) {
+    if (g.grid[i + 2] === 1) { skirt++; assert.ok(g.grid[i] === 0 || g.grid[i] === 1 || g.grid[i + 1] === 0 || g.grid[i + 1] === 1, 'skirt vertices are on the rim'); }
+  }
+  assert.equal(skirt, edge);
+  // The layer, on a fake GL: far from Earth nothing is fetched; close up its index is asked for, once.
+  const { createBodiesLayer, tileCardNote } = await import('../js/universe/layers/bodies.js');
+  const noop = () => {};
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false : noop) });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms: {} }), vertexArray: () => ({}), buffer: () => ({}),
+    free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop });
+  const asked = [];
+  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', base: 'T/', gpu: fakeGpu(),
+    fetchJson: async (url) => { asked.push(url); return fullIndex('earth', 2); }, fetchImage: async (url) => { asked.push(url); return {}; } } }));
+  layer.init(renderer);
+  layer.setState({ positionsM: { sun: [1.5e11, 0, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0] }, orbitsAu: {} });
+  const R = 6378137;
+  const fsAt = (dist) => ({ eye: [dist, 0, 0], d: dist, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 });
+  // At 3e7 m (the Earth rung) Earth is about 200 px in radius: nothing.
+  const px = (dist) => R / dist * (1 / Math.tan(0.4)) * 900 / 2;
+  assert.ok(px(3e7) < BS.TILE_START_PX);
+  layer.prepare(fsAt(3e7));
+  await settle();
+  assert.deepEqual(asked, [], 'first open: no request');
+  assert.equal(layer.cardNote('earth'), null);
+  layer.prepare(fsAt(2 * R));
+  await settle();
+  assert.ok(px(2 * R) > BS.TILE_START_PX);
+  assert.deepEqual(asked, ['T/earth/index.json']);
+  layer.prepare(fsAt(2 * R));
+  await settle();
+  assert.ok(asked.some((u) => /^T\/earth\/color\/0\//.test(u)), 'then its tiles, coarse first');
+  assert.match(layer.cardNote('earth'), /^Surface: A test map \(2002\)\. Source picture 8 x 4 px\. Shown in tiles as you come closer, down to about 9\.9 km a texel\.$/);
+  layer.opaque(fsAt(2 * R), { kind: 'opaque', depthOnly: true });
+  assert.equal(layer.stats().drawn, 0);
+  layer.dispose();
+  // The card never calls a map measured or real by itself: its words come from the index.
+  assert.match(tileCardNote({ source: { title: 'x.jpg', license: 'test picture' }, simulated: true, maxLevel: 1 }, 6378.137),
+    /^Surface: x\.jpg \(test picture\)\. .* Parts of this map are simulated, not measured\.$/);
+  // The fixture the browser scenario serves is a valid index (made by bodytiles.py from the 2048 px Earth picture).
+  const fx = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/earth/index.json', import.meta.url), 'utf8'));
+  assert.equal(BT.parseIndex(fx).maxLevel('color'), 1);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

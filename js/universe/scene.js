@@ -175,7 +175,8 @@ export function createScene(renderer) {
     },
     approachOpen: (layer) => layer === 'saturn_color' && bodies.apparentPx('saturn') >= SATURN_MAP_APPROACH_PX,
     cardNotes(markerId) {
-      if (markerId !== 'body:saturn') return [];
+      const surface = bodies.cardNote(markerId === 'home:earth' ? 'earth' : markerId.replace(/^body:/, ''));   // a tiled globe's map
+      if (markerId !== 'body:saturn') return surface ? [surface] : [];
       return [bodies.cardNote('saturn'), rings.cardNote()].filter((x) => typeof x === 'string');
     },
     galaxyLegend: (fs) => galaxyLegendLines(fs, modelsLoaded, realOnly),

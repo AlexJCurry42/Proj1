@@ -17,12 +17,11 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
   the NSSDC page, v147 Milky Way glow (owner: good, except the measured stars at the galaxy rung).
   No Checks run has been read on v144-v147: read the newest one first.
 - v148: measured stars dimmed at the galaxy rung (merged; pictures sent; owner's verdict awaited).
-- TWO ENGINEERS were running when chat 4 ended (owner: "one to finish Earth, one to finish the Moon"); their
-  work is UNCOMMITTED in worktrees under /home/user/Proj1/.claude/worktrees/ and is lost with the container:
-  (a) Earth: bodystream.js tile stream + tiled globe (BODIES items 4, 5), fixture only, hands back the
-  publish dispatch; (b) Moon: LOLA source pin, `aux` relief channel in bodytiles.py, new js/universe/relief.js
-  + shaders/relief.js (not wired), orientation test. If nothing of theirs is on the branch, brief fresh
-  engineers the same way (files must not overlap: Earth owns the renderer, Moon the builders and relief).
+- v149 (merged in chat 4, owner asked "finish Earth, finish the Moon"): tile stream + tiled globe proven on an
+  Earth FIXTURE; Moon relief data path and shading module merged, not wired. NEXT for both: (1) publishing
+  path for tiles1 (bodytiles.py manifest fragment, gather/publish.py) then build + publish Earth and Moon;
+  (2) wire relief.js into the tiled globe (STATUS "Now"); (3) verify the LOLA pin on a runner. Pictures of the
+  fixture Earth were sent; the owner has not judged them. No engineer is running.
 - Runner check dispatched, NOT read: universe-dev.yml rings.py --check-boundaries (after v146). Expect the
   four main edges to pass and the gap centres (Encke, Keeler, Colombo, Huygens, F) to fail: the page lists
   gaps by inner edge; rings.py should print labels and sub-1000 numbers so they can be converted, not guessed.

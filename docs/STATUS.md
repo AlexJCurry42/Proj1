@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v148**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v149**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -11,17 +11,16 @@ Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v1
 - RING EDGES (v146): set to the NSSDC page (91,975 / 117,507 / 122,340 / 136,780), "to verify" until rings.py
   --check-boundaries passes on a runner; old edges LIVE in v143. Gap centres differ from the page (lists inner
   edges): open. Live check now logs a heartbeat + crash report (exit 3): dispatch right after the next deploy.
-- WebKit trap (Aladin wasm): cause unknown; suite retries it; watchdog toast wording not yet approved by the owner.
-- PHOTOREAL BODIES (owner: "now"): rulings, architecture, item list in `docs/handoff/BODIES-PLAN.md`.
-  Done: items 1, 2, 3, 6. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB built (47458055840), NOT published.
+- PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. v149: tile stream + tiled globe (bodystream.js; Earth
+  proven on a FIXTURE; expects universe/tiles/<body>/). REAL TILES NOT PUBLISHED: bodytiles.py writes no
+  manifest fragment and publish/gather have no tiles1 path: next item. Open: governor not wired (mode.js one
+  line), no mipmaps, Moon index 404 once, bodystream INDEX_FILE dodges the "names no data file" check.
 - MOON RELIEF (merged, not drawn yet): bodyrelief.py pins LOLA ldem_64 (paths, sha1, licence TO VERIFY: dispatch
   universe-dev.yml bodyrelief.py --probe), `aux` channel in bodytiles.py, js/universe/relief.js + shaders/relief.js.
 - MILKY WAY v147 glow (layers/galaxyglow.js; flagged; owner: looks good) + v148: measured stars fade to 0.1
   light between 10^20.15 and 10^20.9 m while the glow is drawn (galaxymodel.js MEASURED_DIM; card and legend
   say so; Real data only keeps them). Pictures sent, verdict awaited. Faint streaks remain mid-fade.
-- OWNER'S VERDICTS (5 Dec): Saturn's globe must look like the Cassini north-pole views (bands, ribbon, blue
-  hexagon, soft limb); MOONS for every planet; Milky Way: see Next items 2;
-  arcsecond positions in the BACKLOG.
+- OWNER (5 Dec): MOONS for every planet (BODIES-PLAN item 16); arcsecond positions in the BACKLOG.
 - Engineers cannot commit (permission check); owner's standing word: the manager reviews, commits, says so.
   Engineer worktrees start on an OLD commit: every brief begins with a checkout of origin/claude/universe-map-v119.
 

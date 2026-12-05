@@ -202,6 +202,22 @@ vec3 saturnStandIn(vec3 sc) {
 }
 `;
 
+/** A body's small picture (equirectangular, centred on longitude 0, top row north), read by direction: the far view, and what a tile fades in from. */
+const PICTURE_CHUNK = `
+// Longitude and latitude from the body-frame normal, per fragment. Where
+// longitude wraps (180 degrees) the screen derivative of u jumps by 1, which
+// would pick the smallest mip and draw a line: the derivative is taken from
+// whichever of u and u shifted half a turn is continuous there.
+vec3 picture(vec3 b) {
+  float u = atan(b.y, b.x) / (2.0 * PI) + 0.5;
+  float v = 0.5 - asin(clamp(b.z, -1.0, 1.0)) / PI;
+  float w = fract(u + 0.5);
+  vec2 dx = vec2(abs(dFdx(u)) < abs(dFdx(w)) ? dFdx(u) : dFdx(w), dFdx(v));
+  vec2 dy = vec2(abs(dFdy(u)) < abs(dFdy(w)) ? dFdy(u) : dFdy(w), dFdy(v));
+  return textureGrad(uMap, vec2(u, v), dx, dy).rgb;
+}
+`;
+
 /** Light on the night side: none from the Sun, a trace so the limb still reads against the sky. */
 export const NIGHT_LIGHT = 0.03;
 
@@ -224,19 +240,7 @@ in vec3 vSurface;
 in vec3 vToEye;
 out vec4 outColour;
 const float PI = 3.14159265;
-// Longitude and latitude from the body-frame normal, per fragment. Where
-// longitude wraps (180 degrees) the screen derivative of u jumps by 1, which
-// would pick the smallest mip and draw a line: the derivative is taken from
-// whichever of u and u shifted half a turn is continuous there.
-vec3 picture(vec3 b) {
-  float u = atan(b.y, b.x) / (2.0 * PI) + 0.5;
-  float v = 0.5 - asin(clamp(b.z, -1.0, 1.0)) / PI;
-  float w = fract(u + 0.5);
-  vec2 dx = vec2(abs(dFdx(u)) < abs(dFdx(w)) ? dFdx(u) : dFdx(w), dFdx(v));
-  vec2 dy = vec2(abs(dFdy(u)) < abs(dFdy(w)) ? dFdy(u) : dFdy(w), dFdy(v));
-  return textureGrad(uMap, vec2(u, v), dx, dy).rgb;
-}
-// Sunlight let through the rings to this point of the globe (1 where its ray toward the Sun misses them).
+${PICTURE_CHUNK}// Sunlight let through the rings to this point of the globe (1 where its ray toward the Sun misses them).
 float ringShadow() {
   vec3 s = transpose(uBodyRot) * uSunDir;
   float t = -vSurface.z / (abs(s.z) > 1e-5 ? s.z : 1e-5);
@@ -281,4 +285,64 @@ export const ORBIT_FRAGMENT = `${FRAGMENT_HEAD}
 uniform vec4 uColour;    // straight alpha
 out vec4 outColour;
 void main() { outColour = uColour; }
+`;
+
+/**
+ * A tiled globe (bodystream.js, FORMATS.md section 6): one patch per drawn tile, all from one shared
+ * TILE_GRID x TILE_GRID grid (geometry.js tileGrid) with a skirt round its edge (z = 1) that hides the
+ * cracks between neighbours of different levels. Each patch is placed from its own origin, the tile's
+ * centre on the surface (bindLocal in float64), so its vertices stay small numbers close up.
+ */
+export const TILE_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
+in vec3 aPos;           // the patch grid, body-local: (p, q, skirt): p from the tile's left, q from its top, 0..1; skirt 1 on the hanging edge
+uniform mat3 uBodyRot;  // body frame -> world axes
+uniform vec3 uShape;    // (1, 1, c / a)
+uniform mat3 uFace;     // the face's centre, right and up axes (columns), body frame
+uniform vec4 uBounds;   // a0, a1, b0, b1 of the tile
+uniform vec3 uOrigin;   // the patch origin: the tile's centre on the spheroid, body frame, units of a
+uniform float uSkirt;   // how far the skirt hangs, units of a
+out vec2 vPQ;
+out vec3 vNormal;
+out vec3 vBody;
+void main() {
+  float a = mix(uBounds.x, uBounds.y, aPos.x), b = mix(uBounds.w, uBounds.z, aPos.y);
+  vec3 d = normalize(uFace[0] + tan(0.78539816 * a) * uFace[1] + tan(0.78539816 * b) * uFace[2]);
+  vec3 s = d * uShape * (1.0 - aPos.z * uSkirt);
+  vPQ = aPos.xy;
+  vBody = d;
+  vNormal = uBodyRot * (d / uShape);
+  gl_Position = projectEye(localToEye(uBodyRot * (s - uOrigin)));
+}
+`;
+
+export const TILE_FRAGMENT = `${FRAGMENT_HEAD}
+precision highp sampler2DArray;
+in vec2 vPQ;
+in vec3 vNormal;
+in vec3 vBody;
+uniform sampler2DArray uSrc;    // the array holding the tile (or the ancestor standing in for it)
+uniform sampler2DArray uUnder;  // the array holding what it fades in over
+uniform vec4 uSrcWin;           // layer, scale, offsetS, offsetT (bodytiles.js tileUvWindow)
+uniform vec4 uUnderWin;
+uniform float uFade;            // 0..1: src over under
+uniform float uUnderPicture;    // 1: under is the body's small picture (or its tint without one)
+uniform sampler2D uMap;
+uniform float uMapped;
+uniform vec3 uTint;
+uniform vec3 uSunDir;
+out vec4 outColour;
+const float PI = 3.14159265;
+${PICTURE_CHUNK}
+vec3 tileColour(sampler2DArray t, vec4 w) {
+  return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
+}
+void main() {
+  vec3 n = normalize(vNormal);
+  float day = max(dot(n, uSunDir), 0.0);
+  // The picture is read in every fragment (derivatives must be taken in uniform control flow).
+  vec3 far = uMapped > 0.5 ? picture(normalize(vBody)) : uTint;
+  vec3 under = uUnderPicture > 0.5 ? far : tileColour(uUnder, uUnderWin);
+  vec3 surface = uFade > 0.0 ? mix(under, tileColour(uSrc, uSrcWin), uFade) : under;
+  outColour = vec4(surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day), 1.0);
+}
 `;

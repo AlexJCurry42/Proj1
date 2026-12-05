@@ -171,6 +171,7 @@
  * @property {number} drawn     points (or items) drawn in the last frame
  * @property {number} bytes     GPU bytes held
  * @property {number} [chunks]  a point layer's chunks (chunks.js)
+ * @property {object} [tiles]   the bodies layer's tile stream counters (bodystream.js stats)
  */
 
 /**

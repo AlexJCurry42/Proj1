@@ -36,6 +36,13 @@
 //    (offline, or a connection that hangs), stored afresh whenever it does
 //    answer; then every stored file it no longer names is deleted, and only
 //    those (ENGINE-DESIGN 8.4).
+//  · the bodies' surface tiles (universe/tiles/<body>/…, js/universe/bodystream.js,
+//    FORMATS.md section 6), fetched only once a body is approached: a body's
+//    index.json is the network's when it answers within NAV_TIMEOUT_MS, else
+//    the stored copy; a fresh index that differs from the stored one forgets
+//    that body's stored tiles. Tiles are CACHE-FIRST in their own TILE_CACHE,
+//    which keeps at most TILE_CACHE_MAX of them (the oldest stored go first).
+//    None of it is part of the shell or of a build's meta.json.
 // Everything else goes to the network untouched: other pages, media and
 // Range requests, URLs with a query string, files that are neither shell
 // nor data.
@@ -49,7 +56,7 @@
 // kept, and the response goes through either way.
 
 // Bump together with js/version.js (shown in the About panel).
-const VERSION = 'dsa-shell-v148';
+const VERSION = 'dsa-shell-v149';
 // Runtime data, kept across deploys. Named under this app's own `dsa-`
 // prefix (sibling projects share the origin), and deliberately NOT under
 // `dsa-shell-`, which activation clears.
@@ -61,6 +68,10 @@ const LARGE_DATA = ['data/desi_web.bin'];
 // The map's data, kept across deploys and keyed by build: not versioned, not under `dsa-shell-`.
 const UNIVERSE_CACHE = 'dsa-universe';
 const LARGE_MAX_AGE_MS = 24 * 3600 * 1000;
+// The bodies' surface tiles, kept across deploys apart from everything else, capped by count: about
+// 20 KB a 256 px JPEG tile, so some 60 MB at most (an estimate; Cache Storage reports no sizes).
+const TILE_CACHE = 'dsa-tiles';
+const TILE_CACHE_MAX = 3000;
 
 // Everything one VERSION consists of. A change to any of these files needs
 // a new VERSION to reach returning visitors (tools/shell-lock.mjs guards
@@ -107,6 +118,8 @@ const SHELL = [
   // js/mapentry.js: what js/universe/mode.js loads.
   'js/universe/camera.js',
   'js/universe/bodies.js',
+  'js/universe/bodystream.js',
+  'js/universe/bodytiles.js',
   'js/universe/chunks.js',
   'js/universe/data.js',
   'js/universe/decodepool.js',
@@ -228,6 +241,8 @@ const isRuntimeData = (url) => url.pathname.startsWith(DATA_PATH) && !SHELL_PATH
 const UNIVERSE_PATH = new URL('universe/', APP).pathname;
 const UNIVERSE_META = new URL('universe/meta.json', APP).pathname;
 // universe/<stamp>/<file>: a folder is named like u-20261204-414e5a1.
+const TILES_PATH = new URL('universe/tiles/', APP).pathname;
+const isTileIndex = (pathname) => /^[\w-]+\/index\.json$/.test(pathname.slice(TILES_PATH.length));
 const isUniverseFile = (pathname) => pathname.startsWith(UNIVERSE_PATH) && /^[\w.-]+\//.test(pathname.slice(UNIVERSE_PATH.length));
 
 // Cache keys are pathnames throughout: no query string, no fragment, and no
@@ -430,6 +445,55 @@ async function universeMeta(e, url) {
   return inTime || await network || Response.error();
 }
 
+// ---- the bodies' surface tiles ----
+// A tile: the stored copy, or the network's, stored whole; past TILE_CACHE_MAX
+// the oldest stored tiles are deleted (checked every TILE_TRIM_EVERY stores).
+const TILE_TRIM_EVERY = 64;
+let tilesStored = 0;
+async function tileFile(e, url) {
+  const copy = await cached(TILE_CACHE, url.pathname);
+  if (copy) return copy;
+  const res = await fetch(url.pathname);
+  if (complete(res)) {
+    e.waitUntil(keep(TILE_CACHE, url.pathname, res.clone()).then((kept) => (kept && ++tilesStored % TILE_TRIM_EVERY === 0 ? trimTiles() : null)));
+  }
+  return res;
+}
+async function trimTiles() {
+  try {
+    const cache = await caches.open(TILE_CACHE);
+    const keys = await cache.keys();   // in the order stored
+    for (const req of keys.slice(0, Math.max(0, keys.length - TILE_CACHE_MAX))) await cache.delete(req);
+  } catch (err) { /* trimmed next time */ }
+}
+// A body's index: the network's within NAV_TIMEOUT_MS (stored afresh), else the
+// stored copy. When the network's differs from the stored one, the body's map
+// changed: its stored tiles are forgotten, so old and new never mix.
+async function tileIndex(e, url) {
+  const stored = await cached(TILE_CACHE, url.pathname);
+  const network = fetch(url.pathname, { cache: 'no-cache' }).then((res) => {
+    if (complete(res)) e.waitUntil(storeTileIndex(url.pathname, res.clone(), stored?.clone()));
+    return res;
+  }, () => null);
+  e.waitUntil(network);
+  let timer;
+  const inTime = await Promise.race([network, new Promise((resolve) => { timer = setTimeout(resolve, NAV_TIMEOUT_MS); })]);
+  clearTimeout(timer);
+  if (inTime?.ok) return inTime;
+  return stored || inTime || await network || Response.error();
+}
+async function storeTileIndex(path, res, stored) {
+  try {
+    const text = await res.text();
+    if (stored && await stored.text() !== text) {
+      const folder = path.slice(0, path.lastIndexOf('/') + 1);
+      const cache = await caches.open(TILE_CACHE);
+      for (const req of await cache.keys()) if (new URL(req.url).pathname.startsWith(folder)) await cache.delete(req);
+    }
+    await keep(TILE_CACHE, path, new Response(text, { status: 200, headers: res.headers }));
+  } catch (err) { /* stored next time */ }
+}
+
 // ---- which strategy answers a request (none: the network, untouched) ----
 function route(req, url) {
   if (req.method !== 'GET' || url.origin !== self.location.origin) return null; // sky data: always live
@@ -441,6 +505,7 @@ function route(req, url) {
   if (SHELL_PATHS.has(url.pathname)) return shellFile;
   if (LARGE_PATHS.has(url.pathname)) return largeData;
   if (url.pathname === UNIVERSE_META) return universeMeta;
+  if (url.pathname.startsWith(TILES_PATH)) return isTileIndex(url.pathname) ? tileIndex : tileFile;
   if (isUniverseFile(url.pathname)) return universeFile;
   if (isRuntimeData(url)) return runtimeData;
   return null;
