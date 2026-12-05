@@ -4892,6 +4892,21 @@ await test('commands: view.apply restores scene, band, projection, selection and
   releaseView('flight');
 });
 
+await test('watchdog: recognises the sky engine\'s WebKit traps in its per-frame update, nothing else', async () => {
+  const { isEngineTrap } = await import('../js/watchdog.js');
+  // The wordings CI runs 47327516960 and 47354888393 recorded.
+  assert.ok(isEngineTrap("Unreachable code should not be executed (evaluating 'M.webclient_update(B,this.__wbg_ptr,A)')"));
+  assert.ok(isEngineTrap("RuntimeError: Out of bounds memory access (evaluating 'M.webclient_update(B,this.__wbg_ptr,A)')"));
+  // The aftermath alone is not a trap: a re-entrant call fails by itself.
+  assert.ok(!isEngineTrap('Error: recursive use of an object detected which would lead to unsafe aliasing in rust'));
+  // A trap elsewhere in the engine (an image-load closure: a wrong-size
+  // Allsky mosaic), ordinary errors, and nothing at all are not either.
+  assert.ok(!isEngineTrap("Unreachable code should not be executed (evaluating 'M._dyn_core__ops__function__FnMut__A____Output___R_as_wasm_bindgen__closure__WasmClosure___describe__invoke__h17c378d820227b4d(Q,A,S(I))')"));
+  assert.ok(!isEngineTrap('HiPS P/2MASS/color not found at url https://example.org/hips'));
+  assert.ok(!isEngineTrap(undefined));
+  assert.ok(!isEngineTrap(''));
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

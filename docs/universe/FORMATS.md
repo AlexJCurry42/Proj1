@@ -147,3 +147,84 @@ Every item has `id` (lower case `[a-z0-9][a-z0-9_.:+-]*`, at most 64 characters,
 its file) and `xyz_<unit>`. Item fields per layer are in tools/universe/jsonlayer.py
 (`*_FIELDS`); `xyz` must equal (ra, dec, distance) to 0.05%, and redshift-derived distances and
 times must follow from z under the one cosmology.
+
+## 6. tiles1: planet surface tiles (cube-sphere quadtree)
+Writer tools/universe/builders/bodytiles.py (tests: builders/tests/test_bodytiles.py). Not yet
+published or named in meta.json; this section fixes the format the reader will be written to.
+
+**Body-fixed frame.** Right-handed, unit sphere: +X = (longitude 0, latitude 0), +Y = (longitude
+90 E, latitude 0), +Z = the north pole. Longitude is east-positive. Earth: longitude 0 Greenwich;
+Moon: mean Earth / polar axis frame, longitude 0 the mean sub-Earth point (as the equirectangular
+sources, section 4). lon = atan2(y, x), lat = atan2(z, hypot(x, y)).
+
+**Faces.** Index, centre c, right axis r (tile x and pixel column grow along it), up axis u (tile y
+and pixel row grow along -u, row 0 at the top). r x u = c, so every face reads unmirrored from outside.
+
+| face | c | r | u | what it shows |
+|---|---|---|---|---|
+| 0 | +X | +Y | +Z | longitude 0 at the centre, north up, east right |
+| 1 | +Y | -X | +Z | longitude 90 E at the centre, north up |
+| 2 | -X | -Y | +Z | longitude 180 at the centre, north up |
+| 3 | -Y | +X | +Z | longitude 90 W at the centre, north up |
+| 4 | +Z | +Y | -X | north pole at the centre; up = towards longitude 180, right = towards 90 E; its bottom edge meets face 0's top edge |
+| 5 | -Z | +Y | +X | south pole at the centre; up = towards longitude 0, right = towards 90 E; its top edge meets face 0's bottom edge |
+
+**Equal-angle (tangent) mapping.** Face coordinates a (right), b (up) in [-1, 1].
+- Inverse (face, a, b) -> direction: d = normalize(c + tan(pi a / 4) r + tan(pi b / 4) u).
+- Forward direction d -> (face, a, b): face = the face maximising d . c (ties: the lowest index);
+  a = (4 / pi) atan2(d . r, d . c), b = (4 / pi) atan2(d . u, d . c).
+- Along a face's centre lines texels are exactly 90 / (254 * 2^L) degrees; elsewhere they are at
+  most sqrt(2) smaller in one direction (at edge midpoints).
+
+**Levels and tiles.** A face at level L is N = 254 * 2^L px square, cut into 2^L x 2^L tiles of
+256 x 256 px: 254 x 254 px of picture plus a 1 px border all round. Tile x counts columns from the
+left (a = -1), y rows from the top (b = +1). Face pixel (i, j) (column, row; centre at
+a = 2 (i + 0.5) / N - 1, b = 1 - 2 (j + 0.5) / N) sits in tile (x, y) = (floor(i / 254),
+floor(j / 254)) at tile pixel (i - 254 x + 1, j - 254 y + 1). For a reader: with
+u_f = (a + 1) / 2 * N and v_f = (1 - b) / 2 * N (0..N), the texture coordinates in tile (x, y)
+are s = (u_f - 254 x + 1) / 256, t = (v_f - 254 y + 1) / 256 (t = 0 at the image's top row);
+bilinear filtering is then seamless inside [1/256, 255/256].
+- **Border.** Tile pixel column 0 / 255 and row 0 / 255 copy the neighbouring face pixel: inside
+  a face, the next tile's edge picture pixel; across a cube edge, the neighbour face's edge pixel
+  at the same position along the shared edge (found by projecting the point on the edge level with
+  the border pixel onto the neighbour face; e.g. face 0's left border is face 3's right column,
+  face 0's top border is face 4's bottom row, face 1's top border is face 4's right column read
+  bottom to top). Equivalently: pad each N x N face to (N + 2) x (N + 2) with those borders and
+  the four corners of the padded face set to the face's own corner pixel; tile (x, y) is then
+  padded rows 254 y .. 254 y + 255, columns 254 x .. 254 x + 255 (tile corners elsewhere are the
+  diagonal neighbour, or a pixel of the neighbour face's edge row, as the cut gives them).
+- **Top level.** The largest L with 254 * 2^L <= H / 2 for an equirectangular W x H = 2H x H
+  source (texels along the centre lines not finer than the source's 180 / H degrees): Earth
+  (8192 x 4096) L = 3, Moon (27360 x 13680) L = 4. The builder's `--max-level` caps it lower.
+  Level L - 1 is the 2 x 2 box average of level L; the top level is an area average of the source
+  (each pixel's footprint covered with bilinear samples from a box-filtered source pyramid, so the
+  poles do not alias). Filtering is in the stored sRGB values (as globes.py).
+
+**Files.** Per body, relative to the body folder `<body>/` (`earth`, `moon`):
+- `<body>/index.json`
+- `<body>/<channel>/<L>/<face>/<y>_<x>.<extension>`, face 0-5, decimal, no padding.
+Channel `color`: baseline JPEG, quality 85, sRGB (no ICC profile), extension `jpg`.
+Channel names `aux`, `earthx`, `clouds` are reserved for later; readers ignore unknown channels.
+There are no per-tile checksums (no sha256 per tile); the index's own entry in meta.json will carry one.
+
+**index.json.**
+```
+{ "format": "tiles1", "body", "frame" (text), "projection": "cube-equal-angle",
+  "faces": ["+X","+Y","-X","-Y","+Z","-Z"], "tile_px": 256, "border_px": 1, "face_px_level0": 254,
+  "source_level_max" (the top level the source supports), "simulated": false,
+  "source": {title, url, sha1, bytes, size, license, credit_id, credit, accuracy},
+  "channels": { "<channel>": {
+      "extension", "media_type", "quality", "colour_space",
+      "levels": [0, ..., top]  (ascending, contiguous from 0),
+      "presence": {"<L>": base64 bitmap}, "tiles": {"<L>": count}, "bytes": {"<L>": total bytes},
+      "simulated_fraction": null } } }
+```
+- Presence bitmap of level L: 6 * 4^L bits, bit k = face * 4^L + y * 2^L + x; bit k is bit (k & 7)
+  (least significant first) of byte k >> 3. A set bit means the file exists; the files on disk
+  are exactly the set bits (the builder writes every tile of every listed level today).
+- `simulated_fraction` (reserved): null means no tile holds simulated content. Later a channel
+  that fills gaps with modelled pixels sets `{"<L>": base64 of one uint8 per tile in bit order,
+  value = round(255 * fraction of simulated pixels)}`. Unknown top-level and channel fields are tolerated.
+- Contact sheet (not part of the format): `<body>_contact.png` next to the body folder, the six
+  level-2 faces (or the top level, if lower) as a cross: faces 3, 0, 1, 2 left to right
+  (longitude 90 W, 0, 90 E, 180) with face 4 above and face 5 below face 0.

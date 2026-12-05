@@ -137,19 +137,34 @@ const failures = [];
 // signatures earn one fresh-context retry; assertion failures never do —
 // and a genuine boot regression still fails deterministically on retry.
 //
-// The engine's WebAssembly core trapping inside its per-frame update
-// (WebKit: "Unreachable code should not be executed (evaluating
-// '…webclient_update(…)')") is the same class: a Rust panic aborts with the
-// frame's borrow of the engine still held, the render loop stops, and every
-// later call into the engine reports "recursive use of an object". It is not
+// The engine's WebAssembly core trapping inside its per-frame update is the
+// same class. WebKit words the trap two ways, both evaluating
+// '…webclient_update(…)': "Unreachable code should not be executed" (a Rust
+// panic) and "Out of bounds memory access". Either way the frame's borrow of
+// the engine is still held, the render loop stops, and every later call into
+// the engine reports wasm-bindgen's "recursive use of an object detected
+// which would lead to unsafe aliasing in rust" (the wording in the engine's
+// wasm), which may be all a scenario gets to see. It is not
 // a re-entrant call from the app: the engine calls page code back only
 // after update returns (positionChanged, zoomChanged, its own AL: events),
 // and the app's only listener on its element (AL:Layer.added,
 // js/skylayers.js) is dispatched from a promise, outside the wasm frame.
-// Seen once, on a starved WebKit runner (CI run 47327516960), in a scenario
-// that passes locally; a trap the app provokes recurs on the retries and
-// still fails.
-const CRASH_RE = /Target (page|crashed)|context or browser has been closed|engine never booted|Unreachable code should not be executed \(evaluating '[\w$.]*webclient_update\(/i;
+// Seen on starved WebKit runners (CI runs 47327516960, 47354888393,
+// 47368649030) in scenarios that pass locally, and not provoked by eight
+// local CHAOS_TILES runs (see routeSky), with or without the CPU starved.
+// The "404" logged just before one trap is a bare "Failed to load resource",
+// which this suite answers for every band's Moc.fits and Metadata.xml, so
+// it need not have been a tile. A trap may reach a scenario only as the
+// console tail of a timeout (47354888393) or as a probe's own evaluate
+// failing (47368649030); the whole message is read either way. A trap the
+// app provokes recurs on the retries and still fails. The patterns are the
+// engine's exact wordings, so an assertion that fails in its own words never
+// retries; the retry line prints the matched wording wherever it sits.
+const CRASH_RE = new RegExp([
+  /Target (page|crashed)|context or browser has been closed|engine never booted/.source,
+  /(Unreachable code should not be executed|Out of bounds memory access) \(evaluating '[\w$.]*webclient_update\(/.source,
+  /recursive use of an object detected which would lead to unsafe aliasing in rust/.source
+].join('|'), 'i');
 // Up to TWO fresh-context retries: under heavy memory pressure a
 // software-rendered WebKit runner can crash the SAME scenario on
 // back-to-back attempts (observed 2026-07-25). Assertion failures never
@@ -211,7 +226,9 @@ async function scenario(name, fn) {
         return;
       }
       if (attempt <= MAX_CRASH_RETRIES && CRASH_RE.test(err.message)) {
-        console.warn(`  retry ${name} (${attempt}/${MAX_CRASH_RETRIES}) — renderer crashed: ${err.message.slice(0, 100)}`);
+        const hit = CRASH_RE.exec(err.message);
+        const at = hit && hit.index >= 100 ? ` … ${hit[0]}` : '';
+        console.warn(`  retry ${name} (${attempt}/${MAX_CRASH_RETRIES}) — renderer crashed: ${err.message.slice(0, 100)}${at}`);
         continue;
       }
       failures.push(name);
@@ -350,6 +367,23 @@ const ALL_LIVE = () => 'live';
 // scenario may set one and must clear it.
 const SKY_FORMATS = {};
 const CORS = { 'access-control-allow-origin': '*' };
+// CHAOS_TILES=1 (local investigation only, off by default): every tile a
+// scenario would serve live is instead, at random, a 404, a refused
+// connection, a truncated or empty JPEG, or served (or 404ed) late; and
+// newPage resizes the viewport every second or two. Written to try to
+// provoke the engine's WebKit trap in webclient_update (see CRASH_RE);
+// sky scenarios are expected to fail their own asserts under it, the thing
+// to look for is a "CHAOS: engine trap" line.
+const CHAOS_TILES = process.env.CHAOS_TILES === '1';
+function chaosTile(tile) {
+  const r = Math.random();
+  if (r < 0.3) return { status: 404 };
+  if (r < 0.45) return 'dead';
+  if (r < 0.52) return { body: tile.subarray(0, Math.floor(tile.length * Math.random())) };
+  if (r < 0.6) return { body: Buffer.alloc(0) };
+  if (r < 0.85) return { after: Math.random() * 2500, then: Math.random() < 0.5 ? 'live' : { status: 404 } };
+  return 'live';
+}
 async function routeSky(ctx, policy = ALL_LIVE) {
   ctx.__skyRouted = 0;   // how many sky requests the routes saw (the service-worker scenarios read it)
   await ctx.route(SURVEY_HOST_RE, async (route) => {
@@ -357,7 +391,12 @@ async function routeSky(ctx, policy = ALL_LIVE) {
     const url = route.request().url();
     const m = locate(url);
     let mode = m ? policy({ url, ...m, cds: isCdsUrl(m.base) }) : 'dead';
+    if (CHAOS_TILES && mode === 'live' && /\/Norder\d+\/Dir/.test(url)) mode = chaosTile(SKY_IMG[m.sv.id].tile);
     try {
+      if (mode && typeof mode === 'object' && mode.body) {
+        await route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'image/jpeg' }, body: mode.body });
+        return;
+      }
       if (mode && typeof mode === 'object' && mode.after != null) {
         await new Promise((r) => setTimeout(r, mode.after));
         mode = mode.then;
@@ -472,8 +511,17 @@ async function newPage(browser, baseURL, {
     if (IGNORE_ERR.test(e.message)) return;
     if (WEBKIT_FAILED_LOAD(e)) { page.__console.push(`[webkit failed load] ${e.name}:/${e.message}`); return; }
     page.__errors.push(e.message);
+    if (CHAOS_TILES && CRASH_RE.test(e.message)) console.log(`      CHAOS: engine trap: ${e.message.slice(0, 200)}`);
   });
   page.on('console', (m) => { page.__console.push(`[${m.type()}] ${m.text()}`.slice(0, 300)); });
+  if (CHAOS_TILES) {
+    page.on('console', (m) => { if (CRASH_RE.test(m.text())) console.log(`      CHAOS: engine trap (console): ${m.text().slice(0, 200)}`); });
+    const resize = setInterval(() => {
+      page.setViewportSize({ width: 600 + Math.floor(Math.random() * 800), height: 400 + Math.floor(Math.random() * 500) })
+        .catch(() => clearInterval(resize));
+    }, 1000 + Math.random() * 1500);
+    page.on('close', () => clearInterval(resize));
+  }
   await page.addInitScript(INIT);
   await page.addInitScript(SKY_PROBE, patienceMs);
   page.__dataReqs = [];

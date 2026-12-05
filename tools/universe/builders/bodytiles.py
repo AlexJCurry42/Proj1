@@ -1,0 +1,455 @@
+"""Builder: Earth and the Moon cut into tiles1 colour pyramids (docs/universe/FORMATS.md, section "tiles1").
+
+The same pinned Commons originals as globes.py (CHOSEN: Blue Marble 2002, 8192 x 4096; CGI Moon Kit
+LROC WAC, 27360 x 13680), fetched and checked by globes.py's own code and the Commons sha1 pinned there,
+are resampled onto a cube-sphere quadtree (6 faces, equal-angle mapping) and cut into 256 x 256 JPEG
+tiles: 254 px of picture plus a 1 px border copied from the neighbouring pixels, across face edges too.
+
+Resampling is an area average: every face pixel's footprint on the equirectangular source (the bounding
+box of its four corners, which grows towards the poles where the source oversamples longitude) is
+covered by a grid of bilinear samples taken from a box-filtered pyramid of the source, so nothing
+aliases at the poles. The top level is rendered from the source face by face in row strips; each lower
+level is the 2 x 2 box average of the one above (254 * 2^L px a face, so levels halve exactly).
+
+The top level is the largest L whose face (254 * 2^L px for 90 degrees) is not finer than the source
+along the face's centre lines (254 * 2^L <= height / 2); --max-level caps it lower. Per body it writes
+  out/bodytiles/<body>/index.json, out/bodytiles/<body>/color/<L>/<face>/<y>_<x>.jpg
+  out/bodytiles/<body>_contact.png   (the six level-2 faces as a cross, for a person to look at)
+and prints the tile count and bytes per level. Nothing here is published (no manifest fragment).
+
+  python tools/universe/builders/bodytiles.py                       # earth and moon (network)
+  python tools/universe/builders/bodytiles.py --body moon --max-level 3
+  python tools/universe/builders/bodytiles.py --from-file pic.png --name test   # a local equirectangular picture
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+TILE = 256          # tile edge, px
+INNER = 254         # picture px per tile edge; the other 2 are the border
+JPEG_QUALITY = 85
+CONTACT_LEVEL = 2
+BODIES = {"earth": "earth_color", "moon": "moon_color"}
+FRAMES = {
+    "earth": "Earth body-fixed (ITRF-like): longitude 0 Greenwich, east positive; +Z the north pole",
+    "moon": "Moon body-fixed (mean Earth / polar axis): longitude 0 the mean sub-Earth point, east positive; "
+            "+Z the north pole",
+}
+RESERVED_CHANNELS = ("aux", "earthx", "clouds")
+
+# Face table (FORMATS.md tiles1): centre c, right r (tile x grows), up u (tile y shrinks), body-fixed axes:
+# +X = (lon 0, lat 0), +Y = (lon 90 E, lat 0), +Z = north pole. r x u = c: every face is seen from outside.
+FACE_NAMES = ("+X", "+Y", "-X", "-Y", "+Z", "-Z")
+_X, _Y, _Z = np.eye(3)
+FACES = np.array([
+    [_X, _Y, _Z],
+    [_Y, -_X, _Z],
+    [-_X, -_Y, _Z],
+    [-_Y, _X, _Z],
+    [_Z, _Y, -_X],
+    [-_Z, _Y, _X],
+])  # [face, (c, r, u), xyz]
+# The contact sheet's cross: (row, column) of each face; lon -90, 0, 90, 180 in the middle row.
+CROSS = {3: (1, 0), 0: (1, 1), 1: (1, 2), 2: (1, 3), 4: (0, 1), 5: (2, 1)}
+
+
+# ---------------------------------------------------------------- projection
+
+def face_dir(face: int, a, b) -> np.ndarray:
+    """Unit direction(s) of face coordinates (a, b) in [-1, 1] (a right, b up): c + tan(pi a/4) r + tan(pi b/4) u."""
+    c, r, u = FACES[face]
+    ta = np.tan(np.pi / 4 * np.asarray(a, float))[..., None]
+    tb = np.tan(np.pi / 4 * np.asarray(b, float))[..., None]
+    d = c + ta * r + tb * u
+    return d / np.linalg.norm(d, axis=-1, keepdims=True)
+
+
+def dir_to_face(d) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(face, a, b) of direction(s) d (..., 3), any length: the face whose centre has the largest dot product
+    (ties: the lowest face index), a = 4/pi atan((d.r)/(d.c)), b = 4/pi atan((d.u)/(d.c))."""
+    d = np.asarray(d, float)
+    face = np.argmax(d @ FACES[:, 0].T, axis=-1)
+    c, r, u = FACES[face, 0], FACES[face, 1], FACES[face, 2]
+    dc = np.sum(d * c, -1)
+    a = 4 / np.pi * np.arctan2(np.sum(d * r, -1), dc)
+    b = 4 / np.pi * np.arctan2(np.sum(d * u, -1), dc)
+    return face, a, b
+
+
+def lonlat_to_dir(lon_deg, lat_deg) -> np.ndarray:
+    lon, lat = np.broadcast_arrays(np.radians(lon_deg), np.radians(lat_deg))
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
+
+
+def dir_to_lonlat(d) -> tuple[np.ndarray, np.ndarray]:
+    d = np.asarray(d, float)
+    return (np.degrees(np.arctan2(d[..., 1], d[..., 0])),
+            np.degrees(np.arctan2(d[..., 2], np.hypot(d[..., 0], d[..., 1]))))
+
+
+def face_px(level: int) -> int:
+    return INNER << level
+
+
+def top_level(width: int, height: int) -> int:
+    """Largest L with 254 * 2^L <= height / 2: the texel along a face's centre lines, 90 / (254 * 2^L) degrees,
+    is then not finer than the source pixel, 180 / height degrees."""
+    if width != 2 * height:
+        raise ValueError(f"not an equirectangular 2:1 picture: {width} x {height}")
+    if 2 * INNER > height:
+        raise ValueError(f"source too small for level 0: {width} x {height}")
+    return int(math.floor(math.log2(height / 2 / INNER)))
+
+
+# ---------------------------------------------------------------- resampling
+
+def build_mips(img: np.ndarray, strip: int = 256) -> list[np.ndarray]:
+    """Box-filtered pyramid of an equirectangular uint8 (H, W, 3) picture, built in row strips. Level k pixel
+    (j, i) averages source rows/columns [2^k j, 2^k (j+1)) (an odd width wraps round, an odd height repeats
+    the last row)."""
+    mips = [img]
+    while mips[-1].shape[0] > 2 and len(mips) < 20:
+        a = mips[-1]
+        h, w = a.shape[:2]
+        h2, w2 = (h + 1) // 2, (w + 1) // 2
+        out = np.empty((h2, w2, 3), np.uint8)
+        for r0 in range(0, h2, strip):
+            r1 = min(h2, r0 + strip)
+            rows = a[2 * r0:2 * r1]
+            if rows.shape[0] % 2:
+                rows = np.concatenate([rows, rows[-1:]], 0)
+            if w % 2:
+                rows = np.concatenate([rows, rows[:, :1]], 1)
+            s = rows.reshape(r1 - r0, 2, w2, 2, 3).sum((1, 3), dtype=np.uint16)
+            out[r0:r1] = (s + 2) // 4
+        mips.append(out)
+    return mips
+
+
+def _bilinear(m: np.ndarray, xk: np.ndarray, yk: np.ndarray) -> np.ndarray:
+    h, w = m.shape[:2]
+    x0 = np.floor(xk)
+    y0 = np.floor(yk)
+    fx = (xk - x0).astype(np.float32)[:, None]
+    fy = (yk - y0).astype(np.float32)[:, None]
+    x0 = x0.astype(np.int64) % w
+    x1 = (x0 + 1) % w
+    y0i = np.clip(y0.astype(np.int64), 0, h - 1)
+    y1i = np.clip(y0.astype(np.int64) + 1, 0, h - 1)
+    top = m[y0i, x0] * (1 - fx) + m[y0i, x1] * fx
+    bot = m[y1i, x0] * (1 - fx) + m[y1i, x1] * fx
+    return top * (1 - fy) + bot * fy
+
+
+def _xy(face: int, a, b, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
+    """Source pixel coordinates (column, row; 0 = centre of the first pixel) of face points."""
+    lon, lat = dir_to_lonlat(face_dir(face, a, b))
+    return (lon / 360 + 0.5) * w - 0.5, (0.5 - lat / 180) * h - 0.5
+
+
+def render_face(mips: list[np.ndarray], face: int, n: int, strip: int = 64) -> np.ndarray:
+    """One face, n x n px, area-averaged from the equirectangular pyramid, in row strips."""
+    h, w = mips[0].shape[:2]
+    out = np.empty((n, n, 3), np.uint8)
+    edges = np.arange(n + 1) * (2 / n) - 1                      # pixel edges in a, and in -b
+    centres = (np.arange(n) + 0.5) * (2 / n) - 1
+    kmax = len(mips) - 1
+    for j0 in range(0, n, strip):
+        j1 = min(n, j0 + strip)
+        xc, yc = _xy(face, centres[None, :], -centres[j0:j1, None], w, h)
+        xe, ye = _xy(face, edges[None, :], -edges[j0:j1 + 1, None], w, h)
+        corners_x = [xe[:-1, :-1], xe[:-1, 1:], xe[1:, :-1], xe[1:, 1:]]
+        corners_y = [ye[:-1, :-1], ye[:-1, 1:], ye[1:, :-1], ye[1:, 1:]]
+        dx = [(cx - xc + w / 2) % w - w / 2 for cx in corners_x]   # unwrapped about the centre
+        xmin = np.minimum.reduce(dx + [np.zeros_like(xc)])
+        xmax = np.maximum.reduce(dx + [np.zeros_like(xc)])
+        ymin = np.clip(np.minimum.reduce(corners_y + [yc]), -0.5, h - 0.5)
+        ymax = np.clip(np.maximum.reduce(corners_y + [yc]), -0.5, h - 0.5)
+        ex = np.minimum(xmax - xmin, w).ravel()
+        ey = np.maximum(ymax - ymin, 1e-6).ravel()
+        cx = (xc + (xmax + xmin) / 2).ravel()
+        cy = ((ymax + ymin) / 2).ravel()
+        # pyramid level k: 2 samples span the latitude extent; 2..64 the longitude extent
+        k = np.maximum(0, np.ceil(np.log2(np.maximum(ey / 2, 1)))).astype(int)
+        k = np.maximum(k, np.ceil(np.log2(np.maximum(ex / 64, 1))).astype(int))
+        k = np.minimum(k, kmax)
+        rx = ex / np.exp2(k)
+        sx = np.clip(np.exp2(np.ceil(np.log2(np.maximum(rx, 2)))), 2, 64).astype(int)
+        acc = np.zeros((cx.size, 3), np.float32)
+        key = k * 128 + sx
+        for g in np.unique(key):
+            idx = np.nonzero(key == g)[0]
+            kk, nx = int(g // 128), int(g % 128)
+            m, scale = mips[kk], 2.0 ** kk
+            gx, gy, gex, gey = cx[idx], cy[idx], ex[idx], ey[idx]
+            part = np.zeros((idx.size, 3), np.float32)
+            for iy in range(2):
+                ys = gy + ((iy + 0.5) / 2 - 0.5) * gey
+                for ix in range(nx):
+                    xs = gx + ((ix + 0.5) / nx - 0.5) * gex
+                    part += _bilinear(m, (xs + 0.5) / scale - 0.5, (ys + 0.5) / scale - 0.5)
+            acc[idx] = part / (2 * nx)
+        out[j0:j1] = np.clip(np.rint(acc), 0, 255).astype(np.uint8).reshape(j1 - j0, n, 3)
+    return out
+
+
+def halve(face: np.ndarray) -> np.ndarray:
+    n = face.shape[0] // 2
+    s = face.reshape(n, 2, n, 2, 3).sum((1, 3), dtype=np.uint16)
+    return ((s + 2) // 4).astype(np.uint8)
+
+
+# ---------------------------------------------------------------- borders and tiles
+
+def neighbour_maps(n: int) -> dict:
+    """For each (face, side) with side in left/right/top/bottom: (neighbour face, rows, cols) of the
+    neighbour's edge pixels that the side's border copies, in the side's own order (top to bottom for
+    left/right, left to right for top/bottom). Found from the geometry: the point on the shared cube edge
+    level with each border pixel, projected onto the neighbour face."""
+    t = (np.arange(n) + 0.5) * (2 / n) - 1
+    maps = {}
+    for f in range(6):
+        c, r, u = FACES[f]
+        for side, d, nc in (("left", c - r + np.tan(np.pi / 4 * -t)[:, None] * u, -r),
+                            ("right", c + r + np.tan(np.pi / 4 * -t)[:, None] * u, r),
+                            ("top", c + u + np.tan(np.pi / 4 * t)[:, None] * r, u),
+                            ("bottom", c - u + np.tan(np.pi / 4 * t)[:, None] * r, -u)):
+            g = int(np.nonzero(np.all(FACES[:, 0] == nc, axis=1))[0][0])
+            cg, rg, ug = FACES[g]
+            a = 4 / np.pi * np.arctan2(d @ rg, d @ cg)
+            b = 4 / np.pi * np.arctan2(d @ ug, d @ cg)
+            cols = np.clip(np.rint((a + 1) / 2 * n - 0.5), 0, n - 1).astype(int)
+            rows = np.clip(np.rint((1 - b) / 2 * n - 0.5), 0, n - 1).astype(int)
+            maps[f, side] = (g, rows, cols)
+    return maps
+
+
+def pad_faces(faces: list[np.ndarray]) -> list[np.ndarray]:
+    """Each face with a 1 px border: the neighbouring faces' edge pixels; the four corner border pixels
+    repeat the face's own corner pixel."""
+    n = faces[0].shape[0]
+    maps = neighbour_maps(n)
+    padded = []
+    for f, face in enumerate(faces):
+        p = np.empty((n + 2, n + 2, 3), np.uint8)
+        p[1:-1, 1:-1] = face
+        for side, (g, rows, cols) in ((s, maps[f, s]) for s in ("left", "right", "top", "bottom")):
+            px = faces[g][rows, cols]
+            if side == "left":
+                p[1:-1, 0] = px
+            elif side == "right":
+                p[1:-1, -1] = px
+            elif side == "top":
+                p[0, 1:-1] = px
+            else:
+                p[-1, 1:-1] = px
+        p[0, 0], p[0, -1], p[-1, 0], p[-1, -1] = face[0, 0], face[0, -1], face[-1, 0], face[-1, -1]
+        padded.append(p)
+    return padded
+
+
+def cut(padded: np.ndarray):
+    """(y, x, 256 x 256 tile) of one padded face: tile (x, y) is padded rows/cols [254 y, 254 y + 256)."""
+    tiles = (padded.shape[0] - 2) // INNER
+    for y in range(tiles):
+        for x in range(tiles):
+            yield y, x, padded[INNER * y:INNER * y + TILE, INNER * x:INNER * x + TILE]
+
+
+def jpeg(tile: np.ndarray) -> bytes:
+    from PIL import Image  # noqa: PLC0415
+    buf = io.BytesIO()
+    Image.fromarray(tile).save(buf, "JPEG", quality=JPEG_QUALITY, optimize=True)
+    return buf.getvalue()
+
+
+def bitmap(bits: list[bool]) -> str:
+    """Presence bitmap: bit k is byte k >> 3, bit k & 7 (least significant first); base64."""
+    raw = bytearray((len(bits) + 7) // 8)
+    for k, on in enumerate(bits):
+        if on:
+            raw[k >> 3] |= 1 << (k & 7)
+    return base64.b64encode(bytes(raw)).decode("ascii")
+
+
+def read_bitmap(text: str, count: int) -> list[bool]:
+    raw = base64.b64decode(text)
+    return [bool(raw[k >> 3] >> (k & 7) & 1) for k in range(count)]
+
+
+def tile_paths(index: dict, channel: str = "color") -> list[str]:
+    """Every file the index says exists, relative to the body folder (bit order: face, then y, then x)."""
+    out = []
+    ch = index["channels"][channel]
+    for level in ch["levels"]:
+        t = 1 << level
+        bits = read_bitmap(ch["presence"][str(level)], 6 * t * t)
+        for k, on in enumerate(bits):
+            if on:
+                f, rest = divmod(k, t * t)
+                y, x = divmod(rest, t)
+                out.append(f"{channel}/{level}/{f}/{y}_{x}.{ch['extension']}")
+    return out
+
+
+def contact_sheet(faces: list[np.ndarray]):
+    from PIL import Image  # noqa: PLC0415
+    n = faces[0].shape[0]
+    sheet = np.full((3 * n, 4 * n, 3), 40, np.uint8)
+    for f, (row, col) in CROSS.items():
+        sheet[row * n:(row + 1) * n, col * n:(col + 1) * n] = faces[f]
+    return Image.fromarray(sheet)
+
+
+# ---------------------------------------------------------------- the build
+
+def tile_body(img: np.ndarray, body: str, out: Path, *, max_level: int | None, source: dict,
+              log=print) -> dict:
+    """Cut one equirectangular uint8 (H, W, 3) picture into out/<body>/; returns the index."""
+    h, w = img.shape[:2]
+    auto = top_level(w, h)
+    top = auto if max_level is None else max(0, min(auto, max_level))
+    log(f"{body}: source {w} x {h}; finest level the source supports {auto}"
+        f" ({face_px(auto)} px a face); building levels 0..{top}")
+    mips = build_mips(img)
+    faces = [render_face(mips, f, face_px(top)) for f in range(6)]
+    del mips
+    root = out / body
+    levels = {}
+    contact_written = False
+    for level in range(top, -1, -1):
+        if level < top:
+            faces = [halve(f) for f in faces]
+        if level == min(CONTACT_LEVEL, top) and not contact_written:
+            contact_sheet(faces).save(out / f"{body}_contact.png", optimize=True)
+            contact_written = True
+        t = 1 << level
+        bits = [False] * (6 * t * t)
+        count = size = 0
+        for f, p in enumerate(pad_faces(faces)):
+            d = root / "color" / str(level) / str(f)
+            d.mkdir(parents=True, exist_ok=True)
+            for y, x, tile in cut(p):
+                data = jpeg(np.ascontiguousarray(tile))
+                (d / f"{y}_{x}.jpg").write_bytes(data)
+                bits[f * t * t + y * t + x] = True
+                count += 1
+                size += len(data)
+        levels[level] = {"bits": bitmap(bits), "tiles": count, "bytes": size}
+        log(f"  level {level}: {face_px(level)} px a face, {count} tiles, {size:,} bytes")
+    total_t = sum(v["tiles"] for v in levels.values())
+    total_b = sum(v["bytes"] for v in levels.values())
+    log(f"  total: {total_t} tiles, {total_b:,} bytes")
+    order = sorted(levels)
+    index = {
+        "format": "tiles1",
+        "body": body,
+        "frame": FRAMES.get(body, "body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole"),
+        "projection": "cube-equal-angle",
+        "faces": list(FACE_NAMES),
+        "tile_px": TILE,
+        "border_px": 1,
+        "face_px_level0": INNER,
+        "source_level_max": auto,
+        "simulated": False,
+        "source": source,
+        "channels": {
+            "color": {
+                "extension": "jpg",
+                "media_type": "image/jpeg",
+                "quality": JPEG_QUALITY,
+                "colour_space": "sRGB",
+                "levels": order,
+                "presence": {str(k): levels[k]["bits"] for k in order},
+                "tiles": {str(k): levels[k]["tiles"] for k in order},
+                "bytes": {str(k): levels[k]["bytes"] for k in order},
+                "simulated_fraction": None,
+            },
+        },
+    }
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return index
+
+
+def load_picture(data: bytes) -> np.ndarray:
+    from PIL import Image  # noqa: PLC0415
+    Image.MAX_IMAGE_PIXELS = 400_000_000   # the Moon original is 27,360 x 13,680: a known file, pinned by sha1
+    with Image.open(io.BytesIO(data)) as im:
+        rgb = im if im.mode == "RGB" else im.convert("RGB")
+        arr = np.asarray(rgb)
+    return arr
+
+
+def fetch_chosen(layer: str, report) -> tuple[bytes, dict]:
+    """The pinned original of a globes.py layer, through globes.py's Commons calls and pins, cached on disk."""
+    from tools.universe.builders import globes  # noqa: PLC0415
+    from tools.universe.builders.nearby import adapter, net  # noqa: PLC0415
+    c = globes.CHOSEN[layer]
+    ii = globes.file_info([c["title"]])[0]["imageinfo"][0]
+    licence = globes.plain(ii.get("extmetadata", {}).get("LicenseShortName", {}).get("value", ""))
+    report.check(f"{layer}: Commons still states the licence", licence == c["commons_licence"], licence)
+    data, was_cached = net.cached(adapter.cache_dir(), f"commons:{c['title']}:{c['sha1']}", ".bin",
+                                  lambda: net.fetch(ii["url"], timeout=600.0, retries=3,
+                                                    max_bytes=c["max_source_bytes"]))
+    sha1 = hashlib.sha1(data).hexdigest()
+    report.check(f"{layer}: the pinned original", sha1 == c["sha1"],
+                 f"sha1 {sha1}, {len(data):,} bytes{' (cached)' if was_cached else ''}")
+    report.gate()
+    source = {"title": c["title"], "url": ii["descriptionurl"], "sha1": sha1, "bytes": len(data),
+              "license": c["license"], "credit_id": c["credit_id"], "credit": c["credit"],
+              "accuracy": c["accuracy"]}
+    return data, source
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--body", choices=["earth", "moon", "all"], default="all")
+    parser.add_argument("--max-level", type=int, default=None, help="cap the finest level (default: the source's)")
+    parser.add_argument("--from-file", type=Path, help="tile a local equirectangular picture instead (no network)")
+    parser.add_argument("--name", default="test", help="body name for --from-file")
+    parser.add_argument("--log-images", action="store_true",
+                        help="also print each contact sheet (faces 256 px, JPEG) base64 in the log")
+    args = parser.parse_args(argv)
+    from tools.universe.builders.nearby import adapter  # noqa: PLC0415
+    from tools.universe.builders.nearby.report import Report  # noqa: PLC0415
+    out = adapter.out_dir() / "bodytiles"
+    out.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    if args.from_file:
+        data = args.from_file.read_bytes()
+        jobs.append((args.name, lambda d=data: (d, {"title": args.from_file.name, "sha256": hashlib.sha256(d).hexdigest(),
+                                                     "bytes": len(d), "license": "test picture", "credit_id": None})))
+    else:
+        for body in (["earth", "moon"] if args.body == "all" else [args.body]):
+            jobs.append((body, lambda b=body: fetch_chosen(BODIES[b], Report(f"bodytiles {b}"))))
+    for body, get in jobs:
+        data, source = get()
+        img = load_picture(data)
+        del data
+        source["size"] = f"{img.shape[1]} x {img.shape[0]}"
+        tile_body(img, body, out, max_level=args.max_level, source=source)
+        del img
+        if args.log_images:
+            from PIL import Image  # noqa: PLC0415
+            from tools.universe.builders import globes  # noqa: PLC0415
+            with Image.open(out / f"{body}_contact.png") as im:
+                small = im.convert("RGB").resize((1024, 768), Image.Resampling.BOX)
+            buf = io.BytesIO()
+            small.save(buf, "JPEG", quality=85)
+            globes.log_base64(f"{body}_contact.jpg", buf.getvalue())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

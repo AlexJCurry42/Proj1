@@ -28,6 +28,19 @@ import { facts } from './testhooks.js';
 //
 // It never retires for good: should the engine ever end up holding no
 // image layer at all, it re-arms and walks the list again.
+
+// The engine itself can die. On WebKit its WebAssembly core sometimes traps
+// inside its per-frame update ("Unreachable code should not be executed" or
+// "Out of bounds memory access", evaluating '…webclient_update(…)'), and
+// every later call into it fails with "recursive use of an object …". No
+// host can paint through a dead engine: walking the list would only end, a
+// few seconds later, on the outage toast that blames the network. So a trap
+// ends the walk at once, on that same end state, in words that fit. (A lone
+// "recursive use" error is not a trap: that one call fails, the engine runs on.)
+/** @param {unknown} t */
+export const isEngineTrap = (t) =>
+  /(Unreachable code should not be executed|Out of bounds memory access) \(evaluating '[\w$.]*webclient_update\(/i.test(String(t || ''));
+
 /**
  * @param {{spectrum: import('./types/controllers.js').Rail, startSurvey: string, patienceMs?: number}} opts
  *        `patienceMs`: the browser suite's shorter wait for a silent host (0: the default)
@@ -36,12 +49,13 @@ export function startSkyWatchdog({ spectrum, startSurvey, patienceMs = 0 }) {
   const TEST_PATIENCE = patienceMs;
   let activeUrl = surveyUrl(startSurvey);
   let activeId = startSurvey;
-  let failed = false, walking = true, everLive = false, outageShown = false, swapShown = false;
+  let failed = false, walking = true, everLive = false, outageShown = false, swapShown = false, engineTrapped = false;
   let since = Date.now();
   facts.skyWatch = 'walking';   // test-only (js/testhooks.js), never read here
   /** @param {unknown} m */
   const note = (m) => {
     const t = String(m || '');
+    if (isEngineTrap(t)) engineTrapped = true;
     if (walking && activeUrl && /HiPS/i.test(t) && t.includes(activeUrl)) failed = true;
   };
   window.addEventListener('error', (e) => note(e?.message || e?.error?.message));
@@ -63,6 +77,15 @@ export function startSkyWatchdog({ spectrum, startSurvey, patienceMs = 0 }) {
   /** @param {string} id */
   const nameOf = (id) => SURVEYS.find((sv) => sv.id === id)?.name || id;
   const tick = () => {
+    if (engineTrapped) {
+      if (!outageShown) {
+        outageShown = true;
+        showToast('The sky view stopped working. Reload the page to bring it back. Everything else still works.', 'error', 15000);
+      }
+      walking = false;
+      facts.skyWatch = 'outage';
+      return;
+    }
     const st = spectrum.baseState();
     if (!walking) {
       // Re-arm: a sky with no image layer at all is black, whatever
