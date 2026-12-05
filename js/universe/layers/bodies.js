@@ -13,7 +13,10 @@
 //
 // - Each globe is its true spheroid (equatorial and polar radii), and
 //   Saturn's takes the rings' shadow from their profile (the built-in
-//   illustrative one until setRingProfile gives rings.py's).
+//   illustrative one until setRingProfile gives rings.py's), softened by the
+//   Sun's angular radius at Saturn (uRingSunAngle; layers/rings.js says how).
+//   Uranus's card names its rings (layers/rings.js URANUS_RINGS_CARD_NOTE);
+//   their shadow on Uranus is not drawn.
 // - Saturn is drawn as a gas giant (bodies.js GIANT_LOOK, all illustrative):
 //   limb darkening, a haze rim, a soft terminator; its surface is its Cassini
 //   map (saturn_color, loaded only once Saturn is approached: SATURN_MAP_APPROACH_PX)
@@ -86,8 +89,9 @@
 //   below TILE_START_PX) has no clouds.
 // The fragment program of a tiled globe is chosen per body from what its
 // index lists (tileVariant: relief, earthx), made the first time it is used.
-// - Atmospheres (js/universe/atmosphere.js; Earth, and Mars and Venus as
-//   illustrative hazes): COMPUTED LIGHTING, single scattering, not data. Each
+// - Atmospheres (js/universe/atmosphere.js; Earth, and Mars, Venus and the
+//   four giants as illustrative limb hazes, bodies.js ATMOSPHERES):
+//   COMPUTED LIGHTING, single scattering, not data. Each
 //   body with air gets a transmittance LUT (built on the CPU the first time it
 //   is drawn, 16 KB on the GPU). Its globe's programs (BODY_FRAGMENT far away,
 //   every tile variant close up) take the sunlight through the air and the haze
@@ -120,7 +124,7 @@ import { AU_M, M_PER_KM } from '../units.js';
 import { ATMOSPHERE_SHELL_VERTEX, ATMOSPHERE_SHELL_FRAGMENT } from '../shaders/atmosphere.js';
 import { atmosphereOf, atmosphereUnits, transmittanceLut, transmittance, toHalf, atmosphereLevel, analyticShare, atmosphereCardNote,
   LUT_W, LUT_H, MIN_PX } from '../atmosphere.js';
-import { profileTexture, illustrativeProfile, RING_INNER_KM, RING_OUTER_KM } from './rings.js';
+import { profileTexture, illustrativeProfile, RING_INNER_KM, RING_OUTER_KM, URANUS_RINGS_CARD_NOTE } from './rings.js';
 import { createSunPainter } from '../sun.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
@@ -143,6 +147,8 @@ const ORBIT_COLOUR = [0.55, 0.65, 0.85], ORBIT_ALPHA = 0.35;
  *           (a body without one is drawn with its frame along the world axes)
  */
 const IDENTITY = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+/** The Sun's radius (m), for the rings' penumbra on Saturn. */
+const SUN_RADIUS_M = /** @type {typeof BODIES[number]} */ (BODIES.find((b) => b.id === 'sun')).radiusKm * M_PER_KM;
 
 /** The gas giants drawn with a giant's light (and, for Saturn, the stand-in). */
 export const GIANT_IDS = Object.freeze(['saturn']);
@@ -496,26 +502,10 @@ export function createBodiesLayer(opts = {}) {
     /** The card's line about a body's globe, or null when it has none to add. @param {string} id */
     cardNote(id) {
       if (id === 'sun' && sunPainter?.on()) return sunPainter.cardNote();
-      if (id === 'saturn') return saturnCardNote({ mapped: pictures.has(id), realOnly });
-      const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
       const air = atmosphereCardNote(id, { hazeDropped: !atmosphereLevel(tier, governorScale).haze, realOnly });
-      // Not drawn under "Real data only" (prepareTiles): the globe's tint, and the air.
-      if (!info || !b || (realOnly && info.entry.simulated)) {
-        // Earth and the Moon have their pictures (their own card lines); the planets and Pluto say what their globe is.
-        if (!b || (b.kind !== 'planet' && b.kind !== 'dwarf_planet') || id === 'earth' || pictures.has(id)) return air;
-        const src = stream?.source(id);
-        const named = !!src && TILED_BODIES.includes(id) && !(realOnly && src.simulated);
-        const globe = untiledCardNote({ named, simulated: !!src?.simulated, credits: src?.credits ?? [], mean: !!stream?.meanColour(id) });
-        return [globe, air].filter(Boolean).join(' ');
-      }
-      const note = tileCardNote(info, b.equatorialRadiusKm);
-      const relief = reliefDrawn(id) ? stream?.reliefInfo(id) : null;
-      const night = earthxDrawn(id) ? earthxCardNote(stream?.channelJson(id, 'earthx'),
-        { simulated: !!stream?.channelInfo(id, 'earthx')?.simulated, realOnly, dropped: !stream?.extrasOn('earthx') }) : null;
-      const clouds = stream?.hasChannel(id, 'clouds') ? cloudsCardNote(stream.channelJson(id, 'clouds'),
-        { realOnly, shadows: governorScale <= RELIEF_DROP_SCALE, dropped: !stream.extrasOn('clouds') }) : null;
-      return [note, relief ? reliefCardNote(relief, b.equatorialRadiusKm, { lunar: id === 'moon', dropped: !stream?.auxOn() }) : null, air, night, clouds]
-        .filter(Boolean).join(' ');
+      if (id === 'saturn') return [saturnCardNote({ mapped: pictures.has(id), realOnly }), air].filter(Boolean).join(' ');
+      if (id === 'uranus') return [globeCardNote(id, air), URANUS_RINGS_CARD_NOTE].filter(Boolean).join(' ');
+      return globeCardNote(id, air);
     },
 
     /** The bodies meta.json names surface tiles for: only these are streamed (the others keep their picture). */
@@ -603,8 +593,11 @@ export function createBodiesLayer(opts = {}) {
         gl.uniform1f(u.uGiant, giant ? 1 : 0);
         gl.uniform1f(u.uFill, giant && !realOnly ? 1 : 0);
         gl.uniform1f(u.uPolarFlat, (aKm / (b.polarRadiusKm ?? aKm)) ** 2);
-        if (b.id === 'saturn') gl.uniform2f(u.uRingRange, RING_INNER_KM / aKm, RING_OUTER_KM / aKm);
         const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(...d) || 1;
+        if (b.id === 'saturn') {
+          gl.uniform2f(u.uRingRange, RING_INNER_KM / aKm, RING_OUTER_KM / aKm);
+          gl.uniform1f(u.uRingSunAngle, SUN_RADIUS_M / n);
+        }
         gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
         gl.uniform3fv(u.uTint, farTint(b));
         gl.uniform1f(u.uGlow, b.kind === 'star' ? 1 : 0);
@@ -683,6 +676,31 @@ export function createBodiesLayer(opts = {}) {
       bytes: bytes + ringBytes + airBytes() + (sunPainter?.bytes() ?? 0) + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined,
       atmosphere: { ...airFrame, rims: airFrame.rims.map((r) => ({ ...r })), luts: [...airs.keys()] }, sun: sunPainter?.stats() ?? null })
   };
+
+  /**
+   * A planet's (or the Moon's) card line about its globe and air: its tiles' map, or what its far globe is.
+   * @param {string} id @param {string | null} air  atmosphereCardNote's line
+   */
+  function globeCardNote(id, air) {
+    const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
+    // Not drawn under "Real data only" (prepareTiles): the globe's tint, and the air.
+    if (!info || !b || (realOnly && info.entry.simulated)) {
+      // Earth and the Moon have their pictures (their own card lines); the planets and Pluto say what their globe is.
+      if (!b || (b.kind !== 'planet' && b.kind !== 'dwarf_planet') || id === 'earth' || pictures.has(id)) return air;
+      const src = stream?.source(id);
+      const named = !!src && TILED_BODIES.includes(id) && !(realOnly && src.simulated);
+      const globe = untiledCardNote({ named, simulated: !!src?.simulated, credits: src?.credits ?? [], mean: !!stream?.meanColour(id) });
+      return [globe, air].filter(Boolean).join(' ');
+    }
+    const note = tileCardNote(info, b.equatorialRadiusKm);
+    const relief = reliefDrawn(id) ? stream?.reliefInfo(id) : null;
+    const night = earthxDrawn(id) ? earthxCardNote(stream?.channelJson(id, 'earthx'),
+      { simulated: !!stream?.channelInfo(id, 'earthx')?.simulated, realOnly, dropped: !stream?.extrasOn('earthx') }) : null;
+    const clouds = stream?.hasChannel(id, 'clouds') ? cloudsCardNote(stream.channelJson(id, 'clouds'),
+      { realOnly, shadows: governorScale <= RELIEF_DROP_SCALE, dropped: !stream.extrasOn('clouds') }) : null;
+    return [note, relief ? reliefCardNote(relief, b.equatorialRadiusKm, { lunar: id === 'moon', dropped: !stream?.auxOn() }) : null, air, night, clouds]
+      .filter(Boolean).join(' ');
+  }
 
   /** GPU bytes of the atmospheres' LUTs (RGBA16F). */
   function airBytes() { return airs.size * LUT_W * LUT_H * 8; }

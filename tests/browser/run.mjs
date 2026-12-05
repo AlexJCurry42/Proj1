@@ -9580,6 +9580,311 @@ await scenario('universe map: the Milky Way, second pass: a seamless hand-over f
   }
 });
 
+// BODIES-PLAN item 13: Saturn's shadows both ways at two seasons, Uranus's rings, limb haze, Earth unchanged.
+// Saturn (layers/rings.js shadowLight + globePenumbra, shaders/bodies.js ringShadow + ringPenumbraU) at a solstice-like
+// date (2017-05-24, the Sun 26.7 degrees above the rings) and an equinox-like one (2009-05-01, about 1.5 degrees): the
+// globe's shadow cuts the rings on the anti-Sun side out to the radius the spheroid's geometry gives, and the rings'
+// shadow falls on the globe where the ray toward the Sun crosses them, darker under the B ring than under the Cassini
+// Division. Uranus's nine rings (URANUS_RINGS) drawn in its equator plane, dark and neutral, and a far Uranus's ring
+// light steady as it moves by thirds of a pixel. The limb haze (atmosphere.js, ATMOSPHERES): a rim beyond the limb on
+// Mars, Venus and the giants; none on Mercury and the Moon. Earth: its pixels the same as the code at
+// PREVIOUS_BUILD_REF (default HEAD: in a worktree with changes, the build before them; in a clean checkout trivially
+// the same), the js/ files served from git. ITEM13_SHOTS=<folder> writes the pictures.
+await scenario('universe map: Saturn\'s shadows both ways at two seasons, Uranus\'s narrow rings, limb haze on the planets with air (none on Mercury or the Moon), Earth unchanged', async () => {
+  const A = 60268e3, Q = 54364 / 60268, W = 900, H = 700;
+  const sub = (a, b) => a.map((x, k) => x - b[k]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const unit = (a) => { const n = Math.hypot(...a); return a.map((x) => x / n); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const lumOf = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const lin = (v) => (v / 255) ** 2.2;
+  const shots = process.env.ITEM13_SHOTS;
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    await mkdir(shots, { recursive: true });
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+    await (await import('node:fs/promises')).writeFile(path.join(shots, `item13-${name}-${ENGINE}.png`), png);
+  };
+  const rgb = (img, p) => {
+    const s = [0, 0, 0];
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const q = ((Math.round(p.y) + j) * img.w + Math.round(p.x) + i) * 4;
+      for (let c = 0; c < 3; c++) s[c] += img.data[q + c] / 9;
+    }
+    return s;
+  };
+  const fmt = (c) => c.map((x) => x.toFixed(1)).join(',');
+  /** A page on the map with the rings' draw skippable (__hideRings) and the air switchable. */
+  const open = async (extraRoute = null) => {
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: W, height: H }, deviceScaleFactor: 1,
+      beforeGoto: async (c) => { await routeUniverseFixture(c); if (extraRoute) await extraRoute(c); } });
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(() => {
+      const proto = WebGL2RenderingContext.prototype, draw = proto.drawElements;
+      proto.drawElements = function (...args) {
+        if (/** @type {any} */ (window).__hideRings) {
+          const p = this.getParameter(this.CURRENT_PROGRAM);
+          if (p && this.getUniformLocation(p, 'uFlat')) return;
+        }
+        return draw.apply(this, args);
+      };
+    });
+    const at = async (date) => {
+      await page.evaluate(async (d) => (await import('./js/clock.js')).setAppTime(new Date(d)), date);
+      return page.evaluate(async (d) => {
+        const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(d));
+        return { pos: ss.positionsM, rot: ss.rotations };
+      }, date);
+    };
+    const setView = async (focus, eyeDir, dist) => {
+      await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v),
+        { focus, logD: Math.log10(dist), yaw: Math.atan2(eyeDir[1], eyeDir[0]), pitch: Math.asin(Math.max(-1, Math.min(1, eyeDir[2]))) });
+      await page.waitForTimeout(250);
+    };
+    const read = async ({ hide = false, air = true } = {}) => {
+      const r = await page.evaluate(async (o) => {
+        (await import('./js/universe/atmosphere.js')).setAtmospheresEnabled(o.air);
+        /** @type {any} */ (window).__hideRings = o.hide;
+        const img = (await import('./js/universe/mode.js')).universeReadPixels(null);
+        /** @type {any} */ (window).__hideRings = false;
+        (await import('./js/universe/atmosphere.js')).setAtmospheresEnabled(true);
+        return img;
+      }, { hide, air });
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    return { ctx, page, at, setView, read, project };
+  };
+  // A body's distance for a radius of rPx on screen (the map's vertical half field is 20 degrees at this viewport).
+  const distFor = (R, rPx) => R / Math.tan(rPx / (H / 2) * Math.tan(20 * Math.PI / 180));
+
+  const m = await open();
+  try {
+    // ---- 1. Saturn, two seasons ----
+    for (const [season, date] of [['solstice', '2017-05-24T00:00:00Z'], ['equinox', '2009-05-01T00:00:00Z']]) {
+      const g = await m.at(date);
+      const sat = g.pos.saturn, rot = g.rot.saturn;
+      const n = [rot[6], rot[7], rot[8]], s = unit(sub(g.pos.sun, sat)), sn = dot(s, n), elev = Math.asin(Math.abs(sn)) * 180 / Math.PI;
+      const e1 = unit(s.map((x, k) => x - sn * n[k])), e2 = cross(n, e1), nLit = n.map((x) => x * Math.sign(sn));
+      const ring = (r, deg) => { const t = deg * Math.PI / 180; return sat.map((x, k) => x + A * r * (Math.cos(t) * e1[k] + Math.sin(t) * e2[k])); };
+      const dir = (el, az) => { const a = el * Math.PI / 180, z = az * Math.PI / 180; return [0, 1, 2].map((k) => Math.cos(a) * (Math.cos(z) * e1[k] + Math.sin(z) * e2[k]) + Math.sin(a) * nLit[k]); };
+      console.log(`      Saturn ${season} (${date}): the Sun ${elev.toFixed(2)} degrees above the rings`);
+      if (season === 'solstice') assert(elev > 25 && elev < 28, `solstice-like: ${elev}`);
+      else assert(elev > 0.5 && elev < 3, `equinox-like: ${elev}`);
+      // The globe's shadow on the rings, from above the lit face, 60 degrees round from the Sun.
+      const eyeEl = season === 'solstice' ? 30 : 8;
+      await m.setView(sat, dir(eyeEl, 60), 7 * A);
+      const lit = await m.read(), bare = await m.read({ hide: true });
+      await shoot(`saturn-${season}-whole`, lit);
+      const val = async (r, deg) => { const p = await m.project(ring(r, deg)); return { p, v: lumOf(rgb(lit, p)) - lumOf(rgb(bare, p)) }; };
+      // Where the geometry puts the shadow's outer edge straight behind the globe (layers/rings.js shadowLight, its twin).
+      const sunB = [0, 1, 2].map((i) => rot[3 * i] * s[0] + rot[3 * i + 1] * s[1] + rot[3 * i + 2] * s[2]);
+      const sp = [sunB[0], sunB[1], sunB[2] / Q], ss = dot(sp, sp), h2 = (sp[0] ** 2 + sp[1] ** 2) / ss;
+      const rEdge = 1 / Math.sqrt(1 - h2);   // a point straight behind: miss = r sqrt(1 - h2) = 1
+      const rIn = Math.min(rEdge - 0.08, 1.85);
+      const inside = await val(rIn, 180), twin = await val(rIn, -60);
+      console.log(`      ${season}: shadow edge behind the globe at ${rEdge.toFixed(3)} a; B ring in the shadow ${inside.v.toFixed(1)}, lit twin ${twin.v.toFixed(1)}`);
+      assert(twin.v > 4 && inside.v < 0.35 * twin.v, `${season}: the globe's shadow cuts the rings on the anti-Sun side: ${inside.v} against ${twin.v}`);
+      if (rEdge + 0.08 < 2.25) {
+        const beyond = await val(rEdge + 0.08, 180), beyondTwin = await val(rEdge + 0.08, -60);
+        console.log(`      ${season}: just beyond the edge (${(rEdge + 0.08).toFixed(3)} a) ${beyond.v.toFixed(1)}, its lit twin ${beyondTwin.v.toFixed(1)}`);
+        assert(beyond.v > 0.6 * beyondTwin.v, `${season}: the shadow ends where the geometry says: ${beyond.v} against ${beyondTwin.v}`);
+      }
+      // The rings' shadow on the globe: from the side the Sun does not light of the rings, points of the globe whose ray
+      // toward the Sun crosses the B ring are dark beside ones whose ray crosses the Cassini Division.
+      const sv = dir(-20, 40);
+      await m.setView(sat, sv, 3.6 * A);
+      const withR = await m.read(), noR = await m.read({ hide: true });
+      await shoot(`saturn-${season}-close`, withR);
+      const toW = (v) => [0, 1, 2].map((i) => rot[i] * v[0] + rot[3 + i] * v[1] + rot[6 + i] * v[2]);
+      const eb = [0, 1, 2].map((i) => rot[3 * i] * sv[0] + rot[3 * i + 1] * sv[1] + rot[3 * i + 2] * sv[2]);
+      const step = -0.0002 * Math.sign(sunB[2]);
+      const globeAt = (rCross, phiOff) => {
+        const phi = Math.atan2(eb[1], eb[0]) + phiOff;
+        for (let lat = step; Math.abs(lat) < 1.5; lat += step) {
+          const pt = [Math.cos(lat) * Math.cos(phi), Math.cos(lat) * Math.sin(phi), Q * Math.sin(lat)], t = -pt[2] / sunB[2];
+          if (Math.hypot(pt[0] + t * sunB[0], pt[1] + t * sunB[1]) >= rCross) return pt;
+        }
+        return null;
+      };
+      let pairs = 0;
+      for (const off of [-0.6, -0.4, -0.2, 0, 0.2]) {
+        const pB = globeAt(1.72, off), pC = globeAt((117507 + 122340) / 2 / 60268, off);
+        if (!pB || !pC) continue;
+        const xB = await m.project(sat.map((x, k) => x + A * toW(pB)[k])), xC = await m.project(sat.map((x, k) => x + A * toW(pC)[k]));
+        const [b1, b0, c1, c0] = [lumOf(rgb(withR, xB)), lumOf(rgb(noR, xB)), lumOf(rgb(withR, xC)), lumOf(rgb(noR, xC))];
+        if (Math.abs(b1 - b0) > 2 || Math.abs(c1 - c0) > 2 || c0 < 20) continue;   // covered by the rings in front, or unlit
+        console.log(`      ${season}: ring shadow at offset ${off}: under B ${b0.toFixed(1)} at (${xB.x.toFixed(0)},${xB.y.toFixed(0)}), under the Cassini Division ${c0.toFixed(1)} at (${xC.x.toFixed(0)},${xC.y.toFixed(0)})`);
+        assert(b0 < 0.6 * c0, `${season}: the B ring's shadow on the globe (${b0}) is darker than the Cassini Division's (${c0})`);
+        pairs++;
+      }
+      if (season === 'solstice') assert(pairs >= 1, 'at least one pair of globe points under the rings\' shadow was in view');
+      else console.log(`      ${season}: ${pairs} pairs in view (the band is a thin line near the equator)`);
+    }
+
+    // ---- 2. Uranus's rings ----
+    const DATE_U = '2026-12-05T00:00:00Z';
+    const gu = await m.at(DATE_U);
+    const ur = gu.pos.uranus, rotU = gu.rot.uranus, RU = 25559e3;
+    const nU = [rotU[6], rotU[7], rotU[8]], sU = unit(sub(gu.pos.sun, ur)), snU = dot(sU, nU);
+    const f1 = unit(sU.map((x, k) => x - snU * nU[k])), f2 = cross(nU, f1), nUl = nU.map((x) => x * Math.sign(snU));
+    const uDir = (el, az) => { const a = el * Math.PI / 180, z = az * Math.PI / 180; return [0, 1, 2].map((k) => Math.cos(a) * (Math.cos(z) * f1[k] + Math.sin(z) * f2[k]) + Math.sin(a) * nUl[k]); };
+    const uRing = (rKm, deg) => { const t = deg * Math.PI / 180; return ur.map((x, k) => x + rKm * 1000 * (Math.cos(t) * f1[k] + Math.sin(t) * f2[k])); };
+    console.log(`      Uranus ${DATE_U}: the Sun ${(Math.asin(Math.abs(snU)) * 180 / Math.PI).toFixed(1)} degrees above its rings`);
+    await m.setView(ur, uDir(35, 70), distFor(51140e3, 300));
+    const dbgU = await universeDebug(m.page);
+    assert(dbgU.layers.rings?.systems?.includes('uranus'), `Uranus's rings are drawn: ${JSON.stringify(dbgU.layers.rings)}`);
+    const uOn = await m.read(), uOff = await m.read({ hide: true });
+    await shoot('uranus-rings', uOn);
+    // The epsilon ring's ansae, on the sky beside the globe: the light it adds, and its colour.
+    const sumBand = async (rKm) => {
+      const add = [0, 0, 0];
+      let n = 0;
+      for (const deg of [-80, -100, 80, 100]) {
+        const p = await m.project(uRing(rKm, deg));
+        for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+          const q = ((Math.round(p.y) + j) * uOn.w + Math.round(p.x) + i) * 4;
+          for (let c = 0; c < 3; c++) add[c] += uOn.data[q + c] - uOff.data[q + c];
+          n++;
+        }
+      }
+      return add.map((x) => x / n);
+    };
+    const eps = await sumBand(51140), between = await sumBand(50000);
+    const globe = lumOf(rgb(uOff, await m.project(ur)));
+    console.log(`      Uranus: epsilon ring adds ${fmt(eps)} (per pixel, mean of 7 x 7 at four ansae), between the rings ${fmt(between)}, the globe's centre ${globe.toFixed(0)}`);
+    assert(lumOf(eps) > 0.5 && lumOf(eps) > 3 * Math.abs(lumOf(between)) + 0.2, `the epsilon ring is there: ${fmt(eps)} against ${fmt(between)} between the rings`);
+    assert(Math.max(...eps) - Math.min(...eps) <= 0.25 * Math.max(...eps) + 0.5, `neutral grey: ${fmt(eps)}`);
+    assert(lumOf(eps) < 0.5 * globe, `darker than the globe: ${fmt(eps)} against ${globe}`);
+    // Close to the rings' ansa (about 15 km a pixel): the narrow rings one by one.
+    await m.setView(uRing(46500, 160), uDir(35, 70), distFor(5000e3, 350));
+    await shoot('uranus-rings-close', await m.read());
+    // Far: Uranus about 6 px in radius, moved across by thirds of a pixel; the rings' whole light (with minus without, linear) steady.
+    const farDist = distFor(RU, 6), pixelM = farDist * Math.tan(20 * Math.PI / 180) / (H / 2);
+    const farDir = uDir(35, 70), acrossU = unit(cross(farDir, nU));
+    const totals = [];
+    for (let k = 0; k < 4; k++) {
+      await m.setView(ur.map((x, i) => x + (k / 3 + 0.1) * pixelM * acrossU[i]), farDir, farDist);
+      const on = await m.read(), off = await m.read({ hide: true });
+      if (k === 0) await shoot('uranus-far', on);
+      const c = await m.project(ur);
+      let t = 0;
+      for (let y = Math.floor(c.y - 20); y <= c.y + 20; y++) for (let x = Math.floor(c.x - 20); x <= c.x + 20; x++) {
+        const q = (y * on.w + x) * 4;
+        for (let ch = 0; ch < 3; ch++) t += lin(on.data[q + ch]) - lin(off.data[q + ch]);
+      }
+      totals.push(t);
+    }
+    const mean = totals.reduce((a, b) => a + b, 0) / totals.length, spread = (Math.max(...totals) - Math.min(...totals)) / Math.max(mean, 1e-9);
+    console.log(`      far Uranus (6 px): the rings' light ${totals.map((t) => t.toFixed(4)).join(', ')} (spread ${spread.toFixed(3)})`);
+    assert(mean > 0, `a far Uranus keeps its rings' light: ${totals}`);
+    assert(spread < 0.25, `no flicker: the rings' light varies by ${spread} as Uranus moves by thirds of a pixel`);
+
+    // ---- 3. Limb haze ----
+    const gh = await m.at('2026-12-05T00:00:00Z');
+    const rims = {};
+    const radii = { mars: 3396.19e3, venus: 6051.8e3, jupiter: 71492e3, saturn: 60268e3, uranus: 25559e3, neptune: 24764e3, mercury: 2440.53e3, moon: 1737.4e3 };
+    const polar = { mars: 3376.2 / 3396.19, venus: 1, jupiter: 66854 / 71492, saturn: 54364 / 60268, uranus: 24973 / 25559, neptune: 24341 / 24764, mercury: 2438.26 / 2440.53, moon: 1 };
+    for (const id of ['mars', 'venus', 'jupiter', 'saturn', 'uranus', 'neptune', 'mercury', 'moon']) {
+      const c0 = gh.pos[id], s = unit(sub(gh.pos.sun, c0)), R = radii[id];
+      // The eye 70 degrees round from the Sun.
+      const side = unit(cross(s, [0, 0, 1])), a70 = 70 * Math.PI / 180;
+      const eye = unit(s.map((x, k) => Math.cos(a70) * x + Math.sin(a70) * side[k]));
+      const D = distFor(R, 260);
+      await m.setView(c0, eye, D);
+      const off = await m.read({ air: false }), on = await m.read();
+      const st = (await universeDebug(m.page)).layers.bodies.atmosphere;
+      if (['mars', 'venus', 'jupiter', 'neptune', 'saturn', 'uranus'].includes(id)) await shoot(`${id}`, on);
+      if (id === 'mars' || id === 'venus') await shoot(`${id}-without-air`, off);
+      // Along the screen line from the centre through the sunward limb: what the air adds 1 to 14 px beyond the limb.
+      const sunPerp = unit(s.map((x, k) => x - dot(s, eye) * eye[k]));
+      // The visible limb toward the Sun (the sphere of radius a seen from D: the point at acos(a / D) from the eye's direction).
+      // The spheroid's radius toward sunPerp (Uranus's Sun is near its pole: its limb there is 2% inside a).
+      const pole = gh.rot[id] ? [gh.rot[id][6], gh.rot[id][7], gh.rot[id][8]] : [0, 0, 1], zc = dot(sunPerp, pole);
+      const Rl = R * polar[id] / Math.sqrt(polar[id] ** 2 * (1 - zc * zc) + zc * zc);
+      const cb = Rl / D, sb = Math.sqrt(1 - cb * cb);
+      const C = await m.project(c0), L = await m.project(c0.map((x, k) => x + Rl * (cb * eye[k] + sb * sunPerp[k])));
+      const len = Math.hypot(L.x - C.x, L.y - C.y), ux = (L.x - C.x) / len, uy = (L.y - C.y) / len;
+      let added = 0, inner = 0;
+      for (let d = 1; d <= 14; d++) added += lumOf(rgb(on, { x: L.x + ux * d, y: L.y + uy * d })) - lumOf(rgb(off, { x: L.x + ux * d, y: L.y + uy * d }));
+      for (let d = 3; d <= 30; d++) inner += lumOf(rgb(on, { x: L.x - ux * d, y: L.y - uy * d })) - lumOf(rgb(off, { x: L.x - ux * d, y: L.y - uy * d }));
+      rims[id] = { added, inner, rim: st.rims.map((r) => r.id).includes(id), steps: st.steps, limbPx: len };
+    }
+    console.log(`      limb haze (summed light the air adds beyond / inside the sunward limb): ${Object.entries(rims).map(([k, v]) => `${k} ${v.added.toFixed(0)} / ${v.inner.toFixed(0)}${v.rim ? '' : ' (no rim)'}`).join('; ')}`);
+    // Mars and Venus: a clear rim; the giants' is a fraction of a pixel at this size (their hazes' scale heights are
+    // under a thousandth of their radii), so only its presence is asked, and the limb darkened inside it.
+    for (const id of ['mars', 'venus', 'jupiter', 'saturn', 'uranus', 'neptune']) {
+      const big = id === 'mars' || id === 'venus';
+      assert(rims[id].rim && rims[id].added > (big ? 20 : 2), `${id} has a haze rim beyond its limb: ${JSON.stringify(rims[id])}`);
+      if (!big) assert(rims[id].inner < -20, `${id}: the limb is softly darkened inside it: ${JSON.stringify(rims[id])}`);
+    }
+    for (const id of ['mercury', 'moon']) assert(!rims[id].rim && rims[id].added === 0 && rims[id].inner === 0, `${id} has no air: ${JSON.stringify(rims[id])}`);
+    assert(Object.values(rims).every((r) => r.steps <= 16), 'the march takes no more steps than Earth\'s');
+    // The cards: computed lighting, not data, illustrative.
+    const cards = await m.page.evaluate(async () => {
+      const mod = await import('./js/universe/atmosphere.js');
+      return ['mars', 'venus', 'jupiter', 'saturn', 'uranus', 'neptune'].map((id) => mod.atmosphereCardNote(id, { hazeDropped: false, realOnly: false }));
+    });
+    assert(cards.every((c) => typeof c === 'string' && /computed lighting/.test(c) && /illustrative/.test(c)), `cards: ${cards.join(' | ')}`);
+    assert(m.page.__errors.length === 0, `page errors: ${m.page.__errors.join('; ')}`);
+  } finally { await m.ctx.close(); }
+
+  // ---- 4. Earth unchanged against the previous build ----
+  const ref = process.env.PREVIOUS_BUILD_REF || 'HEAD';
+  const { execFileSync } = await import('node:child_process');
+  let gitOk = true;
+  try { execFileSync('git', ['cat-file', '-e', `${ref}:js/universe/scene.js`], { cwd: ROOT, stdio: 'ignore' }); } catch { gitOk = false; }
+  if (!gitOk) { console.log(`      Earth unchanged: not checked (no git or no ${ref} here)`); return; }
+  const earthViews = async (fromGit) => {
+    const v = await open(fromGit ? async (c) => {
+      await c.route((url) => url.pathname.startsWith('/js/'), async (route) => {
+        const rel = new URL(route.request().url()).pathname.slice(1);
+        try { await route.fulfill({ body: execFileSync('git', ['show', `${ref}:${rel}`], { cwd: ROOT, maxBuffer: 64 << 20 }), contentType: 'text/javascript' }); }
+        catch { await route.fulfill({ status: 404, body: 'not found' }); }
+      });
+    } : null);
+    try {
+      // Earth's picture in first (it arrives in its own time: the two builds must be read with it).
+      for (let i = 0; i < 120; i++) {
+        if ((await universeDebug(v.page)).data?.layers?.earth_color?.state === 'ready') break;
+        await v.page.waitForTimeout(250);
+      }
+      assert((await universeDebug(v.page)).data?.layers?.earth_color?.state === 'ready', 'Earth\'s picture loads');
+      const g = await v.at('2025-03-20T18:00:00Z');
+      const e = g.pos.earth, s = unit(sub(g.pos.sun, e)), side = unit(cross([0, 0, 1], s));
+      const out = [];
+      for (const [deg, rPx] of [[35, 250], [90, 1600], [135, 250]]) {
+        const a = deg * Math.PI / 180, eye = unit(s.map((x, k) => Math.cos(a) * x + Math.sin(a) * side[k]));
+        await v.setView(e, eye, distFor(6378137, rPx));
+        out.push(await v.read());
+      }
+      return out;
+    } finally { await v.ctx.close(); }
+  };
+  const before = await earthViews(true), after = await earthViews(false);
+  for (const [i, img] of before.entries()) { await shoot(`earth-${i + 1}-previous`, img); await shoot(`earth-${i + 1}-now`, after[i]); }
+  before.forEach((b, i) => {
+    let diff = 0, max = 0;
+    let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+    for (let k = 0; k < b.data.length; k++) {
+      const d = Math.abs(b.data[k] - after[i].data[k]);
+      if (d) { diff++; const px = (k >> 2) % b.w, py = Math.floor((k >> 2) / b.w); x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py); }
+      max = Math.max(max, d);
+    }
+    if (diff) console.log(`      ... the differing pixels lie within x ${x0}..${x1}, y ${y0}..${y1}`);
+    console.log(`      Earth view ${i + 1} against ${ref}: ${diff} bytes differ (largest ${max})`);
+    // Two loads of the SAME build differ by 1 in a few hundred bytes here (Chromium, 5 Dec 2026: 256 and 18 bytes): the bound.
+    assert(max <= 1, `Earth's pixels are unchanged in view ${i + 1}: ${diff} bytes differ, by up to ${max}`);
+  });
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

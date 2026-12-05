@@ -1,8 +1,9 @@
-// Map of the universe: the program for Saturn's rings.
+// Map of the universe: the program for planetary rings (Saturn's, and
+// Uranus's narrow rings: layers/rings.js RING_SYSTEMS, one draw each).
 //
-// The rings are a flat annulus in Saturn's equator plane, a mesh local to
-// Saturn's centre (LOCAL_CHUNK) in units of its equatorial radius a, turned
-// into the world by Saturn's body frame (uBodyRot, +Z its spin pole). They
+// The rings are a flat annulus in the planet's equator plane, a mesh local to
+// its centre (LOCAL_CHUNK) in units of its equatorial radius a, turned
+// into the world by its body frame (uBodyRot, +Z its spin pole). They
 // are drawn in the blended "lines" pass: depth tested against the globe the
 // opaque pass wrote, never written, so the globe hides the far side of the
 // rings and the near side covers the globe, from any side.
@@ -12,7 +13,7 @@
 //    radius), sampled with explicit derivatives of the radial coordinate, so
 //    its mipmaps filter it by the pixel's footprint: no banding or shimmer
 //    far away, and the widest footprint wins when the rings are seen edge-on;
-//  * SIMULATED detail finer than the profile's texel, faded in as the
+//  * SIMULATED detail finer than the profile's texel (Saturn only: uDetail), faded in as the
 //    footprint shrinks below each scale (so it never aliases): ringlets
 //    across radius, then clumps of particles stretched along the orbit,
 //    trailing by about 20 degrees (like the A ring's self-gravity wakes), in
@@ -28,10 +29,11 @@
 //    narrows to a line as the eye does: the rings vanish edge-on;
 //  * how much they hide of what is behind them, 1 - exp(-tau/|mu|), as
 //    premultiplied alpha (the layer sets the blend for it and restores it);
-//  * Saturn's shadow: a ray from the ring point toward the Sun against the
+//  * the planet's shadow: a ray from the ring point toward the Sun against the
 //    oblate spheroid x^2 + y^2 + (z a/c)^2 = a^2, softened by the Sun's own
-//    angular radius (the penumbra) or the pixel's footprint, whichever is
-//    wider. The same test is in layers/rings.js (shadowLight) for the tests.
+//    angular radius times the true distance to the limb (the penumbra) or the
+//    pixel's footprint, whichever is wider. The same test is in
+//    layers/rings.js (shadowLight, globePenumbra) for the tests.
 
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LOCAL_CHUNK } from './chunks.js';
 import { NIGHT_LIGHT } from './bodies.js';
@@ -59,6 +61,7 @@ uniform float uFlat;         // c / a
 uniform float uSunAngle;     // the Sun's angular radius seen from Saturn, radians
 uniform float uGain;         // the particles' albedo per unit of profile colour (layers/rings.js RING_GAIN)
 uniform float uAKm;          // a, km (the simulated detail's scales are in km)
+uniform float uDetail;       // 1: the simulated fine structure close up (Saturn); 0: none (Uranus)
 out vec4 outColour;
 const float PI = 3.14159265;
 
@@ -70,7 +73,7 @@ float shadowLight(vec2 p, vec3 s) {
   float b = dot(p, sp.xy);
   float t = -b / ss;                                   // along the ray to its closest approach (a, real units)
   float miss = sqrt(max(dot(p, p) - b * b / ss, 0.0)); // closest approach to the centre, stretched units
-  float w = max(t * uSunAngle, fwidth(miss)) + 1e-5;   // the penumbra, or the pixel, whichever is wider
+  float w = max(t * sqrt(ss) * uSunAngle, fwidth(miss)) + 1e-5;   // the penumbra (true distance x the Sun's radius), or the pixel
   return t <= 0.0 ? 1.0 : smoothstep(1.0 - w, 1.0 + w, miss);
 }
 
@@ -119,7 +122,7 @@ void main() {
   float fr = fwidth(rKm), fs = fwidth(sKm);
   float texelKm = (uRange.y - uRange.x) * uAKm / float(textureSize(uProfile, 0).x);
   if (u < 0.0 || u > 1.0 || prof.a <= 0.0) discard;
-  float tau = -log(max(1.0 - prof.a, 1.0 / 255.0)) * detail(rKm, sKm, fr, fs, texelKm);
+  float tau = -log(max(1.0 - prof.a, 1.0 / 255.0)) * (uDetail > 0.5 ? detail(rKm, sKm, fr, fs, texelKm) : 1.0);
   vec3 v = normalize(uEyeBody - vec3(vPlane, 0.0));
   float mu = max(abs(v.z), 1e-4);
   float mu0 = abs(uSunBody.z);

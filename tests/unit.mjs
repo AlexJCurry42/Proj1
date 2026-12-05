@@ -5497,7 +5497,8 @@ await test('universe/layers/rings: draws once per frame in the blended pass, pre
     bindFrame: () => {}, bindLocal: (p, fs, at, unit) => calls.push(['bindLocal', at, unit]) });
   const layer = createRingsLayer();
   layer.init(renderer);
-  assert.equal(calls.filter((c) => c[0] === 'texImage2D').length, 14, 'the illustrative profile and its own mip chain');
+  // BODIES-PLAN 13: Saturn's 14 levels and Uranus's 14 (both 8192 texels wide).
+  assert.equal(calls.filter((c) => c[0] === 'texImage2D').length, 28, 'the illustrative profile and its own mip chain, and Uranus\'s');
   assert.ok(layer.illustrative());
   const fs = /** @type {any} */ ({ eye: [0, 0, 0] });
   layer.prepare(fs, { points: 1 });
@@ -6801,7 +6802,8 @@ await test('atmosphere: Earth\'s Rayleigh scattering is worked out from air\'s r
   assert.ok(e.rayleighPerKm[0] < e.rayleighPerKm[1] && e.rayleighPerKm[1] < e.rayleighPerKm[2], 'blue scatters most');
   const column = e.rayleighPerKm[1] * e.rayleighHKm;
   assert.ok(Math.abs(column - 0.0973) < 0.005, `the column's optical depth at 550 nm: ${column}`);
-  assert.deepEqual(Object.entries(ATMOSPHERES).filter(([, p]) => p.on).map(([id]) => id), ['earth', 'mars', 'venus']);
+  // BODIES-PLAN 13 switched the giants' limb hazes on; Titan stays listed, not drawn.
+  assert.deepEqual(Object.entries(ATMOSPHERES).filter(([, p]) => p.on).map(([id]) => id), ['earth', 'mars', 'venus', 'jupiter', 'saturn', 'uranus', 'neptune']);
   assert.ok(!e.illustrative && /illustrative/.test(e.basis) && ATMOSPHERES.mars.illustrative && ATMOSPHERES.venus.illustrative);
   for (const p of Object.values(ATMOSPHERES)) {
     assert.ok(p.mieExtPerKm.every((x, i) => x >= p.mieScaPerKm[i]), 'extinction holds scattering');
@@ -6893,7 +6895,7 @@ await test('atmosphere: the ground\'s haze keeps the map where the eye looks str
   assert.match(A.atmosphereCardNote('mars', { hazeDropped: false, realOnly: false }), /^Atmosphere: computed lighting .*chosen by eye \(illustrative: not measured\)\.$/);
   assert.match(A.atmosphereCardNote('earth', { hazeDropped: true, realOnly: true }), / Kept under Real data only: it is lighting, not data\. The haze on the ground is set aside for now to keep the frame rate \(the rim stays/);
   assert.equal(A.atmosphereCardNote('moon', { hazeDropped: false, realOnly: false }), null);
-  assert.equal(A.atmosphereCardNote('saturn', { hazeDropped: false, realOnly: false }), null, 'the giants\' hazes are listed, not drawn');
+  assert.equal(A.atmosphereCardNote('titan', { hazeDropped: false, realOnly: false }), null, 'Titan\'s haze is listed, not drawn (BODIES-PLAN 13 drew the giants\')');
   A.setAtmospheresEnabled(false);
   assert.equal(A.atmosphereOf('earth'), null, 'the debug lever turns every atmosphere off');
   A.setAtmospheresEnabled(true);
@@ -7920,6 +7922,169 @@ await test('universe/galaxymodel, second pass: the words: the legend and the Mil
   const both = new Set([G.MILKYWAY_STARS, G.MILKYWAY_SIM]);
   assert.ok(G.galaxyLegendLines(fs, both, false).some((l) => l.includes(G.MILKY_WAY_OUTSIDE)));
   assert.ok(!G.galaxyLegendLines(fs, both, true).some((l) => /Nobody has seen|painted/.test(l)), 'not with real data only');
+});
+
+// ------------------------------------------ BODIES-PLAN 13: shadows, Uranus's rings, limb haze ---
+
+await test('item 13: the globe\'s shadow on the rings and the rings\' shadow on the globe, against hand-computed cases; the penumbra from the Sun\'s size', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const q = 54364 / 60268;
+  // The Sun 26.6 degrees above the ring plane, along +x (body frame). Stretched z: 0.44776 / 0.90204 = 0.49639;
+  // |s'|^2 = 0.79950 + 0.24640 = 1.04590; a point straight behind at radius r misses the unit sphere by
+  // r sqrt(1 - 0.79950 / 1.04590) = 0.48537 r: the shadow ends at r = 2.0603 a (124,170 km, the A ring's inner part).
+  const e = 26.6 * Math.PI / 180, sun = [Math.cos(e), 0, Math.sin(e)];
+  assert.equal(R.shadowLight(-2.03, 0, sun, q), 0, 'inside the shadow at 2.03 a');
+  assert.equal(R.shadowLight(-2.09, 0, sun, q), 1, 'lit at 2.09 a');
+  assert.equal(R.shadowLight(1.5, 0, sun, q), 1, 'the Sun\'s side is lit');
+  assert.equal(R.shadowLight(-2.0, 1.01, sun, q), 1, 'beside the shadow: lit');
+  // At equinox the shadow runs on behind the globe: dark at 2.2 a straight behind, out to the F ring and beyond.
+  assert.equal(R.shadowLight(-2.2, 0, [1, 0, 0], q), 0);
+  // The penumbra: the distance along the ray to the globe times the Sun's angular radius. At Saturn (9.537 AU) the Sun
+  // is 695,700 / (9.537 x 1.496e8) = 4.876e-4 rad in radius. Straight behind at 2 a with the Sun in the plane: t = 2.
+  const theta = 695700 / (9.537 * 1.495978707e8);
+  near(theta, 4.876e-4, 2e-6, 'the Sun\'s angular radius at Saturn');
+  near(R.globePenumbra(-2, 0, [1, 0, 0], q, theta), 2 * theta, 1e-12);
+  // With the Sun 26.6 degrees up, the ray parameter t = 2 cos e / |s'|^2 is shorter than the distance t |s'| (the fix).
+  near(R.globePenumbra(-2, 0, sun, q, theta), 2 * Math.cos(e) / Math.sqrt(1.04590) * theta, 1e-8);
+  assert.equal(R.globePenumbra(2, 0, sun, q, theta), 0, 'none on the Sun\'s side');
+  // The rings' shadow on the globe. A point at planetocentric latitude -20 degrees on the sub-solar meridian:
+  // direction (0.93969, 0, -0.34202), on the spheroid at 1 / |(0.93969, -0.34202 / 0.90204)| = 0.98688:
+  // p = (0.92736, 0, -0.33753); its ray toward the Sun meets the plane after t = 0.33753 / 0.44776 = 0.75382, at
+  // x = 0.92736 + 0.75382 x 0.89415 = 1.60140 a = 96,513 km: the B ring.
+  const p = [Math.cos(-20 * Math.PI / 180), 0, Math.sin(-20 * Math.PI / 180)];
+  const k = 1 / Math.hypot(p[0], p[2] / q), P = p.map((x) => x * k);
+  near(P[0], 0.92736, 1e-4); near(P[2], -0.33753, 1e-4);
+  const level = R.illustrativeProfile();
+  const crossKm = (P[0] + (-P[2] / sun[2]) * sun[0]) * 60268;
+  near(crossKm, 96513, 10, 'crosses the B ring at 96,513 km');
+  near(R.ringShadowOnGlobe(P, sun, level, 60268), Math.exp(-R.tauAt(level, crossKm) / sun[2]), 1e-12);
+  assert.ok(R.ringShadowOnGlobe(P, sun, level, 60268) < 0.05, 'under the B ring: dark');
+  // A point whose ray crosses the middle of the Cassini Division (119,900 km): lighter than under the B ring.
+  const at = (rKm) => { // the latitude on the sub-solar meridian whose ray crosses the plane at rKm, by bisection
+    let lo = -1.4, hi = -0.001;
+    for (let i = 0; i < 60; i++) {
+      const lat = (lo + hi) / 2, d = [Math.cos(lat), 0, Math.sin(lat)], s = 1 / Math.hypot(d[0], d[2] / q), x = [d[0] * s, 0, d[2] * s];
+      const r = (x[0] + (-x[2] / sun[2]) * sun[0]) * 60268;
+      if (r > rKm) lo = lat; else hi = lat;   // further south crosses further out
+    }
+    const d = [Math.cos(hi), 0, Math.sin(hi)], s = 1 / Math.hypot(d[0], d[2] / q);
+    return [d[0] * s, 0, d[2] * s];
+  };
+  const cassini = R.ringShadowOnGlobe(at(119900), sun, level, 60268), bRing = R.ringShadowOnGlobe(at(105000), sun, level, 60268);
+  assert.ok(cassini > 0.4 && bRing < 0.1 && cassini > 5 * bRing, `the Cassini Division lets light through: ${cassini} against the B ring's ${bRing}`);
+  assert.equal(R.ringShadowOnGlobe(at(64000), sun, level, 60268), 1, 'inside the D ring: no shadow');
+  assert.equal(R.ringShadowOnGlobe([P[0], 0, -P[2]], sun, level, 60268), 1, 'the Sun\'s hemisphere: no shadow');
+  // Its penumbra along the radius (the Sun's disc projected along the ray): t theta / sin e here, t = 0.75382.
+  const span = (R.RING_OUTER_KM - R.RING_INNER_KM) / 60268;
+  near(R.ringPenumbraU(P, sun, theta, span) * span * 60268, 0.75382 * theta / sun[2] * 60268, 0.05, 'about 49 km across the rings');
+  near(0.75382 * theta / sun[2] * 60268, 49.5, 0.5);
+  // The shaders carry the same: the true distance in the rings' penumbra, the Sun's size in the globe's ring shadow.
+  const { RING_FRAGMENT } = await import('../js/universe/shaders/rings.js');
+  const { BODY_FRAGMENT } = await import('../js/universe/shaders/bodies.js');
+  assert.ok(RING_FRAGMENT.includes('t * sqrt(ss) * uSunAngle') && /uniform float uDetail;/.test(RING_FRAGMENT));
+  assert.ok(/uniform float uRingSunAngle;/.test(BODY_FRAGMENT) && BODY_FRAGMENT.includes('max(abs(dx), 2.0 * pen)'));
+});
+
+await test('item 13: Uranus\'s rings: the table (nine rings, sourced, to verify), the profile keeps each narrow ring\'s light at every level, dark and neutral', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const U = R.URANUS_RINGS;
+  assert.deepEqual(U.map((r) => r.name), ['6', '5', '4', 'alpha', 'beta', 'eta', 'gamma', 'delta', 'epsilon']);
+  for (let i = 1; i < U.length; i++) assert.ok(U[i].radiusKm > U[i - 1].radiusKm, 'ordered by radius');
+  for (const r of U) {
+    assert.ok(r.widthKm[0] <= r.widthKm[1] && r.widthKm[1] <= 100 && r.tau[0] <= r.tau[1] && r.tau[1] < 3, r.name);
+    assert.ok(r.radiusKm - r.widthKm[1] > R.URANUS_RING_INNER_KM && r.radiusKm + r.widthKm[1] < R.URANUS_RING_OUTER_KM, `${r.name} inside the profile`);
+  }
+  assert.deepEqual(Object.values(R.URANUS_RING_RADII_KM), U.map((r) => r.radiusKm), 'the list rings.py --check-uranus reads is the drawn one');
+  const src = readFileSync(new URL('../js/universe/layers/rings.js', import.meta.url), 'utf8');
+  assert.ok(/NSSDC Uranian Rings Fact Sheet/.test(src) && /uranringfact\.html/.test(src) && /TO VERIFY ON A\s*\/\/?\s*\*?\s*RUNNER|TO VERIFY ON A RUNNER/.test(src));
+  assert.equal((src.match(/NSSDC fact sheet, to verify/g) || []).length, 9, 'each row marked to verify');
+  // The profile: each texel holds the exact share of each ring in it, so the total opacity is the rings' own.
+  const f = R.uranusProfileFloat(), W = R.URANUS_PROFILE_WIDTH, texel = (R.URANUS_RING_OUTER_KM - R.URANUS_RING_INNER_KM) / W;
+  let total = 0;
+  for (let i = 3; i < f.length; i += 4) total += f[i] * texel;
+  const want = U.reduce((a, r) => a + ((r.widthKm[0] + r.widthKm[1]) / 2 || 0.5) * (1 - Math.exp(-(r.tau[0] + r.tau[1]) / 2)), 0);
+  near(total, want, 1e-6 * want, 'the rings\' total opacity (km)');
+  const tauAtKm = (rKm) => { const i = Math.floor((rKm - R.URANUS_RING_INNER_KM) / texel); return f[i * 4 + 3]; };
+  for (const r of U) assert.ok(tauAtKm(r.radiusKm) > 0, `${r.name} drawn`);
+  assert.equal(tauAtKm(50000), 0, 'empty between delta and epsilon');
+  // Every mip level keeps that total (floats: a 2 km ring in a 300 km texel is not rounded away, as 8 bits would).
+  const mips = R.profileMips(f);
+  assert.equal(mips.length, Math.log2(W) + 1);
+  mips.forEach((m, k) => { let t = 0; for (let i = 3; i < m.length; i += 4) t += m[i]; near(t * texel * 2 ** k, want, 1e-4 * want, `level ${k}`); });
+  const six = U[0], lvl8 = mips[8], t8 = texel * 256, i6 = Math.floor((six.radiusKm - R.URANUS_RING_INNER_KM) / t8);
+  assert.ok(lvl8[i6 * 4 + 3] > 0 && lvl8[i6 * 4 + 3] * 255 < 1, `ring 6 at a ${t8.toFixed(0)} km texel: ${lvl8[i6 * 4 + 3]}, under one 8-bit step`);
+  // The byte form (RING_PROFILE_FORMAT) for anyone reading it: neutral grey where there is ring.
+  const b = R.uranusProfile();
+  const j = Math.floor((51140 - R.URANUS_RING_INNER_KM) / texel) * 4;
+  assert.ok(b[j] === b[j + 1] && b[j + 1] === b[j + 2] && b[j + 3] > 100, 'epsilon: grey, nearly opaque face-on');
+  // Dark: a thick ring at zero phase reads as the globe times the albedos' ratio in display units, about 0.29.
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const { bodyById } = await import('../js/universe/bodies.js');
+  const thick = R.URANUS_RING_GAIN * lum(R.URANUS_RING_LOOK.colour) * R.ringPhase(1) / 4 * 0.5;
+  near(thick / lum(bodyById('uranus').tint), (0.03 / 0.488) ** (1 / 2.2), 1e-9);
+  assert.ok(thick / lum(bodyById('uranus').tint) < 0.3);
+  assert.deepEqual(R.RING_SYSTEMS.map((x) => [x.body, x.detail]), [['saturn', 1], ['uranus', 0]], 'no simulated detail on Uranus\'s');
+});
+
+await test('item 13: the rings layer draws Uranus\'s rings in Uranus\'s frame and units, without the simulated detail, and skips a system too small to see', async () => {
+  const { createRingsLayer } = await import('../js/universe/layers/rings.js');
+  const calls = [];
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? k : (...a) => calls.push([k, ...a])) });
+  const uniforms = new Proxy({}, { get: (t, k) => k });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms }), vertexArray: () => ({}), buffer: () => ({}),
+    free: () => {}, texture: () => ({}), bindFrame: () => {}, bindLocal: (p, fs, at, unit) => calls.push(['bindLocal', at, unit]) });
+  const layer = createRingsLayer();
+  layer.init(renderer);
+  assert.equal(calls.filter((c) => c[0] === 'texImage2D' && c[3] === 'RGBA16F').length, 14, 'Uranus\'s profile in half floats');
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  layer.setState(/** @type {any} */ ({ positionsM: { sun: [0, 0, 0], saturn: [1.4e12, 0, 0], uranus: [2.9e12, 0, 0] }, orbitsAu: {}, rotations: { saturn: I, uranus: I } }));
+  // Near Uranus (8 radii), Saturn 1.5e12 m away: about 0.01 px, not drawn.
+  const fs = /** @type {any} */ ({ eye: [2.9e12 + 2.0e8, 0, 0], d: 2.0e8, fy: 1 / Math.tan(20 * Math.PI / 180), cssH: 700 });
+  calls.length = 0;
+  layer.prepare(fs, { points: 1 });
+  layer.lines(fs, { kind: 'lines' });
+  assert.deepEqual(layer.stats().systems, ['uranus']);
+  assert.equal(calls.find((c) => c[0] === 'bindLocal')[2], 25559e3, 'one local unit is Uranus\'s equatorial radius');
+  assert.ok(calls.some((c) => c[0] === 'uniform1f' && c[1] === 'uDetail' && c[2] === 0));
+  assert.ok(calls.some((c) => c[0] === 'uniform1f' && c[1] === 'uFlat' && Math.abs(c[2] - 24973 / 25559) < 1e-9));
+  const blends = calls.filter((c) => c[0] === 'blendFunc').map((c) => c.slice(1).join());
+  assert.deepEqual(blends, ['ONE,ONE_MINUS_SRC_ALPHA', 'SRC_ALPHA,ONE_MINUS_SRC_ALPHA'], 'the blend once, given back once');
+});
+
+await test('item 13: the cards: Uranus names its rings and what is not drawn; every planet\'s air is computed lighting, illustrative; Saturn\'s card says its air; Earth\'s air parameters are as before', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const A = await import('../js/universe/atmosphere.js');
+  const { ATMOSPHERES, rayleighAirPerKm } = await import('../js/universe/bodies.js');
+  assert.match(R.URANUS_RINGS_CARD_NOTE, /nine main rings/);
+  assert.match(R.URANUS_RINGS_CARD_NOTE, /still to verify/);
+  assert.match(R.URANUS_RINGS_CARD_NOTE, /not drawn/);
+  assert.match(R.URANUS_RINGS_CARD_NOTE, /computed lighting/);
+  for (const id of ['mars', 'venus', 'jupiter', 'saturn', 'uranus', 'neptune']) {
+    const p = ATMOSPHERES[id];
+    assert.ok(p.on && p.illustrative, `${id}: on, illustrative`);
+    const note = A.atmosphereCardNote(id, { hazeDropped: false, realOnly: true });
+    assert.match(note, /^Atmosphere: computed lighting \(single scattering of sunlight\), not data: .*\(illustrative: not measured\)\. Kept under Real data only: it is lighting, not data\.$/);
+    // No more costly than Earth's: the same machinery, the top of the air thin against the globe (Earth's is 0.94%).
+    assert.ok(p.topKm / { mars: 3396.19, venus: 6051.8, jupiter: 71492, saturn: 60268, uranus: 25559, neptune: 24764 }[id] < 0.03, `${id}: a thin shell`);
+  }
+  assert.ok(!ATMOSPHERES.titan.on && A.atmosphereOf('mercury') === null && A.atmosphereOf('moon') === null, 'no air on Mercury or the Moon; Titan not drawn');
+  // Mars's dust absorbs blue (a warm rim), Uranus's and Neptune's air scatters blue most (a bluer limb).
+  const m = ATMOSPHERES.mars, om = m.mieScaPerKm.map((s, i) => s / m.mieExtPerKm[i]);
+  assert.ok(om[0] > om[1] && om[1] > om[2] && om[2] < 0.5, `Mars: ${om}`);
+  for (const id of ['uranus', 'neptune']) { const r = ATMOSPHERES[id].rayleighPerKm; assert.ok(r[2] > 3 * r[0]); }
+  // Earth's air: exactly as v156 made it (nothing in item 13 may change Earth's picture).
+  const e = ATMOSPHERES.earth;
+  assert.deepEqual({ ...e, rayleighPerKm: [...e.rayleighPerKm] }, {
+    on: true, illustrative: false, basis: e.basis, topKm: 60, rayleighPerKm: [0.68, 0.55, 0.44].map((um) => rayleighAirPerKm(um)), rayleighHKm: 8.5,
+    mieScaPerKm: [3.996e-3, 3.996e-3, 3.996e-3], mieExtPerKm: [4.44e-3, 4.44e-3, 4.44e-3], mieHKm: 1.2, mieG: 0.8,
+    absorbPerKm: [0.65e-3, 1.881e-3, 0.085e-3], absorbCentreKm: 25, absorbHalfWidthKm: 15 });
+  // The bodies layer's cards (no GPU needed for the words).
+  const { createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+  const layer = createBodiesLayer();
+  const uranus = layer.cardNote('uranus'), saturn = layer.cardNote('saturn');
+  assert.ok(uranus.includes(R.URANUS_RINGS_CARD_NOTE) && /Atmosphere: computed lighting/.test(uranus), uranus);
+  assert.ok(/Atmosphere: computed lighting/.test(saturn) && /illustrative/.test(saturn), saturn);
+  assert.ok(!/rings/i.test(layer.cardNote('neptune')), 'Neptune\'s rings are not drawn and not claimed');
 });
 
 // ------------------------------------------------------------- summary ---

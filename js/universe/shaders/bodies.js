@@ -235,6 +235,7 @@ uniform mat3 uBodyRot;   // body frame -> world axes
 uniform float uRings;    // 1 for Saturn: the rings' shadow falls on it
 uniform sampler2D uRingProfile;  // the rings' profile (layers/rings.js RING_PROFILE_FORMAT)
 uniform vec2 uRingRange;         // its inner and outer radius, units of a
+uniform float uRingSunAngle;     // the Sun's angular radius seen from the body, radians (the shadow's penumbra)
 uniform float uGiant;    // 1 for a gas giant (Saturn): its own light (limb darkening, haze rim, soft terminator)
 uniform float uFill;     // 1: Saturn's illustrative stand-in where there is no map, or where the map has no data
 uniform float uPolarFlat; // (a / c)^2: planetocentric -> planetographic latitude
@@ -250,9 +251,17 @@ ${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}// Sunlight let through the rings to this poi
 float ringShadow() {
   vec3 s = transpose(uBodyRot) * uSunDir;
   float t = -vSurface.z / (abs(s.z) > 1e-5 ? s.z : 1e-5);
-  float u = (length(vSurface.xy + t * s.xy) - uRingRange.x) / (uRingRange.y - uRingRange.x);
-  // The footprint of this pixel on the ring plane picks the profile's mip level: a soft, unaliased shadow.
-  vec4 prof = textureGrad(uRingProfile, vec2(u, 0.5), vec2(dFdx(u), 0.0), vec2(dFdy(u), 0.0));
+  vec2 c = vSurface.xy + t * s.xy;
+  float r = length(c), span = uRingRange.y - uRingRange.x;
+  float u = (r - uRingRange.x) / span;
+  // The penumbra: the Sun's disc from here, projected onto the ring plane, along the radius (layers/rings.js ringPenumbraU).
+  float along = abs(dot(c, s.xy)) / max(r * length(s.xy), 1e-6);
+  float w = max(t, 0.0) * uRingSunAngle;
+  float pen = length(vec2(w / max(abs(s.z), 1e-3) * along, w * sqrt(max(0.0, 1.0 - along * along)))) / span;
+  // The footprint of this pixel on the ring plane, or the penumbra if wider, picks the profile's mip level (a box
+  // filter): a soft, unaliased shadow.
+  float dx = dFdx(u), dy = dFdy(u);
+  vec4 prof = textureGrad(uRingProfile, vec2(u, 0.5), vec2(max(abs(dx), 2.0 * pen), 0.0), vec2(dy, 0.0));
   float tau = -log(max(1.0 - prof.a, 1.0 / 255.0));
   return t > 0.0 && u >= 0.0 && u <= 1.0 ? exp(-tau / max(abs(s.z), 1e-3)) : 1.0;
 }

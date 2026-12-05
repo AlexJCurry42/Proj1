@@ -35,6 +35,13 @@ path below follows the volume's documented layout; it has not been fetched from 
   python tools/universe/builders/rings.py --url <...TAU_01KM.TAB>  # another product
   python tools/universe/builders/rings.py --from-file x.TAB --label x.LBL
   python tools/universe/builders/rings.py --check-boundaries      # rings.js's radii against NSSDC
+  python tools/universe/builders/rings.py --check-uranus          # rings.js's Uranian ring radii against NSSDC
+
+--check-uranus compares rings.js URANUS_RING_RADII_KM with the NSSDC Uranian Rings Fact Sheet
+(https://nssdc.gsfc.nasa.gov/planetary/factsheet/uranringfact.html): each radius must be a number on the page
+(anywhere in a line), else "NOT ON THE SOURCE PAGE" and exit status 1. It prints the page as a numbered table, so
+the widths and optical depths (ranges, drawn at their middle: rings.js URANUS_RINGS) can be read from the log.
+A refusal (403, 429, 503) is respected: exit status 3.
 
 --check-boundaries compares rings.js RING_BOUNDARIES_KM with the NSSDC Saturnian Rings Fact Sheet
 (https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html), which lists gaps and the F ring by their
@@ -317,8 +324,38 @@ def check_widths(page: str, b: dict[str, float]) -> list[str]:
     return _not_found(page, b, widths=True)
 
 
+# ---- Uranus's rings against NSSDC (BODIES-PLAN 13) ----
+
+URANUS_URL = "https://nssdc.gsfc.nasa.gov/planetary/factsheet/uranringfact.html"
+
+
+def read_uranus_radii(js_text: str) -> dict[str, float]:
+    """URANUS_RING_RADII_KM from rings.js, as numbers."""
+    m = re.search(r"URANUS_RING_RADII_KM\s*=\s*Object\.freeze\(\{(.*?)\}\)", js_text, re.S)
+    if not m:
+        raise ProfileError("URANUS_RING_RADII_KM not found in rings.js")
+    return {k: float(v) for k, v in re.findall(r"(\w+):\s*([0-9.]+)", m.group(1))}
+
+
+def numbers_anywhere(page: str) -> set[float]:
+    """Every number written in the page's text, wherever it stands in a line (the Uranian sheet may print a whole row
+    on one line: the ring's name, its radius, width and depth)."""
+    text = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    return {float(t.replace(",", "")) for t in re.findall(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?![\d,])", text)}
+
+
+def check_uranus(page: str, radii: dict[str, float]) -> list[str]:
+    """The rings whose radius is not a number on the page (empty: all found). Widths and optical depths are ranges
+    ("1 - 3"): not checked here, read from the printed page in the log."""
+    on_page = numbers_anywhere(page)
+    return [f"{name} = {r:g} km" for name, r in radii.items() if r not in on_page]
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--check-uranus", action="store_true",
+                   help="compare rings.js's Uranian ring radii with the NSSDC Uranian Rings Fact Sheet (prints the page)")
+    p.add_argument("--uranus-url", default=URANUS_URL)
     p.add_argument("--url", default=DEFAULT_URL, help="the optical-depth table (.TAB); its .LBL is beside it")
     p.add_argument("--from-file", type=Path, help="a local table instead of --url")
     p.add_argument("--label", type=Path, help="with --from-file: its PDS3 label")
@@ -328,6 +365,17 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     js_text = RINGS_JS.read_text()
     try:
+        if args.check_uranus:
+            page = fetch(args.uranus_url).decode("utf-8", "replace")
+            radii = read_uranus_radii(js_text)
+            missing = check_uranus(page, radii)
+            print(f"page: {len(page)} bytes; every non-empty text line in order (widths and optical depths are read here):")
+            print("\n".join(page_table(page)))
+            for m in missing:
+                print(f"NOT ON THE SOURCE PAGE: {m}")
+            print("uranus:", "FAILED" if missing else f"all {len(radii)} ring radii found on {args.uranus_url}",
+                  "; widths and optical depths TO VERIFY from the table above")
+            return 1 if missing else 0
         if args.check_boundaries:
             page = fetch(args.nssdc_url).decode("utf-8", "replace")
             bounds = read_boundaries(js_text)

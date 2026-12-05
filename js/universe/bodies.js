@@ -205,9 +205,18 @@ export function rayleighAirPerKm(um) {
  * layer (absorption 0.650e-6, 1.881e-6, 0.085e-6 per metre at its peak, a tent from 10 to 40 km) are the same
  * implementation's: a typical clear day, not any day's measurement: ILLUSTRATIVE ("to verify" against that source;
  * not fetched here). Top of the air: 60 km (Bruneton's; above it Rayleigh is under 1e-3 of the ground's).
- * MARS, VENUS: ILLUSTRATIVE, chosen by eye (Mars: a thin CO2 air and reddish dust of optical depth about 0.5,
- * dust scale height about 11 km, absorbing more in the blue; Venus: a pale haze above the cloud tops, the globe
- * being the cloud deck). TITAN-like haze and the giants' limb hazes (item 13) are listed, not drawn.
+ * MARS, VENUS, THE GIANTS (BODIES-PLAN 13): ILLUSTRATIVE, chosen by eye against how their limbs look in pictures,
+ * none measured, every one flagged on the card as computed lighting, not data:
+ *  - Mars: a thin CO2 air and dust of vertical optical depth about 0.3 (a clear season), scale height 11 km, that
+ *    absorbs blue (single-scattering albedo about 0.97, 0.66, 0.31 in R, G, B: more than measured dust, so the rim
+ *    reads warm against the dark sky): a thin butterscotch rim;
+ *  - Venus: a pale, nearly white haze above the cloud deck (the globe), optical depth about 0.17, scale height 8 km,
+ *    and the little CO2 above the cloud tops (Rayleigh about a twentieth of Earth's sea level's): a bright rim;
+ *  - Jupiter, Saturn: a thin haze over the cloud tops (optical depth about 0.08 and 0.05, absorbing a third or so):
+ *    a soft, slightly darkened limb and a faint rim, Saturn's on top of its own giant light (GIANT_LOOK);
+ *  - Uranus, Neptune: clear hydrogen air (more Rayleigh scattering) and a faint haze: the same, slightly bluer.
+ * The same machinery and march as Earth's, so no body's air costs more than Earth's. TITAN's haze is listed, not
+ * drawn (Titan is not drawn yet).
  * @type {Readonly<Record<string, AtmosphereParams>>}
  */
 export const ATMOSPHERES = deepFreeze({
@@ -224,18 +233,18 @@ export const ATMOSPHERES = deepFreeze({
     basis: 'a thin carbon dioxide air and reddish dust, chosen by eye',
     topKm: 80,
     rayleighPerKm: [0.06e-3, 0.13e-3, 0.32e-3], rayleighHKm: 11.1,
-    mieScaPerKm: [0.044, 0.038, 0.024], mieExtPerKm: [0.046, 0.045, 0.043], mieHKm: 11, mieG: 0.65,
+    mieScaPerKm: [0.0243, 0.0185, 0.0105], mieExtPerKm: [0.025, 0.028, 0.034], mieHKm: 11, mieG: 0.65,
     absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
   },
   venus: {
     on: true, illustrative: true,
     basis: 'a pale haze above the cloud deck, chosen by eye',
-    topKm: 60,
-    rayleighPerKm: [0.5e-3, 1.1e-3, 2.6e-3], rayleighHKm: 15.9,
-    mieScaPerKm: [0.012, 0.012, 0.011], mieExtPerKm: [0.0125, 0.0128, 0.013], mieHKm: 5, mieG: 0.7,
+    topKm: 80,
+    rayleighPerKm: [0.04e-3, 0.09e-3, 0.2e-3], rayleighHKm: 15.9,
+    mieScaPerKm: [0.0205, 0.02, 0.0185], mieExtPerKm: [0.021, 0.021, 0.021], mieHKm: 8, mieG: 0.7,
     absorbPerKm: [0, 0.0005, 0.0025], absorbCentreKm: 5, absorbHalfWidthKm: 10
   },
-  // Listed for later items (BODIES-PLAN 13, 16): not drawn.
+  // Listed for a later item (BODIES-PLAN 16, the moons): not drawn (Titan is not drawn yet).
   titan: {
     on: false, illustrative: true, basis: 'a thick orange haze, chosen by eye', topKm: 600,
     rayleighPerKm: [0.002e-3, 0.005e-3, 0.012e-3], rayleighHKm: 40,
@@ -243,27 +252,27 @@ export const ATMOSPHERES = deepFreeze({
     absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
   },
   jupiter: {
-    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 300,
+    on: true, illustrative: true, basis: 'a thin limb haze over the cloud tops, chosen by eye', topKm: 300,
     rayleighPerKm: [0.01e-3, 0.02e-3, 0.05e-3], rayleighHKm: 27,
-    mieScaPerKm: [0.0006, 0.0006, 0.0005], mieExtPerKm: [0.0007, 0.0007, 0.0007], mieHKm: 40, mieG: 0.6,
+    mieScaPerKm: [0.0016, 0.0015, 0.0013], mieExtPerKm: [0.0027, 0.0027, 0.0027], mieHKm: 30, mieG: 0.6,
     absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
   },
   saturn: {
-    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 400,
+    on: true, illustrative: true, basis: 'a thin limb haze over the cloud tops, chosen by eye', topKm: 400,
     rayleighPerKm: [0.008e-3, 0.016e-3, 0.04e-3], rayleighHKm: 60,
-    mieScaPerKm: [0.0004, 0.0004, 0.0003], mieExtPerKm: [0.0005, 0.0005, 0.0005], mieHKm: 60, mieG: 0.6,
+    mieScaPerKm: [0.0005, 0.0005, 0.00045], mieExtPerKm: [0.0008, 0.0008, 0.0008], mieHKm: 60, mieG: 0.6,
     absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
   },
   uranus: {
-    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 300,
-    rayleighPerKm: [0.01e-3, 0.025e-3, 0.06e-3], rayleighHKm: 28,
-    mieScaPerKm: [0.0002, 0.0002, 0.0002], mieExtPerKm: [0.0003, 0.0003, 0.0003], mieHKm: 30, mieG: 0.6,
+    on: true, illustrative: true, basis: 'clear hydrogen air and a faint haze over the cloud deck, chosen by eye', topKm: 300,
+    rayleighPerKm: [0.06e-3, 0.15e-3, 0.35e-3], rayleighHKm: 28,
+    mieScaPerKm: [0.0006, 0.0006, 0.0006], mieExtPerKm: [0.001, 0.001, 0.001], mieHKm: 30, mieG: 0.6,
     absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
   },
   neptune: {
-    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 300,
-    rayleighPerKm: [0.01e-3, 0.025e-3, 0.06e-3], rayleighHKm: 20,
-    mieScaPerKm: [0.0002, 0.0002, 0.0002], mieExtPerKm: [0.0003, 0.0003, 0.0003], mieHKm: 20, mieG: 0.6,
+    on: true, illustrative: true, basis: 'clear hydrogen air and a faint haze over the cloud deck, chosen by eye', topKm: 250,
+    rayleighPerKm: [0.08e-3, 0.2e-3, 0.45e-3], rayleighHKm: 20,
+    mieScaPerKm: [0.0008, 0.0008, 0.0008], mieExtPerKm: [0.0013, 0.0013, 0.0013], mieHKm: 22, mieG: 0.6,
     absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
   }
 });
