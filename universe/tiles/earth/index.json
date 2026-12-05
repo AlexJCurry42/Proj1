@@ -63,7 +63,99 @@
     "3": 1997083
    },
    "simulated_fraction": null
+  },
+  "earthx": {
+   "extension": "png",
+   "media_type": "image/png",
+   "colour_space": "none (data: decode without colour conversion)",
+   "encoding": "R: night lights, relative radiance = (R / 255)^2 (1 = the source's brightest lights); G: water fraction of the texel = G / 255; B: simulated fraction of the texel = B / 255 (0: measured, or derived from measurements by a stated rule)",
+   "lights": {
+    "date": "2012",
+    "relative_to": "the source's 99.99 percentile above its floor",
+    "source_level_max": 3,
+    "floor_linear": 0.0020506540313363075,
+    "peak_linear": 0.978217601776123,
+    "percentiles_linear": {
+     "50": 0.0014360696077346802,
+     "60": 0.0020506540313363075,
+     "90": 0.01690727286040783,
+     "99": 0.061691634356975555,
+     "99.9": 0.8215645551681519,
+     "99.99": 0.9660523533821106
+    },
+    "lit_fraction": 0.01454232098765432
+   },
+   "water": {
+    "source_level_max": 3,
+    "derived": true,
+    "rule": "derived from the Blue Marble colour map: a pixel is water where its blue exceeds its red by more than 8 and is not more than 10 below its green (8-bit sRGB values); the texel's water is the fraction of such pixels",
+    "fraction_of_surface": 0.7118
+   },
+   "source_level_max": 3,
+   "sources": {
+    "lights": {
+     "title": "File:The earth at night.jpg",
+     "url": "https://commons.wikimedia.org/wiki/File:The_earth_at_night.jpg",
+     "sha1": "56e946df013b79d2abed501f06d9533b4f75667e",
+     "bytes": 7813537,
+     "commons_licence": "Public domain",
+     "size": "13500 x 6750",
+     "date": "2012",
+     "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'",
+     "credit_id": "nasa_earth_at_night_2012",
+     "credit": {
+      "short": "NASA Earth at night 2012",
+      "text": "Night lights: NASA Earth Observatory / NOAA NGDC, Earth at night 2012, a composite of cloud-free nights in April and October 2012 from the VIIRS day/night band on the Suomi NPP satellite, via Wikimedia Commons.",
+      "url": "https://commons.wikimedia.org/wiki/File:The_earth_at_night.jpg"
+     },
+     "accuracy": "City lights as seen on cloud-free nights in 2012 (a composite of that year, not live); brightness from a display picture, not calibrated radiance.",
+     "pinned": true
+    },
+    "water": {
+     "title": "File:Whole world - land and oceans.jpg",
+     "url": "https://commons.wikimedia.org/wiki/File:Whole_world_-_land_and_oceans.jpg",
+     "sha1": "2038d723d825d9cc7612d34d42704ad5bcf9219c",
+     "bytes": 6121672,
+     "size": "8192 x 4096",
+     "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'; NASA's media guidelines: texture maps 'generally are not subject to copyright in the United States'",
+     "credit_id": "nasa_blue_marble",
+     "credit": {
+      "short": "NASA Visible Earth (Blue Marble)",
+      "text": "Earth: NASA Earth Observatory / Goddard Space Flight Center, Blue Marble: Land Surface, Shallow Water, and Shaded Topography (2002), via Wikimedia Commons.",
+      "url": "https://commons.wikimedia.org/wiki/File:Whole_world_-_land_and_oceans.jpg",
+      "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'; NASA's media guidelines: texture maps 'generally are not subject to copyright in the United States'"
+     },
+     "derived": true,
+     "rule": "derived from the Blue Marble colour map: a pixel is water where its blue exceeds its red by more than 8 and is not more than 10 below its green (8-bit sRGB values); the texel's water is the fraction of such pixels",
+     "accuracy": "Water derived from the colour map by a stated rule (its blue pixels), not a measured mask: shallow seas, lakes and coasts are approximate."
+    }
+   },
+   "levels": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////",
+    "2": "////////////////",
+    "3": "////////////////////////////////////////////////////////////////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24,
+    "2": 96,
+    "3": 384
+   },
+   "bytes": {
+    "0": 171985,
+    "1": 549521,
+    "2": 1759396,
+    "3": 5672154
+   },
+   "simulated_fraction": null
   }
  },
- "tiles_sha256": "df36fa52718a2d80e167f6ed74d2ce1be2ce300d0b65e29f8758d55164f89b9a"
+ "tiles_sha256": "1a5baed7cf47a0138ce61918abcd915547c7066735fd2d0e17880ed03c2f15f3"
 }
