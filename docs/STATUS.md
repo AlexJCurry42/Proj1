@@ -6,7 +6,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - LIVE = v143, on the owner's word (chat 4). Nothing goes live without green Checks AND the owner's word.
 - OWNER'S MANDATE (5 Dec, chat 6): finish everything without asking: all deferred features and data sets, every
   planet and the Sun with high quality models, Earth with atmosphere glow, clouds and full night lights.
-  Verdicts: real tiled Earth, v148 star dimming, Saturn v145: "looks good". v156-v169 pictures sent, no verdict yet.
+  Verdicts: real tiled Earth, v148, Saturn v145 "looks good"; 5 Dec late: "The clouds look good. So does everything
+  else" (v156-v171 sheets). Clouds fifth pass published (build a5af09c; ring, veil, strips fixed).
 - PUBLISHED DATA (universe/ = 293 MB of the 300 MB cap: ASK THE OWNER before more): Earth colour + `earthx`
   (night lights) + clouds (GIBS, 22 Sep 2025: Terra, Aqua, NOAA-20; one day, not live; build 2ca96a4, fourth pass: swath gaps matched and feathered, glint 2%); Moon
   colour + relief (LOLA); Mars, Mercury (false colour, said so), Jupiter, Pluto; VENUS radar (Magellan, Commons
@@ -36,5 +37,5 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
    link; Andromeda streaming; arcsecond positions; `docs/handoff/ADDITIONAL-ITEMS.txt`. 5. Live-check crash cause.
 
 ## Waiting on the owner
-- Looks: v156-v169 sheets. Data cap: raise 300 MB, or choose what to leave out.
+- Live: v171+ needs green Checks and the owner's explicit word for LIVE. Data cap: raise 300 MB, or choose what to leave out.
 - Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete `data-refresh/47274451659-1`.
