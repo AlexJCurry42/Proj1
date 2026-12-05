@@ -13,6 +13,14 @@
 // the hand-over is seamless in brightness and colour. Seen from galaxy scale
 // the measured stars are dimmed (galaxymodel.js measuredStarDim); `measuredDim`
 // hands that factor to their layer, and the glow subtracts their dimmed light.
+// Where they crowd past the glow (a cluster's line-of-sight finger, a straight
+// streak at galaxy scale) the glow, drawn after them, keeps only the share of
+// the light already drawn that its own light allows (galaxymodel.js
+// measuredCrowding, as its fragment's alpha), as far as they follow the glow.
+// On a short screen the glow is lifted (galaxymodel.js glowScreen) as the
+// stars' dots pile up, but only beyond the core (galaxymodel.js
+// glowScreenAt): the core is drawn at a desktop's exposure, so it keeps its
+// bulge, bar and dust lanes instead of burning white.
 //
 // Cost: 12 triangles; one fragment a pixel of the slab's footprint: from above,
 // five arms, four 4-octave noises and three single ones, and where the measured
@@ -23,7 +31,7 @@
 // stars already loaded (three 128 x 128 RGBA half-float textures and one of bytes).
 
 import { GLOW_VERTEX, GLOW_FRAGMENT, GLOW_BOX } from '../shaders/galaxymodel.js';
-import { GLOW, COVER, GALACTOCENTRIC, glowWeight, glowExposure, glowVolume, glowDetail, measuredStarDim, MEASURED_DIM, newCover, addToCover, coverTextures, icrsToGalactocentric } from '../galaxymodel.js';
+import { GLOW, COVER, GALACTOCENTRIC, glowWeight, glowExposure, glowScreen, glowVolume, glowDetail, measuredStarDim, MEASURED_DIM, newCover, addToCover, coverTextures, icrsToGalactocentric } from '../galaxymodel.js';
 import { magLimit } from '../handover.js';
 import { detectTier } from '../tiers.js';
 import { PC_M } from '../units.js';
@@ -137,7 +145,10 @@ export function createGalaxyGlowLayer({ id = 'milkyway_glow', tier: tierOption }
       const detail = glowDetail(glowProbe.tier ?? tier, glowProbe.governorScale ?? governorScale);
       gl.uniform3f(u.uEyeG, eye[0], eye[1], eye[2]);
       gl.uniform2f(u.uSunG, SUN_G[0], SUN_G[1]);
-      gl.uniform1f(u.uLight, glowProbe.glow * GLOW.gain * prepared.weight * glowExposure(fs.logD, short));
+      // A short screen's lift goes to the shader (glowScreenAt): none in the core, the whole lift in the disc beyond.
+      const screen = glowScreen(short);
+      gl.uniform1f(u.uLight, glowProbe.glow * GLOW.gain * prepared.weight * glowExposure(fs.logD) * Math.min(1, screen));
+      gl.uniform1f(u.uScreen, Math.max(1, screen));
       gl.uniform1f(u.uTakeover, glowProbe.takeover);
       gl.uniform1f(u.uVolume, glowVolume(fs.logD));
       gl.uniform1i(u.uSteps, detail.steps);
@@ -157,7 +168,12 @@ export function createGalaxyGlowLayer({ id = 'milkyway_glow', tier: tierOption }
       // The far faces only: each pixel once, whether the eye is outside the slab or in it.
       gl.enable(gl.CULL_FACE);
       gl.cullFace(gl.FRONT);
+      // Added, and the light already drawn (the Milky Way's stars: scene.js adds this layer after them) kept by the
+      // fragment's alpha: 1 but where the measured stars crowd past the glow (galaxymodel.js measuredCrowding). The
+      // screen's own alpha is left as it is.
+      gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ONE);
       gl.drawArrays(gl.TRIANGLES, 0, GLOW_BOX.length / 3);
+      gl.blendFunc(gl.ONE, gl.ONE);
       gl.disable(gl.CULL_FACE);
       gl.cullFace(gl.BACK);
       for (let i = 3; i >= 0; i--) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, null); }

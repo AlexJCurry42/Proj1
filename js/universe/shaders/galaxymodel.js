@@ -96,6 +96,8 @@ ${SPIRAL.arms.map(([deg, strength]) => `  {
  * gap. follow: 0 near (the stars as they are) to 1 at the Milky Way rung.
  */
 const FOLLOW_GLSL = `${ARMS_GLSL}
+// galaxymodel.js followEase: the stars take the glow's pattern early in their dimming (a cubic ease out).
+float followEase(float follow) { float t = 1.0 - clamp(follow, 0.0, 1.0); return 1.0 - t * t * t; }
 float measuredFollow(vec2 g, float follow) {
   if (follow <= 0.0) return 1.0;
   float r = length(g), rr = max(r, 1.0), ridge, flank, dust;
@@ -103,7 +105,7 @@ float measuredFollow(vec2 g, float follow) {
   float arms = ring * glowArms(rr, atan(g.y, g.x), 0.0, 1.0, ridge, flank, dust);
   float s = exp(-r / ${f(GLOW.discScalePc)}) * (1.0 - smoothstep(${f(GLOW.discEdgePc[0])}, ${f(GLOW.discEdgePc[1])}, r))
     * (${f(GLOW.interArm)} + ${f(GLOW.armGain)} * arms) * exp(-dust * ring);
-  return mix(1.0, clamp(s / ${f(MEASURED_FOLLOW.sunLight)}, ${f(MEASURED_FOLLOW.least)}, 1.0), clamp(follow, 0.0, 1.0));
+  return mix(1.0, clamp(s / ${f(MEASURED_FOLLOW.sunLight)}, ${f(MEASURED_FOLLOW.least)}, 1.0), followEase(follow));
 }
 `;
 
@@ -122,6 +124,11 @@ export const MILKY_WAY_APPEARANCE = Object.freeze({
 uniform float uMeasuredDim;   // a measured star's share of its light at galaxy scale (galaxymodel.js measuredStarDim)
 uniform float uGalVolume;     // how far the glow's edge-on march takes over (galaxymodel.js glowVolume)
 uniform float uSimScreen;     // a simulated star's light on a small screen (galaxymodel.js simulatedScreen)
+uniform float uGlowScreen;    // the glow's lift on a short screen (max(1, glowScreen)); 1 on a desktop
+// galaxymodel.js simulatedLift: the sparkle is lifted where the glow is (glowScreenAt), not in the core.
+float simulatedLift(float r) {
+  return (1.0 + (uGlowScreen - 1.0) * smoothstep(${f(GLOW.screenLiftPc[0])}, ${f(GLOW.screenLiftPc[1])}, r)) / uGlowScreen;
+}
 vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
   vec3 light = starLight(cls, value, measured, eyeSpace);
   vec3 e = (eyeSpace - vec3(uGalCx, uGalCy, uGalCz)) * (uD / 3.0856775814913673e16);
@@ -135,7 +142,7 @@ vec3 pointLight(int cls, vec4 value, bvec4 measured, vec3 eyeSpace) {
   float sinE = abs(v.z), edge = uGalVolume * (1.0 - smoothstep(${f(GLOW.edgeOn[0])}, ${f(GLOW.edgeOn[1])}, sinE));
   float k = exp(-abs(g.z) / ${f(GLOW.dustHeightPc)}), away = g.z * v.z < 0.0 ? 1.0 : 0.0;   // towards the eye is -v
   float tau = ${f(SIMULATED_DUST_FACE)} * exp(-length(g.xy) / ${f(GLOW.mottleScalePc)}) * 0.5 * mix(2.0 - k, k, away) / max(sinE, ${f(1 / SIMULATED_DUST_PATH)});
-  return light * uSimScreen * spiralWeight(g) * mix(vec3(1.0), exp(-tau * vec3(1.0, 1.15, 1.35)), edge);
+  return light * uSimScreen * simulatedLift(length(g.xy)) * spiralWeight(g) * mix(vec3(1.0), exp(-tau * vec3(1.0, 1.15, 1.35)), edge);
 }
 `
 });
@@ -209,7 +216,8 @@ export const GLOW_FRAGMENT = `${FRAGMENT_HEAD}${DITHER_CHUNK}
 in vec3 vP;
 uniform vec3 uEyeG;       // the eye, Galactocentric pc
 uniform vec2 uSunG;       // the Sun, Galactocentric pc (the grid's centre)
-uniform float uLight;     // GLOW.gain times the model's fade and the exposure (glowExposure)
+uniform float uLight;     // GLOW.gain times the model's fade and the exposure (glowExposure; its screen part only where <= 1)
+uniform float uScreen;    // a short screen's lift (glowScreen where > 1, else 1; galaxymodel.js glowScreenAt)
 uniform float uTakeover;  // how much of the measured stars' light the glow gives way to (1; the suite's probe sets 0)
 uniform float uVolume;    // how far the edge-on march may take over (glowVolume)
 uniform int uSteps;       // the march's samples (glowDetail)
@@ -342,13 +350,22 @@ void main() {
   float b2 = dot(off, off), norm = 1.0 / (sqrt(dd) * ${f(G_.bulgeFlat)});
   float bulge = norm * (${f(G_.coreLight)} * exp(-0.5 * b2 / ${f(G_.coreSigmaPc ** 2)}) + ${f(G_.bulgeLight)} * exp(-0.5 * b2 / ${f(G_.bulgeSigmaPc ** 2)}));
   light += bulge * mix(${rgbOf(C_.bulge)}, ${rgbOf(C_.core)}, exp(-0.5 * b2 / ${f(G_.coreSigmaPc ** 2)})) * mix(vec3(1.0), sqrt(trans), edge);
-  // A soft shoulder: light past the screen's white keeps its colour and structure instead of clipping flat (compressed
-  // by its brightest channel, so the hue is kept; only the brightest core whitens); then the measured stars' own light
-  // is given way to.
-  vec3 lit = light * uLight;
+  // A short screen's lift (galaxymodel.js glowScreenAt): none in the core, the whole lift in the disc beyond, by the
+  // ray's closest approach to the centre (face-on, the plane point's radius; continuous from ray to ray, so no seam).
+  // Then a soft shoulder: light past the screen's white keeps its colour and structure instead of clipping flat
+  // (compressed by its brightest channel, so the hue is kept; only the brightest core whitens); then the measured stars'
+  // own light is given way to.
+  float rClose = length(E + D * max(dot(-E, D), 0.0));
+  vec3 lit = light * uLight * (1.0 + (uScreen - 1.0) * smoothstep(${f(G_.screenLiftPc[0])}, ${f(G_.screenLiftPc[1])}, rClose));
   float top = max(max(lit.r, lit.g), max(lit.b, 1e-6));
-  vec3 screen = max(mix(lit * (1.0 - exp(-top)) / top, 1.0 - exp(-lit), smoothstep(${f(G_.whiteFrom[0])}, ${f(G_.whiteFrom[1])}, top)) - give, 0.0);
-  outLight = vec4(ditherToStep(screen, 1.0 / 255.0, ditherUniform(gl_FragCoord.xy, 0)), 0.0);
+  vec3 glow = mix(lit * (1.0 - exp(-top)) / top, 1.0 - exp(-lit), smoothstep(${f(G_.whiteFrom[0])}, ${f(G_.whiteFrom[1])}, top));
+  vec3 screen = max(glow - give, 0.0);
+  // Where the measured stars crowd past the glow (galaxymodel.js measuredCrowding), the share of the light drawn here
+  // before the glow that is kept (the layer blends the screen by this alpha): the glow's light over theirs.
+  float glowL = dot(glow, vec3(0.2126, 0.7152, 0.0722)), giveL = dot(give, vec3(0.2126, 0.7152, 0.0722));
+  float follow = followEase(uStarFollow);
+  float keep = giveL > glowL ? 1.0 - follow + follow * glowL / giveL : 1.0;
+  outLight = vec4(ditherToStep(screen, 1.0 / 255.0, ditherUniform(gl_FragCoord.xy, 0)), keep);
 }
 `;
 

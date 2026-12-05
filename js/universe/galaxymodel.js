@@ -342,6 +342,11 @@ export const GLOW = Object.freeze({
   haloScalePc: 8000, haloLight: 0.12, haloEdgePc: Object.freeze([16000, 28000]),
   // The light the whole glow is drawn with, in display units (the screen's 0..1, added).
   gain: 0.85, exposureSlope: 0.9, exposureShortSidePx: 800, exposureScreen: 1.85, exposureScreenRange: Object.freeze([0.3, 2.6]),
+  // A short screen's lift (glowScreen) is taken from this distance from the centre to this one (pc; a smoothstep), so a
+  // phone's core and bar are drawn at a desktop's exposure and the disc beyond, where the measured stars meet it, at the
+  // whole lift as v160 drew it (their grid, COVER, reaches 4.2 kpc from the centre, faded over its outer 500 pc; with the
+  // lift ending at 7 kpc instead, a phone's hand-over at 10^20.15 m showed a step of 0.30 (ln) at 5 to 7 kpc).
+  screenLiftPc: Object.freeze([2500, 5000]),
   // The shoulder keeps the hue of bright light (compressed by its brightest channel), whitening it only from whiteFrom[0]
   // to whiteFrom[1] (in units of the shoulder's scale): the core burns white, the bar stays warm.
   whiteFrom: Object.freeze([8, 24]),
@@ -618,7 +623,58 @@ export const edgeOnProfile = (z, tauMid) => Math.exp(-Math.abs(z) / GLOW.thinHei
  * @param {number} logD @param {number} [shortSidePx]  the view's short side, CSS px
  */
 export const glowExposure = (logD, shortSidePx = GLOW.exposureShortSidePx) => 10 ** (GLOW.exposureSlope * (Math.min(21.1, Math.max(19.8, logD)) - 20.9))
-  * Math.min(GLOW.exposureScreenRange[1], Math.max(GLOW.exposureScreenRange[0], (GLOW.exposureShortSidePx / Math.max(1, shortSidePx)) ** GLOW.exposureScreen));
+  * glowScreen(shortSidePx);
+
+/**
+ * The screen's part of the glow's exposure (glowExposure): 1 on an 800 px short side, about its -1.85th power within
+ * GLOW.exposureScreenRange (2.6 on a 390 px phone).
+ * @param {number} shortSidePx  the view's short side, CSS px
+ */
+export function glowScreen(shortSidePx) {
+  return Math.min(GLOW.exposureScreenRange[1], Math.max(GLOW.exposureScreenRange[0], (GLOW.exposureShortSidePx / Math.max(1, shortSidePx)) ** GLOW.exposureScreen));
+}
+
+/**
+ * The screen's part of the glow's exposure at a distance r pc from the Galactic centre (galaxyglow.js; GLSL in
+ * shaders/galaxymodel.js GLOW_FRAGMENT, where r is the view ray's closest approach to the centre: face-on, the plane
+ * point's radius): on a short screen (glowScreen > 1) the lift is 1 within GLOW.screenLiftPc[0] and the whole lift from
+ * GLOW.screenLiftPc[1] out, a smoothstep between. v160 lifted the whole glow (2.6 times on a 390 px phone), and the
+ * shoulder burnt the bulge, the bar and the inner dust lanes to a flat white; now a phone's core is drawn as a
+ * desktop's, and the disc where the measured stars meet it is lifted as before (their dots pile up on a short screen).
+ * A screen of 800 px or wider: its glowScreen everywhere, as before.
+ * @param {number} r  pc @param {number} screen  glowScreen
+ */
+export function glowScreenAt(r, screen) {
+  if (!(screen > 1)) return screen;
+  return 1 + (screen - 1) * smoothstep(GLOW.screenLiftPc[0], GLOW.screenLiftPc[1], r);
+}
+
+/**
+ * The share of their light the simulated stars keep on a short screen at r pc from the centre, beyond simulatedScreen
+ * (which holds their piled-up dots at the glow's lift): where the glow is not lifted (glowScreenAt), neither is their
+ * sparkle, else the core's sparkle alone burns it white. 1 on a screen of 800 px or wider. Mirrored in GLSL
+ * (shaders/galaxymodel.js MILKY_WAY_APPEARANCE, with uGlowScreen = max(1, glowScreen)).
+ * @param {number} r  pc @param {number} shortSidePx  CSS px
+ */
+export function simulatedLift(r, shortSidePx) {
+  const screen = Math.max(1, glowScreen(shortSidePx));
+  return glowScreenAt(r, screen) / screen;
+}
+
+/**
+ * Where the measured stars crowd past the glow (a cluster's line-of-sight finger from parallax errors, seen from galaxy
+ * scale as a straight streak), the share of the light already drawn there that the glow keeps (shaders/galaxymodel.js
+ * GLOW_FRAGMENT writes it as alpha; galaxyglow.js blends the screen by it): the glow's own light over the measured stars'
+ * mean light, at most 1, applied as far as the stars follow the glow's pattern (galaxymodel.js measuredFollow: 0 near,
+ * 1 at the Milky Way rung). A display choice like measuredStarDim: no star is removed or moved, and with "Real data
+ * only" there is no glow and nothing is scaled.
+ * @param {number} glow  the glow's light (luminance, display units) @param {number} stars  the measured stars' mean light there
+ * @param {number} follow  0..1
+ */
+export function measuredCrowding(glow, stars, follow) {
+  const f = followEase(follow);
+  return stars > glow ? 1 - f + f * glow / stars : 1;
+}
 
 /**
  * The dust a simulated star is seen through edge-on (ILLUSTRATIVE; shaders/galaxymodel.js MILKY_WAY_APPEARANCE): its
@@ -684,8 +740,21 @@ export const MEASURED_FOLLOW = Object.freeze({ least: 0.15, sunLight: (() => { c
  * @param {number} x @param {number} y @param {number} logD @param {boolean} glowOn
  */
 export function measuredFollow(x, y, logD, glowOn) {
-  const follow = (1 - measuredStarDim(logD, glowOn)) / (1 - MEASURED_DIM.light);
+  const follow = followEase((1 - measuredStarDim(logD, glowOn)) / (1 - MEASURED_DIM.light));
   return 1 + (Math.min(1, Math.max(MEASURED_FOLLOW.least, glowDisc(x, y) / MEASURED_FOLLOW.sunLight)) - 1) * follow;
+}
+
+/**
+ * How far the measured stars take the glow's pattern (measuredFollow) and are kept within it (measuredCrowding) as their
+ * dimming goes from none (0) to full (1): early, a cubic ease out, so that a cluster's line-of-sight finger (a straight
+ * streak of stars) does not stand out over the faint glow while the view pulls back through the hand-over (v160 took
+ * the pattern in step with the dimming: at 10^20.35 to 10^20.7 m the finger showed). 0 and 1 are kept: the stars as they
+ * are near, the rung's picture unchanged. Mirrored in GLSL (shaders/galaxymodel.js followEase).
+ * @param {number} follow  0..1
+ */
+export function followEase(follow) {
+  const t = 1 - Math.min(1, Math.max(0, follow));
+  return 1 - t * t * t;
 }
 
 /** The legend's line while the measured stars are dimmed (galaxyLegendLines). */
@@ -710,5 +779,6 @@ const PC_IN_M = 3.0856775814913673e16;
 export function milkyWayUniforms(fs) {
   const ssb = fs.origins.SSB, c = GALACTOCENTRIC.centrePc.map((v) => v * PC_IN_M);
   return { uGalCx: (ssb[0] + c[0] - fs.eye[0]) / fs.d, uGalCy: (ssb[1] + c[1] - fs.eye[1]) / fs.d, uGalCz: (ssb[2] + c[2] - fs.eye[2]) / fs.d,
-    uGalVolume: glowVolume(Math.log10(fs.d)), uSimScreen: simulatedScreen(Math.min(fs.cssW, fs.cssH)) };
+    uGalVolume: glowVolume(Math.log10(fs.d)), uSimScreen: simulatedScreen(Math.min(fs.cssW, fs.cssH)),
+    uGlowScreen: Math.max(1, glowScreen(Math.min(fs.cssW, fs.cssH))) };
 }

@@ -8683,6 +8683,65 @@ await test('universe/moons: every moon within its card\'s bound of JPL Horizons 
   assert.ok(Math.abs(mi.ampDeg) > 40 && Math.abs(te.ampDeg) < 3 && Math.sign(mi.ampDeg) !== Math.sign(te.ampDeg));
 });
 
+await test('universe/galaxymodel, third pass (the phone pass): a short screen lifts the glow beyond the core only, so the core keeps a desktop\'s steps; measured stars crowding past the glow are kept within it', async () => {
+  const G = await import('../js/universe/galaxymodel.js');
+  const { GLOW_FRAGMENT } = await import('../js/universe/shaders/galaxymodel.js');
+  const { readFile } = await import('node:fs/promises');
+  // The screen's part of the exposure, as v160 had it inside glowExposure.
+  assert.equal(G.glowScreen(800), 1);
+  assert.equal(G.glowScreen(390), G.GLOW.exposureScreenRange[1]);
+  for (const side of [200, 390, 600, 800, 1080, 4000]) assert.ok(Math.abs(G.glowExposure(20.9, side) - G.glowScreen(side) * G.glowExposure(20.9)) < 1e-12, `${side}`);
+  // The lift by distance from the centre: the screen's whole part on a screen of 800 px or wider (a desktop's picture
+  // unchanged); on a phone none in the core, the whole lift in the disc where the measured stars meet it, smooth between.
+  const S = G.glowScreen(390), [r0, r1] = G.GLOW.screenLiftPc;
+  for (const r of [0, 1000, 4000, 8200, 20000]) { assert.equal(G.glowScreenAt(r, 1), 1); assert.equal(G.glowScreenAt(r, 0.5), 0.5); }
+  assert.ok(r1 <= 7500 && r0 >= 2 * G.SPIRAL.barHalfWidthPc, 'the bar and bulge unlifted, the Sun\'s neighbourhood (8.2 kpc) wholly');
+  assert.equal(G.glowScreenAt(0, S), 1); assert.equal(G.glowScreenAt(r0, S), 1); assert.equal(G.glowScreenAt(r1, S), S); assert.equal(G.glowScreenAt(8200, S), S);
+  let prev = 1;
+  for (let r = 0; r <= 12000; r += 50) { const v = G.glowScreenAt(r, S); assert.ok(v >= prev && v - prev < 0.06, `${r}`); prev = v; }
+  // The core's steps through the shoulder (1 - e^-x): a dust lane (1.2) against the bar's light (4), in desktop units.
+  // v160's phone (everything times S) kept a sixth of the desktop's step; now the core's step is the desktop's.
+  const tone = (x) => 1 - Math.exp(-x), desk = tone(4) - tone(1.2), v160 = tone(S * 4) - tone(S * 1.2);
+  const now = tone(G.glowScreenAt(2000, S) * 4) - tone(G.glowScreenAt(2000, S) * 1.2);
+  assert.ok(v160 < 0.2 * desk && Math.abs(now - desk) < 1e-12, `steps: desktop ${desk}, v160 ${v160}, now ${now}`);
+  // The shader mirrors it: the ray's closest approach to the centre, uScreen from the layer (1 on a desktop: v160's sums).
+  assert.ok(GLOW_FRAGMENT.includes('uniform float uScreen;') && GLOW_FRAGMENT.includes('float rClose = length(E + D * max(dot(-E, D), 0.0));')
+    && GLOW_FRAGMENT.includes(`vec3 lit = light * uLight * (1.0 + (uScreen - 1.0) * smoothstep(${r0}.0, ${r1}.0, rClose));`));
+  const layerSrc = await readFile(new URL('../js/universe/layers/galaxyglow.js', import.meta.url), 'utf8');
+  assert.ok(layerSrc.includes('Math.min(1, screen)') && layerSrc.includes('gl.uniform1f(u.uScreen, Math.max(1, screen))'));
+  // Crowding: the share of the light drawn before the glow that is kept: 1 where the glow outshines the measured stars or
+  // where they do not follow it (near the Sun's neighbourhood), the glow's light over theirs at the rung, monotonic between.
+  assert.equal(G.measuredCrowding(0.5, 0.2, 1), 1);
+  assert.equal(G.measuredCrowding(0.2, 0.5, 0), 1);
+  assert.ok(Math.abs(G.measuredCrowding(0.2, 0.5, 1) - 0.4) < 1e-12);
+  let last = 1;
+  for (let f = 0; f <= 1.0001; f += 0.05) { const k = G.measuredCrowding(0.2, 0.8, f); assert.ok(k <= last + 1e-12 && k >= 0.25 - 1e-12, `${f}`); last = k; }
+  assert.ok(GLOW_FRAGMENT.includes('float keep = giveL > glowL ? 1.0 - follow + follow * glowL / giveL : 1.0;') && /outLight = vec4\([^;]*, keep\);/.test(GLOW_FRAGMENT));
+  // The layer blends the screen by that share (its alpha left alone) and restores the light pass's adding; the scene adds
+  // it after the Milky Way's stars, so the share acts on their light.
+  assert.ok(layerSrc.includes('gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ONE);') && layerSrc.includes('gl.blendFunc(gl.ONE, gl.ONE);'));
+  const sceneSrc = await readFile(new URL('../js/universe/scene.js', import.meta.url), 'utf8');
+  assert.ok(sceneSrc.indexOf('layers.add(milkyWayGlow)') > sceneSrc.indexOf('for (const id of GALAXY_MODEL_LAYERS)'), 'the glow after the stars');
+  // The ease: 0 and 1 kept (the stars as they are near; the rung's picture), monotonic, ahead of the dimming between.
+  assert.equal(G.followEase(0), 0); assert.equal(G.followEase(1), 1); assert.equal(G.followEase(-1), 0); assert.equal(G.followEase(2), 1);
+  let e = 0;
+  for (let t = 0.05; t < 1; t += 0.05) { const v = G.followEase(t); assert.ok(v > e && v > t, `${t}`); e = v; }
+  assert.ok(GLOW_FRAGMENT.includes('float follow = followEase(uStarFollow);') && GLOW_FRAGMENT.includes('followEase(follow));'));
+  const sunG = G.icrsToGalactocentric([0, 0, 0]);
+  assert.ok(Math.abs(G.measuredFollow(sunG[0] + 3000, sunG[1], 20.5, true) - (1 + (Math.min(1, Math.max(G.MEASURED_FOLLOW.least, G.glowDisc(sunG[0] + 3000, sunG[1]) / G.MEASURED_FOLLOW.sunLight)) - 1)
+    * G.followEase((1 - G.measuredStarDim(20.5, true)) / (1 - G.MEASURED_DIM.light)))) < 1e-12);
+  // The simulated stars on a short screen: lifted where the glow is (their piled-up dots held at the lift by
+  // simulatedScreen), not in the core; 1 everywhere on a screen of 800 px or wider; the uniform carries the lift.
+  assert.ok(Math.abs(G.simulatedLift(0, 390) - 1 / S) < 1e-12 && G.simulatedLift(8200, 390) === 1);
+  for (const r of [0, 3000, 8200]) { assert.equal(G.simulatedLift(r, 800), 1); assert.equal(G.simulatedLift(r, 1080), 1); }
+  const { MILKY_WAY_APPEARANCE } = await import('../js/universe/shaders/galaxymodel.js');
+  assert.ok(MILKY_WAY_APPEARANCE.glsl.includes('uSimScreen * simulatedLift(length(g.xy))')
+    && MILKY_WAY_APPEARANCE.glsl.includes(`return (1.0 + (uGlowScreen - 1.0) * smoothstep(${r0}.0, ${r1}.0, r)) / uGlowScreen;`));
+  const fsPhone = { eye: [0, 0, 1e21], d: 1e21, origins: { SSB: [0, 0, 0] }, cssW: 390, cssH: 844 };
+  assert.equal(G.milkyWayUniforms(/** @type {any} */ (fsPhone)).uGlowScreen, S);
+  assert.equal(G.milkyWayUniforms(/** @type {any} */ ({ ...fsPhone, cssW: 1200, cssH: 800 })).uGlowScreen, 1);
+});
+
 // ------------------------------------------------------------- summary ---
 
 // The small whole Earth (STATUS "Next items" 3): below the close view's gate (TILE_START_PX) and from COARSE_START_PX in

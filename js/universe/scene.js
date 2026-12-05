@@ -141,7 +141,6 @@ export function createScene(renderer) {
   layers.add(andromedaGlow);
   // The Milky Way's illustrative glow under its simulated stars (galaxymodel.js GLOW), giving way to the measured ones.
   const milkyWayGlow = createGalaxyGlowLayer();
-  layers.add(milkyWayGlow);
   // The galaxy models (galaxymodel.js): stars as stars (H1 to H9), the simulated ones in the simulated style.
   for (const id of GALAXY_MODEL_LAYERS) {
     const milkyWay = MILKY_WAY_LAYERS.includes(id);
@@ -150,6 +149,8 @@ export function createScene(renderer) {
       fade: milkyWay ? milkyWayFade : andromedaFade,
       ...(milkyWay ? { uniforms: (fs) => ({ ...milkyWayUniforms(fs), uMeasuredDim: milkyWayGlow.measuredDim(fs) }) } : {}) }));
   }
+  // After the stars: where the measured ones crowd past it, the glow keeps a share of their light (galaxyglow.js).
+  layers.add(milkyWayGlow);
   let realOnly = false;
   return {
     layers,

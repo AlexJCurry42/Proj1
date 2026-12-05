@@ -11256,6 +11256,303 @@ await scenario('universe map: Earth\'s clouds a year after their snapshot: each 
   assert(Math.abs(drift) <= EARTH_CLOUDS.driftMaxDeg + 1e-9, `442 days on, the layer is within ${EARTH_CLOUDS.driftMaxDeg} degrees of the snapshot's place: ${drift}`);
 });
 
+// The Milky Way glow's third pass (item 15, the phone pass). A: on a phone-sized view (390 x 844 CSS px at three device
+// px each, the phone tier; and again with the 8-bit light fallback) the galactic core keeps its bulge, bar and dust lanes
+// as on a desktop (v160 lifted all of the glow 2.6 times on a 390 px short side, galaxymodel.js glowScreen, and the
+// shoulder and the piled-up sparkle burnt the inner 5 kpc to a flat white: 25% of the inner 3 kpc white against the
+// desktop's 6%, its spread 0.14 against 0.34, the bar 1.28 times the light beside it against 1.71). B: at the hand-over
+// (10^20.35 to 10^20.9 m, the measured stars dimming into the glow) no straight streak of measured stars stands out over
+// the glow (v160: a cluster's line-of-sight finger from parallax errors, pointing at the Sun). Measured on the drawn frame
+// less the glow alone (galaxyglow.js glowProbe): along rays from the Sun's place, a ray standing out of its neighbours;
+// and in windows of the frame, the mean along every straight line (a straight seam sums along its whole length).
+// Flagged and gone with real data only. MWPHONE_PICS=<dir> writes the pictures (MWPHONE_TAG names them: before / after);
+// MWPHONE_DEVICES=desktop,phone,phone8 picks the legs.
+await scenario('universe map: the Milky Way glow on a phone and at the hand-overs: the core keeps its bulge and dust lanes as on a desktop, no straight edge at any hand-over scale, flagged and gone with real data only', async () => {
+  const pics = process.env.MWPHONE_PICS, tag = process.env.MWPHONE_TAG || 'after';
+  const writePng = async (file, img) => {
+    const rgba = Buffer.from(img.data, 'base64'), raw = Buffer.alloc((img.w * 3 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) for (let k = 0; k < 3; k++) raw[y * (img.w * 3 + 1) + 1 + 3 * x + k] = rgba[4 * (y * img.w + x) + k];
+    const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, 'latin1'); data.copy(b, 8); b.writeUInt32BE(zlib.crc32(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 2;
+    await mkdir(path.dirname(file), { recursive: true });
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(file, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+  };
+  const phoneOpts = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, ...(ENGINE === 'chromium' ? { isMobile: true, hasTouch: true } : {}) };
+  const devices = [['desktop', { viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 }, false], ['phone', phoneOpts, false], ['phone8', phoneOpts, true]]
+    .filter(([d]) => !process.env.MWPHONE_DEVICES || process.env.MWPHONE_DEVICES.split(',').includes(d));
+  // The hand-over sweep at the Milky Way rung's direction (focus the Sun): the glow fading in (MILKY_WAY_FADE 10^19.0 to
+  // 10^19.8 m), the march taking over (10^19.9 to 10^20.4 m), the measured stars dimming (10^20.15 to 10^20.9 m), and the census (10^23.5 to 10^24 m).
+  const SWEEP = [20.15, 20.35, 20.53, 20.7, 20.9];
+  const SWEEP_PICS = [19.6, 20.35, 20.53, 23.75];
+  const results = {};
+  // The bands (from the drawn map, Chromium and WebKit; the report names the values before and after).
+  const MWP = { WHITE: 0.06, SPREAD: 0.55, BAR: 0.6, FINGER: 6.5, STREAK: 25 };
+  for (const [device, opts, rgba8] of devices) {
+    const ctx = await browser.newContext({ serviceWorkers: 'block', ...opts });
+    await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+    await routeUniverseFixtureAt('universe')(ctx);
+    // A phone's coarse pointer (tiers.js detectTier) where Playwright does not emulate one.
+    if (device !== 'desktop' && ENGINE !== 'chromium') {
+      await ctx.addInitScript(() => {
+        const own = window.matchMedia.bind(window);
+        window.matchMedia = (q) => (q === '(pointer: coarse)' ? { ...own(q), matches: true, media: q } : own(q));
+      });
+    }
+    // The 8-bit fallback: no float colour buffers.
+    if (rgba8) {
+      await ctx.addInitScript(() => {
+        const get = WebGL2RenderingContext.prototype.getExtension;
+        WebGL2RenderingContext.prototype.getExtension = function (name) { return /color_buffer_(half_)?float/i.test(name) ? null : get.call(this, name); };
+      });
+    }
+    const page = await ctx.newPage();
+    lastPage = page;
+    page.__errors = [];
+    page.on('pageerror', (e) => page.__errors.push(e.message));
+    try {
+      await page.goto(`${baseURL}/map-lab.html`);
+      await page.evaluate(async () => {
+        const m = await import('./js/universe/mode.js'), G = await import('./js/universe/galaxymodel.js');
+        const { SCALE_RUNGS } = await import('./js/universe/scale.js');
+        const { PC_M } = await import('./js/universe/units.js');
+        await m.setUniverseMap(true);
+        const X = G.GALACTOCENTRIC.x, Y = G.GALACTOCENTRIC.y, Z = G.GALACTOCENTRIC.z;
+        const dirOf = (g) => { const v = [0, 1, 2].map((k) => g[0] * X[k] + g[1] * Y[k] + g[2] * Z[k]), n = Math.hypot(...v); return { yaw: Math.atan2(v[1], v[0]), pitch: Math.asin(v[2] / n) }; };
+        const rung = SCALE_RUNGS.find((x) => x.id === 'milky-way'), centre = G.GALACTOCENTRIC.centrePc.map((v) => v * PC_M);
+        const side = (el) => { const e = el * Math.PI / 180, a = 20 * Math.PI / 180; return dirOf([-Math.cos(e) * Math.cos(a), Math.cos(e) * Math.sin(a), Math.sin(e)]); };
+        const views = {
+          face: { focus: centre, logD: 20.95, ...dirOf([0, 0, 1]) },
+          tilt45: { focus: centre, logD: 20.95, ...side(45) },
+          edge: { focus: centre, logD: 20.9, ...side(0) },
+          rung: { focus: [0, 0, 0], logD: rung.logD, yaw: rung.yaw, pitch: rung.pitch }
+        };
+        let img = null, px = '';
+        const read = () => { img = m.universeReadPixels(null); px = atob(img.data); return img; };
+        const lum = (k) => 0.2126 * px.charCodeAt(k) + 0.7152 * px.charCodeAt(k + 1) + 0.0722 * px.charCodeAt(k + 2);
+        // The pixels within `radius` pc of a Galactocentric place, in the plane (the face-on view): their mean
+        // luminance, its spread (standard deviation over the mean), and the share of them burnt white (every channel >= 250).
+        const disc = (g, radius) => {
+          const c = m.universeProject(G.galactocentricToIcrs(g).map((v) => v * PC_M));
+          const e = m.universeProject(G.galactocentricToIcrs([g[0] + radius, g[1], g[2]]).map((v) => v * PC_M));
+          const scale = img.w / innerWidth, rad = Math.hypot(e.x - c.x, e.y - c.y) * scale, cx = c.x * scale, cy = c.y * scale;
+          let n = 0, s = 0, s2 = 0, white = 0;
+          for (let y = Math.max(0, Math.floor(cy - rad)); y < Math.min(img.h, Math.ceil(cy + rad)); y++) {
+            for (let x = Math.max(0, Math.floor(cx - rad)); x < Math.min(img.w, Math.ceil(cx + rad)); x++) {
+              if (Math.hypot(x - cx, y - cy) > rad) continue;
+              const k = 4 * (y * img.w + x), l = lum(k);
+              n++; s += l; s2 += l * l;
+              if (px.charCodeAt(k) >= 250 && px.charCodeAt(k + 1) >= 250 && px.charCodeAt(k + 2) >= 250) white++;
+            }
+          }
+          const mean = s / Math.max(1, n);
+          return { n, mean, spread: Math.sqrt(Math.max(0, s2 / Math.max(1, n) - mean * mean)) / Math.max(1e-6, mean), white: white / Math.max(1, n) };
+        };
+        // The mean luminance of a box of half-size `half` CSS px about each Galactocentric place (null off screen).
+        const box = (g, half) => {
+          const p = m.universeProject(G.galactocentricToIcrs(g).map((v) => v * PC_M));
+          if (!p || p.x < half || p.y < half || p.x > innerWidth - half || p.y > innerHeight - half) return null;
+          const scale = img.w / innerWidth;
+          let s = 0, k = 0;
+          for (let j = Math.round((p.y - half) * scale); j < Math.round((p.y + half) * scale); j++) {
+            for (let i = Math.round((p.x - half) * scale); i < Math.round((p.x + half) * scale); i++, k++) s += lum(4 * (j * img.w + i));
+          }
+          return s / k;
+        };
+        const mean = (list) => { const v = list.filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+        // The core's structure seen face-on: the bar's ends against the dust lanes just outside it (on the arms' inner
+        // edges, 3.5 to 5.5 kpc) and the ridges beside them; the bulge 1.2 kpc out against the centre; and the inner 3 kpc's spread and white share.
+        const core = () => {
+          const S = G.SPIRAL, pitch = S.pitchDeg * Math.PI / 180;
+          const across = (r, sPc, k) => { const a = G.BAR_PHI + k * Math.PI + Math.log(r / S.armStartPc) / Math.tan(pitch) + sPc / (r * Math.sin(pitch)); return [r * Math.cos(a), r * Math.sin(a), 0]; };
+          const radii = [3500, 4000, 4500, 5000, 5500];
+          const along = (u) => [u * S.barHalfLengthPc * Math.cos(G.BAR_PHI), u * S.barHalfLengthPc * Math.sin(G.BAR_PHI), 0];
+          const ring = (r) => mean(Array.from({ length: 12 }, (_, i) => box([r * Math.cos(i * Math.PI / 6), r * Math.sin(i * Math.PI / 6), 0], 1.5)));
+          return {
+            centre: box([0, 0, 0], 1.5), bulge: ring(1200), bar: mean([0.7, 0.85, -0.7, -0.85].map((u) => box(along(u), 1.5))),
+            // Square to the bar at the same distances from the centre: the bar's shape against the lens about it.
+            beside: mean([0.7, 0.85, -0.7, -0.85].map((u) => { const p = along(u); return box([-p[1], p[0], 0], 1.5); })),
+            lane: mean(radii.flatMap((r) => [0, 1].map((k) => box(across(r, G.GLOW.dustOffsetPc, k), 1.5)))),
+            ridge: mean(radii.flatMap((r) => [0, 1].map((k) => box(across(r, -150, k), 1.5)))),
+            inner: disc([0, 0, 0], 3000)
+          };
+        };
+        // Straight streaks where the measured stars meet the glow: the drawn frame less the glow alone (glowProbe: the
+        // measured stars at no light, nothing given way to), both reduced to about 260 px across (block means of
+        // luminance); in windows of 0.3 of the short side (half-overlapping), for every 3 degrees of direction and every
+        // 1 px offset, the mean difference along the line over its length in the window (lines shorter than 0.6 of the
+        // window left out). Seamless, the stars' sparkle and the light given way to cancel along any line; a straight
+        // streak of stars over the glow (or a straight step in it) sums along its length. Returned: the strongest line's
+        // mean (luminance), where it is (device px), its direction; and the 99th percentile over all lines.
+        const reduce = () => {
+          const s = Math.max(1, Math.round(img.w / 260)), W = Math.floor(img.w / s), H = Math.floor(img.h / s);
+          const L = new Float32Array(W * H);
+          for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+            let a = 0;
+            for (let j = 0; j < s; j++) for (let i = 0; i < s; i++) a += lum(4 * ((y * s + j) * img.w + x * s + i));
+            L[y * W + x] = a / (s * s);
+          }
+          return { s, W, H, L };
+        };
+        const streaks = (drawn, alone) => {
+          const { s, W, H } = drawn, D = drawn.L.map((v, k) => v - alone.L[k]);
+          const n = Math.round(0.3 * Math.min(W, H)), half = Math.round(n / 2), R = Math.ceil(n * Math.SQRT2) + 1;
+          const acc = new Float64Array(2 * R + 1), cnt = new Uint32Array(2 * R + 1);
+          let best = { step: 0, x: 0, y: 0, deg: 0 };
+          const all = [];
+          for (let y0 = 0; y0 + n <= H; y0 += half) for (let x0 = 0; x0 + n <= W; x0 += half) {
+            for (let deg = 0; deg < 180; deg += 3) {
+              const c = Math.cos(deg * Math.PI / 180), sn = Math.sin(deg * Math.PI / 180);
+              acc.fill(0); cnt.fill(0);
+              for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+                const b = Math.round((x - n / 2) * c + (y - n / 2) * sn) + R;
+                acc[b] += D[(y0 + y) * W + x0 + x]; cnt[b]++;
+              }
+              for (let b = 0; b < acc.length; b++) {
+                if (cnt[b] < 0.6 * n) continue;
+                const v = Math.abs(acc[b] / cnt[b]);
+                all.push(v);
+                if (v > best.step) best = { step: v, x: Math.round((x0 + n / 2) * s), y: Math.round((y0 + n / 2) * s), deg };
+              }
+            }
+          }
+          all.sort((a, b) => a - b);
+          return { ...best, p99: all[Math.floor(0.99 * (all.length - 1))] ?? 0 };
+        };
+        // Fingers: a cluster's stars spread along the line of sight by parallax errors lie on a straight line pointing at
+        // the Sun. Along rays from the Sun's place on screen (every degree; three bands of distance, a fraction of the
+        // short side), the mean of the drawn frame less the glow alone, against the median of the rays 4 to 10 degrees
+        // to either side: a finger over the glow stands out of its neighbours, a smooth hand-over or a broad patch does not.
+        const fingers = (drawn, alone) => {
+          const { s, W, H } = drawn, D = drawn.L.map((v, k) => v - alone.L[k]);
+          const sun = m.universeProject([0, 0, 0]), scale = img.w / innerWidth;
+          if (!sun) return { excess: 0, deg: 0, band: 0 };
+          const cx = sun.x * scale / s, cy = sun.y * scale / s, short = Math.min(W, H);
+          let best = { excess: 0, deg: 0, band: 0 };
+          const bands = [];
+          for (const [band, [a, b]] of [[0.06, 0.25], [0.2, 0.45], [0.4, 0.75]].entries()) {
+            bands.push({ excess: 0, deg: 0 });
+            const means = [];
+            for (let deg = 0; deg < 360; deg++) {
+              const c = Math.cos(deg * Math.PI / 180), sn = Math.sin(deg * Math.PI / 180);
+              let sum = 0, k = 0, n = 0;
+              for (let r = a * short; r <= b * short; r += 1, n++) {
+                const x = Math.round(cx + r * c), y = Math.round(cy + r * sn);
+                if (x < 0 || y < 0 || x >= W || y >= H) continue;
+                sum += D[y * W + x]; k++;
+              }
+              means.push(k >= 0.6 * n ? sum / k : null);
+            }
+            for (let deg = 0; deg < 360; deg++) {
+              if (means[deg] == null) continue;
+              const side = [];
+              for (let o = 4; o <= 10; o++) for (const sg of [-1, 1]) { const v = means[(deg + sg * o + 360) % 360]; if (v != null) side.push(v); }
+              if (side.length < 8) continue;
+              side.sort((p, q) => p - q);
+              const ex = means[deg] - side[side.length >> 1];
+              if (ex > best.excess) best = { excess: ex, deg, band };
+              if (ex > bands[band].excess) bands[band] = { excess: ex, deg };
+            }
+          }
+          return { ...best, bands };
+        };
+        window.__mwp = { m, G, views, read, core, disc, set: (v) => m.universeSetView(v),
+          // The streak test at this view: the drawn frame against the glow alone.
+          streaks: async () => {
+            const glow = await import('./js/universe/layers/galaxyglow.js');
+            read();
+            const drawn = reduce();
+            Object.assign(glow.glowProbe, { measured: 0, takeover: 0 });
+            read();
+            const alone = reduce();
+            Object.assign(glow.glowProbe, { measured: 1, takeover: 1 });
+            return { ...streaks(drawn, alone), finger: fingers(drawn, alone) };
+          } };
+      });
+      // Settled: the Milky Way's layers ready and nothing loading (at most 30 s: a region tier may stay wanted).
+      const settle = async () => {
+        let d;
+        for (let i = 0; i < 120; i++) {
+          d = await page.evaluate(() => window.__mwp.m.universeDebug());
+          if (['milkyway_stars', 'milkyway_sim'].every((l) => d.data?.layers?.[l]?.state === 'ready') && !d.data.waiting && !d.workers) break;
+          await page.waitForTimeout(250);
+        }
+        return d;
+      };
+      const out = { tier: null, views: {}, sweep: [] };
+      // The 8-bit leg: the core alone (the glow draws to the screen, not to the light buffer the fallback changes).
+      for (const name of rgba8 ? ['face'] : ['face', 'tilt45', 'edge', 'rung']) {
+        await page.evaluate((n) => window.__mwp.set(window.__mwp.views[n]), name);
+        const d = await settle();
+        out.tier = d?.tier ?? out.tier;
+        for (const realOnly of [false, true]) {
+          await page.evaluate((on) => window.__mwp.m.universeSetRealOnly(on), realOnly);
+          const img = await page.evaluate(() => window.__mwp.read());
+          if (pics) await writePng(path.join(pics, `mwphone-${tag}-${name}${realOnly ? '-realonly' : ''}-${device}-${ENGINE}.png`), img);
+          if (name === 'face') {
+            out.views[realOnly ? 'faceReal' : 'face'] = await page.evaluate(async () => {
+              const core = window.__mwp.core();
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              const legend = [...document.querySelectorAll('#cosmos-legend p')].filter((p) => !p.hidden).map((p) => p.textContent).join(' | ');
+              return { ...core, legend, glow: window.__mwp.m.universeDebug().layers.milkyway_glow.drawn };
+            });
+          }
+        }
+        await page.evaluate(() => window.__mwp.m.universeSetRealOnly(false));
+      }
+      for (const logD of rgba8 ? [] : [...SWEEP, ...SWEEP_PICS.filter((x) => !SWEEP.includes(x))]) {
+        await page.evaluate((logD) => window.__mwp.set({ ...window.__mwp.views.rung, logD }), logD);
+        await settle();
+        for (const realOnly of logD === 20.35 ? [false, true] : [false]) {
+          await page.evaluate((on) => window.__mwp.m.universeSetRealOnly(on), realOnly);
+          const img = await page.evaluate(() => window.__mwp.read());
+          if (pics && (SWEEP_PICS.includes(logD) || realOnly)) await writePng(path.join(pics, `mwphone-${tag}-handover-${logD}${realOnly ? '-realonly' : ''}-${device}-${ENGINE}.png`), img);
+        }
+        await page.evaluate(() => window.__mwp.m.universeSetRealOnly(false));
+        if (SWEEP.includes(logD)) out.sweep.push({ logD, ...(await page.evaluate(() => window.__mwp.streaks())) });
+      }
+      const f = (x) => (x == null ? '-' : x.toFixed(x < 10 ? 2 : 0));
+      const c = out.views.face;
+      console.log(`      ${device} (tier ${out.tier}) face-on core: centre ${f(c.centre)}, bulge at 1.2 kpc ${f(c.bulge)}, bar ends ${f(c.bar)}, beside the bar ${f(c.beside)}, inner dust lanes ${f(c.lane)}, ridges ${f(c.ridge)}; ` +
+        `inner 3 kpc mean ${f(c.inner.mean)}, spread ${f(c.inner.spread)}, white ${(100 * c.inner.white).toFixed(1)}%`);
+      if (!rgba8) console.log(`      ${device} streaks, drawn less the glow alone along straight lines: strongest (where, direction) / 99th percentile: ` +
+        out.sweep.map((s) => `10^${s.logD} ${f(s.step)} (${s.x}, ${s.y} px, ${s.deg} deg) / ${f(s.p99)}`).join('; '));
+      if (!rgba8) console.log(`      ${device} fingers, rays from the Sun, drawn less the glow alone above their neighbours: ` +
+        out.sweep.map((s) => `10^${s.logD} ${f(s.finger.excess)} (${s.finger.deg} deg, band ${s.finger.band}; by band ${s.finger.bands.map((b) => `${f(b.excess)} at ${b.deg}`).join(', ')})`).join('; '));
+      out.errors = page.__errors.slice();
+      results[device] = out;
+    } finally { await ctx.close(); }
+  }
+  // Every check is made and printed before the first failure is reported.
+  const failed = [];
+  const check = (ok, what) => { if (!ok) { failed.push(what); console.log(`      NOT MET: ${what}`); } };
+  const desk = results.desktop?.views.face;
+  for (const [device, out] of Object.entries(results)) {
+    const c = out.views.face, real = out.views.faceReal;
+    check(out.errors.length === 0, `${device}: no page errors: ${out.errors.join('; ')}`);
+    // Flagged, and gone with real data only.
+    check(c.glow === 1 && /Nobody has seen the Milky Way from outside/.test(c.legend), `${device}: the glow is drawn and the legend says it is painted: ${c.legend}`);
+    check(real.glow === 0 && !/simulated|illustrative|painted|Nobody has seen/.test(real.legend) && real.inner.mean < 0.3 * c.inner.mean,
+      `${device}: real data only: no glow, no line about it, the core dark: ${real.inner.mean} against ${c.inner.mean}; ${real.legend}`);
+    if (device === 'desktop' || !desk) continue;
+    // A. The core as on the desktop (v160's phone: 25% of the inner 3 kpc white against 6%, its spread 0.14 against 0.34,
+    // the bar 1.4 times the light beside it against 1.7).
+    check(out.tier === 'phone', `${device}: drawn at the phone tier: ${out.tier}`);
+    check(c.inner.white <= desk.inner.white + MWP.WHITE, `${device}: the core is not burnt white: ${(100 * c.inner.white).toFixed(1)}% of the inner 3 kpc against the desktop's ${(100 * desk.inner.white).toFixed(1)}%`);
+    check(c.inner.spread >= MWP.SPREAD * desk.inner.spread, `${device}: the core keeps its structure: spread ${c.inner.spread.toFixed(2)} against the desktop's ${desk.inner.spread.toFixed(2)}`);
+    check(c.bar / c.beside - 1 >= MWP.BAR * (desk.bar / desk.beside - 1), `${device}: the bar stands out of the lens: ${(c.bar / c.beside).toFixed(2)} against the desktop's ${(desk.bar / desk.beside).toFixed(2)}`);
+  }
+  // B. No straight streak of measured stars over the glow at the hand-over (v160: a cluster's line-of-sight finger).
+  for (const [device, out] of Object.entries(results)) {
+    for (const s of out.sweep) {
+      if (s.logD < 20.35) continue;
+      check(s.finger.excess <= MWP.FINGER, `${device} 10^${s.logD}: no finger of stars stands out along a ray from the Sun: ${s.finger.excess.toFixed(2)} (${s.finger.deg} deg)`);
+      check(s.step <= MWP.STREAK, `${device} 10^${s.logD}: no straight streak where the measured stars meet the glow: ${s.step.toFixed(2)} at (${s.x}, ${s.y}) px, ${s.deg} deg`);
+    }
+  }
+  assert(failed.length === 0, failed.join('\n      '));
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();
