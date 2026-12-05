@@ -9891,6 +9891,196 @@ await scenario('universe map: Saturn\'s shadows both ways at two seasons, Uranus
   });
 });
 
+// Real-data fixes (5 December 2026). sun.js discLimbProfile: the disc picture's own centre-to-limb profile is measured
+// and divided out, so a browse picture run down to black at its limb (as SDO's HMI JPEGs; this one is MADE UP) leaves
+// no dark band where it hands over to the computed disc, seen from 25 degrees off the picture's direction.
+// shaders/bodies.js terminatorDay: the day term meets the night's floor with zero slope (no hard-edged band).
+// bodystream.js extraPriority: the clouds' coarse levels are asked for before the night lights. CLOUD_FRAGMENT: the
+// clouds are seen through the air like the ground; the clear sky's pixels are the ground's alone.
+await scenario('universe map: real-data fixes: a browse-like Sun picture hands over to the computed disc with no dark band, the terminator has no corner, the clouds come before the night lights and are hazed like the ground', async () => {
+  const S = await import('../../js/universe/sun.js');
+  const SH = await import('../../js/universe/shaders/bodies.js');
+  const W = 900, H = 900, HALF = Math.tan(20 * Math.PI / 180);
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const norm = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  const pngOf = (w, h, rgba) => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    const raw = Buffer.alloc((w * 4 + 1) * h);
+    for (let y = 0; y < h; y++) rgba.copy(raw, y * (w * 4 + 1) + 1, y * w * 4, (y + 1) * w * 4);
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  };
+  // A browse-like disc picture (MADE UP): not linear in the light, black AT its limb, no spot.
+  const PIC = 256, DISC = { cx: 0.5, cy: 0.5, r: 0.45 }, PDATE = '2026-12-01T00:00:00Z';
+  const pic = Buffer.alloc(PIC * PIC * 4);
+  for (let y = 0; y < PIC; y++) for (let x = 0; x < PIC; x++) {
+    const dx = ((x + 0.5) / PIC - DISC.cx) / DISC.r, dy = ((y + 0.5) / PIC - DISC.cy) / DISC.r, rr = dx * dx + dy * dy;
+    const g = rr < 1 ? 255 * Math.max(0, (0.4 + 0.6 * Math.sqrt(1 - rr) - 0.43) / 0.57) ** 0.8 : 0;
+    pic.fill(Math.round(g), (y * PIC + x) * 4, (y * PIC + x) * 4 + 3);
+    pic[(y * PIC + x) * 4 + 3] = 255;
+  }
+  const picBody = pngOf(PIC, PIC, pic);
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  const entry = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles[0];
+  /** @type {string[]} */ const tileRequests = [];
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: W, height: H }, deviceScaleFactor: 1,
+    beforeGoto: async (c) => {
+      await routeUniverseFixture(c);
+      const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+      meta.files.push({ id: 'sun_disc_256', path: 'u-20261205-sunfixture/sun_disc_256.png', format: 'image', layer: 'sun_disc', tier: null,
+        fraction: null, count: null, unit: null, origin: 'heliocentre', simulated: false, bytes: picBody.length,
+        sha256: createHash('sha256').update(picBody).digest('hex'), license: 'Public domain', credit_ids: ['sun_fixture'], width: PIC, height: PIC,
+        media_type: 'image/png', date: PDATE, disc: DISC });
+      meta.credits.sun_fixture = { short: 'Sun fixture', text: 'A made-up test picture, not SDO data.', url: 'https://example.org/', license: 'Public domain' };
+      meta.tiles = [entry];
+      const metaBody = JSON.stringify(meta);
+      await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+      await c.route((url) => url.pathname.endsWith('/sun_disc_256.png'), (route) => route.fulfill({ body: picBody, contentType: 'image/png' }));
+      c.on('request', (r) => { const q = new URL(r.url()).pathname; if (q.startsWith('/universe/tiles/')) tileRequests.push(q); });
+      await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+        const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+        const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        try { await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: type }); } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+      });
+    } });
+  const read = async () => {
+    const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+    return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+  };
+  const lumAt = (img, p, half = 1) => {
+    let s = 0, n = 0;
+    for (let j = -half; j <= half; j++) for (let i = -half; i <= half; i++) {
+      const q = ((Math.round(p.y) + j) * img.w + Math.round(p.x) + i) * 4;
+      s += luma([img.data[q], img.data[q + 1], img.data[q + 2]]); n++;
+    }
+    return s / n;
+  };
+  const setTime = (t) => page.evaluate(async (x) => (await import('./js/clock.js')).setAppTime(new Date(x)), t);
+  const at = (t) => page.evaluate(async (x) => {
+    const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(x));
+    return { pos: ss.positionsM, rot: ss.rotations };
+  }, t);
+  const setView = async (focus, dir, dist) => {
+    await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), { focus, logD: Math.log10(dist), yaw: Math.atan2(dir[1], dir[0]), pitch: Math.asin(dir[2]) });
+    await page.waitForTimeout(300);
+  };
+  const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+  const distFor = (R, px) => R / (px / (H / 2) * HALF);
+  const air = (on) => page.evaluate(async (o) => (await import('./js/universe/atmosphere.js')).setAtmospheresEnabled(o), on);
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    await page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));   // no granulation, no cloud drift
+
+    // 1. The Sun at its picture's date, seen 25 degrees round from the picture's direction. Along the equator toward the
+    //    side the picture did not see, points at picture limb angle 0.6 .. 0.1 (the hand-over band is 0.2 .. 0.35) are
+    //    drawn as the computed photosphere (the quiet Sun: the picture's gain is 1 everywhere).
+    await setTime(PDATE);
+    const gs = await at(PDATE);
+    const RS = S.SUN_RADIUS_KM * 1000, m = gs.rot.sun, sunAt = gs.pos.sun;
+    const toW = (v) => [0, 1, 2].map((i) => m[i] * v[0] + m[3 + i] * v[1] + m[6 + i] * v[2]);
+    const fr = S.discFrame(Date.parse(PDATE));
+    const obsW = norm(toW(fr.obs)), axisW = norm(toW(fr.ey));
+    const side = norm(cross(axisW, obsW));
+    const turn = (a) => norm(obsW.map((x, i) => x * Math.cos(a) + side[i] * Math.sin(a)));
+    const eyeDir = turn(25 * Math.PI / 180), DS = distFor(RS, 330);
+    await setView(sunAt, eyeDir, DS);
+    let st;
+    for (let i = 0; i < 100; i++) { st = (await universeDebug(page)).layers.bodies.sun; if (st?.disc) break; await page.waitForTimeout(100); }
+    assert(st?.disc && st.discProfile, `the disc picture loads and its profile is measured: ${JSON.stringify(st)}`);
+    const img = await read();
+    const eye = eyeDir.map((x) => x * DS / RS);
+    const muEye = (p) => dot(p, norm(eye.map((x, i) => x - p[i])));
+    const rows = [];
+    for (const mo of [0.6, 0.45, 0.33, 0.28, 0.24, 0.2, 0.1]) {
+      const p = turn(Math.acos(mo));
+      const q = await project(sunAt.map((x, i) => x + RS * p[i]));
+      rows.push({ mo, got: lumAt(img, q), want: luma(S.limbRgb(muEye(p)).map((x) => 255 * S.toDisplay(x))) });
+    }
+    console.log(`      Sun 25 degrees off the picture's view (drawn / the law): ${rows.map((r) => `${r.mo}: ${r.got.toFixed(1)} / ${r.want.toFixed(1)}`).join('; ')}`);
+    for (const r of rows) assert(Math.abs(r.got - r.want) <= 4 + 0.03 * r.want, `the quiet Sun is the computed disc at picture limb angle ${r.mo}: ${r.got.toFixed(1)} against ${r.want.toFixed(1)}`);
+
+    // 2. Mars at half phase, air off: the light along the great circle from the subsolar point toward the eye, relative to
+    //    the night floor and to mu0 = 0.3, follows terminatorDay (zero slope at the terminator), not the old corner.
+    const DATE = '2025-03-20T18:00:00Z';
+    await setTime(DATE);
+    const g = await at(DATE);
+    const mars = g.pos.mars, sM = norm(g.pos.sun.map((x, i) => x - mars[i]));
+    const tM = norm(cross(cross(sM, [0, 0, 1]), sM));
+    const RM = 3396.19e3;
+    await setView(mars, tM, distFor(RM, 330));
+    await air(false);
+    await page.waitForTimeout(300);
+    const mimg = await read();
+    await air(true);
+    const L = {};
+    for (const mu0 of [0.3, 0.12, 0.06, 0.03, 0, -0.15]) {
+      const th = Math.acos(mu0), p = sM.map((x, i) => x * Math.cos(th) + tM[i] * Math.sin(th));
+      L[mu0] = lumAt(mimg, await project(mars.map((x, i) => x + RM * p[i])));
+    }
+    const rel = (mu0) => (L[mu0] - L[-0.15]) / (L[0.3] - L[-0.15]);
+    console.log(`      Mars across the terminator (luma by mu0): ${Object.entries(L).map(([k, v]) => `${k}: ${v.toFixed(1)}`).join(', ')}`);
+    assert(L[0.3] > L[-0.15] + 20, `Mars is lit at mu0 0.3: ${L[0.3]} against ${L[-0.15]}`);
+    assert(Math.abs(L[0] - L[-0.15]) <= 1.5, `nothing past the terminator: ${L[0]} against the night's ${L[-0.15]}`);
+    for (const mu0 of [0.12, 0.06, 0.03]) {
+      const want = SH.terminatorDay(mu0) / 0.3;
+      assert(Math.abs(rel(mu0) - want) < 0.03 + 0.2 * want, `mu0 ${mu0}: ${rel(mu0).toFixed(3)} against the toe's ${want.toFixed(3)} (the old corner's ${(mu0 / 0.3).toFixed(3)})`);
+    }
+
+    // 3. Earth's clouds (fixture tiles; the DAY disc at 45 W 10 N, 54 degrees from the eye 2.4 radii out, whose visible cap is 65 degrees): the coarse cloud tiles are
+    //    asked for before the night lights'; the solid cloud near the limb is hazed (it changes with the air); a clear-sky
+    //    pixel is the same with or without the cloud program drawn.
+    const RE = 6378137, rad = Math.PI / 180, Q = 6356752.3 / 6378136.6;
+    const dirBody = (lon, lat) => [Math.cos(lat * rad) * Math.cos(lon * rad), Math.cos(lat * rad) * Math.sin(lon * rad), Math.sin(lat * rad)];
+    const mE = g.rot.earth, toWE = (v) => [0, 1, 2].map((i) => mE[i] * v[0] + mE[3 + i] * v[1] + mE[6 + i] * v[2]);
+    const onEarth = (lon, lat) => { const d = dirBody(lon, lat); return toWE([d[0], d[1], d[2] * Q]).map((x, i) => g.pos.earth[i] + RE * x); };
+    await setView(g.pos.earth, toWE(dirBody(10, 10)), distFor(RE, 430));
+    let t;
+    for (let i = 0; i < 300; i++) {
+      t = (await universeDebug(page)).layers.bodies.tiles;
+      if (t.frame.patches > 0 && t.frame.own === t.frame.patches && t.frame.clouds > 0 && t.frame.cloudsOwn === t.frame.clouds && t.inFlight === 0 && t.frame.fading === 0) break;
+      await page.waitForTimeout(125);
+    }
+    await page.waitForTimeout(600);
+    const firstClouds = tileRequests.findIndex((u) => u.includes('/clouds/')), firstLights = tileRequests.findIndex((u) => u.includes('/earthx/'));
+    console.log(`      tile requests: the first clouds tile is #${firstClouds}, the first night-lights tile #${firstLights} of ${tileRequests.length}`);
+    assert(firstClouds >= 0 && (firstLights < 0 || firstClouds < firstLights), `the clouds' coarse tiles come before the night lights': ${tileRequests.slice(0, 40).join(' ')}`);
+    await page.evaluate(() => {
+      const proto = WebGL2RenderingContext.prototype, draw = proto.drawElements;
+      proto.drawElements = function (...args) {
+        if (/** @type {any} */ (window).__hideClouds) { const p = this.getParameter(this.CURRENT_PROGRAM); if (p && this.getUniformLocation(p, 'uSunCloud')) return; }
+        return draw.apply(this, args);
+      };
+    });
+    const readEarth = (o) => page.evaluate(async (opt) => {
+      (await import('./js/universe/atmosphere.js')).setAtmospheresEnabled(opt.air);
+      /** @type {any} */ (window).__hideClouds = opt.hide;
+      const r = (await import('./js/universe/mode.js')).universeReadPixels(null);
+      /** @type {any} */ (window).__hideClouds = false;
+      (await import('./js/universe/atmosphere.js')).setAtmospheresEnabled(true);
+      return r;
+    }, o).then((r) => ({ w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') }));
+    const withAir = await readEarth({ air: true, hide: false }), noAir = await readEarth({ air: false, hide: false });
+    const bare = await readEarth({ air: true, hide: true });
+    const cloudP = await project(onEarth(-45, 10)), clearP = await project(onEarth(-35, 17));
+    const cAir = lumAt(withAir, cloudP), cNo = lumAt(noAir, cloudP), cBare = lumAt(bare, cloudP);
+    console.log(`      the DAY cloud near the limb: ${cAir.toFixed(1)} with the air, ${cNo.toFixed(1)} without (the ground there ${cBare.toFixed(1)}); clear sky ${lumAt(withAir, clearP).toFixed(1)} / ${lumAt(bare, clearP).toFixed(1)} with / without the clouds drawn`);
+    assert(cNo > cBare + 20, `the cloud is drawn there: ${cNo} over the ground's ${cBare}`);
+    assert(Math.abs(cAir - cNo) > 3, `a cloud near the limb is seen through the air like the ground: ${cAir} with the air, ${cNo} without`);
+    let diff = 0;
+    for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+      const q = ((Math.round(clearP.y) + j) * withAir.w + Math.round(clearP.x) + i) * 4;
+      for (let c = 0; c < 3; c++) diff = Math.max(diff, Math.abs(withAir.data[q + c] - bare.data[q + c]));
+    }
+    assert(diff <= 1, `the clear sky's pixels are the ground's alone: they differ by ${diff} with the clouds drawn`);
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await ctx.close(); }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

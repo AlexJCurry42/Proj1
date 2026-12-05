@@ -45,10 +45,11 @@
 // features are drawn where they were on that date, turned since then with
 // the Sun's IAU rotation (rigid: differential rotation is not modelled): its
 // brightness relative to the quiet Sun at the same limb angle in the picture
-// (the picture's own limb darkening divided out with the law above,
-// approximately) multiplies the computed photosphere. The side not seen on
-// that date is the plain computed disc. No picture is published yet: the
-// app asks for none until meta.json lists one.
+// (the picture's own centre-to-limb profile, measured from it once on load:
+// discLimbProfile; a browse picture is not linear and runs to black at its
+// limb, so the law above cannot stand for it) multiplies the computed
+// photosphere. The side not seen on that date is the plain computed disc.
+// The app asks for no picture until meta.json lists one.
 //
 // CORONA: COMPUTED lighting, the K-corona's fall with height by the
 // Baumbach (1937) law as Allen's Astrophysical Quantities gives it,
@@ -437,6 +438,62 @@ export function discToBody(u, v, disc, frame = discFrame(disc.dateMs)) {
   return [0, 1, 2].map((i) => x * frame.ex[i] + y * frame.ey[i] + z * frame.obs[i]);
 }
 
+/** Entries of the picture's own centre-to-limb table (mu = i / (N - 1)), and the side (px) it is measured at. */
+export const DISC_PROFILE_N = 33;
+export const DISC_PROFILE_PX = 512;
+
+/**
+ * The picture's OWN centre-to-limb profile (the quiet Sun's brightness at each limb angle in the picture), which the
+ * disc program divides out so that only the picture's features (spots, faculae) multiply the computed photosphere.
+ * Measured, not assumed: a browse picture is not linear in the Sun's light (SDO's HMI JPEGs fall to black at the
+ * limb), so dividing by a law instead left a dark band just inside the picture's limb, seen as a crescent where the
+ * picture hands over to the plain computed disc on the side not seen that day.
+ * For each pixel of the disc (its centre in the picture at (x + 0.5, y + 0.5)), its limb angle mu in the picture and
+ * its luma (Rec. 709 weights on the encoded values); per bin of mu (centred on i / (n - 1)) the MEDIAN (spots and
+ * faculae barely move it), turned to linear light with DISPLAY_GAMMA as the program does. A bin with fewer than 8
+ * pixels (the extreme limb) takes its neighbour's toward the centre. Pure.
+ * @param {ArrayLike<number>} rgba  rows top first, 4 bytes a pixel @param {number} w @param {number} h
+ * @param {SunDisc} disc @param {number} [n]
+ * @returns {Float32Array}  linear luma by mu = i / (n - 1)
+ */
+export function discLimbProfile(rgba, w, h, disc, n = DISC_PROFILE_N) {
+  const hist = new Uint32Array(n * 256), count = new Uint32Array(n);
+  for (let y = 0; y < h; y++) {
+    const py = (disc.cy - (y + 0.5) / h) / disc.rv;
+    for (let x = 0; x < w; x++) {
+      const px = ((x + 0.5) / w - disc.cx) / disc.ru, r2 = px * px + py * py;
+      if (r2 >= 1) continue;
+      const k = Math.round(Math.sqrt(1 - r2) * (n - 1)), q = 4 * (y * w + x);
+      const v = Math.min(255, Math.round(0.2126 * rgba[q] + 0.7152 * rgba[q + 1] + 0.0722 * rgba[q + 2]));
+      hist[k * 256 + v]++; count[k]++;
+    }
+  }
+  const out = new Float32Array(n);
+  let carry = 0;
+  for (let k = n - 1; k >= 0; k--) {
+    if (count[k] >= 8) {
+      let seen = 0, v = 0;
+      while (v < 255 && (seen += hist[k * 256 + v]) * 2 < count[k]) v++;
+      carry = (v / 255) ** DISPLAY_GAMMA;
+    }
+    out[k] = carry;
+  }
+  return out;
+}
+
+/** The profile's value at a limb angle (linear between entries): the twin of shaders/sun.js discProfile. @param {ArrayLike<number>} t @param {number} mu */
+export function profileAt(t, mu) {
+  const x = Math.min(1, Math.max(0, mu)) * (t.length - 1), i = Math.min(Math.floor(x), t.length - 2);
+  return t[i] + (t[i + 1] - t[i]) * (x - i);
+}
+
+/**
+ * A feature's brightness relative to the quiet Sun at the same limb angle in the picture (the twin of the disc
+ * program's `rel`): the picture's linear luma there over the profile, kept in [0, 2].
+ * @param {number} picLinear @param {ArrayLike<number>} profile @param {number} mu  the limb angle in the picture
+ */
+export const discRelative = (picLinear, profile, mu) => Math.min(2, Math.max(0, picLinear / Math.max(profileAt(profile, mu), 1e-4)));
+
 /** The disc picture's size on the GPU for a tier: its largest side at most SUN_DISC_PX. @param {string} tier @param {number} w @param {number} h */
 export function discTextureSize(tier, w, h) {
   const max = SUN_DISC_PX[/** @type {'phone'|'tablet'|'desktop'} */ (tier)] ?? SUN_DISC_PX.desktop;
@@ -445,6 +502,24 @@ export function discTextureSize(tier, w, h) {
 }
 
 // ---------------------------------------------------------------- the painter
+
+/**
+ * An image's pixels drawn at w x h (RGBA rows top first), or null where no 2D canvas can read them (Node, a tainted
+ * image): the disc program then falls back to dividing by the law.
+ * @param {any} image @param {number} w @param {number} h
+ */
+function readImagePixels(image, w, h) {
+  try {
+    const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h)
+      : typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: w, height: h }) : null;
+    const c2d = /** @type {CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null} */ (canvas?.getContext('2d', { willReadFrequently: true }) ?? null);
+    if (!c2d) return null;
+    c2d.drawImage(/** @type {CanvasImageSource} */ (image), 0, 0, w, h);
+    return c2d.getImageData(0, 0, w, h).data;
+  } catch {
+    return null;
+  }
+}
 
 let enabled = true;
 /** A debug lever (tests): false draws the Sun as before this module (the flat tint, no corona). @param {boolean} on */
@@ -466,6 +541,7 @@ export function createSunPainter(renderer, { positions, indices, count, tier }) 
   /** @type {WebGLTexture | null} */ let blank = null;
   /** @type {WebGLTexture | null} */ let discTexture = null;
   let discBytes = 0, discLod = 0, realOnly = false, governorScale = 1, generation = 0;
+  /** @type {Float32Array | null} */ let discProfile = null;
   /** @type {SunDisc | null} */ let disc = null;
   /** @type {{obs: number[], ex: number[], ey: number[]} | null} */ let frame = null;
   const limb = limbTable(), tables = coronaTables();
@@ -486,7 +562,7 @@ export function createSunPainter(renderer, { positions, indices, count, tier }) 
 
   function ensureDisc() {
     if (discProgram) return discProgram;
-    discProgram = renderer.program(SUN_VERTEX, sunDiscFragment({ limbN: LIMB_TABLE_N, gamma: DISPLAY_GAMMA, granulation: G, discFade: DISC_PICTURE_FADE }));
+    discProgram = renderer.program(SUN_VERTEX, sunDiscFragment({ limbN: LIMB_TABLE_N, gamma: DISPLAY_GAMMA, granulation: G, discFade: DISC_PICTURE_FADE, profileN: DISC_PROFILE_N }));
     discVao = bindVao(discProgram);
     blank = renderer.texture();
     gl.bindTexture(gl.TEXTURE_2D, blank);
@@ -545,10 +621,13 @@ export function createSunPainter(renderer, { positions, indices, count, tier }) 
         gl.uniform3fv(u.uDiscEy, frame.ey);
         gl.uniform4f(u.uDiscUv, disc.cx, disc.cy, disc.ru, disc.rv);
         gl.uniform1f(u.uDiscCentreLod, discLod);
+        gl.uniform1f(u.uDiscProfileOn, discProfile ? 1 : 0);
+        if (discProfile) gl.uniform1fv(u['uDiscProfile[0]'], discProfile);
       } else {
         gl.uniform3f(u.uDiscObs, 0, 0, 1); gl.uniform3f(u.uDiscEx, 1, 0, 0); gl.uniform3f(u.uDiscEy, 0, 1, 0);
         gl.uniform4f(u.uDiscUv, 0.5, 0.5, 0.5, 0.5);
         gl.uniform1f(u.uDiscCentreLod, 0);
+        gl.uniform1f(u.uDiscProfileOn, 0);
       }
       gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
       last = { ...last, px, limb: lf, granulation: gran, octaves: gran ? level.octaves : 0, disc: showDisc };
@@ -595,7 +674,7 @@ export function createSunPainter(renderer, { positions, indices, count, tier }) 
     async setDisc(image, description) {
       const mine = ++generation;
       if (discTexture) { renderer.free(discTexture); discTexture = null; discBytes = 0; }
-      disc = null; frame = null;
+      disc = null; frame = null; discProfile = null;
       if (!image || !description) return;
       const iw = /** @type {any} */ (image).width, ih = /** @type {any} */ (image).height;
       const size = discTextureSize(tier, iw, ih);
@@ -621,8 +700,12 @@ export function createSunPainter(renderer, { positions, indices, count, tier }) 
       gl.bindTexture(gl.TEXTURE_2D, null);
       discTexture = t;
       discBytes = Math.round(size.w * size.h * 4 * 4 / 3);
-      // The mip whose texel spans a sixteenth of the disc's diameter (read between four texels at the centre): the quiet Sun's level there.
+      // The mip whose texel spans a sixteenth of the disc's diameter (read between four texels at the centre): the quiet
+      // Sun's level there, for the fallback (the law) when the picture's own profile cannot be measured.
       discLod = Math.max(0, Math.log2(description.ru * 2 * size.w / 16));
+      const k = Math.min(1, DISC_PROFILE_PX / Math.max(iw, ih)), pw = Math.max(1, Math.round(iw * k)), ph = Math.max(1, Math.round(ih * k));
+      const px = readImagePixels(image, pw, ph);
+      discProfile = px ? discLimbProfile(px, pw, ph, description) : null;
       disc = description;
       frame = discFrame(description.dateMs);
     },
@@ -636,13 +719,13 @@ export function createSunPainter(renderer, { positions, indices, count, tier }) 
       return sunCardNote({ realOnly, disc, dropped: { streamers: !level.streamers, granulation: level.octaves === 0 } });
     },
     bytes: () => discBytes + (blank ? 4 : 0),
-    stats: () => ({ ...last, discDate: disc ? new Date(disc.dateMs).toISOString() : null, level: sunLevel(tier, governorScale), realOnly }),
+    stats: () => ({ ...last, discDate: disc ? new Date(disc.dateMs).toISOString() : null, discProfile: !!discProfile, level: sunLevel(tier, governorScale), realOnly }),
     dispose() {
       generation++;
       for (const o of [discTexture, blank, discVao, coronaVao, discProgram, coronaProgram]) if (o) renderer.free(o);
       discTexture = blank = discVao = coronaVao = null;
       discProgram = coronaProgram = null;
-      disc = null; frame = null;
+      disc = null; frame = null; discProfile = null;
     }
   };
 }

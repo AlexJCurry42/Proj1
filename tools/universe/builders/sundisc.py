@@ -22,9 +22,13 @@ sha1, and for each picture it can read: grey or colour, the limb fit, the limb d
 north-up wording or CROTA2 it read. Nothing is chosen until a person has read a probe and pinned SUN.
 
 The disc: LIMB FIT. A threshold at LIMB_LEVEL of the disc's bright level (its 99th percentile) separates disc from
-sky; from a first centre (the thresholded area's centroid, radius sqrt(area / pi)) RAYS rays are cast and, on each,
-the outermost crossing of the threshold is found to a fraction of a pixel (linear interpolation of a bilinear
-profile); a circle is fitted to those edge points by least squares (Kasa), points more than 3 robust sigmas off are
+sky for a first centre (the thresholded area's centroid, radius sqrt(area / pi)); then RAYS rays are cast and, on
+each, the outermost crossing of the EDGE level (EDGE_LEVEL of the way from the sky's level, the median beyond 1.2
+radii, to the bright level: where the disc meets the sky) is found to a fraction of a pixel (linear interpolation of a bilinear
+profile). The edge is not taken at LIMB_LEVEL: SDO's browse JPEGs are not linear in the Sun's light (they
+run the limb-darkened disc down to black at the limb), so 15% of the bright level lies INSIDE the limb: on the
+published 2048 px picture of 2025-06-21 that radius was 1.2% short (921.4 px against 932.3 at the edge, about 6 px
+at 1000 px across), and the app placed the picture's features that much too far out; a circle is fitted to those edge points by least squares (Kasa), points more than 3 robust sigmas off are
 dropped (a label, a flare at the limb) and it is fitted again, twice from the new centre. Roundness is checked: the
 rms of the radial residuals, and the 2-theta term of r(theta) (an ellipse), against ROUND_RMS_PX and ROUND_FLAT.
 Pixels outside OUTSIDE_BLANK radii are set to black (any label text there goes; the app reads only the disc).
@@ -57,7 +61,9 @@ LAYER = "sun_disc"
 SIZE = 2048                 # the app's SUN_DISC_PX desktop cap (sun.js); a phone scales it to 1024 itself
 QUALITY = 92
 MAX_BYTES = 3_000_000
-LIMB_LEVEL = 0.15           # the threshold: 15% of the disc's bright level (the extreme limb is about 35-40%)
+LIMB_LEVEL = 0.15           # the first threshold: 15% of the disc's bright level (the extreme limb is about 35-40%)
+EDGE_LEVEL = 0.015          # the limb: 1.5% of the way from the sky to the bright level (where the disc meets the sky;
+#                             on a sharp, linear limb this is under a pixel outside its middle)
 RAYS = 720
 ROUND_RMS_PX = 2.0          # at SIZE px. The real SDO 4096 px picture measures 1.63 (run 47532597528: limb fuzz and JPEG
 #                             noise, the ellipse term 0.00065); a wrong fit or a cut disc is far above this
@@ -176,6 +182,11 @@ def fit_limb(grey: np.ndarray, rays: int = RAYS) -> dict:
         raise ValueError("no disc: nothing brighter than the threshold")
     ys, xs = np.nonzero(mask)
     cx, cy, r = float(xs.mean()), float(ys.mean()), float(np.sqrt(mask.sum() / np.pi))
+    h, w = grey.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    far = np.hypot(xx - cx, yy - cy) > 1.2 * r
+    sky = float(np.median(grey[far])) if far.sum() >= 100 else 0.0
+    level = sky + EDGE_LEVEL * (bright - sky)
     theta = np.arange(rays) * 2 * np.pi / rays
     for _ in range(3):
         steps = np.arange(0.7 * r, 1.3 * r, 0.25)
@@ -208,7 +219,7 @@ def fit_limb(grey: np.ndarray, rays: int = RAYS) -> dict:
     a = np.column_stack([np.cos(2 * ang), np.sin(2 * ang), np.ones_like(ang)])
     coef, *_ = np.linalg.lstsq(a, res, rcond=None)
     return {"cx": cx, "cy": cy, "r": r, "rms_px": float(np.sqrt(np.mean(res ** 2))),
-            "flattening": float(np.hypot(coef[0], coef[1]) / r), "threshold": level, "bright": bright,
+            "flattening": float(np.hypot(coef[0], coef[1]) / r), "threshold": level, "sky": sky, "bright": bright,
             "edge_points": int(good.sum()), "rays": rays}
 
 

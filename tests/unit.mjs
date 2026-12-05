@@ -7153,7 +7153,7 @@ await test('clouds: the light on a cloud top (white by day, reddened as the Sun 
   const V = SH.CLOUD_VERTEX, F = SH.CLOUD_FRAGMENT;
   assert.ok(V.includes('uniform float uShadow;') && V.includes(`uHeight / max(mu0, ${CLOUD_SHADOW_MIN_MU0})`) && V.includes('uniform mat3 uBodyRot;'));
   assert.ok(F.includes(`const float SUNSET_MU0 = ${+CLOUD_SUNSET_MU0.toFixed(6)};`) && F.includes(`c * ${EARTH_CLOUDS.shadow} * smoothstep(0.0, ${SH.CLOUD_SHADOW_FADE_MU0}`));
-  assert.ok(F.includes('outColour = vec4(cloudShade(vMu0), c);'), 'the cover is the opacity');
+  assert.ok(F.includes('outColour = vec4(col, c);') && F.includes('atmAerial(cloudShade(vMu0)'), 'the cover is the opacity');
   // The tiled globe's programs are unchanged by the clouds (drawn on their own).
   assert.ok(!SH.TILE_EARTHX_FRAGMENT.includes('uShadow') && !SH.TILE_FRAGMENT.includes('uShadow'));   // the ground programs draw no clouds (only a comment names them)
 });
@@ -8086,6 +8086,124 @@ await test('item 13: the cards: Uranus names its rings and what is not drawn; ev
   assert.ok(uranus.includes(R.URANUS_RINGS_CARD_NOTE) && /Atmosphere: computed lighting/.test(uranus), uranus);
   assert.ok(/Atmosphere: computed lighting/.test(saturn) && /illustrative/.test(saturn), saturn);
   assert.ok(!/rings/i.test(layer.cardNote('neptune')), 'Neptune\'s rings are not drawn and not claimed');
+});
+
+// ------------------------------------------------------------- real-data defects (sun disc, terminator, clouds) ---
+// sun.js discLimbProfile / profileAt / discRelative and shaders/sun.js (the picture's own centre-to-limb profile divided
+// out: no dark band where it hands over to the computed disc); shaders/bodies.js terminatorDay (no corner, hence no
+// Mach band, where the day term meets the night's floor); bodystream.js extraPriority (the clouds' coarse levels right
+// after the colour's); shaders/bodies.js CLOUD_FRAGMENT (the clouds hazed like the ground).
+
+/** A synthetic full-disc picture like SDO's browse JPEGs: encoded brightness run down to black at the limb, two spots. */
+function browseDisc(n, disc) {
+  const px = new Uint8ClampedArray(n * n * 4);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = ((x + 0.5) / n - disc.cx) / disc.ru, v = (disc.cy - (y + 0.5) / n) / disc.rv, r2 = u * u + v * v;
+    let e = 0;
+    if (r2 < 1) {
+      const mu = Math.sqrt(1 - r2), lin = 0.4 + 0.6 * mu;
+      e = 255 * Math.max(0, (lin - 0.43) / 0.57) ** 0.8;                       // not linear, black at the limb
+      if (Math.hypot(u - 0.3, v - 0.2) < 0.06 || Math.hypot(u + 0.7, v + 0.3) < 0.05) e *= 0.3;   // spots
+    }
+    px.set([e, e, e, 255], 4 * (y * n + x));
+  }
+  return px;
+}
+
+await test('sun disc: the picture\'s own centre-to-limb profile is measured (medians: spots do not move it) and divided out, so the quiet Sun is 1 at every limb angle and no dark band is left where the picture hands over to the computed disc; the program reads the same table', async () => {
+  const S = await import('../js/universe/sun.js');
+  const n = 256, disc = S.parseSunDisc({ layer: 'sun_disc', date: '2025-06-21T00:10:38Z', disc: { cx: 0.5, cy: 0.5, r: 0.45 }, width: n, height: n }, {});
+  const px = browseDisc(n, disc);
+  const prof = S.discLimbProfile(px, n, n, disc);
+  assert.equal(prof.length, S.DISC_PROFILE_N);
+  const enc = (mu) => Math.round(255 * Math.max(0, (0.4 + 0.6 * mu - 0.43) / 0.57) ** 0.8) / 255;
+  for (const mu of [1, 0.8, 0.5, 0.35, 0.25]) {
+    const want = enc(mu) ** S.DISPLAY_GAMMA, got = S.profileAt(prof, mu);
+    assert.ok(Math.abs(got - want) < 0.05 * want + 0.002, `mu ${mu}: ${got} against ${want}`);
+    near(S.discRelative(want, prof, mu), 1, 0.08, `the quiet Sun at mu ${mu} is 1`);
+  }
+  // A spot stays a spot (0.3 of the encoded brightness: about 0.07 in linear light).
+  assert.ok(S.discRelative((0.3 * enc(0.9)) ** S.DISPLAY_GAMMA, prof, 0.9) < 0.15);
+  // The old division (the picture's centre times the app's law) left the hand-over band dark: about 0.5 at mu 0.25 here.
+  const law = (mu) => S.limbRgb(mu).reduce((a, c, i) => a + c * [0.2126, 0.7152, 0.0722][i], 0) / S.limbRgb(1).reduce((a, c, i) => a + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const old = enc(0.25) ** S.DISPLAY_GAMMA / (enc(1) ** S.DISPLAY_GAMMA * law(0.25));
+  assert.ok(old < 0.7, `the law-based division darkens the picture's limb: ${old}`);
+  // Every entry measured or carried from its neighbour toward the centre (none NaN); rising toward the centre here.
+  assert.ok(prof.every((v, i) => Number.isFinite(v) && (i === 0 || v >= prof[i - 1] - 1e-6)), `${[...prof].map((v) => v.toFixed(3))}`);
+  const sparse = S.discLimbProfile(browseDisc(16, disc), 16, 16, disc);
+  assert.ok(sparse.every((v) => Number.isFinite(v)) && sparse[0] === sparse[1], 'a ring with too few pixels takes its neighbour\'s value');
+  const SH = await import('../js/universe/shaders/sun.js');
+  const src = SH.sunDiscFragment({ limbN: S.LIMB_TABLE_N, gamma: S.DISPLAY_GAMMA, granulation: S.GRANULATION, discFade: S.DISC_PICTURE_FADE, profileN: S.DISC_PROFILE_N });
+  assert.ok(src.includes(`uniform float uDiscProfile[${S.DISC_PROFILE_N}];`) && src.includes('quiet = discProfile(mo);') &&
+    src.includes('float rel = clamp(dot(pic, LUMA) / max(quiet, 1e-4), 0.0, 2.0);'));
+});
+
+await test('terminator: the day term falls to the night\'s floor with zero slope (no corner, so no hard-edged band past the terminator), unchanged above TERMINATOR_TOE, no light past the terminator; every globe program and the clouds use it', async () => {
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const w = SH.TERMINATOR_TOE, f = SH.terminatorDay, h = 1e-6;
+  assert.ok(w > 0.05 && w < 0.2);
+  for (const mu of [-1, -0.2, -1e-9, 0]) assert.equal(f(mu), 0);
+  for (const mu of [w, 0.3, 0.7, 1]) assert.equal(f(mu), mu);
+  near((f(h) - f(0)) / h, 0, 1e-4, 'zero slope at the terminator');
+  near((f(w) - f(w - h)) / h, 1, 1e-4, 'the ramp\'s slope where the toe meets it');
+  near(f(w - 1e-9), w, 1e-8, 'continuous where it meets the ramp');
+  let prev = -1;
+  for (let mu = -0.1; mu <= 0.3; mu += 0.005) { assert.ok(f(mu) >= prev && f(mu) <= Math.max(mu, 0) + 1e-12, `${mu}`); prev = f(mu); }
+  assert.ok(SH.BODY_FRAGMENT.includes('float day = terminatorDay(mu0);') && !/max\(mu0, 0\.0\)/.test(SH.BODY_FRAGMENT));
+  assert.ok(SH.TILE_FRAGMENT.includes('float day = terminatorDay(dot(n, uSunDir));'));
+  assert.ok(SH.TILE_EARTHX_FRAGMENT.includes('float day = terminatorDay(dot(dS, uSunBody));'));
+  assert.ok(SH.TILE_RELIEF_FRAGMENT.includes('terminatorDay(dot(nB, uSunBody))'));
+  assert.ok(SH.CLOUD_FRAGMENT.includes('float day = terminatorDay(min((mu0 - SUNSET_MU0) / (1.0 - SUNSET_MU0), 1.0));'));
+  for (const src of [SH.BODY_FRAGMENT, SH.TILE_FRAGMENT, SH.TILE_EARTHX_FRAGMENT, SH.CLOUD_FRAGMENT]) assert.ok(src.includes(`const float W = ${w};`));
+  // The JS twin of the clouds' light uses it too: smooth into the night as well.
+  const c = (mu) => SH.cloudShade(mu)[1];
+  near((c(SH.CLOUD_SUNSET_MU0 + h) - c(SH.CLOUD_SUNSET_MU0)) / h, 0, 1e-3, 'clouds: zero slope where their Sun sets');
+});
+
+await test('clouds: their coarse levels (0-1) load right after the colour\'s coarse levels, before the colour\'s finer ones; finer cloud levels and the other data stay behind all the colour; the clouds are hazed by the same air as the ground, clear sky untouched', async () => {
+  const P = (l, o = 0) => l * 1e6 + o;   // a colour tile's priority (resolve)
+  for (const l of [0, 1]) {
+    const p = BS.extraPriority('clouds', l, 50);
+    assert.ok(p > P(1, 999) && p < P(2, 0), `clouds level ${l}: after colour 0-1, before colour 2: ${p}`);
+  }
+  assert.ok(BS.extraPriority('clouds', 0, 5) < BS.extraPriority('clouds', 1, 0), 'coarse first');
+  assert.ok(BS.extraPriority('clouds', 2, 0) >= BS.AUX_PRIORITY && BS.extraPriority('earthx', 0, 0) >= BS.AUX_PRIORITY && BS.extraPriority('aux', 0, 0) >= BS.AUX_PRIORITY);
+  // In a stream: colour to level 2 and clouds to level 1 wanted in one frame; with one fetch slot the order is colour 0-1,
+  // clouds 0-1, then colour 2.
+  /** @type {string[]} */ const order = [];
+  const s = BS.createTileStream({ tier: 'desktop', gpu: fakeGpu(), now: () => 0, fetchJson: async () => cloudsIndex('earth', 2, 1),
+    fetchImage: async (url) => { order.push(url); return {}; } });
+  s.setSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64) }]);
+  s.activate('earth');
+  await settle();
+  const R = 6378137, params = { radius: R, eye: [1.3 * R, 0, 0], forward: [-1, 0, 0], fovY: 0.8, aspect: 1, viewportPx: 1000 };
+  for (let i = 0; i < 60; i++) {
+    s.beginFrame();
+    const col = s.select('earth', params);
+    for (let k = 0; k < col.count; k++) s.resolve('earth', col.level[k], col.face[k], col.x[k], col.y[k], k);
+    const cl = s.selectChannel('earth', 'clouds', params);
+    for (let k = 0; k < cl.count; k++) s.resolveExtra('clouds', 'earth', cl.level[k], cl.face[k], cl.x[k], cl.y[k], k);
+    s.endFrame();
+    await settle();
+  }
+  const kind = (u) => (/clouds\//.test(u) ? 'c' : 'k') + u.match(/\/(\d)\/\d\//)[1];
+  const seq = order.map(kind);
+  const lastCoarseColour = Math.max(seq.lastIndexOf('k0'), seq.lastIndexOf('k1')), firstClouds = seq.findIndex((k) => k[0] === 'c');
+  const firstColour2 = seq.indexOf('k2'), lastCoarseClouds = Math.max(seq.lastIndexOf('c0'), seq.lastIndexOf('c1'));
+  assert.ok(firstClouds > 0 && firstColour2 > 0, seq.join(' '));
+  // The far side's level-0 colour (the mean colour) may come later; the near coarse colour comes first, then the clouds.
+  assert.ok(seq.indexOf('k1') < firstClouds && lastCoarseClouds < firstColour2 + 8, `colour 0-1, then clouds 0-1, then colour 2: ${seq.join(' ')}`);
+  assert.ok(lastCoarseColour >= 0);
+  s.dispose();
+  // The clouds' program hazes them (atmAerial in the cloud frame) and draws nothing where there is no cloud.
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const F = SH.CLOUD_FRAGMENT, V = SH.CLOUD_VERTEX;
+  assert.ok(V.includes('vCloud = p;') && F.includes('uniform float uAtmOn;') &&
+    F.includes('vec3 col = c > 0.0 ? atmAerial(cloudShade(vMu0), normalize(vCloud * inv), uEyeBody * inv, uSunBody) : vec3(0.0);') &&
+    F.includes('outColour = vec4(col, c);'));
+  // layers/bodies.js binds the air for the clouds in the cloud frame (bindAir with the drifted rotation).
+  const src = (await import('node:fs')).readFileSync(new URL('../js/universe/layers/bodies.js', import.meta.url), 'utf8');
+  assert.ok(/bindAir\(u, id, fs, at, aM, mc, d\);/.test(src));
 });
 
 // ------------------------------------------------------------- summary ---

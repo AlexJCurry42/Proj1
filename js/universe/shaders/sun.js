@@ -46,10 +46,11 @@ void main() {
 /**
  * The photosphere's fragment program.
  * @param {{limbN: number, gamma: number, granulation: {mean: number, std: number, fadeFromPx: number, fadeToPx: number,
- *          octaveScale: number, octaveGain: number, limbContrast: number, drift: number, lane: number}, discFade: readonly number[]}} k
+ *          octaveScale: number, octaveGain: number, limbContrast: number, drift: number, lane: number}, discFade: readonly number[],
+ *          profileN?: number}} k
  */
 export function sunDiscFragment(k) {
-  const g = k.granulation, last = k.limbN - 1;
+  const g = k.granulation, last = k.limbN - 1, pn = k.profileN ?? 33;
   return `${FRAGMENT_HEAD}
 in vec3 vBody;
 in vec3 vToEye;
@@ -68,13 +69,20 @@ uniform vec3 uDiscObs;      // toward its observer at its date, Sun frame
 uniform vec3 uDiscEx;       // the picture's right, Sun frame
 uniform vec3 uDiscEy;       // the picture's up (solar north projected), Sun frame
 uniform vec4 uDiscUv;       // the disc's centre (u, v) and radius (u, v) in the picture
-uniform float uDiscCentreLod;  // the mip level that averages the disc's central part
+uniform float uDiscCentreLod;  // the mip level that averages the disc's central part (the fallback below)
+uniform float uDiscProfileOn;  // 1: the picture's own centre-to-limb profile is given (sun.js discLimbProfile)
+uniform float uDiscProfile[${pn}];  // its quiet Sun's linear luma by limb angle mu = i / ${pn - 1} in the picture
 out vec4 outColour;
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 vec3 limbAt(float mu) {
   float x = clamp(mu, 0.0, 1.0) * ${f(last)};
   int i = min(int(x), ${last - 1});
   return mix(uLimb[i], uLimb[i + 1], x - float(i));
+}
+float discProfile(float mu) {   // sun.js profileAt
+  float x = clamp(mu, 0.0, 1.0) * ${f(pn - 1)};
+  int i = min(int(x), ${pn - 2});
+  return mix(uDiscProfile[i], uDiscProfile[i + 1], x - float(i));
 }
 float sunHash(vec3 p) {
   p = fract(p * 0.1031);
@@ -114,14 +122,20 @@ void main() {
   float mu = clamp(-dot(p, d), 0.0, 1.0);
   vec3 lin = limbAt(mu);
   float gain = 1.0;
-  // The real picture: its features' brightness relative to the quiet Sun at the same limb angle in the picture.
+  // The real picture: its features' brightness relative to the quiet Sun at the same limb angle in the picture (sun.js
+  // discRelative): its own measured profile; failing that, its centre times the law (which a non-linear picture misses).
   vec2 xy = vec2(dot(p, uDiscEx), dot(p, uDiscEy));
   vec2 uv = uDiscUv.xy + vec2(xy.x * uDiscUv.z, -xy.y * uDiscUv.w);
   vec3 pic = pow(texture(uDisc, uv).rgb, vec3(${f(k.gamma)}));
-  vec3 mid = pow(textureLod(uDisc, uDiscUv.xy, uDiscCentreLod).rgb, vec3(${f(k.gamma)}));
   float mo = dot(p, uDiscObs);
-  float law = dot(limbAt(mo), LUMA) / dot(uLimb[${last}], LUMA);
-  float rel = clamp(dot(pic, LUMA) / max(dot(mid, LUMA) * law, 1e-4), 0.0, 2.0);
+  float quiet;
+  if (uDiscProfileOn > 0.5) {
+    quiet = discProfile(mo);
+  } else {
+    vec3 mid = pow(textureLod(uDisc, uDiscUv.xy, uDiscCentreLod).rgb, vec3(${f(k.gamma)}));
+    quiet = dot(mid, LUMA) * dot(limbAt(mo), LUMA) / dot(uLimb[${last}], LUMA);
+  }
+  float rel = clamp(dot(pic, LUMA) / max(quiet, 1e-4), 0.0, 2.0);
   gain = mix(1.0, rel, uDiscOn * smoothstep(${f(k.discFade[0])}, ${f(k.discFade[1])}, mo));
   // The granulation: cells uCellsPerA a radius; each octave fades in once its cells span a few pixels.
   vec3 q = p * uCellsPerA;

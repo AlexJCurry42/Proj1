@@ -65,7 +65,7 @@ def test_fit_limb_finds_the_disc_to_a_fraction_of_a_pixel():
     fit = sd.fit_limb(rgb.astype(np.float32).mean(-1))
     # pixel centres at integers: the generator's centre (cx, cy) is in the same coordinates
     assert abs(fit["cx"] - 611.3) < 0.3 and abs(fit["cy"] - 588.7) < 0.3
-    assert abs(fit["r"] - 505.25) < 0.6
+    assert abs(fit["r"] - 505.25) < 0.9     # the limb where the disc meets the sky: under a pixel out on a sharp one
     assert fit["rms_px"] < 0.3 and fit["flattening"] < 0.0005
     prof = sd.limb_profile(rgb.astype(np.float32).mean(-1), fit)
     assert prof["1"] == 1.0
@@ -96,7 +96,7 @@ def test_make_disc_scales_blanks_and_gives_the_apps_shares():
     k = 2048 / 2400
     # shares: the source centre (pixel coordinates) scaled, + 0.5 px, over the width; radius over the width
     assert abs(disc["cx"] - (1201.1 + 0.5) / 2400) < 3e-4 and abs(disc["cy"] - (1190.4 + 0.5) / 2400) < 3e-4
-    assert abs(disc["r"] - 950.0 / 2400) < 3e-4 and abs(measured["disc_px"]["r"] - 950 * k) < 0.8
+    assert abs(disc["r"] - 950.0 / 2400) < 5e-4 and abs(measured["disc_px"]["r"] - 950 * k) < 1.1
     assert out[2048 - 25, 50] < 5                       # the label outside the disc is blanked
     assert out[round(disc["cy"] * 2048), round(disc["cx"] * 2048)] > 200   # the disc's centre stays
     assert measured["limb_darkening"]["0.3"] < 0.7
@@ -221,3 +221,24 @@ def test_probe_lists_analyses_and_respects_refusals():
     assert "[HTTP 429] closest image" in text and "Retry-After 600" in text
     assert sum("helioviewer" in u for u in calls) == 1           # refused once: not asked again
     assert "[HTTP 404] images folder" in text
+
+
+def test_fit_limb_takes_the_limb_where_the_disc_meets_the_sky_in_a_picture_run_down_to_black():
+    """SDO's browse JPEGs are not linear in the Sun's light: the limb-darkened disc runs down to black AT the limb
+    (an offset clipped away). A threshold at 15% of the bright level then lies well inside the limb (the published
+    2025-06-21 picture: 1.2% short); the edge fit finds where the disc meets the sky, to a fraction of a pixel."""
+    n, cx, cy, r = 1200, 611.3, 588.7, 505.25
+    acc = np.zeros((n, n))
+    for oy in (0.25, 0.75):
+        for ox in (0.25, 0.75):
+            yy, xx = np.mgrid[0:n, 0:n]
+            x, y = (xx + ox - 0.5 - cx) / r, (yy + oy - 0.5 - cy) / r
+            mu = np.sqrt(np.clip(1 - x * x - y * y, 0, 1))
+            lin = np.where(x * x + y * y <= 1, 0.4 + 0.6 * mu, 0.0)
+            acc += np.clip((lin - 0.42) / 0.58, 0, 1) / 4      # black from mu = 0.033 (rho = 0.99945) outward
+    grey = np.rint(230 * acc).astype(np.float32)
+    fit = sd.fit_limb(grey)
+    assert abs(fit["r"] - r) < 0.8 and abs(fit["cx"] - cx) < 0.3 and abs(fit["cy"] - cy) < 0.3, fit
+    # The old rule (the outermost crossing of 15% of the bright level) falls short by more than 1% here.
+    row = grey[int(round(cy)), int(round(cx)):]
+    assert np.nonzero(row > 0.15 * np.percentile(grey, 99))[0][-1] < 0.99 * r

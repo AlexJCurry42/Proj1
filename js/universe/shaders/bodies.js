@@ -224,6 +224,30 @@ vec3 picture(vec3 b) {
 /** Light on the night side: none from the Sun, a trace so the limb still reads against the sky. */
 export const NIGHT_LIGHT = 0.03;
 
+/**
+ * The day term's toe, in mu0 (the cosine of the Sun's zenith angle). The globes are lit in display units, so Lambert's
+ * max(mu0, 0) ran down to the night's floor in a straight ramp and met it at a corner, which the eye reads as a
+ * hard-edged dark band just past the terminator (a Mach band) on every globe, with or without air. Over the last
+ * TERMINATOR_TOE of mu0 the light now falls to nothing with zero slope instead (a cubic matching the ramp's value and
+ * slope where it starts): no light past the terminator, nothing changed where mu0 >= TERMINATOR_TOE (about 7 degrees
+ * of Sun). A display choice (illustrative); terminatorDay is the JS twin of the GLSL.
+ */
+export const TERMINATOR_TOE = 0.12;
+/** @param {number} mu0 */
+export function terminatorDay(mu0) {
+  const w = TERMINATOR_TOE;
+  if (mu0 >= w) return mu0;
+  if (mu0 <= 0) return 0;
+  return mu0 * mu0 * (2 * w - mu0) / (w * w);
+}
+const TERMINATOR_CHUNK = `
+float terminatorDay(float mu0) {
+  const float W = ${f(TERMINATOR_TOE)};
+  float x = clamp(mu0, 0.0, W);
+  return mu0 >= W ? mu0 : x * x * (2.0 * W - x) / (W * W);
+}
+`;
+
 export const BODY_FRAGMENT = `${FRAGMENT_HEAD}
 in vec3 vNormal;
 uniform vec3 uTint;      // linear RGB
@@ -247,7 +271,7 @@ in vec3 vSurface;
 in vec3 vToEye;
 out vec4 outColour;
 const float PI = 3.14159265;
-${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}// Sunlight let through the rings to this point of the globe (1 where its ray toward the Sun misses them).
+${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}${TERMINATOR_CHUNK}// Sunlight let through the rings to this point of the globe (1 where its ray toward the Sun misses them).
 float ringShadow() {
   vec3 s = transpose(uBodyRot) * uSunDir;
   float t = -vSurface.z / (abs(s.z) > 1e-5 ? s.z : 1e-5);
@@ -269,7 +293,7 @@ ${GIANT_CHUNK}
 void main() {
   vec3 n = normalize(vNormal);
   float mu0 = dot(n, uSunDir);
-  float day = max(mu0, 0.0);
+  float day = terminatorDay(mu0);
   float mu = 1.0;
   if (uGiant > 0.5) {
     mu = clamp(dot(n, normalize(vToEye)), 0.0, 1.0);
@@ -453,7 +477,7 @@ vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float 
  * under). Every variant carries the atmosphere (shaders/atmosphere.js, ATMOSPHERE_CHUNK), switched per body by
  * uAtmOn: the sunlight through the air on the day term (and the glint), then the haze between the ground and the
  * eye (atmAerial) last. Clouds (BODIES-PLAN 9) are one more channel here and one more name in bodystream.js
- * EXTRA_CHANNELS; they are drawn on their own over the globe (CLOUD_*, below), not hazed by atmAerial yet.
+ * EXTRA_CHANNELS; they are drawn on their own over the globe (CLOUD_*, below), hazed there by the same atmAerial.
  * holes: a map with unimaged areas (the index's unimaged_fraction): in a tile that has some (uHoles), its black texels
  * (brightest channel <= UNIMAGED_MAX) are drawn as uHoleGrey, a neutral dark grey, over a soft edge (a 9-tap mask a few
  * texels wide), then lit like the ground. Nothing is invented on them.
@@ -494,7 +518,7 @@ uniform float uLunar;           // 1: the illustrative airless-body light (the M
 uniform float uHoleGrey;        // the grey an unimaged texel is shown in (bodystream.js UNIMAGED_GREY)
 ` : ''}out vec4 outColour;
 const float PI = 3.14159265;
-${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}
+${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}${TERMINATOR_CHUNK}
 ${relief ? RELIEF_CHUNK : ''}${earthx ? EARTHX_CHUNK : ''}
 vec3 tileColour(sampler2DArray t, vec4 w) {
   return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
@@ -513,7 +537,7 @@ float holeMask(sampler2DArray t, vec4 w) {
 }
 ` : ''}void main() {
 ${bodyFrame ? '' : `  vec3 n = normalize(vNormal);
-  float day = max(dot(n, uSunDir), 0.0);
+  float day = terminatorDay(dot(n, uSunDir));
 `}  // The picture is read in every fragment (derivatives must be taken in uniform control flow).
   vec3 far = uMapped > 0.5 ? picture(normalize(vBody)) : uTint;
   vec3 under = uUnderPicture > 0.5 ? far : tileColour(uUnder, uUnderWin);
@@ -530,8 +554,8 @@ ${relief ? `  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAux
   vec3 nts = uAuxFade > 0.0 ? normalize(mix(ntsUnder, reliefNormalTS(tileColour(uAuxSrc, uAuxWin)), uAuxFade)) : ntsUnder;
   vec3 nB = reliefToBody(d, uFaceRight, nts);     // the writer's frame: N = d (bodyrelief.py)
   float day = uLunar > 0.5 ? reliefLunarLight(nB, dS, uSunBody, toEye)
-    : max(dot(nB, uSunBody), 0.0) * smoothstep(-RELIEF_TERMINATOR_SOFTNESS, RELIEF_TERMINATOR_SOFTNESS, dot(dS, uSunBody));
-` : `  float day = max(dot(dS, uSunBody), 0.0);
+    : terminatorDay(dot(nB, uSunBody)) * smoothstep(-RELIEF_TERMINATOR_SOFTNESS, RELIEF_TERMINATOR_SOFTNESS, dot(dS, uSunBody));
+` : `  float day = terminatorDay(dot(dS, uSunBody));
 `}` : ''}  // The air: sphere space (z over c / a) makes the ground the unit sphere; this point (d where it meets the spheroid) is there.
   vec3 inv = vec3(1.0, 1.0, 1.0 / uShape.z), pS = normalize(normalize(vBody) * inv);
   vec3 sunTint = atmSunlight(pS, uSunBody);
@@ -577,7 +601,7 @@ export const CLOUD_SHADOW_FADE_MU0 = 0.1;
  * @param {number} mu0 @returns {number[]}
  */
 export function cloudShade(mu0) {
-  const day = Math.min(1, Math.max(0, (mu0 - CLOUD_SUNSET_MU0) / (1 - CLOUD_SUNSET_MU0)));
+  const day = terminatorDay(Math.min(1, (mu0 - CLOUD_SUNSET_MU0) / (1 - CLOUD_SUNSET_MU0)));
   const w = smoothstepJs(CLOUD_SUNSET_MU0, CLOUD_WHITE_MU0, mu0);
   const light = NIGHT_LIGHT + (1 - NIGHT_LIGHT) * day;
   return C.twilight.map((t) => (t + (1 - t) * w) * light);
@@ -597,7 +621,9 @@ export const cloudShadowDepth = (cover, mu0) => cover * C.shadow * smoothstepJs(
  *  - uShadow 1, first: each grid point moved from the cloud shell (EARTH_CLOUDS.heightKm up) along the Sun's rays down
  *    to the ground (flat-ground offset heightKm / mu0, mu0 kept above CLOUD_SHADOW_MIN_MU0), so the patch lands where
  *    its shadow falls and reads its own cover there: the ground darkened by cloudShadowDepth;
- *  - uShadow 0: the cloud shell itself, its cover as opacity over the ground, lit by cloudShade.
+ *  - uShadow 0: the cloud shell itself, its cover as opacity over the ground, lit by cloudShade, then seen through the
+ *    air between it and the eye (atmAerial, the ground's own haze; ATMOSPHERE_CHUNK, uniforms by layers/bodies.js
+ *    bindAir in the cloud frame), so clouds fade into the limb's haze like the ground under them.
  * uLift raises both a hair above the ground's facets (half a grid cell's sag at this level, as the skirt's depth).
  */
 export const CLOUD_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
@@ -613,6 +639,7 @@ uniform float uLift;    // a hair above the ground's facets, units of a
 uniform float uShadow;  // 1: the shadow on the ground; 0: the clouds
 out vec2 vPQ;
 out float vMu0;
+out vec3 vCloud;        // the point drawn, cloud frame, units of a (the haze between it and the eye)
 void main() {
   float a = mix(uBounds.x, uBounds.y, aPos.x), b = mix(uBounds.w, uBounds.z, aPos.y);
   vec3 d = normalize(uFace[0] + tan(0.78539816 * a) * uFace[1] + tan(0.78539816 * b) * uFace[2]);
@@ -626,6 +653,7 @@ void main() {
   }
   vPQ = aPos.xy;
   vMu0 = mu0;
+  vCloud = p;
   gl_Position = projectEye(localToEye(uBodyRot * (p - uOrigin)));
 }
 `;
@@ -634,6 +662,10 @@ export const CLOUD_FRAGMENT = `${FRAGMENT_HEAD}
 precision highp sampler2DArray;
 in vec2 vPQ;
 in float vMu0;
+in vec3 vCloud;
+uniform vec3 uShape;            // (1, 1, c / a)
+uniform vec3 uSunBody;          // toward the Sun, CLOUD frame, unit (the haze)
+uniform vec3 uEyeBody;          // the eye, CLOUD frame, units of a (the haze)
 uniform sampler2DArray uSrc;    // the clouds tile (or the ancestor standing in for it)
 uniform sampler2DArray uUnder;  // what it fades in over
 uniform vec4 uSrcWin;           // layer, scale, offsetS, offsetT (bodytiles.js tileUvWindow at the channel's level)
@@ -642,11 +674,11 @@ uniform float uFade;            // 0: nothing loaded; 1: the tile
 uniform float uUnderOn;         // 1: uUnder holds clouds; 0: clear sky under
 uniform float uShadow;          // 1: the shadow pass
 out vec4 outColour;
-const float SUNSET_MU0 = ${f(+CLOUD_SUNSET_MU0.toFixed(6))};
+${ATMOSPHERE_CHUNK}const float SUNSET_MU0 = ${f(+CLOUD_SUNSET_MU0.toFixed(6))};
 const vec3 TWILIGHT = ${v3(C.twilight)};
 float cover(sampler2DArray t, vec4 w) { return texture(t, vec3(w.zw + w.y * vPQ, w.x)).r; }
-vec3 cloudShade(float mu0) {
-  float day = clamp((mu0 - SUNSET_MU0) / (1.0 - SUNSET_MU0), 0.0, 1.0);
+${TERMINATOR_CHUNK}vec3 cloudShade(float mu0) {
+  float day = terminatorDay(min((mu0 - SUNSET_MU0) / (1.0 - SUNSET_MU0), 1.0));
   float w = smoothstep(SUNSET_MU0, ${f(CLOUD_WHITE_MU0)}, mu0);
   return mix(TWILIGHT, vec3(1.0), w) * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day);
 }
@@ -656,7 +688,12 @@ void main() {
   if (uShadow > 0.5) {
     outColour = vec4(0.0, 0.0, 0.0, c * ${f(C.shadow)} * smoothstep(0.0, ${f(CLOUD_SHADOW_FADE_MU0)}, vMu0));
   } else {
-    outColour = vec4(cloudShade(vMu0), c);
+    // The haze between the cloud and the eye (atmAerial, as the ground under it gets): no cloud looks pasted on at the
+    // limb. Taken at the ground below it (8 km is a hair of the air's depth); where there is no cloud (c = 0) nothing
+    // is drawn, so the clear sky's pixels are the ground's alone, as before.
+    vec3 inv = vec3(1.0, 1.0, 1.0 / uShape.z);
+    vec3 col = c > 0.0 ? atmAerial(cloudShade(vMu0), normalize(vCloud * inv), uEyeBody * inv, uSunBody) : vec3(0.0);
+    outColour = vec4(col, c);
   }
 }
 `;

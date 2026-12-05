@@ -1053,6 +1053,8 @@ export function createBodiesLayer(opts = {}) {
     gl.uniformMatrix3fv(u.uBodyRot, false, mc);
     gl.uniform3f(u.uSunCloud, sunC[0], sunC[1], sunC[2]);
     gl.uniform1f(u.uHeight, hA);
+    // The air between the clouds and the eye, in the cloud frame (shaders/bodies.js CLOUD_FRAGMENT: atmAerial).
+    bindAir(u, id, fs, at, aM, mc, d);
     gl.uniform1i(u.uSrc, 0);
     gl.uniform1i(u.uUnder, 1);
     for (const shadow of clouds.shadows ? [1, 0] : [0]) {

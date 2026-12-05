@@ -26,7 +26,8 @@
 //    nearest ancestor that has the channel: its levels may stop coarser than
 //    the colour's) go through the same queue, pool, upload cap and fade,
 //    behind every colour tile: they are asked for after all the frame's colour
-//    (AUX_PRIORITY), uploaded after it, and a colour tile that finds every
+//    (AUX_PRIORITY; but the clouds' coarse levels 0-1 come right after the
+//    colour's levels 0-1, CLOUD_COARSE_PRIORITY), uploaded after it, and a colour tile that finds every
 //    slot drawn takes a data slot (relief falls back to the smooth sphere's
 //    normal, lights and water to none; colour is never held back by them).
 //    Decoded without colour conversion (data, not a picture). setExtras(false)
@@ -118,6 +119,18 @@ export const isExtraKey = (key) => /:[a-z]+\//.test(key);
 export const AUX_PRIORITY = 1e9;
 /** The far side's level-0 colour tiles, for the far colour (meanColour): after the frame's drawn colour, before data. */
 export const MEAN_PRIORITY = 0.9e9;
+/**
+ * The clouds' coarse levels (0 to CLOUD_COARSE_LEVEL) rank right after the colour's coarse levels (0 and 1: priorities
+ * under 2e6) and before the colour's finer ones: on a cold cache a whole Earth had its clouds only after every colour
+ * tile and most night-light tiles (about two minutes on a slow machine), so it showed cloudless first. They are at
+ * most 6 + 24 tiles (the pool's budget is unchanged; a phone's 160 slots keep them). Finer cloud levels stay behind
+ * the colour like every data channel.
+ */
+export const CLOUD_COARSE_LEVEL = 1;
+export const CLOUD_COARSE_PRIORITY = 1.5e6;
+/** A data channel's load priority at level l, `order` ranking it in the frame (near first). @param {string} channel @param {number} l @param {number} order */
+export const extraPriority = (channel, l, order) =>
+  channel === 'clouds' && l <= CLOUD_COARSE_LEVEL ? CLOUD_COARSE_PRIORITY + l * 1e5 + order : AUX_PRIORITY + l * 1e6 + order;
 
 // ---------------------------------------------------------------- slot pool
 
@@ -659,7 +672,7 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         const k = level - l, ax = x >> k, ay = y >> k;
         const key = extraKey(id, channel, l, face, ax, ay);
         const s = pool.slot(key);
-        if (s < 0) { want(id, l, face, ax, ay, AUX_PRIORITY + l * 1e6 + order, channel); continue; }
+        if (s < 0) { want(id, l, face, ax, ay, extraPriority(channel, l, order), channel); continue; }
         pool.touch(key, stamp);
         if (out.src < 0) {
           out.src = s; out.srcLevel = l; out.fade = fadeOf(key);
