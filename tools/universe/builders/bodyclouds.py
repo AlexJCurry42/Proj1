@@ -20,7 +20,9 @@ steps, each said in the notes and counted in index.json (percent of the sphere's
   1. COVER_RULE: bright, colourless pixels are cloud (every true-colour picture alike).
   2. ICE_RULE_SWIR (`ice_masked_percent`): ice and snow are dark at 2.1 um (cyan in 7-2-1), a water cloud is not;
      a place is ice where it looks icy on BOTH days (ice stays, low-sun ice clouds, also cyan, move). The day's Terra
-     cover is multiplied by (1 - ice); over ice the true-colour-only satellites take Terra's value.
+     cover is multiplied by (1 - ice); over ice the true-colour-only satellites take Terra's value. Only inside the
+     ICE ZONE (ICE_ZONE_RULE, `ice_zone_percent`): snow-white land on the Blue Marble colour map, and poleward of
+     62-67 N and 55-60 S; elsewhere high ice clouds (cyan in 7-2-1 too) stay clouds.
   3. GLINT_RULE (`glint_zone_percent`, `combined_changed_percent`): Terra's picture, except where it is brighter
      than the others over about 3 degrees (a sun-glint band; moving clouds average out on that scale), where the
      per-place lower median of the three is taken (glint lies elsewhere in each picture); poleward of 55-65 degrees
@@ -165,11 +167,26 @@ ICE_V, ICE_S = 0.75, 0.12
 # sample table and its Antarctic picture.
 ICE_DIFF = (0.10, 0.22)
 ICE_BRIGHT = (0.40, 0.60)
+# WHERE the ice test may act (trial 2 of 5 Dec 2026: high ice clouds, cirrus and storm tops, are cyan in 7-2-1 like
+# snow, and big cloud systems sit in the same place two days running: with the test everywhere 30% of the sphere was
+# "ice"). The ice zone: land the Blue Marble colour map shows snow-white (ICE_V, ICE_S; smoothed over about 0.7
+# degrees), and poleward of a ramp in each hemisphere for sea ice and seasonal snow. The ramps are set for the
+# September date from the trial's zonal table of two-day-icy pixels (TO VERIFY there): Antarctic sea ice reaches
+# about 55-60 S in September, Arctic sea ice lies north of about 70 N. Outside the zone the test is off: ice clouds
+# stay clouds. Inside it an ice cloud that stays two days is removed as surface ice (a known loss, said).
+ICE_LAT_NORTH = (62.0, 67.0)     # zone 0 at 62 N rising to 1 at 67 N
+ICE_LAT_SOUTH = (55.0, 60.0)     # zone 0 at 55 S rising to 1 at 60 S
+ICE_ZONE_RULE = ("the ice test acts only where surface ice can be: land the Blue Marble colour map shows snow-white "
+                 "(V >= 0.75, S <= 0.12, smoothed over about 0.7 degrees), and poleward of a ramp from 62 to 67 N and "
+                 "from 55 to 60 S (sea ice and seasonal snow in September); elsewhere ice clouds stay clouds; inside "
+                 "the zone a cloud of ice crystals that stays two days is removed as surface ice, and the cover there "
+                 "is less certain")
 ICE_RULE_SWIR = ("snow and ice told from cloud by MODIS Terra's bands 7-2-1 pictures of the day and the day before "
                  "(ice is dark at 2.1 um, a water cloud is not): with r and b a pixel's red (2.1 um) and blue (0.65 um) "
                  "over 255, icy = ramp(b - r from 0.10 to 0.22) x ramp(b from 0.40 to 0.60); ice = the lower of the "
                  "two days' icy (ice stays, clouds move; the day before's as its largest over 3 x 3 pixels); Terra's "
-                 "cover is multiplied by (1 - ice); over ice the true-colour-only pictures take Terra's value")
+                 "cover is multiplied by (1 - ice); over ice the true-colour-only pictures take Terra's value; "
+                 "only inside the ice zone (ice_zone_rule)")
 # Glint: Terra is compared with the other pictures over about 3 degrees; where it is brighter by GLINT_DIFF on that
 # scale (a glint band is hundreds of km wide; moving clouds average out), the per-place lower median of all the
 # pictures is taken instead of Terra's. Poleward of POLAR_LAT the pictures are averaged instead (no glint there; their
@@ -501,6 +518,19 @@ def ice_score(swir: np.ndarray, swir_previous: np.ndarray | None = None) -> np.n
     return np.where(seen_day & seen_prev, np.minimum(day, prev), np.where(seen_day, day, prev)).astype(np.float32)
 
 
+def ice_zone(shape: tuple[int, int], colour: np.ndarray | None = None) -> np.ndarray:
+    """float32 (H, W) 0..1: where surface ice can be (ICE_ZONE_RULE): the larger of the polar ramps and, given the
+    colour map, its snow-white land (ice_mask) smoothed over about 0.7 degrees."""
+    h, w = shape
+    lat = (90 - (np.arange(h) + 0.5) / h * 180)[:, None]
+    zone = np.maximum(_ramp(lat, *ICE_LAT_NORTH), _ramp(-lat, *ICE_LAT_SOUTH)).astype(np.float32)
+    zone = np.broadcast_to(zone, shape).copy()
+    if colour is not None:
+        land = ice_mask(colour, shape)
+        zone = np.maximum(zone, blur_masked(land.astype(np.float32), np.ones(shape, bool), deg=0.7))
+    return zone
+
+
 def lower_median(values: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     """(per pixel the lower median of the finite values: the middle of three, the lower of two, the one of one,
     NaN of none; how many were finite). values: float32 (H, W) arrays, NaN = not seen."""
@@ -705,8 +735,11 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
     terra = cover_from_truecolour(day)
     terra[gap_day] = np.nan
     # 1. snow and ice
+    zone = None
     if swir is not None:
-        ice = ice_score(swir, swir_previous)
+        zone = ice_zone(shape, colour)
+        two_day = ice_score(swir, swir_previous)
+        ice = two_day * zone
         known = ~nodata(swir) if swir_previous is None else ~(nodata(swir) & nodata(swir_previous))
         surface = pyramid_fill(ice, ~known) if (~known).any() and known.any() else ice
         ice_rule = ICE_RULE_SWIR
@@ -758,7 +791,7 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
     if previous is not None:
         prev_cover = cover_from_truecolour(previous)
         if swir_previous is not None:
-            prev_cover *= 1.0 - _max3(icy(swir_previous))
+            prev_cover *= 1.0 - _max3(icy(swir_previous)) * (zone if zone is not None else 1.0)
         elif swir is None and colour is not None:
             prev_cover *= 1.0 - ice
         filled = gap & ~nodata(previous)
@@ -781,6 +814,8 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
         "companions": list(names),
         "seen_percent": [round(p, 2) for p in seen_by],
         "ice_masked_percent": round(area_percent(_changed(terra, after_ice)), 2),
+        "ice_zone_percent": round(area_percent(zone >= 0.5), 2) if zone is not None else None,
+        "ice_zone_rule": ICE_ZONE_RULE if zone is not None else None,
         "glint_zone_percent": round(area_percent(glint >= 0.5), 2),
         "combined_changed_percent": round(area_percent(_changed(after_ice, combined)), 2),
         "same_day_filled_percent": round(area_percent(gap_day & (count > 0)), 2),
@@ -794,7 +829,8 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
     }
     out = {}
     if stages:
-        out = {"terra": terra, "ice": ice, "surface": surface, "after_ice": after_ice, "combined": combined,
+        out = {"terra": terra, "ice": ice, "zone": zone, "two_day": two_day if zone is not None else None,
+               "surface": surface, "after_ice": after_ice, "combined": combined,
                "glint": glint, "gap": gap, "filled": filled, "interpolated": interpolated, "fade": fade}
     return cover[:, :, None], info, out
 
@@ -933,7 +969,9 @@ def derived_texts(layer: str, date: str, fill_date: str | None, info: dict) -> t
         what = (f"NASA's {sats[0]} true-colour mosaic of {date} (UTC), each place seen once "
                 f"{GIBS_PASS.get(layer, 'at its pass (to verify)')} local time, not one instant")
     rule = info.get("ice_rule", "")
-    ice = ("snow and ice told apart by MODIS's 2.1 micron band" if rule == ICE_RULE_SWIR else
+    ice = ("snow and ice told apart by MODIS's 2.1 micron band, only in the polar seas and on snow-white land, "
+           "where an ice cloud that stays two days is taken for ice and the cover is less certain"
+           if rule == ICE_RULE_SWIR else
            f"the ice sheets shown clear ({info['ice_masked_percent']:g}%), sea ice and snow elsewhere can read as "
            "cloud" if rule == ICE_RULE else "sea ice and snow can read as cloud")
     snapshot = (f"a composite of one UTC day, {date}: {_and(sats)}, each place seen once by each, not one instant"
@@ -963,7 +1001,8 @@ def fetch_gibs(report, *, layer: str | None = None, date: str | None = None, col
     """(cover (H, W, 1), source, channel extra) from GIBS: the pinned CLOUDS layers and date, or ones given on the
     command line (then "pinned": false: not publishable). Six mosaics: Terra true colour and 7-2-1 of the day and
     the day before, the companions' true colour of the day (derive_clean). Every mosaic sha1 is printed; a pinned
-    one that differs is a warning (GIBS may reprocess), not a failure. `colour` (the colour map) is used only when
+    one that differs is a warning (GIBS may reprocess), not a failure. `colour` (the colour map): its snow-white
+    land joins the ice zone (ICE_ZONE_RULE); it is the whole ice rule (ICE_RULE) only when
     no 7-2-1 layer is set (ICE_RULE)."""
     want_layer, want_date = layer or CLOUDS["layer"], date or CLOUDS["date"]
     comps = tuple(CLOUDS.get("companions", ()) if companions is None else companions)
@@ -1003,7 +1042,7 @@ def fetch_gibs(report, *, layer: str | None = None, date: str | None = None, col
     if same_pin and CLOUDS["mosaic_sha1"] and CLOUDS["mosaic_sha1"] != sha_day:
         log(f"WARNING clouds: the mosaic's sha1 is {sha_day}, the pinned record says {CLOUDS['mosaic_sha1']}: GIBS "
             "has reprocessed this day (or the request changed). Not a failure; look at the contact sheet.")
-    cover, info, _ = derive_clean(day, prev, others, swir, swir_prev, None if ice else colour, names=comps)
+    cover, info, _ = derive_clean(day, prev, others, swir, swir_prev, colour, names=comps)
     del day, prev, others, swir, swir_prev
     report.check("clouds: some of the sphere seen", info["nodata_percent"] < 60, f"no data {info['nodata_percent']}%")
     report.gate()
@@ -1068,7 +1107,7 @@ def local_truecolour(day: Path, previous: Path | None, date: str, colour: np.nda
         return decode_rgba(p.read_bytes()) if p else None
     fill_date = (previous_day(date) if DAY_RE.match(date) else "the previous picture") if previous else None
     cover, info, _ = derive_clean(rgba, read(previous), [read(c) for c in companions], read(swir),
-                                  read(swir_previous), None if swir else colour,
+                                  read(swir_previous), colour,
                                   names=[Path(c).name for c in companions])
     source = {**local_source(day, data, rgba, date), "mosaic_sha1": mosaic_sha1(rgba), "derived": True,
               "accuracy": "A local test picture, cover derived by the rule: not clouds."}
@@ -1324,12 +1363,40 @@ def trial_pictures(date: str, pictures: dict, old: np.ndarray, new: np.ndarray, 
     return names
 
 
+def earth_colour(log=print) -> np.ndarray | None:
+    """The Earth colour map the build uses (bodytiles.py's pinned Commons original, cached), or None if it cannot be
+    had (said; a refusal is not retried)."""
+    try:
+        from tools.universe.builders.nearby.report import Report  # noqa: PLC0415
+        data, _ = bt.fetch_chosen(bt.BODIES["earth"], Report("clouds trial: the Earth colour map", log))
+        return bt.load_picture(data)
+    except Exception as err:  # noqa: BLE001  (the trial goes on with the latitude ice zone only)
+        log(f"  [missing] the Earth colour map: {str(err)[:300]}; the ice zone is the polar ramps only")
+        return None
+
+
+def log_ice_bands(st: dict, log=print) -> None:
+    """By 5-degree latitude band: the share of seen pixels that are icy on both days (before the zone) and the ice
+    zone's value, so the zone's ramps can be set from the data."""
+    two_day, zone = st.get("two_day"), st.get("zone")
+    if two_day is None:
+        return
+    h = two_day.shape[0]
+    lat = 90 - (np.arange(h) + 0.5) / h * 180
+    log("trial ice by 5-degree band (north first): band | two-day icy share of the band (no zone) | ice zone mean")
+    for a in range(90, -90, -5):
+        rows = (lat <= a) & (lat > a - 5)
+        log(f"  {a:+3d} .. {a - 5:+3d} | {float((two_day[rows] > 0.5).mean()):.3f} | {float(zone[rows].mean()):.2f}")
+
+
 def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, opener=None, sleep=time.sleep,
-          companions: tuple | None = None, ice_layer: str | None = None) -> int:
+          companions: tuple | None = None, ice_layer: str | None = None, colour: np.ndarray | None | str = "fetch"
+          ) -> int:
     """A small run of the whole derivation (width x width/2 mosaics, pieces of width/2): the old cover (Terra and
-    the previous day, the v157 rule without its colour-map ice mask) against the new one (derive_clean), numbers
+    the previous day, the v157 rule with its colour-map ice mask) against the new one (derive_clean), numbers
     and pictures in the log (base64 JPEGs under TRIAL_JPEG_MAX). A companion or 7-2-1 layer that does not answer
-    with a PNG is said and left out (a refusal stops the trial)."""
+    with a PNG is said and left out (a refusal stops the trial). colour: the Earth colour map ("fetch": the build's
+    own, from Commons via bodytiles.py; None: none)."""
     comps = tuple(CLOUDS["companions"] if companions is None else companions)
     ice = CLOUDS["ice_layer"] if ice_layer is None else ice_layer
 
@@ -1347,6 +1414,8 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
 
     prev_date = previous_day(date)
     day, prev = get(layer, date), get(layer, prev_date)
+    if isinstance(colour, str):
+        colour = earth_colour(log)
     swir = optional(ice, date) if ice else None
     swir_prev = optional(ice, prev_date) if swir is not None else None
     got = [(c, optional(c, date)) for c in comps]
@@ -1359,9 +1428,9 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
             log(f"  {what}: {mosaic_sha1(m)}; no data {area_percent(~seen):.1f}% of the sphere" +
                 ("" if "Bands721" in what else
                  f", cover where seen {100 * area_mean(cover_from_truecolour(m), seen):.1f}%"))
-    old, old_info = derive_cover(day, prev, None)
+    old, old_info = derive_cover(day, prev, colour)
     old = old[..., 0]
-    new, info, st = derive_clean(day, prev, [m for _, m in got], swir, swir_prev, None,
+    new, info, st = derive_clean(day, prev, [m for _, m in got], swir, swir_prev, colour,
                                  names=[c for c, _ in got], stages=True)
     new = new[..., 0]
     log("trial steps (percent of the sphere's area; 'changed' = cover moved by more than "
@@ -1372,7 +1441,9 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
         f"the others {info['same_day_filled_percent']}%\n"
         f"  3 previous day: filled {info['filled_percent']}%\n"
         f"  4 gaps: interpolated {info['interpolated_percent']}%, left clear {info['nodata_percent']}%\n"
-        f"  old (v157 rule, no ice mask): no data {old_info['nodata_percent']}%, filled {old_info['filled_percent']}%")
+        f"  ice zone {info['ice_zone_percent']}% of the sphere\n"
+        f"  old (v157 rule{', colour-map ice mask' if colour is not None else ', no ice mask'}): no data "
+        f"{old_info['nodata_percent']}%, filled {old_info['filled_percent']}%")
     old_bands, new_bands = band_means(old), band_means(new)
     log("trial mean cover by latitude band (area-weighted, unseen counted clear as the app shows it): old -> new")
     for (a, b), o, n in zip(LAT_BANDS, old_bands, new_bands):
@@ -1394,9 +1465,10 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
     log(f"trial size proxy: the cover as one 8-bit PNG at {width} x {width // 2}: old {po:,} bytes, new {pn:,} "
         f"bytes (x {pn / max(po, 1):.3f}); the cap {CLOUDS_MAX_BYTES:,}")
     log_samples(day, swir, swir_prev, old, new, st, log)
+    log_ice_bands(st, log)
     pictures = {"terra": day, "swir": swir, "companions": [m for _, m in got], "companion_names": [c for c, _ in got]}
     trial_pictures(date, pictures, old, new, st, log)
-    log(f"trial info: {json.dumps({k: v for k, v in info.items() if k != 'ice_rule'})}")
+    log(f"trial info: {json.dumps({k: v for k, v in info.items() if k not in ('ice_rule', 'ice_zone_rule')})}")
     return 0
 
 

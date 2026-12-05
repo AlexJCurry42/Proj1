@@ -453,7 +453,8 @@ def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
     import base64
     monkeypatch.setenv("UNIVERSE_CACHE", str(tmp_path / "cache"))
     calls, lines = [], []
-    assert bc.trial(DAY, width=1024, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None) == 0
+    assert bc.trial(DAY, width=1024, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None,
+                    colour=colour_map()) == 0
     assert len(calls) == 12                            # 6 pictures of 2 pieces
     text = "\n".join(lines)
     names = [line.split()[1] for line in lines if line.startswith("BEGIN-BASE64 ")]
@@ -468,16 +469,18 @@ def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
     for words in ("1 ice: Terra's cover lowered on", "2 3 pictures: glint zone", "3 previous day: filled",
                   "4 gaps: interpolated", "trial GLOBAL mean cover: old", "measured, not tuned", "+60 .. +30",
                   "trial size proxy", f"{B721} {DAY}: ", f"{NOAA20} {DAY}: ", "trial size estimate: the channel's",
-                  "about", "trial pixels", "Ross Sea ice", "glint zone"):
+                  "about", "trial pixels", "Ross Sea ice", "glint zone", "ice zone", "colour-map ice mask",
+                  "trial ice by 5-degree band", "+70 .. +65"):
         assert words in text, words
     # a companion layer that does not exist: said, left out, the trial goes on; a refusal stops it
     lines.clear()
-    assert bc.trial(DAY, width=512, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None,
+    assert bc.trial(DAY, width=512, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None, colour=None,
                     companions=(AQUA, "VIIRS_NOPE_CorrectedReflectance_TrueColor")) == 0
     assert any(line.startswith("  [missing] VIIRS_NOPE") for line in lines)
     assert any("2 2 pictures: glint zone" in line for line in lines)
     with pytest.raises(bc.Refused):
-        bc.trial("2025-01-02", width=512, log=lambda *_: None, opener=fake_gibs([], 429), sleep=lambda s: None)
+        bc.trial("2025-01-02", width=512, log=lambda *_: None, opener=fake_gibs([], 429), sleep=lambda s: None,
+                 colour=None)
     # the command line: names checked, 'none' for none
     with pytest.raises(SystemExit):
         bc.main(["--trial", "--companions", "A;B"])
@@ -663,3 +666,35 @@ def test_the_build_smooths_only_when_over_the_cap_and_says_so(tmp_path, monkeypa
     box = bc.box_smooth(np.eye(5, 8, dtype=np.float32), 1)
     assert box[2, 2] == pytest.approx(3 / 9) and box[0, 7] > 0 and box[0, 5] == 0   # wraps in longitude
     assert bc.box_smooth(box, 0) is box
+
+
+def test_the_ice_zone_is_polar_seas_and_snow_white_land():
+    colour = np.zeros((180, 360, 3), np.uint8)
+    colour[...] = (20, 60, 20)
+    colour[60:70, 260:270] = (245, 245, 245)                  # a snow-white mountain at 20..30 N, 80..90 E
+    z = bc.ice_zone((360, 720), colour)
+    lat = 90 - (np.arange(360) + 0.5) / 2
+    row = lambda la: int(np.argmin(np.abs(lat - la)))         # noqa: E731
+    assert z[row(40), 0] == 0 and z[row(-45), 0] == 0 and z[row(0), 0] == 0
+    assert z[row(70), 0] == 1 and z[row(-65), 0] == 1
+    assert 0 < z[row(64.5), 0] < 1 and 0 < z[row(-57.5), 0] < 1          # ramps, no hard latitude edge
+    assert z[row(25), 2 * 265] > 0.9 and z[row(25), 2 * 200] == 0        # the white mountain, not its plain
+    assert np.abs(np.diff(z[:, 0])).max() < 0.15
+
+
+def test_a_cyan_ice_cloud_at_low_latitude_stays_cloud():
+    # trial 2's open S Pacific (-25, -130): a high ice cloud cyan in 7-2-1 on both days (171, 220, 216) was removed
+    # as ice when the test ran everywhere; outside the ice zone it must stay cloud
+    lon, lat = _grid(720, 360)
+    terra, swir, swir_prev = _rgba(), _rgba(fill=(5, 5, 20)), _rgba(fill=(5, 5, 20))
+    deck = _sep(lon, lat, -130, -25) <= 6
+    terra[deck] = (*WHITE, 255)
+    swir[deck] = swir_prev[deck] = (171, 220, 216, 255)
+    sea_ice = lat < -65
+    terra[sea_ice] = (250, 250, 250, 255)
+    swir[sea_ice] = swir_prev[sea_ice] = (*CYAN, 255)
+    cover, info, st = bc.derive_clean(terra, None, (), swir, swir_prev, stages=True)
+    assert _at(cover, -130, -25) == 1.0 and st["two_day"][int((90 + 25) * 2), int((180 - 130) * 2)] > 0.5
+    assert _at(cover, 0, -75) == 0.0                                       # the sea ice in the zone: ice
+    assert info["ice_masked_percent"] == pytest.approx(_zone(-65, -90), abs=0.3)
+    assert info["ice_zone_percent"] == pytest.approx(_zone(-57.5, -90) + _zone(64.5, 90), abs=0.3)
