@@ -1,0 +1,87 @@
+{
+ "format": "tiles1",
+ "body": "mercury",
+ "frame": "body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 3,
+ "simulated": false,
+ "source": {
+  "title": "File:Mercury MESSENGER MDIS Basemap MD3Color Mosaic Global 32ppd.jpg",
+  "url": "https://commons.wikimedia.org/wiki/File:Mercury_MESSENGER_MDIS_Basemap_MD3Color_Mosaic_Global_32ppd.jpg",
+  "sha1": "34249edb0730b05b6d8b6629e766523790dcdf01",
+  "bytes": 17351889,
+  "commons_licence": "Public domain",
+  "license": "U.S. Government work (NASA/JPL/USGS); public domain, credit requested. Wikimedia Commons states 'Public domain' (checked per file by the build)",
+  "credit_id": "nasa_messenger_mdis",
+  "credit": {
+   "short": "NASA/JHUAPL/CIW (MESSENGER)",
+   "text": "Mercury: NASA/Johns Hopkins University Applied Physics Laboratory/Carnegie Institution of Washington, MESSENGER MDIS global mosaic, via Wikimedia Commons.",
+   "url": "https://commons.wikimedia.org/wiki/File:Mercury_MESSENGER_MDIS_Basemap_MD3Color_Mosaic_Global_32ppd.jpg"
+  },
+  "accuracy": "A global mosaic from MESSENGER's cameras (2011-2015). Not what an eye would see: the 1000, 750 and 430 nm filters are shown as red, green and blue.",
+  "pinned": true,
+  "longitude": "east_centre_0",
+  "latitude": "planetocentric",
+  "size": "11520 x 5760",
+  "unimaged_percent": 0.09
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////",
+    "2": "////////////////",
+    "3": "////////////////////////////////////////////////////////////////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24,
+    "2": 96,
+    "3": 384
+   },
+   "bytes": {
+    "0": 105569,
+    "1": 425974,
+    "2": 1722235,
+    "3": 6672469
+   },
+   "simulated_fraction": null,
+   "unimaged_fraction": {
+    "0": "AAAAAAAB",
+    "1": "AAAAAAAAAAAAAAAAAAAAAAAAAAABAQEB",
+    "2": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEAAAACAAAAAAAAAAAAAAMEAAAEBAAAAAAA",
+    "3": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUEAAAAAAAAAgYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALDwEAAAAAAg0PAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   }
+  }
+ },
+ "coverage": {
+  "note": "global (MESSENGER orbital mapping)",
+  "unimaged_percent": 0.09,
+  "unimaged_rule": "black (brightest channel <= 6), in 8 x 8 px blocks at least 90% such pixels; left as in the source (not painted)",
+  "longitude_source": "east_centre_0",
+  "latitude_source": "planetocentric",
+  "budget_bytes": 25000000
+ },
+ "tiles_sha256": "4037faf01b0580a687cd243bb582231e35e2bd5d488e0e9a6fb94736e666937a"
+}

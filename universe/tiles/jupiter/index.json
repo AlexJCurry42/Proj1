@@ -1,0 +1,74 @@
+{
+ "format": "tiles1",
+ "body": "jupiter",
+ "frame": "body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 1,
+ "simulated": false,
+ "source": {
+  "title": "File:Jupiter Cylindrical Map - Dec 2000 PIA07782.jpg",
+  "url": "https://commons.wikimedia.org/wiki/File:Jupiter_Cylindrical_Map_-_Dec_2000_PIA07782.jpg",
+  "sha1": "81d416672607ca508f8c9598a597427238da426f",
+  "bytes": 441285,
+  "commons_licence": "Public domain",
+  "license": "U.S. Government work (NASA/JPL/USGS); public domain, credit requested. Wikimedia Commons states 'Public domain' (checked per file by the build)",
+  "credit_id": "nasa_cassini_jupiter_pia07782",
+  "credit": {
+   "short": "NASA/JPL/SSI (Cassini)",
+   "text": "Jupiter: NASA/JPL/Space Science Institute, Cassini Imaging Science Subsystem cylindrical map of December 2000 (PIA07782), via Wikimedia Commons.",
+   "url": "https://commons.wikimedia.org/wiki/File:Jupiter_Cylindrical_Map_-_Dec_2000_PIA07782.jpg"
+  },
+  "accuracy": "Cassini's cloud map of December 2000, made during its flyby; Jupiter's clouds change within days, and the map turns with System III, not with any cloud band. The source does not state its latitude convention: cloud bands may sit up to about 2 degrees from their true latitude.",
+  "pinned": true,
+  "longitude": "west_centre_0",
+  "latitude": "planetographic",
+  "size": "3601 x 1801",
+  "unimaged_percent": 0.0
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 70079,
+    "1": 218198
+   },
+   "simulated_fraction": null,
+   "unimaged_fraction": null
+  }
+ },
+ "coverage": {
+  "note": "global; the poles are coarse",
+  "unimaged_percent": 0.0,
+  "unimaged_rule": "black (brightest channel <= 6), in 8 x 8 px blocks at least 90% such pixels; left as in the source (not painted)",
+  "longitude_source": "west_centre_0",
+  "latitude_source": "planetographic",
+  "budget_bytes": 6000000
+ },
+ "tiles_sha256": "c133984aa5209ec728b0dc343ce2a27289c5373b87bd8736a3676589692bfe18"
+}
