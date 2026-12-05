@@ -5230,6 +5230,46 @@ await scenario('universe map: Saturn\'s rings: in its equator plane, lit and tra
   let rows = 0;
   for (let y = Math.round(ea.y) - 40; y <= Math.round(ea.y) + 40; y++) if (sumAt(edge, { x: ea.x, y }) > 30) rows++;
   assert(rows >= 1 && rows <= 8, `nearly edge-on the rings are a line: ${rows} px tall at the ansa`);
+  // Second pass. 4. As bright as the globe: the lit B ring's ansa against the lit globe in the same frame (version 1: about half).
+  console.log(`      rings: B ansa ${ansaB}, lit globe ${far[1]}, C under ${cUnder}, B under ${bUnder}`);
+  assert(ansaB > 0.75 * far[1], `the lit B ring (${ansaB}) reads about as bright as the lit globe (${far[1]})`);
+  // 5. Ringlets: across the B ring at its ansa the brightness rises and falls (version 1: one flat band).
+  let turns = 0, prevV = null, prevS = 0;
+  for (let r = 1.56; r <= 1.94; r += 0.004) {
+    const v = sumAt(lit, await P(r, -30));
+    if (prevV !== null && Math.abs(v - prevV) >= 3) { const sg = Math.sign(v - prevV); if (prevS && sg !== prevS) turns++; prevS = sg; }
+    prevV = v;
+  }
+  assert(turns >= 6, `the B ring has ringlets: ${turns} turns in brightness across it`);
+  // 6. The rings' shadow on the globe: from 20 degrees below the rings, globe points south of the rings whose way to
+  // the Sun crosses the B ring are dark beside ones whose way crosses the Cassini Division (both uncovered by the rings).
+  const sv = m.view(-20, 40, Math.log10(3.6 * A));
+  await m.set(sv);
+  const withR = await m.read(), noR = await m.read(true);
+  const rot = m.g.rot, toB = (v) => [0, 1, 2].map((i) => rot[3 * i] * v[0] + rot[3 * i + 1] * v[1] + rot[3 * i + 2] * v[2]);
+  const toW = (v) => [0, 1, 2].map((i) => rot[i] * v[0] + rot[3 + i] * v[1] + rot[6 + i] * v[2]);
+  const sb = toB(unit(sub(m.g.sun, m.g.sat))), eyeDir = [0, 1, 2].map((k) => Math.cos(sv.pitch) * (k === 0 ? Math.cos(sv.yaw) : k === 1 ? Math.sin(sv.yaw) : 0) + (k === 2 ? Math.sin(sv.pitch) : 0));
+  const eb = toB(eyeDir), q = 54364 / 60268;
+  const globeAt = (rCross, phiOff) => {
+    const phi = Math.atan2(eb[1], eb[0]) + phiOff;
+    for (let lat = -0.001; lat > -1.5; lat -= 0.0005) {
+      const pt = [Math.cos(lat) * Math.cos(phi), Math.cos(lat) * Math.sin(phi), q * Math.sin(lat)], t = -pt[2] / sb[2];
+      if (Math.hypot(pt[0] + t * sb[0], pt[1] + t * sb[1]) >= rCross) return pt;
+    }
+    return null;
+  };
+  let pairs = 0;
+  for (const off of [-0.6, -0.4, -0.2, 0, 0.2]) {
+    const pB = globeAt(1.65, off), pC = globeAt((117580 + 122170) / 2 / 60268 + 0.01, off);
+    if (!pB || !pC) continue;
+    const xB = await m.onPage(m.g.sat.map((x, k) => x + A * toW(pB)[k])), xC = await m.onPage(m.g.sat.map((x, k) => x + A * toW(pC)[k]));
+    const [b1, b0, c1, c0] = [sumAt(withR, xB), sumAt(noR, xB), sumAt(withR, xC), sumAt(noR, xC)];
+    if (Math.abs(b1 - b0) > 4 || Math.abs(c1 - c0) > 4 || c0 < 60) continue;   // covered by the rings in front, or unlit
+    console.log(`      ring shadow at offset ${off}: under B ${b0}, under the Cassini Division ${c0}`);
+    assert(b0 < 0.45 * c0, `the B ring's shadow on the globe (${b0}) is dark beside the Cassini Division's (${c0})`);
+    pairs++;
+  }
+  assert(pairs >= 1, 'at least one pair of globe points under the rings\' shadow was in view');
   assert(m.page.__errors.length === 0, `page errors: ${m.page.__errors.join('; ')}`);
   await m.ctx.close();
 
@@ -5240,7 +5280,11 @@ await scenario('universe map: Saturn\'s rings: in its equator plane, lit and tra
     await mkdir(shots, { recursive: true });
     const p = await open({ width: 1280, height: 800 }, 2);
     const close = p.view(35, 95, Math.log10(2.4 * A), p.at(1.8, 150));
-    const views = { lit: p.view(30, 60, Math.log10(6 * A)), unlit: p.view(-30, 60, Math.log10(6 * A)), edge: p.view(2, 45, Math.log10(6 * A)), close };
+    const views = { lit: p.view(30, 60, Math.log10(6 * A)), unlit: p.view(-30, 60, Math.log10(6 * A)), edge: p.view(2, 45, Math.log10(6 * A)), close,
+      // Skimming the ring plane close up (2,000 km above the A ring), and the rings' shadow on the globe.
+      skim: p.view(3, 100, Math.log10(0.6 * A), p.at(2.0, 150)), shadow: p.view(10, 80, Math.log10(3.6 * A)),
+      // Close: 2,400 km from the A ring, 6 degrees above it (the simulated clumps show as streaks along the orbit).
+      near: p.view(6, 100, Math.log10(0.04 * A), p.at(2.15, 150)) };
     for (const [name, v] of Object.entries(views)) {
       if (only.length && !only.includes(name)) continue;
       await p.set(v);

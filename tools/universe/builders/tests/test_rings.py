@@ -78,6 +78,13 @@ def test_build_writes_profile_preview_and_json(tmp_path):
     assert tex(B["dInner"] + 1000)[3] == 0 and meta["texels_without_data"] > 0
     assert meta["colour_illustrative"] is True and meta["simulated"] is False
     assert Image.open(tmp_path / "saturn_rings_preview.png").size[0] == rings.WIDTH // 4
+    # Colour by region (illustrative): the C ring and Cassini Division grey, the B ring tan.
+    sat = lambda px: (int(px[:3].max()) - int(px[:3].min())) / int(px[:3].max())  # noqa: E731
+    assert sat(tex((B["cInner"] + B["cOuter"]) / 2)) < 0.1 and sat(tex((B["cassiniInner"] + B["cassiniOuter"]) / 2)) < 0.1
+    assert sat(tex((B["bInner"] + B["bOuter"]) / 2)) > 0.25
+    entry = meta["meta_image_entry"]["saturn_rings_profile.png"]
+    assert entry["layer"] == "saturn_rings" and entry["simulated"] is False and entry["format"] == meta["format"]
+    assert entry["inner_km"] == inner and entry["outer_km"] == outer and entry["width"] == rings.WIDTH
 
 
 def test_texel_is_mean_transmission():
@@ -108,6 +115,10 @@ Cassini Division 117,580 - 122,170  4,700
 A         122,170 - 136,775     14,600
 Encke Gap      133,589            325
 F         140,180 (center)    30 - 500
+Colombo Gap    77,870             150
+Maxwell Gap    87,491             270
+Huygens Gap   117,680          285 - 440
+Keeler Gap    136,505              35
 </pre></body></html>"""
 
 

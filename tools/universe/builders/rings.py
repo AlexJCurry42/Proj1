@@ -14,10 +14,13 @@ hosts):
      edge), each texel the mean transmission exp(-tau) of the samples inside it (a box filter, so no
      narrow feature is lost or aliased), depths above the measurement's threshold held at the
      threshold and counted;
-  4. writes out/rings/saturn_rings_profile.png (RING_PROFILE_FORMAT: one row of RGBA8, rgb a flat
-     colour that is ILLUSTRATIVE (an occultation measures no colour) and a = 1 - exp(-tau)),
+  4. writes out/rings/saturn_rings_profile.png (RING_PROFILE_FORMAT: one row of RGBA8, rgb a colour by
+     region that is ILLUSTRATIVE (an occultation measures no colour: C ring and Cassini Division grey, B
+     and A tan, the same as rings.js's built-in profile) and a = 1 - exp(-tau)),
      out/rings/saturn_rings_preview.png (tau against radius, the rings.js boundaries marked) and
-     out/rings/saturn_rings_profile.json (source, product id, sha256 of what was fetched, statistics).
+     out/rings/saturn_rings_profile.json (source, product id, sha256 of what was fetched, statistics, and
+     the meta.json "images" entry to publish it with: layer rings.js RINGS_PROFILE_LAYER, whose layer
+     checks the format, range and `simulated: false` before it replaces the built-in profile).
 
 Nothing is published and meta.json is not touched.
 
@@ -33,8 +36,8 @@ path below follows the volume's documented layout; it has not been fetched from 
   python tools/universe/builders/rings.py --from-file x.TAB --label x.LBL
   python tools/universe/builders/rings.py --check-boundaries      # rings.js's radii against NSSDC
 
---check-boundaries compares every radius in rings.js RING_BOUNDARIES_KM with the NSSDC Saturnian Rings
-Fact Sheet (https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html): each must appear on the
+--check-boundaries compares every radius in rings.js RING_BOUNDARIES_KM (the named gaps too: Colombo,
+Maxwell, Huygens, Keeler are TO VERIFY) with the NSSDC Saturnian Rings Fact Sheet (https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html): each must appear on the
 row of its ring. A server that refuses (HTTP 403, 429, 503) is respected: no retry, exit status 3.
 """
 
@@ -61,8 +64,17 @@ DEFAULT_URL = ("https://pds-rings.seti.org/holdings/volumes/CORS_8xxx/CORS_8001/
 NSSDC_URL = "https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html"
 USER_AGENT = "planetarium-universe-builder/1 (static open-data pipeline on GitHub Actions)"
 WIDTH = 4096
-# ILLUSTRATIVE: an occultation measures no colour; one flat linear colour, said so in the json.
+# ILLUSTRATIVE: an occultation measures no colour; a linear colour per region (rings.js ILLUSTRATIVE_PROFILE's),
+# said so in the json. Region -> (inner key, outer key, colour); anything outside them is COLOUR.
 COLOUR = (0.80, 0.74, 0.64)
+REGION_COLOURS = (
+    ("dInner", "dOuter", (0.46, 0.45, 0.44)),
+    ("cInner", "cOuter", (0.50, 0.49, 0.48)),
+    ("bInner", "bOuter", (0.93, 0.80, 0.60)),
+    ("cassiniInner", "cassiniOuter", (0.56, 0.55, 0.54)),
+    ("aInner", "aOuter", (0.86, 0.76, 0.61)),
+)
+LAYER = "saturn_rings"   # rings.js RINGS_PROFILE_LAYER
 REFUSED = frozenset({403, 429, 503})
 
 
@@ -184,11 +196,21 @@ def resample(r: np.ndarray, tau: np.ndarray, threshold: np.ndarray | None, inner
     return mean, saturated, int((count == 0).sum())
 
 
-def texels(mean_trans: np.ndarray) -> np.ndarray:
+def region_colours(b: dict[str, float], inner: float, outer: float, width: int) -> np.ndarray:
+    """(width, 3) linear colour per texel centre: REGION_COLOURS by rings.js's boundaries (ILLUSTRATIVE)."""
+    r = inner + (np.arange(width) + 0.5) / width * (outer - inner)
+    out = np.tile(np.array(COLOUR), (width, 1))
+    for lo, hi, colour in REGION_COLOURS:
+        out[(r >= b[lo]) & (r < b[hi])] = colour
+    return out
+
+
+def texels(mean_trans: np.ndarray, colours: np.ndarray | None = None) -> np.ndarray:
     """RGBA8 rows (1 x width): the illustrative colour and a = 1 - transmission (0 where nothing was measured)."""
     a = np.where(np.isnan(mean_trans), 0.0, 1.0 - mean_trans)
     out = np.zeros((1, mean_trans.size, 4), dtype=np.uint8)
-    out[0, :, :3] = np.round(np.array(COLOUR) * 255).astype(np.uint8)
+    rgb = np.tile(np.array(COLOUR), (mean_trans.size, 1)) if colours is None else colours
+    out[0, :, :3] = np.round(rgb * 255).astype(np.uint8)
     out[0, :, 3] = np.round(np.clip(a, 0, 1) * 255).astype(np.uint8)
     out[0, a <= 0, :3] = 0
     return out
@@ -221,7 +243,7 @@ def build(table: bytes, label: bytes, source: dict, out: Path, js_text: str) -> 
     stats = verify(r, tau, b)
     mean, saturated, empty = resample(r, tau, threshold, inner, outer)
     out.mkdir(parents=True, exist_ok=True)
-    write_png(out / "saturn_rings_profile.png", texels(mean))
+    write_png(out / "saturn_rings_profile.png", texels(mean, region_colours(b, inner, outer, WIDTH)))
     write_png(out / "saturn_rings_preview.png", preview(mean, b, inner, outer))
     meta = {
         "format": "one row, RGBA8, linear colour + (1 - exp(-normal optical depth)), D inner edge to F outer edge",
@@ -229,6 +251,10 @@ def build(table: bytes, label: bytes, source: dict, out: Path, js_text: str) -> 
         "colour_illustrative": True, "source": source, "table_sha256": hashlib.sha256(table).hexdigest(),
         "samples": int(r.size), "saturated_samples": saturated, "texels_without_data": empty, "medians": stats,
     }
+    # The meta.json "images" entry (the publisher adds license and credit ids): what the app's layer checks.
+    meta["meta_image_entry"] = {"saturn_rings_profile.png": {
+        "layer": LAYER, "format": meta["format"], "width": WIDTH, "inner_km": inner, "outer_km": outer,
+        "simulated": False, "colour_illustrative": True}}
     (out / "saturn_rings_profile.json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
 
@@ -239,6 +265,8 @@ ROWS = {  # rings.js key -> the row label on the NSSDC page
     "dInner": "D", "dOuter": "D", "cInner": "C", "cOuter": "C", "bInner": "B", "bOuter": "B",
     "cassiniInner": "Cassini", "cassiniOuter": "Cassini", "aInner": "A", "aOuter": "A",
     "enckeCentre": "Encke", "enckeWidth": "Encke", "fCentre": "F", "fWidth": "F",
+    "colomboCentre": "Colombo", "colomboWidth": "Colombo", "maxwellCentre": "Maxwell", "maxwellWidth": "Maxwell",
+    "huygensCentre": "Huygens", "huygensWidth": "Huygens", "keelerCentre": "Keeler", "keelerWidth": "Keeler",
 }
 
 

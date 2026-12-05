@@ -5457,14 +5457,16 @@ await test('universe/layers/rings: the ILLUSTRATIVE profile: depths by region, t
   const p = R.illustrativeProfile();
   assert.equal(p.length, R.ILLUSTRATIVE_WIDTH * 4);
   const tau = (rKm, level = p) => R.tauAt(level, rKm);
-  near(tau((K.bInner + K.bOuter) / 2), 1.8, 0.05, 'B ring');
-  near(tau((K.cassiniInner + K.cassiniOuter) / 2), 0.12, 0.01, 'Cassini Division');
-  near(tau((K.cInner + K.cOuter) / 2), 0.1, 0.01, 'C ring');
-  near(tau(K.aInner + 2000), 0.6, 0.02, 'A ring');
+  // Second pass: ringlets vary the depth inside each region; each region's mean (as transmission) stays near its own.
+  const meanTau = (a, b) => { let t = 0, n = 0; for (let r = a; r < b; r += 3) { t += Math.exp(-tau(r)); n++; } return -Math.log(t / n); };
+  near(meanTau(K.bInner, K.bOuter), 1.8, 0.4, 'B ring');
+  near(meanTau(K.cassiniInner + 300, K.cassiniOuter), 0.12, 0.04, 'Cassini Division');
+  near(meanTau(K.cInner, K.cOuter), 0.1, 0.03, 'C ring');
+  near(meanTau(K.aInner, K.enckeCentre - 200), 0.6, 0.15, 'A ring');
   assert.equal(tau(K.enckeCentre), 0, 'the Encke gap is empty at full resolution');
   assert.equal(tau((K.aOuter + K.fCentre) / 2), 0, 'nothing between the A and F rings');
   const f = tau(K.fCentre);
-  assert.ok(f > 0.03 && f < 0.3, `the 30 km F ring is a fainter 72 km texel, not a missing one: ${f}`);
+  assert.ok(f > 0.03 && f <= 0.31, `the 30 km F ring is drawn, not missing: ${f}`);
   assert.equal(tau(K.dInner - 1), 0); assert.equal(tau(R.RING_OUTER_KM + 1), 0);
   const mips = R.profileMips(p);
   assert.equal(mips.length, Math.log2(R.ILLUSTRATIVE_WIDTH) + 1);
@@ -5473,12 +5475,13 @@ await test('universe/layers/rings: the ILLUSTRATIVE profile: depths by region, t
   const meanA = (m) => { let s = 0; for (let i = 3; i < m.length; i += 4) s += m[i]; return s / (m.length / 4); };
   mips.forEach((m, k) => near(meanA(m), meanA(p), 0.5 * k + 0.01, `level ${k} mean opacity`));
   // A footprint wider than the Encke gap sees it as a dimming of the A ring, not as a hole that comes and goes.
-  const lvl = mips[3];   // 8 texels, about 570 km
+  const lvl = mips[6];   // 64 texels, about 570 km
   const enc = tau(K.enckeCentre, lvl), aRing = tau(K.aInner + 4000, lvl);
   assert.ok(enc > 0.2 && enc < aRing, `Encke at 570 km footprint: ${enc} against ${aRing}`);
   // Colour is weighted by opacity: an empty texel beside the B ring does not grey it.
-  const bTex = Math.floor(((K.bInner + K.bOuter) / 2 - R.RING_INNER_KM) / (R.RING_OUTER_KM - R.RING_INNER_KM) * 1024);
-  for (let c = 0; c < 3; c++) near(mips[1][Math.floor(bTex / 2) * 4 + c], p[bTex * 4 + c], 1, `B colour ${c} at level 1`);
+  const bTex = 2 * Math.floor(((K.bInner + K.bOuter) / 2 - R.RING_INNER_KM) / (R.RING_OUTER_KM - R.RING_INNER_KM) * R.ILLUSTRATIVE_WIDTH / 2);
+  const a0 = p[bTex * 4 + 3], a1 = p[bTex * 4 + 7];
+  for (let c = 0; c < 3; c++) near(mips[1][bTex * 2 + c], (p[bTex * 4 + c] * a0 + p[bTex * 4 + 4 + c] * a1) / (a0 + a1), 1, `B colour ${c} at level 1`);
 });
 
 await test('universe/layers/rings: draws once per frame in the blended pass, premultiplied, and gives the pass its blend back', async () => {
@@ -5491,7 +5494,7 @@ await test('universe/layers/rings: draws once per frame in the blended pass, pre
     bindFrame: () => {}, bindLocal: (p, fs, at, unit) => calls.push(['bindLocal', at, unit]) });
   const layer = createRingsLayer();
   layer.init(renderer);
-  assert.equal(calls.filter((c) => c[0] === 'texImage2D').length, 11, 'the illustrative profile and its own mip chain');
+  assert.equal(calls.filter((c) => c[0] === 'texImage2D').length, 14, 'the illustrative profile and its own mip chain');
   assert.ok(layer.illustrative());
   const fs = /** @type {any} */ ({ eye: [0, 0, 0] });
   layer.prepare(fs, { points: 1 });
@@ -5510,6 +5513,123 @@ await test('universe/layers/rings: draws once per frame in the blended pass, pre
   assert.equal(calls.filter((c) => c[0] === 'drawElements').length, 1, 'never for a frame it did not prepare');
   layer.dispose();
   assert.ok(freed.length >= 5, 'program, vertex array, two buffers and the profile are given back');
+});
+
+// ------------------------------------------ Saturn's rings, second pass ---
+
+await test('universe/layers/rings (2nd pass): as bright as the globe at low phase, Lambert-sphere particles, an opposition surge, the unlit face dimmer', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const { bodyById } = await import('../js/universe/bodies.js');
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const B = R.ILLUSTRATIVE_PROFILE.find((r) => r.name === 'B'), globe = lum(bodyById('saturn').tint);
+  // The phase function is normalised over the sphere (integral of P dOmega / 4 pi = 1), 8/3 at zero phase, 0 at full forward.
+  let integral = 0;
+  for (let i = 0; i < 4000; i++) { const a = (i + 0.5) / 4000 * Math.PI; integral += R.ringPhase(Math.cos(a)) * Math.sin(a) * Math.PI / 4000 / 2; }
+  near(integral, 1, 1e-4, 'phase normalised'); near(R.ringPhase(1), 8 / 3, 1e-9); near(R.ringPhase(-1), 0, 1e-9);
+  // The calibration: a thick B ring at zero phase, without the surge, reads as the globe's tint; at any Sun elevation.
+  for (const elev of [5, 15, 26.7]) {
+    const s = Math.sin(elev * Math.PI / 180);
+    near(R.ringLight(20, s, s, 1) / R.ringOpposition(1) * lum(B.colour), globe, 1e-3, `B ring at zero phase, Sun ${elev} degrees up`);
+  }
+  // Version 1's light (no phase, no gain) at the scenario's lit view was under half the globe; now above 0.65 of it.
+  const s = Math.sin(26.7 * Math.PI / 180), mu = 0.5, cosA = Math.cos(52 * Math.PI / 180);
+  assert.ok(R.ringScatter(1.8, s, mu) * lum(B.colour) < 0.5 * globe, 'version 1 was dim');
+  assert.ok(R.ringLight(1.8, s, mu, cosA) * lum(B.colour) > 0.65 * globe, `lit B ring at 52 degrees phase: ${R.ringLight(1.8, s, mu, cosA)}`);
+  // The opposition surge: 1.4 at zero phase, nothing left at 30 degrees.
+  near(R.ringOpposition(1), 1 + R.RING_OPPOSITION.amplitude, 1e-9, 'surge at zero phase');
+  near(R.ringOpposition(Math.cos(30 * Math.PI / 180)), 1, 1e-4, 'no surge at 30 degrees');
+  // Lit against unlit face: the unlit face sees the particles' crescents, through the layer.
+  const cosUnder = Math.cos(78 * Math.PI / 180);
+  assert.ok(R.ringLight(1.8, s, mu, cosA) > 6 * R.ringLight(1.8, s, -0.42, cosUnder), 'thick ring: unlit face much dimmer');
+  assert.ok(R.ringLight(0.1, s, -0.42, cosUnder) > 2 * R.ringLight(1.8, s, -0.42, cosUnder), 'unlit face: thin C ring outshines the B ring');
+});
+
+await test('universe/layers/rings (2nd pass): a 9 km profile with ringlets, the named gaps empty, C ring and Cassini Division greyer than B and A', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const K = R.RING_BOUNDARIES_KM, p = R.illustrativeProfile();
+  assert.ok((R.RING_OUTER_KM - R.RING_INNER_KM) / R.ILLUSTRATIVE_WIDTH < 10, 'texels under 10 km');
+  for (const g of R.RING_GAPS) {
+    assert.ok(g.toKm - g.fromKm >= 35, `${g.name} gap has a width`);
+    assert.equal(R.tauAt(p, (g.fromKm + g.toKm) / 2), 0, `the ${g.name} gap is empty at its centre`);
+    assert.equal(R.regionAt((g.fromKm + g.toKm) / 2), null);
+  }
+  for (const k of ['keelerCentre', 'maxwellCentre', 'colomboCentre', 'huygensCentre']) assert.ok(K[k] > K.dOuter && K[k] < K.aOuter, k);
+  // Ringlets: the B ring's depth rises and falls many times across it (a flat region would have none).
+  let turns = 0, prev = 0, prevSign = 0;
+  for (let r = K.bInner + 50; r < K.bOuter - 50; r += 9) {
+    const t = R.tauAt(p, r), sign = Math.sign(t - prev);
+    if (sign && prevSign && sign !== prevSign) turns++;
+    if (sign) prevSign = sign;
+    prev = t;
+  }
+  assert.ok(turns > 200, `B ring ringlets: ${turns} turns`);
+  // Colour: saturation (max - min) / max of the opacity-weighted mean colour of each region.
+  const sat = (a, b) => {
+    const c = [0, 0, 0];
+    for (let r = a; r < b; r += 9) {
+      const i = Math.floor((r - R.RING_INNER_KM) / (R.RING_OUTER_KM - R.RING_INNER_KM) * R.ILLUSTRATIVE_WIDTH) * 4;
+      for (let k = 0; k < 3; k++) c[k] += p[i + k] * p[i + 3];
+    }
+    return (Math.max(...c) - Math.min(...c)) / Math.max(...c);
+  };
+  const sC = sat(K.cInner, K.cOuter), sCD = sat(K.cassiniInner + 300, K.cassiniOuter), sB = sat(K.bInner, K.bOuter), sA = sat(K.aInner, K.aOuter);
+  assert.ok(sC < 0.5 * sB && sCD < 0.5 * sB && sC < 0.5 * sA, `C ${sC.toFixed(2)} and Cassini ${sCD.toFixed(2)} greyer than B ${sB.toFixed(2)} and A ${sA.toFixed(2)}`);
+  // The detail and the profile are flagged; the gaps not yet checked against their source say so.
+  assert.ok(/simulated/i.test(R.RINGS_DETAIL_NOTE) && /illustrative/i.test(R.RINGS_CARD_NOTE));
+  const { readFile } = await import('node:fs/promises');
+  const header = (await readFile(new URL('../js/universe/layers/rings.js', import.meta.url), 'utf8')).split('\nimport ')[0];
+  for (const g of ['Colombo', 'Maxwell', 'Huygens', 'Keeler']) assert.ok(new RegExp(`${g} gap .*TO VERIFY`).test(header), `${g} flagged to verify`);
+});
+
+await test('universe/layers/rings (2nd pass): the rings\' shadow on the globe, the oblate globe, and a real profile accepted only with its meta', async () => {
+  const R = await import('../js/universe/layers/rings.js');
+  const { bodyById } = await import('../js/universe/bodies.js');
+  const sat = bodyById('saturn'), aKm = sat.equatorialRadiusKm, q = sat.polarRadiusKm / aKm, p = R.illustrativeProfile();
+  const e = 26.7 * Math.PI / 180, sun = [Math.cos(e), 0, Math.sin(e)];
+  // A point of the globe (south of the rings) whose ray toward the Sun crosses the ring plane at radius rKm.
+  const under = (rKm) => {
+    for (let lat = -0.01; lat > -1.5; lat -= 1e-4) {
+      const pt = [Math.cos(lat), 0, q * Math.sin(lat)], t = -pt[2] / sun[2];
+      if (pt[0] + t * sun[0] >= rKm / aKm) return pt;
+    }
+    return [0, 0, -q];
+  };
+  const K = R.RING_BOUNDARIES_KM;
+  assert.ok(R.ringShadowOnGlobe(under(105000), sun, p, aKm) < 0.05, 'under the B ring: dark');
+  assert.ok(R.ringShadowOnGlobe(under((K.cassiniInner + K.cassiniOuter) / 2 + 500), sun, p, aKm) > 0.4, 'under the Cassini Division: mostly lit');
+  assert.ok(R.ringShadowOnGlobe(under(84000), sun, p, aKm) > R.ringShadowOnGlobe(under(105000), sun, p, aKm) + 0.3, 'C ring shadow lighter than B ring shadow');
+  assert.equal(R.ringShadowOnGlobe([0.5, 0, 0.7], sun, p, aKm), 1, 'north of the rings, the Sun north: no ring shadow');
+  // The bodies layer draws Saturn as its spheroid, in units of a, and gives only Saturn the rings' shadow.
+  const { createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+  const calls = [], uniforms = new Proxy({}, { get: (t, k) => k });
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? k : (...a) => { calls.push([k, ...a]); return {}; }) });
+  const renderer = /** @type {any} */ ({ gl, program: () => ({ handle: {}, attributes: {}, uniforms }), vertexArray: () => ({}), buffer: () => ({}), free: () => {},
+    texture: () => ({}), bindFrame: () => {}, bindLocal: (pr, fs, at, unit) => calls.push(['bindLocal', at, unit]) });
+  const bodies = createBodiesLayer();
+  bodies.init(renderer);
+  bodies.setState(/** @type {any} */ ({ positionsM: { sun: [0, 0, 0], saturn: [1.4e12, 0, 0] }, orbitsAu: {}, rotations: {} }));
+  const fs = /** @type {any} */ ({ eye: [0, 0, 0] });
+  calls.length = 0;
+  bodies.prepare(fs, { points: 1 });
+  bodies.opaque(fs, { depthOnly: false });
+  const i = calls.findIndex((c) => c[0] === 'bindLocal' && c[1][0] === 1.4e12);
+  assert.equal(calls[i][2], aKm * 1e3, 'one local unit is Saturn\'s equatorial radius');
+  const after = calls.slice(i, i + 6);
+  const shape = after.find((c) => c[0] === 'uniform3f' && c[1] === 'uShape'), rings = after.find((c) => c[0] === 'uniform1f' && c[1] === 'uRings');
+  assert.deepEqual(shape.slice(2, 4), [1, 1]); near(shape[4], q, 1e-12, 'c / a');
+  assert.equal(rings[2], 1);
+  const ringFlags = calls.filter((c) => c[0] === 'uniform1f' && c[1] === 'uRings').map((c) => c[2]);
+  assert.deepEqual(ringFlags.sort(), [0, 1], 'the Sun takes no ring shadow');
+  // A real profile: accepted with rings.py's meta, refused with anything else; the card says which.
+  const layer = R.createRingsLayer();
+  layer.init(renderer);
+  const meta = { format: R.RING_PROFILE_FORMAT, width: 4096, inner_km: R.RING_INNER_KM, outer_km: R.RING_OUTER_KM, simulated: false };
+  const img = /** @type {any} */ ({ width: 4096, height: 1 });
+  assert.equal(layer.setProfile(img, { ...meta, simulated: true }), false); assert.ok(layer.illustrative());
+  assert.equal(layer.setProfile(img, { ...meta, inner_km: 70000 }), false);
+  assert.ok(/illustrative/.test(layer.cardNote()) && /simulated/.test(layer.cardNote()));
+  assert.equal(layer.setProfile(img, meta), true); assert.ok(!layer.illustrative());
+  assert.ok(/optical depth real/.test(layer.cardNote()) && /colour illustrative/.test(layer.cardNote()) && /simulated/.test(layer.cardNote()));
 });
 
 // ------------------------------------------------------------- summary ---

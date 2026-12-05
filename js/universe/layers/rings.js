@@ -21,17 +21,37 @@
 //   A ring         122,170 to 136,775     NSSDC fact sheet
 //   Encke gap      centre 133,589, 325 km wide   NSSDC fact sheet
 //   F ring         centre 140,180, 30 km wide (the low end of the sheet's 30 to 500 km)   NSSDC fact sheet
-// The optical depths and colours given to each region (ILLUSTRATIVE_PROFILE)
-// are NOT measured values: they only make each region read as itself. The
-// real radial profile, a Cassini occultation from the PDS Ring-Moon Systems
-// Node, is made by tools/universe/builders/rings.py (RING_PROFILE_FORMAT) and
-// replaces this one through setProfile() once it is published.
+// The named gaps the owner asked for, TO VERIFY ON THE RUNNER the same way
+// (the same check covers them; one the NSSDC page does not give fails it and
+// must go, and the gap with it):
+//   Colombo gap    centre 77,870, 150 km wide    TO VERIFY (NSSDC fact sheet)
+//   Maxwell gap    centre 87,491, 270 km wide    TO VERIFY (NSSDC fact sheet)
+//   Huygens gap    centre 117,680, 285 km wide (the low end of 285 to 440 km)   TO VERIFY (NSSDC fact sheet)
+//   Keeler gap     centre 136,505, 35 km wide    TO VERIFY (NSSDC fact sheet)
+// The optical depths, the ringlet structure inside each region and the
+// colours (ILLUSTRATIVE_PROFILE, ringletModulation) are NOT measured: they
+// only make each region read as itself, at the resolution of a photograph.
+// The real radial profile, a Cassini occultation from the PDS Ring-Moon
+// Systems Node, is made by tools/universe/builders/rings.py
+// (RING_PROFILE_FORMAT, its json says so in RINGS_PROFILE_LAYER's meta entry)
+// and replaces this one through setProfile() once it is published.
 //
-// Saturn's globe is drawn by the bodies layer as a sphere of its mean radius;
-// the shadow here is cast by the true oblate spheroid (a, c). The rings'
-// shadow on the globe is a later item.
+// HOW BRIGHT (shaders/rings.js): Chandrasekhar's single scattering in a
+// layer of particles, each a Lambert sphere (ringPhase: no free parameter),
+// with an opposition surge (RING_OPPOSITION, ILLUSTRATIVE). The particles'
+// albedo is the profile's colour times one gain, RING_GAIN, set (not
+// measured) so that the B ring seen at zero phase reads as bright as the
+// centre of Saturn's globe, as it does in photographs: the effective albedo
+// stands in for the multiple scattering this model leaves out. Version 1
+// had no phase function and no gain, so the lit rings came out at about
+// half the globe's brightness.
+//
+// NEAR THE CAMERA (SIMULATED): below the profile's own texel, the shader adds
+// finer ringlets and, closer still, clumps of particles stretched along the
+// orbit (like the A ring's self-gravity wakes), each faded in by the pixel's
+// footprint. Their placement is noise, not data: RINGS_DETAIL_NOTE says so.
 
-import { RING_VERTEX, RING_FRAGMENT } from '../shaders/rings.js';
+import { RING_VERTEX, RING_FRAGMENT, RING_OPPOSITION } from '../shaders/rings.js';
 import { bodyById } from '../bodies.js';
 import { M_PER_KM } from '../units.js';
 
@@ -43,8 +63,15 @@ import { M_PER_KM } from '../units.js';
 
 /** What the card says of the rings (the bodies' "size and position real; surface not drawn"). */
 export const RINGS_CARD_NOTE = 'Rings: shape and position real; brightness profile illustrative.';
+/** What the card says once rings.py's measured profile is drawn (its colour is still illustrative). */
+export const RINGS_CARD_NOTE_MEASURED = 'Rings: shape, position and optical depth real (Cassini occultation); colour illustrative.';
+/** The detail near the camera, whatever the profile. */
+export const RINGS_DETAIL_NOTE = 'Close up, the fine ringlets and particle clumps are simulated.';
 
-/** The main ring boundaries, km from Saturn's centre (sources in the header). */
+/** The meta.json image layer of rings.py's profile (the scene hands it to setProfile). */
+export const RINGS_PROFILE_LAYER = 'saturn_rings';
+
+/** The ring boundaries and named gaps, km from Saturn's centre (sources in the header). */
 export const RING_BOUNDARIES_KM = Object.freeze({
   dInner: 66900, dOuter: 74510,
   cInner: 74658, cOuter: 92000,
@@ -52,27 +79,38 @@ export const RING_BOUNDARIES_KM = Object.freeze({
   cassiniInner: 117580, cassiniOuter: 122170,
   aInner: 122170, aOuter: 136775,
   enckeCentre: 133589, enckeWidth: 325,
-  fCentre: 140180, fWidth: 30
+  fCentre: 140180, fWidth: 30,
+  colomboCentre: 77870, colomboWidth: 150,
+  maxwellCentre: 87491, maxwellWidth: 270,
+  huygensCentre: 117680, huygensWidth: 285,
+  keelerCentre: 136505, keelerWidth: 35
 });
 const K = RING_BOUNDARIES_KM;
 /** The profile's radial range, km: the D ring's inner edge to the F ring's outer edge. Texel i covers [i, i+1] / width of it. */
 export const RING_INNER_KM = K.dInner;
 export const RING_OUTER_KM = K.fCentre + K.fWidth / 2;
 
+/** The named gaps, [inner, outer] km: empty in the illustrative profile. */
+export const RING_GAPS = Object.freeze(['encke', 'colombo', 'maxwell', 'huygens', 'keeler'].map((g) => {
+  const c = /** @type {Record<string, number>} */ (K)[`${g}Centre`], w = /** @type {Record<string, number>} */ (K)[`${g}Width`];
+  return Object.freeze({ name: g, fromKm: c - w / 2, toKm: c + w / 2 });
+}));
+
 /**
- * ILLUSTRATIVE, NOT MEASURED: a normal optical depth and a linear colour for
- * each region between the boundaries above, so that the regions read as
- * themselves until the real profile replaces it. Ordered by radius.
- * @type {ReadonlyArray<{name: string, fromKm: number, toKm: number, tau: number, colour: readonly number[]}>}
+ * ILLUSTRATIVE, NOT MEASURED: each region's mean normal optical depth, the
+ * strength and kind of the ringlet structure laid over it (ringletModulation)
+ * and its linear colour (C ring and Cassini Division grey, B and A tan), so
+ * that the regions read as themselves until the real profile replaces it.
+ * Ordered by radius; the gaps are cut out of them.
+ * @type {ReadonlyArray<{name: string, fromKm: number, toKm: number, tau: number, structure: number, ramp: number, colour: readonly number[]}>}
  */
 export const ILLUSTRATIVE_PROFILE = Object.freeze([
-  { name: 'D', fromKm: K.dInner, toKm: K.dOuter, tau: 0.01, colour: [0.45, 0.43, 0.40] },
-  { name: 'C', fromKm: K.cInner, toKm: K.cOuter, tau: 0.1, colour: [0.50, 0.46, 0.41] },
-  { name: 'B', fromKm: K.bInner, toKm: K.bOuter, tau: 1.8, colour: [0.86, 0.78, 0.65] },
-  { name: 'Cassini Division', fromKm: K.cassiniInner, toKm: K.cassiniOuter, tau: 0.12, colour: [0.52, 0.50, 0.47] },
-  { name: 'A', fromKm: K.aInner, toKm: K.enckeCentre - K.enckeWidth / 2, tau: 0.6, colour: [0.78, 0.73, 0.64] },
-  { name: 'A (outside the Encke gap)', fromKm: K.enckeCentre + K.enckeWidth / 2, toKm: K.aOuter, tau: 0.6, colour: [0.78, 0.73, 0.64] },
-  { name: 'F', fromKm: K.fCentre - K.fWidth / 2, toKm: K.fCentre + K.fWidth / 2, tau: 0.3, colour: [0.80, 0.80, 0.80] }
+  { name: 'D', fromKm: K.dInner, toKm: K.dOuter, tau: 0.01, structure: 0.6, ramp: 0, colour: [0.46, 0.45, 0.44] },
+  { name: 'C', fromKm: K.cInner, toKm: K.cOuter, tau: 0.1, structure: 0.7, ramp: 0, colour: [0.50, 0.49, 0.48] },
+  { name: 'B', fromKm: K.bInner, toKm: K.bOuter, tau: 2.6, structure: 0.75, ramp: 0, colour: [0.93, 0.80, 0.60] },
+  { name: 'Cassini Division', fromKm: K.cassiniInner, toKm: K.cassiniOuter, tau: 0.12, structure: 0.6, ramp: 1, colour: [0.56, 0.55, 0.54] },
+  { name: 'A', fromKm: K.aInner, toKm: K.aOuter, tau: 0.6, structure: 0.35, ramp: 0, colour: [0.86, 0.76, 0.61] },
+  { name: 'F', fromKm: K.fCentre - K.fWidth / 2, toKm: K.fCentre + K.fWidth / 2, tau: 0.3, structure: 0, ramp: 0, colour: [0.80, 0.80, 0.80] }
 ].map((r) => Object.freeze(r)));
 
 /**
@@ -82,18 +120,51 @@ export const ILLUSTRATIVE_PROFILE = Object.freeze([
  * light a ring stops at normal incidence).
  */
 export const RING_PROFILE_FORMAT = 'one row, RGBA8, linear colour + (1 - exp(-normal optical depth)), D inner edge to F outer edge';
-export const ILLUSTRATIVE_WIDTH = 1024;
+/** About 9 km a texel: the Keeler gap is four texels, the Encke gap 36. */
+export const ILLUSTRATIVE_WIDTH = 8192;
 
-/** The illustrative region at a radius, or null in a gap. @param {number} rKm */
+/** The illustrative region at a radius, or null in a gap or between rings. @param {number} rKm */
 export function regionAt(rKm) {
+  if (RING_GAPS.some((g) => rKm >= g.fromKm && rKm < g.toKm)) return null;
   return ILLUSTRATIVE_PROFILE.find((r) => rKm >= r.fromKm && rKm < r.toKm) ?? null;
+}
+
+// A smooth 1-D value noise in [-1, 1], one value per integer cell (a fixed hash: the same rings every time).
+/** @param {number} i */
+const hash1 = (i) => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return 2 * (s - Math.floor(s)) - 1; };
+/** @param {number} x */
+function noise1(x) {
+  const i = Math.floor(x), f = x - i, w = f * f * (3 - 2 * f);
+  return hash1(i) * (1 - w) + hash1(i + 1) * w;
+}
+/** ILLUSTRATIVE ringlet wavelengths, km, and their weights: the structure of a photograph's resolution and finer. */
+const RINGLET_OCTAVES = Object.freeze([[2400, 0.9], [800, 0.8], [260, 0.7], [90, 0.5], [30, 0.35]]);
+
+/**
+ * ILLUSTRATIVE, NOT MEASURED: the factor on a region's mean optical depth at a
+ * radius, from noise (no ringlet here is at a real radius): `structure` sets
+ * how strongly it varies (the B ring's irregular bands, the C ring's
+ * plateaus, a smooth A ring), `ramp` a rise across the region (the Cassini
+ * Division's outer ramp). A log-normal factor whose mean is about 1, so the
+ * region keeps its mean depth.
+ * @param {number} rKm
+ * @param {{fromKm: number, toKm: number, structure: number, ramp: number}} region
+ */
+export function ringletModulation(rKm, region) {
+  let n = 0, norm = 0;
+  for (const [lambda, w] of RINGLET_OCTAVES) { n += w * noise1(rKm / lambda + lambda); norm += w * w; }
+  n /= Math.sqrt(norm);   // about unit variance
+  const s = region.structure * 1.1, x = (rKm - region.fromKm) / (region.toKm - region.fromKm);
+  const ramp = region.ramp ? 0.3 + 1.4 * x : 1;
+  return ramp * Math.exp(s * n - s * s * 0.17);
 }
 
 /**
  * The illustrative profile as texels, each the average over its own radial
- * span (16 samples): a 30 km F ring in a 72 km texel is a fainter texel, not
- * a missing one. Opacity is averaged as transmission; colour is weighted by
- * the opacity that carries it.
+ * span (16 samples): a 30 km F ring in a 9 km texel is whole, a 35 km gap
+ * four empty texels, and anything narrower a fainter texel, not a missing
+ * one. Opacity is averaged as transmission; colour is weighted by the opacity
+ * that carries it, and leans tan where a ringlet is denser (ILLUSTRATIVE).
  * @param {number} [width]
  * @returns {Uint8Array} width x 4
  */
@@ -102,12 +173,14 @@ export function illustrativeProfile(width = ILLUSTRATIVE_WIDTH) {
   for (let i = 0; i < width; i++) {
     let a = 0, r = 0, g = 0, b = 0;
     for (let s = 0; s < S; s++) {
-      const region = regionAt(RING_INNER_KM + (i + (s + 0.5) / S) / width * span);
+      const rKm = RING_INNER_KM + (i + (s + 0.5) / S) / width * span, region = regionAt(rKm);
       if (!region) continue;
-      const op = 1 - Math.exp(-region.tau);
-      a += op; r += op * region.colour[0]; g += op * region.colour[1]; b += op * region.colour[2];
+      const m = ringletModulation(rKm, region), op = 1 - Math.exp(-region.tau * m);
+      // Denser ringlets a little brighter and redder (ILLUSTRATIVE), so the bands read on the lit face where tau saturates.
+      const lm = Math.log(m), tan = Math.max(-0.08, Math.min(0.08, 0.05 * lm)), alb = Math.max(0.7, Math.min(1.12, 1 + 0.2 * lm));
+      a += op; r += op * region.colour[0] * alb * (1 + tan); g += op * region.colour[1] * alb; b += op * region.colour[2] * alb * (1 - tan);
     }
-    out.set(a > 0 ? [r / a, g / a, b / a, a / S].map((v) => Math.round(v * 255)) : [0, 0, 0, 0], i * 4);
+    out.set(a > 0 ? [r / a, g / a, b / a, a / S].map((v) => Math.round(Math.min(1, v) * 255)) : [0, 0, 0, 0], i * 4);
   }
   return out;
 }
@@ -168,9 +241,11 @@ export function shadowLight(x, y, sun, flat, soft = 1e-5) {
 }
 
 /**
- * The light a ring scatters toward the eye per unit colour (shaders/rings.js):
- * single scattering in a layer of normal optical depth tau. mu0 and mu are
- * the signed sines of the Sun's and the eye's elevation above the ring plane.
+ * The geometric part of single scattering in a layer of normal optical depth
+ * tau (shaders/rings.js): on the Sun's side mu0/(mu0+mu) (1 - exp(-tau(1/mu0
+ * + 1/mu))), on the other mu0/(mu0-mu) (exp(-tau/mu0) - exp(-tau/mu)). mu0
+ * and mu are the signed sines of the Sun's and the eye's elevation above the
+ * ring plane. Times albedo x phase / 4 it is the ring's I/F.
  * @param {number} tau @param {number} mu0 @param {number} mu
  */
 export function ringScatter(tau, mu0, mu) {
@@ -178,6 +253,65 @@ export function ringScatter(tau, mu0, mu) {
   if (mu0 * mu >= 0) return Math.abs(mu0) / (m0 + m) * (1 - Math.exp(-tau * (1 / m0 + 1 / m)));
   if (Math.abs(m0 - m) > 1e-3) return Math.abs(mu0) / (m0 - m) * (Math.exp(-tau / m0) - Math.exp(-tau / m));
   return tau / m0 * Math.exp(-tau / m0);
+}
+
+/**
+ * The phase function of a Lambert sphere (normalised to 1 over the sphere of
+ * directions, 8/3 at zero phase): a ring particle seen at phase angle alpha
+ * (between the Sun and the eye from the particle). Full from behind the
+ * Sun, a crescent seen through the rings from the far side.
+ * @param {number} cosAlpha
+ */
+export function ringPhase(cosAlpha) {
+  const c = Math.max(-1, Math.min(1, cosAlpha)), a = Math.acos(c);
+  return 8 / (3 * Math.PI) * (Math.sqrt(1 - c * c) + (Math.PI - a) * c);
+}
+
+export { RING_OPPOSITION };
+/** @param {number} cosAlpha */
+export function ringOpposition(cosAlpha) {
+  return 1 + RING_OPPOSITION.amplitude * Math.exp(-Math.acos(Math.max(-1, Math.min(1, cosAlpha))) / RING_OPPOSITION.widthRad);
+}
+
+const luminance = (/** @type {readonly number[]} */ c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+const SATURN = /** @type {import('../bodies.js').Body} */ (bodyById('saturn'));
+const B_RING = /** @type {typeof ILLUSTRATIVE_PROFILE[number]} */ (ILLUSTRATIVE_PROFILE.find((r) => r.name === 'B'));
+/**
+ * The particles' albedo is the profile colour times this (CHOSEN, not
+ * measured; see the header): the thick B ring at zero phase, without the
+ * surge, then reads as bright as Saturn's globe facing the Sun (its tint,
+ * shaders/bodies.js). The same for any Sun elevation: thick, at zero phase,
+ * mu0/(mu0+mu) is 1/2.
+ */
+export const RING_GAIN = luminance(SATURN.tint) / (luminance(B_RING.colour) * ringPhase(1) / 4 * 0.5);
+
+/**
+ * The light a ring sends toward the eye per unit of its colour, in the
+ * globe's units (shaders/rings.js): gain x phase / 4 x geometry, with the
+ * surge on the lit face. Before the shadow and the night trace.
+ * @param {number} tau @param {number} mu0 @param {number} mu @param {number} cosAlpha
+ */
+export function ringLight(tau, mu0, mu, cosAlpha) {
+  const lit = mu0 * mu >= 0;
+  return RING_GAIN * ringPhase(cosAlpha) / 4 * ringScatter(tau, mu0, mu) * (lit ? ringOpposition(cosAlpha) : 1);
+}
+
+/**
+ * The rings' shadow on Saturn's globe (shaders/bodies.js ringShadow, in
+ * float64): the fraction of sunlight reaching a point of the globe through
+ * the rings, exp(-tau / |mu0|) at the radius where the ray toward the Sun
+ * crosses the ring plane; 1 where it does not cross it outside the globe.
+ * @param {readonly number[]} p  the point, body frame, units of a
+ * @param {readonly number[]} sun  unit vector toward the Sun, body frame
+ * @param {Uint8Array} level  a profile level
+ * @param {number} aKm  Saturn's equatorial radius
+ */
+export function ringShadowOnGlobe(p, sun, level, aKm) {
+  if (Math.abs(sun[2]) < 1e-6) return 1;
+  const t = -p[2] / sun[2];
+  if (t <= 0) return 1;
+  const r = Math.hypot(p[0] + t * sun[0], p[1] + t * sun[1]) * aKm;
+  return Math.exp(-tauAt(level, r) / Math.abs(sun[2]));
 }
 
 const SEGMENTS = 512;
@@ -197,12 +331,58 @@ export function ringMesh(innerA, outerA, segments = SEGMENTS) {
   return { positions, indices };
 }
 
-/** @returns {Layer & {setState: (state: SolarSystemState) => void, setProfile: (image: TexImageSource) => void, illustrative: () => boolean}} */
+/**
+ * Whether a meta.json entry describes a profile this layer can draw: rings.py's
+ * format, over this layer's range, measured (not simulated). Anything else
+ * leaves the built-in one, and its "illustrative" card, in place.
+ * @param {any} meta
+ */
+export function acceptProfileMeta(meta) {
+  return !!meta && meta.format === RING_PROFILE_FORMAT && meta.simulated === false
+    && Math.abs(meta.inner_km - RING_INNER_KM) < 0.5 && Math.abs(meta.outer_km - RING_OUTER_KM) < 0.5
+    && Number.isInteger(meta.width) && meta.width >= 256;
+}
+
+/**
+ * A profile texture (TEXTURE_2D, one row, mipmapped, clamped) from the
+ * built-in texels or an image in RING_PROFILE_FORMAT. Also used by the bodies
+ * layer for the rings' shadow on the globe.
+ * @param {Renderer} renderer
+ * @param {Uint8Array | TexImageSource} source
+ * @returns {{texture: WebGLTexture, bytes: number}}
+ */
+export function profileTexture(renderer, source) {
+  const gl = renderer.gl, t = renderer.texture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+  let bytes;
+  if (source instanceof Uint8Array) {
+    // The built-in profile, with the mip chain made here (opacity-weighted colour).
+    const mips = profileMips(source);
+    mips.forEach((m, level) => gl.texImage2D(gl.TEXTURE_2D, level, gl.RGBA, m.length / 4, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, m));
+    bytes = mips.reduce((n, m) => n + m.length, 0);
+  } else {
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    bytes = Math.round(/** @type {{width: number}} */ (/** @type {unknown} */ (source)).width * 4 * 2);
+  }
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return { texture: t, bytes };
+}
+
+/** @returns {Layer & {setState: (state: SolarSystemState) => void, setProfile: (image: TexImageSource, meta?: any) => boolean,
+ *            illustrative: () => boolean, cardNote: () => string}} */
 export function createRingsLayer() {
-  const saturn = /** @type {import('../bodies.js').Body} */ (bodyById('saturn'));
+  const saturn = SATURN;
   const sunRadiusM = /** @type {import('../bodies.js').Body} */ (bodyById('sun')).radiusKm * M_PER_KM;
-  const aM = saturn.equatorialRadiusKm * M_PER_KM, flat = saturn.polarRadiusKm / saturn.equatorialRadiusKm;
-  const innerA = RING_INNER_KM / saturn.equatorialRadiusKm, outerA = RING_OUTER_KM / saturn.equatorialRadiusKm;
+  const aKm = saturn.equatorialRadiusKm, aM = aKm * M_PER_KM, flat = saturn.polarRadiusKm / aKm;
+  const innerA = RING_INNER_KM / aKm, outerA = RING_OUTER_KM / aKm;
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
   /** @type {Program} */ let program;
@@ -213,21 +393,12 @@ export function createRingsLayer() {
   /** @type {SolarSystemState | null} */ let state = null;
   /** @type {FrameState | null} */ let prepared = null;
 
-  /** @param {(t: WebGLTexture) => number} upload */
-  function newProfile(upload) {
+  /** @param {Uint8Array | TexImageSource} source */
+  function newProfile(source) {
     if (profile) renderer.free(profile);
-    const t = renderer.texture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    profileBytes = upload(t);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    profile = t;
+    const made = profileTexture(renderer, source);
+    profile = made.texture;
+    profileBytes = made.bytes;
   }
 
   return {
@@ -248,28 +419,26 @@ export function createRingsLayer() {
       owned.push(positions, indices);
       indexCount = mesh.indices.length;
       bytes = mesh.positions.byteLength + mesh.indices.byteLength;
-      // The built-in, illustrative profile, with the mip chain made here (opacity-weighted colour).
       builtIn = true;
-      newProfile(() => {
-        const mips = profileMips(illustrativeProfile());
-        mips.forEach((m, level) => gl.texImage2D(gl.TEXTURE_2D, level, gl.RGBA, m.length / 4, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, m));
-        return mips.reduce((n, m) => n + m.length, 0);
-      });
+      newProfile(illustrativeProfile());
     },
 
-    /** The real radial profile (rings.py's PNG, RING_PROFILE_FORMAT), replacing the illustrative one. */
-    setProfile(image) {
-      if (!renderer) return;
+    /**
+     * The real radial profile (rings.py's PNG, RING_PROFILE_FORMAT), replacing the illustrative one. With
+     * `meta` (its meta.json entry) it is taken only if acceptProfileMeta says so; returns whether it was.
+     */
+    setProfile(image, meta) {
+      if (!renderer || (meta !== undefined && !acceptProfileMeta(meta))) return false;
       builtIn = false;
-      newProfile(() => {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
-        gl.generateMipmap(gl.TEXTURE_2D);
-        return Math.round(/** @type {{width: number}} */ (/** @type {unknown} */ (image)).width * 4 * 4 / 3);
-      });
+      newProfile(image);
+      return true;
     },
 
     /** Whether the profile drawn is the built-in illustrative one. */
     illustrative: () => builtIn,
+
+    /** The card's line for the rings as drawn now. */
+    cardNote: () => `${builtIn ? RINGS_CARD_NOTE : RINGS_CARD_NOTE_MEASURED} ${RINGS_DETAIL_NOTE}`,
 
     /** Saturn's place, frame and the Sun's place at the app clock (solarsystem.js solarSystemAt). */
     setState(next) { state = next; },
@@ -296,6 +465,8 @@ export function createRingsLayer() {
       gl.uniform3f(u.uEyeBody, eyeBody[0], eyeBody[1], eyeBody[2]);
       gl.uniform1f(u.uFlat, flat);
       gl.uniform1f(u.uSunAngle, sunRadiusM / sunDist);
+      gl.uniform1f(u.uGain, RING_GAIN);
+      gl.uniform1f(u.uAKm, aKm);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, profile);
       gl.uniform1i(u.uProfile, 0);

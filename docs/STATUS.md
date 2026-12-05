@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v140**). Live: **v135** (`06aeb74`).
+Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v141**). Live: **v135** (`06aeb74`).
 
 ## Now
 - Live is v135 (`06aeb74`), pushed 5 Dec on the owner's word, green (47459170354), deployed 01:23 UTC.
@@ -25,15 +25,15 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v140**). Li
   Engineer worktrees start on an OLD commit: every brief begins with a checkout of origin/claude/universe-map-v119.
 
 ## Next items, in order (owner's choice; two engineers at a time)
-1. Saturn's rings, second pass (owner's verdict): brighter, real Cassini radial profile (`rings.py` on a
-   runner, wire setProfile/meta), fine ringlet structure, real colour, depth close up (not a flat sheet),
-   oblate globe so the shadow meets the limb, ring shadow on the globe. Pictures to the owner early.
+1. Rings v2 MERGED (v141): brightness tied to the globe (RING_GAIN, chosen not measured), 8192-texel profile,
+   named gaps, close-up detail (simulated), ring shadow on the globe, oblate globes. Pictures sent; owner's
+   view not yet given. OPEN: gap radii TO VERIFY on a runner (`rings.py --check-boundaries`); scene.js must
+   route layer `saturn_rings` to setProfile; contract.py layer; card shows rings.cardNote(); radiusKm users.
 2. Milky Way: simulated disc as a spiral (arms, bar, dust; flagged simulated). Pictures to the owner.
 3. Bodies item 4 (tile stream + GPU cache), then 5 (first sharp Earth/Moon in the app), then 14, 7-13.
-4. MOONS (owner 5 Dec): the large round moons with global maps, gaps artist-filled and flagged, orbits at
-   the app clock; BODIES-PLAN item 16.
-5. v140 = v139 + governor null guard (mode.js pointSizeRange; NOT reproduced locally, confirm on CI WebKit); lift-off flight; sky -> card link;
-   Andromeda streaming; first-look leftovers (NEXT-CHAT history). Backlog: arcsecond positions (vs JPL Horizons).
+4. MOONS (owner 5 Dec): large round moons with global maps, gaps filled and flagged, orbits at the app clock.
+5. v140 governor null guard (mode.js; NOT reproduced locally, confirm on CI WebKit). Lift-off flight; sky ->
+   card link; Andromeda streaming; first-look leftovers. Backlog: arcsecond positions (vs JPL Horizons).
 
 ## Waiting on the owner
 - Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete branch

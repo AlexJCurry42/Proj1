@@ -14,12 +14,16 @@ import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK, LOCAL_CHUNK } f
 export const BODY_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
 in vec3 aPos;          // the unit sphere in the body's own frame (+X longitude 0, +Y 90 E, +Z its north)
 uniform mat3 uBodyRot; // body frame -> world axes (Earth: turned by sidereal time; the Moon: longitude 0 toward Earth)
+uniform vec3 uShape;   // (1, 1, c / a): the spheroid in units of its equatorial radius a
 out vec3 vNormal;      // world axes, for the light
 out vec3 vBody;        // body frame, for the picture
+out vec3 vSurface;     // body frame, units of a, for the rings' shadow
 void main() {
-  vec3 p = uBodyRot * aPos;
-  vNormal = p;
+  vec3 s = aPos * uShape;
+  vec3 p = uBodyRot * s;
+  vNormal = uBodyRot * (aPos / uShape);
   vBody = aPos;
+  vSurface = s;
   gl_Position = projectEye(localToEye(p));
 }
 `;
@@ -34,7 +38,12 @@ uniform vec3 uSunDir;    // unit vector from the body's centre to the Sun, world
 uniform float uGlow;     // 1 for the Sun (it is the light), 0 for a lit body
 uniform sampler2D uMap;  // the body's picture, equirectangular, centred on longitude 0, top row north
 uniform float uMapped;   // 1 when the picture is there, else the tint
+uniform mat3 uBodyRot;   // body frame -> world axes
+uniform float uRings;    // 1 for Saturn: the rings' shadow falls on it
+uniform sampler2D uRingProfile;  // the rings' profile (layers/rings.js RING_PROFILE_FORMAT)
+uniform vec2 uRingRange;         // its inner and outer radius, units of a
 in vec3 vBody;
+in vec3 vSurface;
 out vec4 outColour;
 const float PI = 3.14159265;
 // Longitude and latitude from the body-frame normal, per fragment. Where
@@ -50,9 +59,20 @@ vec3 picture() {
   vec2 dy = vec2(abs(dFdy(u)) < abs(dFdy(w)) ? dFdy(u) : dFdy(w), dFdy(v));
   return textureGrad(uMap, vec2(u, v), dx, dy).rgb;
 }
+// Sunlight let through the rings to this point of the globe (1 where its ray toward the Sun misses them).
+float ringShadow() {
+  vec3 s = transpose(uBodyRot) * uSunDir;
+  float t = -vSurface.z / (abs(s.z) > 1e-5 ? s.z : 1e-5);
+  float u = (length(vSurface.xy + t * s.xy) - uRingRange.x) / (uRingRange.y - uRingRange.x);
+  // The footprint of this pixel on the ring plane picks the profile's mip level: a soft, unaliased shadow.
+  vec4 prof = textureGrad(uRingProfile, vec2(u, 0.5), vec2(dFdx(u), 0.0), vec2(dFdy(u), 0.0));
+  float tau = -log(max(1.0 - prof.a, 1.0 / 255.0));
+  return t > 0.0 && u >= 0.0 && u <= 1.0 ? exp(-tau / max(abs(s.z), 1e-3)) : 1.0;
+}
 void main() {
   vec3 n = normalize(vNormal);
   float day = max(dot(n, uSunDir), 0.0);
+  if (uRings > 0.5) day *= ringShadow();
   vec3 surface = uMapped > 0.5 ? picture() : uTint;
   vec3 lit = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day);
   outColour = vec4(mix(lit, uTint, uGlow), 1.0);

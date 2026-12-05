@@ -11,6 +11,10 @@
 //   apparent sizes (sizeWindowAlpha), so orbits frame the planetary system
 //   and step aside both up close and from far away.
 //
+// - Each globe is its true spheroid (equatorial and polar radii), and
+//   Saturn's takes the rings' shadow from their profile (the built-in
+//   illustrative one until setRingProfile gives rings.py's).
+//
 // The scene positions everything through setTime(date), called by the mode
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
 
@@ -20,6 +24,7 @@ import { sizePx, project } from '../camera.js';
 import { sizeWindowAlpha } from '../handover.js';
 import { BODIES } from '../bodies.js';
 import { AU_M, M_PER_KM } from '../units.js';
+import { profileTexture, illustrativeProfile, RING_INNER_KM, RING_OUTER_KM } from './rings.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
 /** @typedef {import('../../types/map-engine.js').Renderer} Renderer */
@@ -43,7 +48,8 @@ const ORBIT_COLOUR = [0.55, 0.65, 0.85], ORBIT_ALPHA = 0.35;
 const IDENTITY = Object.freeze([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
 /** @returns {Layer & {setState: (state: SolarSystemState) => void, setPicture: (id: string, image: TexImageSource) => void,
- *            pictureCount: () => number, screenOf: (id: string) => ({x: number, y: number, w: number} | null)}} */
+ *            pictureCount: () => number, screenOf: (id: string) => ({x: number, y: number, w: number} | null),
+ *            setRingProfile: (image: TexImageSource) => void}} */
 export function createBodiesLayer() {
   /** @type {Renderer} */ let renderer;
   /** @type {WebGL2RenderingContext} */ let gl;
@@ -58,6 +64,8 @@ export function createBodiesLayer() {
   /** @type {{fs: FrameState, orbitAlpha: Map<string, number>} | null} */ let prepared = null;
   /** @type {Map<string, WebGLTexture>} */ const pictures = new Map();
   let drawn = 0;
+  /** @type {WebGLTexture | null} */ let ringProfile = null;
+  let ringBytes = 0;
 
   function freeOrbits() {
     for (const o of orbits) { renderer.free(o.buffer); renderer.free(o.vao); bytes -= o.count * 12; }
@@ -83,6 +91,18 @@ export function createBodiesLayer() {
       owned.push(positions, indices);
       sphereIndexCount = mesh.indices.length;
       bytes = mesh.positions.byteLength + mesh.indices.byteLength;
+      const made = profileTexture(r, illustrativeProfile());
+      ringProfile = made.texture;
+      ringBytes = made.bytes;
+    },
+
+    /** The rings' real profile (rings.py's PNG), for their shadow on Saturn: the scene gives it with the rings layer's. */
+    setRingProfile(image) {
+      if (!renderer) return;
+      if (ringProfile) renderer.free(ringProfile);
+      const made = profileTexture(renderer, image);
+      ringProfile = made.texture;
+      ringBytes = made.bytes;
     },
 
     /** A body's picture (earth_color, moon_color): an equirectangular map centred on longitude 0. */
@@ -142,7 +162,7 @@ export function createBodiesLayer() {
         }
       }
       prepared = { fs, orbitAlpha };
-      return { want: 0, bytes };
+      return { want: 0, bytes: bytes + ringBytes };
     },
 
     opaque(fs, pass) {
@@ -152,10 +172,18 @@ export function createBodiesLayer() {
       gl.useProgram(bodyProgram.handle);
       renderer.bindFrame(bodyProgram, fs);
       gl.bindVertexArray(sphereVao);
+      // The rings' profile on its own unit, for Saturn's globe (uRings says which body takes it).
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, ringProfile);
+      gl.uniform1i(u.uRingProfile, 1);
       for (const b of BODIES) {
         const at = state.positionsM[b.id];
         if (!at) continue;
-        renderer.bindLocal(bodyProgram, fs, at, b.radiusKm * M_PER_KM);
+        const aKm = b.equatorialRadiusKm ?? b.radiusKm;
+        renderer.bindLocal(bodyProgram, fs, at, aKm * M_PER_KM);
+        gl.uniform3f(u.uShape, 1, 1, (b.polarRadiusKm ?? aKm) / aKm);
+        gl.uniform1f(u.uRings, b.id === 'saturn' ? 1 : 0);
+        if (b.id === 'saturn') gl.uniform2f(u.uRingRange, RING_INNER_KM / aKm, RING_OUTER_KM / aKm);
         const d = [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]], n = Math.hypot(...d) || 1;
         gl.uniform3f(u.uSunDir, d[0] / n, d[1] / n, d[2] / n);
         gl.uniform3fv(u.uTint, b.tint);
@@ -198,11 +226,13 @@ export function createBodiesLayer() {
       freeOrbits();
       for (const t of pictures.values()) renderer.free(t);
       pictures.clear();
+      if (ringProfile) renderer.free(ringProfile);
+      ringProfile = null;
       for (const o of [...owned, sphereVao, bodyProgram, orbitProgram]) renderer.free(o);
       owned.length = 0;
       prepared = null;
     },
 
-    stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn, bytes })
+    stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn, bytes: bytes + ringBytes })
   };
 }
