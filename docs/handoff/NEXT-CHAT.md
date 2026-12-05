@@ -8,13 +8,21 @@ Read first, in this order: `docs/STATUS.md` (the truth, 40 lines max), the dated
 of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands, WebKit install),
 `docs/handoff/wip/README.md`.
 
-## State on 5 December 2026 (third chat of the day)
-- Live branch: v139 (`52651ad`), pushed on the owner's word, green on that commit. Checks on the live branch
-  were still running and Pages had NOT deployed when this chat ended; the live check is NOT dispatched.
-- Development: v143 (`4410685` or later). v140 governor null guard, v141 rings second pass (owner: "The rings
-  look good"), v142 Saturn's globe stand-in, v143 Milky Way spiral. No Checks run has finished on v140-v143.
-- This session may push to development (owner, 5 Dec). The owner allowed a third engineer once, by "now".
-- Read `docs/handoff/BODIES-PLAN.md` after STATUS.md. No engineer is running; nothing is in wip/.
+## State on 5 December 2026 (end of the fourth chat of the day)
+- LIVE: v143 (`c912b48`), deployed 04:06 UTC on the owner's word. First live check crashed on WebKit (first
+  visit, "Target crashed"), repeat passed; owner: keep v143. Cause unproven, not reproduced locally (8 tries).
+  tests/live-check.mjs now prints a heartbeat and a crash report (exit 3): it only helps when dispatched RIGHT
+  AFTER a deploy, so dispatch live-check.yml as soon as the next release has deployed, and read it.
+- Development: v147 (`0c5d263` or later). v144/v145 Saturn's globe (owner: "looks good"), v146 ring edges to
+  the NSSDC page, v147 Milky Way glow (owner: good, except the measured stars at the galaxy rung).
+  No Checks run has been read on v144-v147: read the newest one first.
+- An engineer for "measured stars fade at the galaxy rung" was running when chat 4 ended: its work, if any, is
+  uncommitted in a worktree under .claude/worktrees/ and its pictures in the old chat's scratchpad are gone
+  with the container. If nothing is on the branch, brief a fresh engineer (STATUS "Now", Milky Way line).
+- Runner check dispatched, NOT read: universe-dev.yml rings.py --check-boundaries (after v146). Expect the
+  four main edges to pass and the gap centres (Encke, Keeler, Colombo, Huygens, F) to fail: the page lists
+  gaps by inner edge; rings.py should print labels and sub-1000 numbers so they can be converted, not guessed.
+- This session may push to development (owner). Read `docs/handoff/BODIES-PLAN.md` after STATUS.md.
 
 ## The owner's rules
 1. Stay under ~150k tokens; near it, update STATUS.md, HANDOFF.md and this file and ask for a new chat. One
@@ -36,23 +44,13 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 10. Whenever you need something from the owner, ask with multiple-choice options.
 
 ## Next items, in order (the owner's choices)
-1. Read Checks on the development tip and on the live branch. When "pages build and deployment" has completed
-   for `52651ad`, dispatch live-check.yml on the live branch and read it; a WebKit crash goes to the owner at
-   once (multiple choice: revert commit or fix forward).
-2. Ring radii (small, one engineer): rings.js differs from the NSSDC page (STATUS "Now"); set them to the page,
-   make rings.py page_rows match one number per line, re-run `--check-boundaries` on universe-dev.yml. The
-   wrong edges are live in v139; tell the owner when fixed.
-3. MILKY WAY SECOND PASS (owner's verdict, STATUS "Next items" 2; one engineer, Opus): js/universe/galaxymodel.js
-   and shaders/galaxymodel.js, likely a diffuse glow layer under the points plus colour by region, and the
-   measured stars blended into the disc (matched colour and brightness). His two reference pictures (a photo of
-   Andromeda; an artist's face-on Milky Way) were attached in chat 3 only: ask him to attach them again; never
-   copy them into the repository. Pictures to the owner early.
-   Also ask (multiple choice): his view of Saturn's globe (v142); whether the tip goes live once green; a
-   second pass on the globe stand-in now or after a real map (asked once in chat 3, not answered).
-4. Real Saturn map: the Commons probe (run 47468309678, search 'Saturn global map Cassini') found only Jupiter
-   and moon maps. Try other searches (globes.py --probe) or a NASA PIA product; pin title, sha1, longitude.
-5. Bodies item 4 (tile stream), then 5 (first sharp Earth and Moon: the owner asked about these), then moons
-   (scope decided: BODIES-PLAN item 16), then the rest of STATUS.md "Next items".
+1. Read Checks on the development tip and the ring boundary run; tell the owner.
+2. Measured stars at the galaxy rung (above): finish or re-brief; pictures to the owner; then ask (multiple
+   choice) whether the tip goes live once green. After the deploy: live check at once (crash evidence).
+3. Ring gap centres against the NSSDC page (small; Sonnet).
+4. Real Saturn map: the Commons probe found none; try other searches (globes.py --probe) or a NASA PIA product.
+5. Bodies item 4 (tile stream), then 5 (first sharp Earth and Moon), then moons (BODIES-PLAN item 16), then
+   the rest of STATUS.md "Next items". Phone cost of the Saturn stand-in and the glow is unmeasured (item 15).
 
 ## Waiting on the owner (remind, do not work around)
 Require "All checks passed" on the live branch (Settings > Branches); Pages source = GitHub Actions

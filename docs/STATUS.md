@@ -6,19 +6,17 @@ Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v1
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
   on WebKit ("Target crashed" on first visit, live-check.mjs:40, as v135 did); repeat 47478490848 PASSED.
   OWNER: keep v143 live; the WebKit first-visit crash is the NEXT engineer item.
-- Development v145: Saturn's globe third pass (owner on v144: too illustrative, wants a middle ground with
-  v142): soft bands, a few eddies and storm spots, thin ribbon, smooth blue hexagon; flagged. Pictures sent,
-  verdict awaited. Real map NOT pinned (globes.py --probe). Reference pictures were in chat 4 only.
+- SATURN'S GLOBE v145 (third pass, a middle ground): OWNER 5 Dec: "Saturn looks good". Simulated, flagged.
+  Real map NOT pinned (globes.py --probe). The owner's reference pictures were in chat 4 only.
 - RING EDGES (v146): set to the NSSDC page (91,975 / 117,507 / 122,340 / 136,780), "to verify" until rings.py
   --check-boundaries passes on a runner; old edges LIVE in v143. Gap centres differ from the page (lists inner
   edges): open. Live check now logs a heartbeat + crash report (exit 3): dispatch right after the next deploy.
 - WebKit trap (Aladin wasm): cause unknown; suite retries it; watchdog toast wording not yet approved by the owner.
 - PHOTOREAL BODIES (owner: "now"): rulings, architecture, item list in `docs/handoff/BODIES-PLAN.md`.
   Done: items 1, 2, 3, 6. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB built (47458055840), NOT published.
-- MILKY WAY (v147, second pass): a continuous illustrative glow under the stars (layers/galaxyglow.js: arms,
-  bar, dust, knots, colour by radius), giving way to the measured stars near the Sun; flagged; Real data only
-  removes it. Pictures sent, verdict awaited. Short: the Sun's patch still shows as a dotted cluster (phone
-  1.72x brighter), arms too even, disc flat edge-on, phone cost unmeasured. WebKit "region tiers" flaked once.
+- MILKY WAY v147 (continuous illustrative glow, layers/galaxyglow.js; flagged): OWNER: looks good, EXCEPT at
+  the galaxy rung the measured stars look out of place: they must be dimmer and less visible at that scale.
+  An engineer was briefed on that in chat 4 (fade by view scale; Real data only keeps them; card says so).
 - OWNER'S VERDICTS (5 Dec): Saturn's globe must look like the Cassini north-pole views (bands, ribbon, blue
   hexagon, soft limb); MOONS for every planet; Milky Way: see Next items 2;
   arcsecond positions in the BACKLOG.
