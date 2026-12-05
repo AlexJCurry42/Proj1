@@ -8,7 +8,7 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   planet and the Sun with high quality models, Earth with atmosphere glow, clouds and full night lights.
   Verdicts: real tiled Earth, v148 star dimming, Saturn v145: "looks good". v156-v169 pictures sent, no verdict yet.
 - PUBLISHED DATA (universe/ = 293 MB of the 300 MB cap: ASK THE OWNER before more): Earth colour + `earthx`
-  (night lights) + clouds (GIBS, 22 Sep 2025: Terra, Aqua, NOAA-20; one day, not live; build a257271); Moon
+  (night lights) + clouds (GIBS, 22 Sep 2025: Terra, Aqua, NOAA-20; one day, not live; build 2ca96a4, fourth pass: swath gaps matched and feathered, glint 2%); Moon
   colour + relief (LOLA); Mars, Mercury (false colour, said so), Jupiter, Pluto; VENUS radar (Magellan, Commons
   "Cylindrical Map of Venus.jpg", centre 60 E, pinned by sha1; build eeb15ba); `sun_disc` (SDO/HMI);
   `saturn_rings_profile` (Cassini RSS Rev 7 X band, CORSS_8001; sha256 pinned in rings.py PRODUCT).
@@ -23,8 +23,8 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
 - CHECKS ARE RED ON WEBKIT (since about v163; Chromium green): (1) living Sun + real-data fixes: the disc reads
   255 where the law gives 237 / 214 (saturated on CI's WebKit); (2) planets from tiles: "the far globe has the
   tiled map's colour"; (3) Saturn's shadows / Earth unchanged. NEXT ENGINEER ITEM, before anything else.
-- Running: cloud engineer (bodyclouds.py: white wedges over southern Africa at Terra's swath gaps, Namibia deck
-  lost as glint); Milky Way phone pass (galaxyglow.js, shaders/galaxymodel.js).
+- Running: WebKit Checks engineer; Milky Way phone pass (galaxyglow.js, shaders/galaxymodel.js). Clouds: wedges
+  gone in the app; a wide white sheet over south-central Africa (September haze) reads too opaque: owner's eye.
 - Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
   ends its turn mid-run is messaged to carry on. Sandbox cannot reach artifact storage, NASA/PDS or Commons:
   read runs through job logs. One universe-dev.yml run at a time (a new dispatch cancels the running one).
