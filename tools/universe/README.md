@@ -80,6 +80,16 @@ Stage X is the module `tools.universe.builders.X` with `build(ctx) -> dict` (and
 `scale_anchors`, `images`. See the docstring of tools/universe/build.py.
 Run: `python -m tools.universe.build --stages "web_real" --out DIR --cache DIR`.
 
+## Body tiles and relief (tiles1: FORMATS.md section 6)
+
+`python tools/universe/builders/bodytiles.py --body moon [--aux] [--aux-max-level N] [--elevation-sha1 HEX]`
+writes out/bodytiles/<body>/ (colour, and with --aux the relief channel from builders/bodyrelief.py).
+`python tools/universe/builders/bodyrelief.py --probe [--hash]` lists the Moon's elevation candidates (PDS
+LOLA GDR directory and label fields, USGS, Commons) and, with --hash, the chosen product's sha1, to pin
+in bodyrelief.ELEVATION (its sha1 and licence are TO VERIFY ON A RUNNER). Tests (pytest, numpy and
+Pillow): `python -m pytest -q tools/universe/builders/tests/test_bodytiles.py tools/universe/builders/tests/test_bodyrelief.py`;
+the second also checks tests/fixtures/relief/aux_samples.json, which tests/unit.mjs reads.
+
 ## The galaxy builder (milkyway_stars, milkyway_sim, andromeda_stars, andromeda_sim)
 
 `python tools/universe/builders/galaxy.py [--sample]`, run on a runner by universe-dev.yml or as

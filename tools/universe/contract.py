@@ -128,3 +128,28 @@ GALAXY_COMPONENTS = ('thin_disc', 'thick_disc', 'bar_bulge', 'spiral_arm', 'halo
 # real stars come first and the simulated layers shrink to fit.
 GALAXY_BUDGET = {'bytes': 40_000_000, 'tier0_bytes': 1_000_000, 'tier0_points': 60_000,
                  'real_stars': 1_100_000}
+
+
+# ------------------------------------------- tiles1: planet surface tiles --
+#
+# FORMATS.md section 6. The channels a body folder may hold and the encoding of
+# the `aux` channel (relief), shared by the writer (builders/bodytiles.py,
+# builders/bodyrelief.py); js/universe/relief.js repeats these numbers and
+# tests/unit.mjs checks it against a fixture this writer made.
+
+TILES1_CHANNELS = ('color', 'aux', 'earthx', 'clouds')
+TILES1_EXTENSION = {'color': 'jpg', 'aux': 'png'}
+
+# aux: 8-bit RGB PNG, no colour management (the bytes are data, not sRGB).
+#   R, G = the tangent-space normal's x (along T, the face's right axis made
+#          tangent to the sphere) and y (along B = N x T, about the face's up
+#          axis): v = 128 + round(127 x) clipped to 1..255; x = (v - 128) / 127,
+#          so 0 and +-1 are exact. z = sqrt(max(0, 1 - x^2 - y^2)) (outward).
+#   B    = height above the body's reference sphere: h_m = offset_m + scale_m * B,
+#          offset_m and scale_m per body in index.json (channels.aux.height).
+AUX_NORMAL_ZERO = 128
+AUX_NORMAL_UNIT = 127
+# Relief is stored at true scale: slopes come from heights in metres on a
+# sphere of the body's real radius. A display exaggeration, if ever applied, is
+# a named setting of the renderer, flagged on the card; the data never carry one.
+AUX_VERTICAL_EXAGGERATION = 1.0

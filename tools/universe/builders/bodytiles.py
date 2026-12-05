@@ -19,6 +19,7 @@ and prints the tile count and bytes per level. Nothing here is published (no man
 
   python tools/universe/builders/bodytiles.py                       # earth and moon (network)
   python tools/universe/builders/bodytiles.py --body moon --max-level 3
+  python tools/universe/builders/bodytiles.py --body moon --aux --aux-max-level 3 --elevation-sha1 HEX   # + relief
   python tools/universe/builders/bodytiles.py --from-file pic.png --name test   # a local equirectangular picture
 """
 
@@ -39,6 +40,7 @@ TILE = 256          # tile edge, px
 INNER = 254         # picture px per tile edge; the other 2 are the border
 JPEG_QUALITY = 85
 CONTACT_LEVEL = 2
+MAX_LON_SAMPLES = 4096   # most bilinear samples across one face pixel's longitude extent (render_face)
 BODIES = {"earth": "earth_color", "moon": "moon_color"}
 FRAMES = {
     "earth": "Earth body-fixed (ITRF-like): longitude 0 Greenwich, east positive; +Z the north pole",
@@ -114,15 +116,16 @@ def top_level(width: int, height: int) -> int:
 # ---------------------------------------------------------------- resampling
 
 def build_mips(img: np.ndarray, strip: int = 256) -> list[np.ndarray]:
-    """Box-filtered pyramid of an equirectangular uint8 (H, W, 3) picture, built in row strips. Level k pixel
-    (j, i) averages source rows/columns [2^k j, 2^k (j+1)) (an odd width wraps round, an odd height repeats
-    the last row)."""
+    """Box-filtered pyramid of an equirectangular (H, W, C) picture (uint8, or float32 for heights), built in
+    row strips. Level k pixel (j, i) averages source rows/columns [2^k j, 2^k (j+1)) (an odd width wraps
+    round, an odd height repeats the last row). uint8 levels round half up; float levels are exact means."""
     mips = [img]
+    integer = img.dtype == np.uint8
     while mips[-1].shape[0] > 2 and len(mips) < 20:
         a = mips[-1]
-        h, w = a.shape[:2]
+        h, w, ch = a.shape
         h2, w2 = (h + 1) // 2, (w + 1) // 2
-        out = np.empty((h2, w2, 3), np.uint8)
+        out = np.empty((h2, w2, ch), a.dtype)
         for r0 in range(0, h2, strip):
             r1 = min(h2, r0 + strip)
             rows = a[2 * r0:2 * r1]
@@ -130,8 +133,11 @@ def build_mips(img: np.ndarray, strip: int = 256) -> list[np.ndarray]:
                 rows = np.concatenate([rows, rows[-1:]], 0)
             if w % 2:
                 rows = np.concatenate([rows, rows[:, :1]], 1)
-            s = rows.reshape(r1 - r0, 2, w2, 2, 3).sum((1, 3), dtype=np.uint16)
-            out[r0:r1] = (s + 2) // 4
+            if integer:
+                s = rows.reshape(r1 - r0, 2, w2, 2, ch).sum((1, 3), dtype=np.uint16)
+                out[r0:r1] = (s + 2) // 4
+            else:
+                out[r0:r1] = rows.reshape(r1 - r0, 2, w2, 2, ch).mean((1, 3), dtype=np.float64)
         mips.append(out)
     return mips
 
@@ -158,9 +164,11 @@ def _xy(face: int, a, b, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
 
 
 def render_face(mips: list[np.ndarray], face: int, n: int, strip: int = 64) -> np.ndarray:
-    """One face, n x n px, area-averaged from the equirectangular pyramid, in row strips."""
-    h, w = mips[0].shape[:2]
-    out = np.empty((n, n, 3), np.uint8)
+    """One face, n x n px, area-averaged from the equirectangular pyramid, in row strips. Keeps the pyramid's
+    channel count and type (uint8 rounded and clipped; float32 as averaged)."""
+    h, w, ch = mips[0].shape
+    integer = mips[0].dtype == np.uint8
+    out = np.empty((n, n, ch), mips[0].dtype)
     edges = np.arange(n + 1) * (2 / n) - 1                      # pixel edges in a, and in -b
     centres = (np.arange(n) + 0.5) * (2 / n) - 1
     kmax = len(mips) - 1
@@ -179,33 +187,41 @@ def render_face(mips: list[np.ndarray], face: int, n: int, strip: int = 64) -> n
         ey = np.maximum(ymax - ymin, 1e-6).ravel()
         cx = (xc + (xmax + xmin) / 2).ravel()
         cy = ((ymax + ymin) / 2).ravel()
-        # pyramid level k: 2 samples span the latitude extent; 2..64 the longitude extent
+        # pyramid level k: 2 samples span the latitude extent; 2..MAX_LON_SAMPLES the longitude extent (near a
+        # pole a pixel spans many source columns but few rows: more samples, not a coarser level, so the
+        # latitude is not blurred there; only a footprint wider than that raises k)
         k = np.maximum(0, np.ceil(np.log2(np.maximum(ey / 2, 1)))).astype(int)
-        k = np.maximum(k, np.ceil(np.log2(np.maximum(ex / 64, 1))).astype(int))
+        k = np.maximum(k, np.ceil(np.log2(np.maximum(ex / MAX_LON_SAMPLES, 1))).astype(int))
         k = np.minimum(k, kmax)
         rx = ex / np.exp2(k)
-        sx = np.clip(np.exp2(np.ceil(np.log2(np.maximum(rx, 2)))), 2, 64).astype(int)
-        acc = np.zeros((cx.size, 3), np.float32)
-        key = k * 128 + sx
+        sx = np.clip(np.exp2(np.ceil(np.log2(np.maximum(rx, 2)))), 2, MAX_LON_SAMPLES).astype(int)
+        acc = np.zeros((cx.size, ch), np.float64 if not integer else np.float32)
+        key = k * (2 * MAX_LON_SAMPLES) + sx
         for g in np.unique(key):
             idx = np.nonzero(key == g)[0]
-            kk, nx = int(g // 128), int(g % 128)
+            kk, nx = int(g // (2 * MAX_LON_SAMPLES)), int(g % (2 * MAX_LON_SAMPLES))
             m, scale = mips[kk], 2.0 ** kk
             gx, gy, gex, gey = cx[idx], cy[idx], ex[idx], ey[idx]
-            part = np.zeros((idx.size, 3), np.float32)
+            part = np.zeros((idx.size, ch), acc.dtype)
             for iy in range(2):
                 ys = gy + ((iy + 0.5) / 2 - 0.5) * gey
                 for ix in range(nx):
                     xs = gx + ((ix + 0.5) / nx - 0.5) * gex
                     part += _bilinear(m, (xs + 0.5) / scale - 0.5, (ys + 0.5) / scale - 0.5)
             acc[idx] = part / (2 * nx)
-        out[j0:j1] = np.clip(np.rint(acc), 0, 255).astype(np.uint8).reshape(j1 - j0, n, 3)
+        if integer:
+            out[j0:j1] = np.clip(np.rint(acc), 0, 255).astype(np.uint8).reshape(j1 - j0, n, ch)
+        else:
+            out[j0:j1] = acc.astype(out.dtype).reshape(j1 - j0, n, ch)
     return out
 
 
 def halve(face: np.ndarray) -> np.ndarray:
-    n = face.shape[0] // 2
-    s = face.reshape(n, 2, n, 2, 3).sum((1, 3), dtype=np.uint16)
+    """2 x 2 box average of an (n, n, C) face: uint8 rounded half up, float an exact mean."""
+    n, ch = face.shape[0] // 2, face.shape[2]
+    if face.dtype != np.uint8:
+        return face.reshape(n, 2, n, 2, ch).mean((1, 3), dtype=np.float64).astype(face.dtype)
+    s = face.reshape(n, 2, n, 2, ch).sum((1, 3), dtype=np.uint16)
     return ((s + 2) // 4).astype(np.uint8)
 
 
@@ -236,12 +252,12 @@ def neighbour_maps(n: int) -> dict:
 
 def pad_faces(faces: list[np.ndarray]) -> list[np.ndarray]:
     """Each face with a 1 px border: the neighbouring faces' edge pixels; the four corner border pixels
-    repeat the face's own corner pixel."""
+    repeat the face's own corner pixel. Any (n, n, C) array type (pictures, heights, directions)."""
     n = faces[0].shape[0]
     maps = neighbour_maps(n)
     padded = []
     for f, face in enumerate(faces):
-        p = np.empty((n + 2, n + 2, 3), np.uint8)
+        p = np.empty((n + 2, n + 2) + face.shape[2:], face.dtype)
         p[1:-1, 1:-1] = face
         for side, (g, rows, cols) in ((s, maps[f, s]) for s in ("left", "right", "top", "bottom")):
             px = faces[g][rows, cols]
@@ -420,6 +436,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", default="test", help="body name for --from-file")
     parser.add_argument("--log-images", action="store_true",
                         help="also print each contact sheet (faces 256 px, JPEG) base64 in the log")
+    parser.add_argument("--aux", action="store_true",
+                        help="also build the aux channel (relief) for a body with an elevation source (bodyrelief.py)")
+    parser.add_argument("--aux-max-level", type=int, default=None, help="cap the finest aux level")
+    parser.add_argument("--elevation-sha1", default=None,
+                        help="the elevation product's sha1, read from a probe, until it is pinned in bodyrelief.py")
+    parser.add_argument("--heights-from-file", type=Path,
+                        help="with --from-file: a .npy equirectangular height raster (metres, lon -180..180) for aux")
+    parser.add_argument("--radius-m", type=float, default=None, help="with --heights-from-file: the body radius")
     args = parser.parse_args(argv)
     from tools.universe.builders.nearby import adapter  # noqa: PLC0415
     from tools.universe.builders.nearby.report import Report  # noqa: PLC0415
@@ -440,14 +464,34 @@ def main(argv: list[str] | None = None) -> int:
         source["size"] = f"{img.shape[1]} x {img.shape[0]}"
         tile_body(img, body, out, max_level=args.max_level, source=source)
         del img
+        sheets = [f"{body}_contact.png"]
+        if args.aux:
+            from tools.universe.builders import bodyrelief  # noqa: PLC0415
+            if args.from_file:
+                if not args.heights_from_file or not args.radius_m:
+                    parser.error("--aux with --from-file needs --heights-from-file and --radius-m")
+                heights = np.load(args.heights_from_file).astype(np.float32)
+                heights = heights[:, :, None] if heights.ndim == 2 else heights
+                hsrc = {"title": args.heights_from_file.name, "license": "test heights", "credit_id": None}
+                radius = args.radius_m
+            elif body in bodyrelief.ELEVATION:
+                heights, hsrc = bodyrelief.fetch_elevation(body, Report(f"bodyrelief {body}"), sha1=args.elevation_sha1)
+                radius = bodyrelief.RADIUS_M[body]
+            else:
+                print(f"{body}: no elevation source; no aux channel")
+                continue
+            bodyrelief.tile_aux(heights, body, out, radius_m=radius, source=hsrc, max_level=args.aux_max_level)
+            del heights
+            sheets.append(f"{body}_aux_contact.png")
         if args.log_images:
             from PIL import Image  # noqa: PLC0415
             from tools.universe.builders import globes  # noqa: PLC0415
-            with Image.open(out / f"{body}_contact.png") as im:
-                small = im.convert("RGB").resize((1024, 768), Image.Resampling.BOX)
-            buf = io.BytesIO()
-            small.save(buf, "JPEG", quality=85)
-            globes.log_base64(f"{body}_contact.jpg", buf.getvalue())
+            for sheet in sheets:
+                with Image.open(out / sheet) as im:
+                    small = im.convert("RGB").resize((1024, 768), Image.Resampling.BOX)
+                buf = io.BytesIO()
+                small.save(buf, "JPEG", quality=85)
+                globes.log_base64(sheet.replace(".png", ".jpg"), buf.getvalue())
     return 0
 
 

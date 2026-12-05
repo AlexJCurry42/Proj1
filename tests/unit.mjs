@@ -5841,6 +5841,105 @@ await test('universe/galaxymodel: the measured stars are dimmed at galaxy scale 
   assert.match(card.statusLine, /measured stars are dimmed to sit within the illustrative glow; "Real data only" shows them at full brightness/);
 });
 
+// ------------------------------------------------- relief (aux channel) ---
+
+await test('universe/relief: decodes the writer\'s aux texels and turns them into the body frame as the writer does', async () => {
+  const R = await import('../js/universe/relief.js');
+  const { faceToDir, faceAxes } = await import('../js/universe/bodytiles.js');
+  const fx = JSON.parse(readFileSync(new URL('./fixtures/relief/aux_samples.json', import.meta.url), 'utf8'));
+  assert.equal(fx.normal_zero, R.AUX_NORMAL_ZERO);
+  assert.equal(fx.normal_unit, R.AUX_NORMAL_UNIT);
+  const h = R.auxHeight({ channels: { aux: { height: { offset_m: fx.offset_m, scale_m: fx.scale_m, reference_radius_m: 1737400 }, vertical_exaggeration: 1 } } });
+  assert.ok(fx.samples.length === 24);
+  for (const s of fx.samples) {
+    const d = faceToDir(s.face, s.a, s.b);
+    const body = R.tangentToBody(s.face, d, R.decodeAuxNormal(s.rgb[0], s.rgb[1]));
+    assert.ok(Math.hypot(body[0] - s.body[0], body[1] - s.body[1], body[2] - s.body[2]) < 1e-7, `face ${s.face}: ${body} vs ${s.body}`);
+    near(R.decodeAuxHeight(s.rgb[2], h), s.height_m, 1e-6, 'height');
+  }
+  for (const s of fx.lommel_seeliger) near(R.lommelSeeliger(s.mu0, s.mu), s.ls, 1e-12, `LS(${s.mu0}, ${s.mu})`);
+  // Straight up is exact; the frame at a face centre is (right, up, out); a frame is orthonormal everywhere.
+  assert.deepEqual(R.decodeAuxNormal(128, 128), [0, 0, 1]);
+  for (let f = 0; f < 6; f++) {
+    const { c, r, u } = faceAxes(f), { t, b } = R.tangentFrame(f, c);
+    assert.ok(t.every((v, i) => Math.abs(v - r[i]) < 1e-15) && b.every((v, i) => Math.abs(v - u[i]) < 1e-15), `face ${f}`);
+    const d = faceToDir(f, 0.93, -0.71), fr = R.tangentFrame(f, d);
+    const dot = (/** @type {ArrayLike<number>} */ p, /** @type {ArrayLike<number>} */ q) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    assert.ok(Math.abs(dot(fr.t, d)) < 1e-15 && Math.abs(dot(fr.b, d)) < 1e-15 && Math.abs(dot(fr.t, fr.b)) < 1e-15);
+  }
+  // True scale only: an index claiming an exaggeration, or missing its height, is refused.
+  assert.throws(() => R.auxHeight({ channels: { aux: { height: { offset_m: 0, scale_m: 1, reference_radius_m: 1 }, vertical_exaggeration: 2 } } }), /true scale/);
+  assert.throws(() => R.auxHeight({ channels: { color: {} } }), /no valid height/);
+  assert.equal(R.DISPLAY_EXAGGERATION, 1);
+  assert.deepEqual(R.exaggerate([0.6, 0, 0.8], 1), [0.6, 0, 0.8]);
+});
+
+await test('universe/relief: lunar light (illustrative Lommel-Seeliger) gives a crater a lit and a dark wall at the terminator, a flat full Moon', async () => {
+  const R = await import('../js/universe/relief.js');
+  const { RELIEF_CHUNK } = await import('../js/universe/shaders/relief.js');
+  assert.equal(R.LUNAR_PHOTOMETRY.illustrative, true);
+  assert.equal(R.LUNAR_PHOTOMETRY.model, 'Lommel-Seeliger');
+  const deg = Math.PI / 180;
+  // Longitude 0 on face 0; the Sun 5 degrees above the local horizon in the east (+Y), the eye overhead.
+  const d = [1, 0, 0], sun = [Math.sin(5 * deg), Math.cos(5 * deg), 0];
+  const wall = (/** @type {number} */ tiltDeg) => {       // a crater wall tilted toward the east by tiltDeg, written as the builder writes it
+    const rgb = [128 + Math.round(127 * Math.sin(tiltDeg * deg)), 128];
+    return R.tangentToBody(0, d, R.decodeAuxNormal(rgb[0], rgb[1]));
+  };
+  const flat = R.lunarLight(d, d, sun, d), facing = R.lunarLight(wall(10), d, sun, d), away = R.lunarLight(wall(-10), d, sun, d);
+  assert.ok(facing > 2.5 * flat && flat > 0, `the wall facing the Sun is lit: ${facing} vs flat ${flat}`);
+  assert.equal(away, 0, 'the wall turned away by more than the Sun\'s height is dark');
+  assert.ok(R.lunarLight(wall(-3), d, sun, d) < flat, 'a gentler far slope is dimmer than the flat');
+  // Past the body's terminator the relief light fades out (no light deep in the night side).
+  const night = [-Math.sin(5 * deg), Math.cos(5 * deg), 0];
+  assert.equal(R.lunarLight(wall(30), d, night, d), 0);
+  // Full Moon (Sun behind the eye): Lommel-Seeliger is 1 across the disc, where Lambert would darken to the limb.
+  for (const ang of [0, 20, 45, 70, 85]) {
+    const p = [Math.cos(ang * deg), Math.sin(ang * deg), 0];
+    near(R.lunarLight(p, p, [1, 0, 0], [1, 0, 0]), 1, 1e-12, `flat at ${ang} degrees from the centre`);
+  }
+  // The GLSL twin: the same functions and the same named constants.
+  for (const name of ['vec3 reliefNormalTS(', 'float reliefHeightM(', 'vec3 reliefToBody(', 'float reliefLommelSeeliger(', 'float reliefLunarLight(']) {
+    assert.ok(RELIEF_CHUNK.includes(name), name);
+  }
+  assert.match(RELIEF_CHUNK, /RELIEF_NORMAL_ZERO = 128\.0;[\s\S]*RELIEF_NORMAL_UNIT = 127\.0;[\s\S]*RELIEF_EXAGGERATION = 1\.0;/);
+  assert.ok(RELIEF_CHUNK.includes(`RELIEF_TERMINATOR_SOFTNESS = ${R.LUNAR_PHOTOMETRY.terminatorSoftness};`));
+  assert.ok(!/uniform|void main/.test(RELIEF_CHUNK), 'a chunk of functions only: the program owns its uniforms');
+});
+
+await test('universe/solarsystem: the Moon\'s near side faces Earth; the sub-Earth point stays within the libration range', async () => {
+  const SS = await import('../js/universe/solarsystem.js');
+  const toBody = (/** @type {number[]} */ m, /** @type {number[]} */ v) => [0, 1, 2].map((i) => m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2]);   // transpose of column-major
+  const lonLat = (/** @type {number[]} */ v) => {
+    const n = Math.hypot(...v);
+    return [Math.atan2(v[1], v[0]) * 180 / Math.PI, Math.asin(v[2] / n) * 180 / Math.PI];
+  };
+  // The bound is the repository's own statement (solarsystem.js moonRotation: libration "up to about 8 degrees").
+  const LIBRATION_MAX_DEG = 8;
+  const at = (/** @type {Date} */ date) => {
+    const pos = SS.bodyPositions(date), rot = SS.bodyRotations(date, pos).moon, m = pos.moon;
+    return { subEarth: lonLat(toBody(rot, m.map((x) => -x))), subSun: lonLat(toBody(rot, pos.sun.map((x, i) => x - m[i]))), pos };
+  };
+  for (const iso of ['2000-01-01T12:00:00Z', '2024-03-20T03:06:00Z', '2026-07-01T00:00:00Z', '2026-12-05T18:00:00Z', '2031-09-15T06:30:00Z']) {
+    const [lon, lat] = at(new Date(iso)).subEarth;
+    assert.ok(Math.abs(lon) <= LIBRATION_MAX_DEG && Math.abs(lat) <= LIBRATION_MAX_DEG, `${iso}: sub-Earth point ${lon}, ${lat}`);
+  }
+  // Light follows: at the month's least Sun-Moon elongation (new Moon, found here from the code's own
+  // ephemeris, hourly) the Sun stands over the far side (longitude 180); at the greatest (full Moon) over the near side.
+  const t0 = Date.parse('2026-11-20T00:00:00Z');
+  let best = { min: Infinity, max: -Infinity, tMin: 0, tMax: 0 };
+  for (let h = 0; h < 31 * 24; h++) {
+    const { pos } = at(new Date(t0 + h * 3600e3));
+    const s = pos.sun, m = pos.moon;
+    const e = Math.acos((s[0] * m[0] + s[1] * m[1] + s[2] * m[2]) / Math.hypot(...s) / Math.hypot(...m));
+    if (e < best.min) best = { ...best, min: e, tMin: t0 + h * 3600e3 };
+    if (e > best.max) best = { ...best, max: e, tMax: t0 + h * 3600e3 };
+  }
+  const newLon = at(new Date(best.tMin)).subSun[0], fullLon = at(new Date(best.tMax)).subSun[0];
+  assert.ok(Math.abs(Math.abs(newLon) - 180) < 10, `new Moon: the Sun over longitude ${newLon}`);
+  assert.ok(Math.abs(fullLon) < 10, `full Moon: the Sun over longitude ${fullLon}`);
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

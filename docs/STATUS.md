@@ -14,6 +14,8 @@ Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v1
 - WebKit trap (Aladin wasm): cause unknown; suite retries it; watchdog toast wording not yet approved by the owner.
 - PHOTOREAL BODIES (owner: "now"): rulings, architecture, item list in `docs/handoff/BODIES-PLAN.md`.
   Done: items 1, 2, 3, 6. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB built (47458055840), NOT published.
+- MOON RELIEF (merged, not drawn yet): bodyrelief.py pins LOLA ldem_64 (paths, sha1, licence TO VERIFY: dispatch
+  universe-dev.yml bodyrelief.py --probe), `aux` channel in bodytiles.py, js/universe/relief.js + shaders/relief.js.
 - MILKY WAY v147 glow (layers/galaxyglow.js; flagged; owner: looks good) + v148: measured stars fade to 0.1
   light between 10^20.15 and 10^20.9 m while the glow is drawn (galaxymodel.js MEASURED_DIM; card and legend
   say so; Real data only keeps them). Pictures sent, verdict awaited. Faint streaks remain mid-fade.

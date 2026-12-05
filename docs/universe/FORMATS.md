@@ -198,13 +198,30 @@ bilinear filtering is then seamless inside [1/256, 255/256].
   (8192 x 4096) L = 3, Moon (27360 x 13680) L = 4. The builder's `--max-level` caps it lower.
   Level L - 1 is the 2 x 2 box average of level L; the top level is an area average of the source
   (each pixel's footprint covered with bilinear samples from a box-filtered source pyramid, so the
-  poles do not alias). Filtering is in the stored sRGB values (as globes.py).
+  poles do not alias; near a pole a pixel spanning many source columns gets up to 4096 samples
+  across its longitude rather than a coarser pyramid level, so latitude is not blurred there).
+  Filtering is in the stored sRGB values (as globes.py).
 
 **Files.** Per body, relative to the body folder `<body>/` (`earth`, `moon`):
 - `<body>/index.json`
 - `<body>/<channel>/<L>/<face>/<y>_<x>.<extension>`, face 0-5, decimal, no padding.
 Channel `color`: baseline JPEG, quality 85, sRGB (no ICC profile), extension `jpg`.
-Channel names `aux`, `earthx`, `clouds` are reserved for later; readers ignore unknown channels.
+Channel `aux` (relief; writer builders/bodyrelief.py, constants contract.py `AUX_*`, reader
+js/universe/relief.js and its GLSL twin shaders/relief.js): 8-bit RGB PNG, extension `png`, DATA
+(decode with no colour conversion). Same faces, tiles, 1 px borders and level numbering as `color`;
+its levels are 0..min(colour top, the height raster's own top level, `--aux-max-level`), so a
+reader takes aux from the nearest ancestor that has it. Per pixel, at unit direction d on face f
+with right axis r: tangent frame T = normalize(r - (r.d) d), B = d x T, N = d.
+- R, G: the surface normal's T and B components, v = 128 + round(127 x) (clipped 1..255),
+  x = (v - 128) / 127; z = sqrt(max(0, 1 - x^2 - y^2)) (outward). Border pixels hold the
+  neighbouring face's normal re-expressed in THIS face's frame, so filtering is seamless.
+- B: height above the reference sphere, h_m = height.offset_m + height.scale_m * B.
+- The normal of every level is computed from that level's heights (2 x 2 box averages of the
+  level above): positions P = (R + h) d with R the body's real radius in metres, n = (P[right] -
+  P[left]) x (P[up] - P[down]) across face edges too, less the same stencil's bias on the bare
+  sphere. True scale: vertical exaggeration 1; any display exaggeration is a named, flagged
+  renderer setting (relief.js DISPLAY_EXAGGERATION), never in the data.
+Channel names `earthx`, `clouds` are reserved for later; readers ignore unknown channels.
 There are no per-tile checksums (no sha256 per tile); the index's own entry in meta.json will carry one.
 
 **index.json.**
@@ -218,6 +235,9 @@ There are no per-tile checksums (no sha256 per tile); the index's own entry in m
       "levels": [0, ..., top]  (ascending, contiguous from 0),
       "presence": {"<L>": base64 bitmap}, "tiles": {"<L>": count}, "bytes": {"<L>": total bytes},
       "simulated_fraction": null } } }
+aux adds: "encoding" (text), "height": {offset_m, scale_m, reference_radius_m, min_m, max_m},
+  "vertical_exaggeration": 1, "source_level_max", "source": {title, url, label, sha1, bytes, size,
+  values (how the raw numbers became metres), license, credit_id, credit, accuracy, pinned}
 ```
 - Presence bitmap of level L: 6 * 4^L bits, bit k = face * 4^L + y * 2^L + x; bit k is bit (k & 7)
   (least significant first) of byte k >> 3. A set bit means the file exists; the files on disk
@@ -227,4 +247,5 @@ There are no per-tile checksums (no sha256 per tile); the index's own entry in m
   value = round(255 * fraction of simulated pixels)}`. Unknown top-level and channel fields are tolerated.
 - Contact sheet (not part of the format): `<body>_contact.png` next to the body folder, the six
   level-2 faces (or the top level, if lower) as a cross: faces 3, 0, 1, 2 left to right
-  (longitude 90 W, 0, 90 E, 180) with face 4 above and face 5 below face 0.
+  (longitude 90 W, 0, 90 E, 180) with face 4 above and face 5 below face 0; with aux also
+  `<body>_aux_contact.png`, a hillshade of the same faces (Sun low in the local east).
