@@ -184,7 +184,7 @@ URANUS = rings.read_uranus_radii(rings.RINGS_JS.read_text())
 
 def test_uranus_radii_are_read_from_rings_js():
     assert set(URANUS) == {"six", "five", "four", "alpha", "beta", "eta", "gamma", "delta", "epsilon"}
-    assert URANUS["epsilon"] == 51140 and URANUS["six"] == 41840
+    assert URANUS["epsilon"] == 51149 and URANUS["six"] == 41837
 
 
 def test_uranus_radii_found_one_per_line_or_in_a_row():
@@ -193,8 +193,8 @@ def test_uranus_radii_found_one_per_line_or_in_a_row():
     in_rows = "<pre>\n" + "\n".join(f"{n:8s} {r:,.0f}   2-3    0.3" for n, r in URANUS.items()) + "\n</pre>"
     assert rings.check_uranus(in_rows, URANUS) == []
     # A radius off by 10 km, or a number that is only part of a bigger one, is not found.
-    assert rings.check_uranus(in_rows.replace("51,140", "51,150"), URANUS) == ["epsilon = 51140 km"]
-    assert rings.check_uranus(in_rows.replace("41,840", "141,840"), URANUS) == ["six = 41840 km"]
+    assert rings.check_uranus(in_rows.replace("51,149", "51,150"), URANUS) == ["epsilon = 51149 km"]
+    assert rings.check_uranus(in_rows.replace("41,837", "141,837"), URANUS) == ["six = 41837 km"]
 
 
 def test_check_uranus_prints_the_table_and_exit_codes(monkeypatch, capsys):
@@ -202,7 +202,7 @@ def test_check_uranus_prints_the_table_and_exit_codes(monkeypatch, capsys):
     monkeypatch.setattr(rings, "fetch", lambda url: page.encode())
     assert rings.main(["--check-uranus"]) == 0
     out = capsys.readouterr().out
-    assert "| epsilon 51,140 1-3 0.2-0.3" in out and "all 9 ring radii found" in out
-    monkeypatch.setattr(rings, "fetch", lambda url: page.replace("47,630", "47,627").encode())
+    assert "| epsilon 51,149 1-3 0.2-0.3" in out and "all 9 ring radii found" in out
+    monkeypatch.setattr(rings, "fetch", lambda url: page.replace("47,627", "47,630").encode())
     assert rings.main(["--check-uranus"]) == 1
-    assert "NOT ON THE SOURCE PAGE: gamma = 47630 km" in capsys.readouterr().out
+    assert "NOT ON THE SOURCE PAGE: gamma = 47627 km" in capsys.readouterr().out

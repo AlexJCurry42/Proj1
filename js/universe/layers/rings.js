@@ -106,7 +106,7 @@ export const RINGS_DETAIL_NOTE = 'Close up, the fine ringlets and particle clump
 
 /** What Uranus's card says of its rings. */
 export const URANUS_RINGS_CARD_NOTE = 'Rings: the nine main rings drawn as circles at their published radii and mean widths ' +
-  '(NSSDC fact sheet, values still to verify against it), dark grey as they are; their eccentricities, the faint dusty rings and ' +
+  '(NSSDC fact sheet), dark grey as they are; their eccentricities, the faint dusty rings and ' +
   'the rings\' shadow on the globe are not drawn; their brightness is computed lighting.';
 
 /** The meta.json image layer of rings.py's profile (the scene hands it to setProfile). */
@@ -396,38 +396,40 @@ export function ringPenumbraU(p, sun, sunAngle, spanA) {
 
 /**
  * Uranus's nine main rings, from the NSSDC Uranian Rings Fact Sheet (NASA Space Science Data Coordinated Archive,
- * D. R. Williams, https://nssdc.gsfc.nasa.gov/planetary/factsheet/uranringfact.html): EVERY NUMBER TO VERIFY ON A
- * RUNNER (`tools/universe/builders/rings.py --check-uranus` fails on a radius the page does not print and lists the
- * page for the widths and depths; none was fetched from here: the values are as the sheet is remembered). The
+ * D. R. Williams, https://nssdc.gsfc.nasa.gov/planetary/factsheet/uranringfact.html): radii, widths and optical
+ * depths as the page prints them, read on a runner (run 47534697339, 5 Dec 2026;
+ * `tools/universe/builders/rings.py --check-uranus` fails on a radius the page does not print). The
  * sheet's "distance" is taken as the ring's mean radius; width and normal optical depth are the ranges it gives
  * (they vary round each ring), drawn at their middle.
  *   ring      radius km   width km   optical depth   source
- *   6         41,840      1 - 3      0.2 - 0.3       NSSDC fact sheet, to verify
- *   5         42,230      2 - 3      0.5 - 0.6       NSSDC fact sheet, to verify
- *   4         42,580      2 - 3      0.3             NSSDC fact sheet, to verify
- *   alpha     44,720      7 - 12     0.3 - 0.4       NSSDC fact sheet, to verify
- *   beta      45,670      7 - 12     0.2             NSSDC fact sheet, to verify
- *   eta       47,190      0 - 2      0.1 - 0.4       NSSDC fact sheet, to verify (its broad faint skirt not drawn)
- *   gamma     47,630      1 - 4      1.3 - 2.3       NSSDC fact sheet, to verify
- *   delta     48,290      3 - 9      0.3 - 0.6       NSSDC fact sheet, to verify
- *   epsilon   51,140      20 - 100   0.5 - 2.3       NSSDC fact sheet, to verify (eccentric: 20 km wide at periapsis, ~96 at apoapsis)
+ *   6         41,837      1.5        ~0.3            NSSDC fact sheet, read on run 47534697339
+ *   5         42,234      ~2         ~0.5            NSSDC fact sheet, read on run 47534697339
+ *   4         42,571      ~2         ~0.3            NSSDC fact sheet, read on run 47534697339
+ *   alpha     44,718      4 - 10     ~0.4            NSSDC fact sheet, read on run 47534697339
+ *   beta      45,661      5 - 11     ~0.3            NSSDC fact sheet, read on run 47534697339
+ *   eta       47,176      1.6        ~0.4-           NSSDC fact sheet, read on run 47534697339 (its broad faint skirt not drawn)
+ *   gamma     47,627      1 - 4      ~0.3+           NSSDC fact sheet, read on run 47534697339
+ *   delta     48,300      3 - 7      ~0.5            NSSDC fact sheet, read on run 47534697339
+ *   epsilon   51,149      20 - 96    0.5 - 2.3       NSSDC fact sheet, read on run 47534697339 (eccentric: 20 km wide at periapsis, ~96 at apoapsis)
  * @type {ReadonlyArray<{name: string, radiusKm: number, widthKm: readonly number[], tau: readonly number[]}>}
  */
 export const URANUS_RINGS = Object.freeze([
-  { name: '6', radiusKm: 41840, widthKm: [1, 3], tau: [0.2, 0.3] },
-  { name: '5', radiusKm: 42230, widthKm: [2, 3], tau: [0.5, 0.6] },
-  { name: '4', radiusKm: 42580, widthKm: [2, 3], tau: [0.3, 0.3] },
-  { name: 'alpha', radiusKm: 44720, widthKm: [7, 12], tau: [0.3, 0.4] },
-  { name: 'beta', radiusKm: 45670, widthKm: [7, 12], tau: [0.2, 0.2] },
-  { name: 'eta', radiusKm: 47190, widthKm: [0, 2], tau: [0.1, 0.4] },
-  { name: 'gamma', radiusKm: 47630, widthKm: [1, 4], tau: [1.3, 2.3] },
-  { name: 'delta', radiusKm: 48290, widthKm: [3, 9], tau: [0.3, 0.6] },
-  { name: 'epsilon', radiusKm: 51140, widthKm: [20, 100], tau: [0.5, 2.3] }
+  // Radii, widths and optical depths as the NSSDC Uranian Rings Fact Sheet prints them (read on a runner,
+  // run 47534697339, 5 Dec 2026); "~" values taken as given, ranges as their ends.
+  { name: '6', radiusKm: 41837, widthKm: [1.5, 1.5], tau: [0.3, 0.3] },
+  { name: '5', radiusKm: 42234, widthKm: [2, 2], tau: [0.5, 0.5] },
+  { name: '4', radiusKm: 42571, widthKm: [2, 2], tau: [0.3, 0.3] },
+  { name: 'alpha', radiusKm: 44718, widthKm: [4, 10], tau: [0.4, 0.4] },
+  { name: 'beta', radiusKm: 45661, widthKm: [5, 11], tau: [0.3, 0.3] },
+  { name: 'eta', radiusKm: 47176, widthKm: [1.6, 1.6], tau: [0.4, 0.4] },
+  { name: 'gamma', radiusKm: 47627, widthKm: [1, 4], tau: [0.3, 0.3] },
+  { name: 'delta', radiusKm: 48300, widthKm: [3, 7], tau: [0.5, 0.5] },
+  { name: 'epsilon', radiusKm: 51149, widthKm: [20, 96], tau: [0.5, 2.3] }
 ].map((r) => Object.freeze({ ...r, widthKm: Object.freeze(r.widthKm), tau: Object.freeze(r.tau) })));
 
 /** The radii alone, as rings.py --check-uranus reads them (keys: the rings' names). */
 export const URANUS_RING_RADII_KM = Object.freeze({
-  six: 41840, five: 42230, four: 42580, alpha: 44720, beta: 45670, eta: 47190, gamma: 47630, delta: 48290, epsilon: 51140
+  six: 41837, five: 42234, four: 42571, alpha: 44718, beta: 45661, eta: 47176, gamma: 47627, delta: 48300, epsilon: 51149
 });
 
 /** The Uranian profile's radial range, km (a little inside ring 6, a little outside epsilon at its widest). */

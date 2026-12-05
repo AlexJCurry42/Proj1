@@ -7985,7 +7985,7 @@ await test('item 13: the globe\'s shadow on the rings and the rings\' shadow on 
   assert.ok(/uniform float uRingSunAngle;/.test(BODY_FRAGMENT) && BODY_FRAGMENT.includes('max(abs(dx), 2.0 * pen)'));
 });
 
-await test('item 13: Uranus\'s rings: the table (nine rings, sourced, to verify), the profile keeps each narrow ring\'s light at every level, dark and neutral', async () => {
+await test('item 13: Uranus\'s rings: the table (nine rings, read from the source page), the profile keeps each narrow ring\'s light at every level, dark and neutral', async () => {
   const R = await import('../js/universe/layers/rings.js');
   const U = R.URANUS_RINGS;
   assert.deepEqual(U.map((r) => r.name), ['6', '5', '4', 'alpha', 'beta', 'eta', 'gamma', 'delta', 'epsilon']);
@@ -7997,7 +7997,7 @@ await test('item 13: Uranus\'s rings: the table (nine rings, sourced, to verify)
   assert.deepEqual(Object.values(R.URANUS_RING_RADII_KM), U.map((r) => r.radiusKm), 'the list rings.py --check-uranus reads is the drawn one');
   const src = readFileSync(new URL('../js/universe/layers/rings.js', import.meta.url), 'utf8');
   assert.ok(/NSSDC Uranian Rings Fact Sheet/.test(src) && /uranringfact\.html/.test(src) && /TO VERIFY ON A\s*\/\/?\s*\*?\s*RUNNER|TO VERIFY ON A RUNNER/.test(src));
-  assert.equal((src.match(/NSSDC fact sheet, to verify/g) || []).length, 9, 'each row marked to verify');
+  assert.equal((src.match(/NSSDC fact sheet, read on run 47534697339/g) || []).length, 9, 'each row names the run that read it');
   // The profile: each texel holds the exact share of each ring in it, so the total opacity is the rings' own.
   const f = R.uranusProfileFloat(), W = R.URANUS_PROFILE_WIDTH, texel = (R.URANUS_RING_OUTER_KM - R.URANUS_RING_INNER_KM) / W;
   let total = 0;
@@ -8015,7 +8015,7 @@ await test('item 13: Uranus\'s rings: the table (nine rings, sourced, to verify)
   assert.ok(lvl8[i6 * 4 + 3] > 0 && lvl8[i6 * 4 + 3] * 255 < 1, `ring 6 at a ${t8.toFixed(0)} km texel: ${lvl8[i6 * 4 + 3]}, under one 8-bit step`);
   // The byte form (RING_PROFILE_FORMAT) for anyone reading it: neutral grey where there is ring.
   const b = R.uranusProfile();
-  const j = Math.floor((51140 - R.URANUS_RING_INNER_KM) / texel) * 4;
+  const j = Math.floor((51149 - R.URANUS_RING_INNER_KM) / texel) * 4;
   assert.ok(b[j] === b[j + 1] && b[j + 1] === b[j + 2] && b[j + 3] > 100, 'epsilon: grey, nearly opaque face-on');
   // Dark: a thick ring at zero phase reads as the globe times the albedos' ratio in display units, about 0.29.
   const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -8056,7 +8056,8 @@ await test('item 13: the cards: Uranus names its rings and what is not drawn; ev
   const A = await import('../js/universe/atmosphere.js');
   const { ATMOSPHERES, rayleighAirPerKm } = await import('../js/universe/bodies.js');
   assert.match(R.URANUS_RINGS_CARD_NOTE, /nine main rings/);
-  assert.match(R.URANUS_RINGS_CARD_NOTE, /still to verify/);
+  assert.match(R.URANUS_RINGS_CARD_NOTE, /NSSDC fact sheet/);
+  assert.doesNotMatch(R.URANUS_RINGS_CARD_NOTE, /to verify/);
   assert.match(R.URANUS_RINGS_CARD_NOTE, /not drawn/);
   assert.match(R.URANUS_RINGS_CARD_NOTE, /computed lighting/);
   for (const id of ['mars', 'venus', 'jupiter', 'saturn', 'uranus', 'neptune']) {
