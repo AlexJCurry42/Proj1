@@ -270,27 +270,31 @@ ROWS = {  # rings.js key -> the row label on the NSSDC page
 }
 
 
+NUMBER_LINE = re.compile(r"\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?")
+
+
 def page_rows(page: str) -> list[tuple[str, list[float]]]:
-    """Each text line of the page: its first word and the numbers in it (thousands separators removed)."""
+    """Each text line of the page and, when the line is nothing but one number ("91,975"), that number.
+
+    The NSSDC page prints one number per line, the ring's name on another line (run 47466862095's log), so
+    a number is read only from a line that is just that number: prose ("Last Updated: 19 April 2022",
+    a phone number, "width:1000px;") never counts as a radius."""
     text = html.unescape(re.sub(r"<[^>]+>", " ", page))
     rows = []
     for line in text.splitlines():
-        words = line.split()
-        if words:
-            nums = [float(x.replace(",", "")) for x in re.findall(r"\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?", line)]
-            rows.append((line.strip(), nums))
+        line = line.strip()
+        if line:
+            rows.append((line, [float(line.replace(",", ""))] if NUMBER_LINE.fullmatch(line) else []))
     return rows
 
 
 def check_boundaries(page: str, b: dict[str, float]) -> list[str]:
-    """The keys whose value is not on a line of its ring on the page (empty: all checked)."""
-    rows = page_rows(page)
-    missing = []
-    for key, ring in ROWS.items():
-        pat = re.compile(rf"^{re.escape(ring)}\b" if len(ring) == 1 else rf"\b{re.escape(ring)}\b", re.I)
-        if not any(pat.search(line) and b[key] in nums for line, nums in rows):
-            missing.append(f"{key} = {b[key]:g} km (row '{ring}')")
-    return missing
+    """The keys whose value is not a number on its own line of the page (empty: all found).
+
+    The page's lines carry no ring name beside the number, so which edge a number is cannot be told from
+    the page text alone: this finds each value, it does not tie it to its row (ROWS only labels the report)."""
+    on_page = {n for _, nums in page_rows(page) for n in nums}
+    return [f"{key} = {b[key]:g} km (row '{ring}')" for key, ring in ROWS.items() if b[key] not in on_page]
 
 
 def main(argv: list[str] | None = None) -> int:

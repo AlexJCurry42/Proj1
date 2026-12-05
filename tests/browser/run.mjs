@@ -5209,7 +5209,7 @@ await scenario('universe map: Saturn\'s rings: in its equator plane, lit and tra
   const P = async (r, deg) => m.onPage(m.at(r, deg));
   const ansaB = sumAt(lit, await P(1.75, -30)), gapIn = sumAt(lit, await P(1.04, -30));
   assert(ansaB > 150 && ansaB > 4 * gapIn + 20, `the B ring's ansa (${ansaB}) outshines the gap between ring and globe (${gapIn})`);
-  const cassini = sumAt(lit, await P((117580 + 122170) / 2 / 60268, -30));
+  const cassini = sumAt(lit, await P((117507 + 122340) / 2 / 60268, -30));
   assert(cassini < 0.7 * ansaB, `the Cassini Division (${cassini}) is darker than the B ring (${ansaB})`);
   const shadowed = sumAt(lit, await P(1.65, 180)), litTwin = sumAt(lit, await P(1.65, -60));
   assert(litTwin > 120 && shadowed < 0.35 * litTwin, `the B ring in Saturn's shadow (${shadowed}) is dark beside the lit B ring (${litTwin})`);
@@ -5260,7 +5260,7 @@ await scenario('universe map: Saturn\'s rings: in its equator plane, lit and tra
   };
   let pairs = 0;
   for (const off of [-0.6, -0.4, -0.2, 0, 0.2]) {
-    const pB = globeAt(1.65, off), pC = globeAt((117580 + 122170) / 2 / 60268 + 0.01, off);
+    const pB = globeAt(1.65, off), pC = globeAt((117507 + 122340) / 2 / 60268 + 0.01, off);
     if (!pB || !pC) continue;
     const xB = await m.onPage(m.g.sat.map((x, k) => x + A * toW(pB)[k])), xC = await m.onPage(m.g.sat.map((x, k) => x + A * toW(pC)[k]));
     const [b1, b0, c1, c0] = [sumAt(withR, xB), sumAt(noR, xB), sumAt(withR, xC), sumAt(noR, xC)];
@@ -7350,7 +7350,7 @@ await scenario('universe map: Saturn\'s globe: bands by latitude, a bluer north 
   };
   let pairs = 0;
   for (const off of [-0.4, -0.2, 0, 0.2]) {
-    const pB = globeAt(1.65, off), pC = globeAt((117580 + 122170) / 2 / 60268 + 0.01, off);
+    const pB = globeAt(1.65, off), pC = globeAt((117507 + 122340) / 2 / 60268 + 0.01, off);
     if (!pB || !pC) continue;
     const b0 = sum(rgbAt(under, await m.onPage(m.g.sat.map((x, k) => x + A * m.toW(pB)[k]))));
     const c0 = sum(rgbAt(under, await m.onPage(m.g.sat.map((x, k) => x + A * m.toW(pC)[k]))));

@@ -15,10 +15,10 @@
 // RUNNER: not yet run; a number the page does not give fails the check and
 // must go). In km from Saturn's centre:
 //   D ring          66,900 to  74,510     NSSDC fact sheet
-//   C ring          74,658 to  92,000     NSSDC fact sheet
-//   B ring          92,000 to 117,580     NSSDC fact sheet
-//   Cassini Div.   117,580 to 122,170     NSSDC fact sheet
-//   A ring         122,170 to 136,775     NSSDC fact sheet
+//   C ring          74,658 to  91,975     NSSDC fact sheet
+//   B ring          91,975 to 117,507     NSSDC fact sheet
+//   Cassini Div.   117,507 to 122,340     NSSDC fact sheet
+//   A ring         122,340 to 136,780     NSSDC fact sheet
 //   Encke gap      centre 133,589, 325 km wide   NSSDC fact sheet
 //   F ring         centre 140,180, 30 km wide (the low end of the sheet's 30 to 500 km)   NSSDC fact sheet
 // The named gaps the owner asked for, TO VERIFY ON THE RUNNER the same way
@@ -74,10 +74,10 @@ export const RINGS_PROFILE_LAYER = 'saturn_rings';
 /** The ring boundaries and named gaps, km from Saturn's centre (sources in the header). */
 export const RING_BOUNDARIES_KM = Object.freeze({
   dInner: 66900, dOuter: 74510,
-  cInner: 74658, cOuter: 92000,
-  bInner: 92000, bOuter: 117580,
-  cassiniInner: 117580, cassiniOuter: 122170,
-  aInner: 122170, aOuter: 136775,
+  cInner: 74658, cOuter: 91975,
+  bInner: 91975, bOuter: 117507,
+  cassiniInner: 117507, cassiniOuter: 122340,
+  aInner: 122340, aOuter: 136780,
   enckeCentre: 133589, enckeWidth: 325,
   fCentre: 140180, fWidth: 30,
   colomboCentre: 77870, colomboWidth: 150,

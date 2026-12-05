@@ -106,29 +106,32 @@ def test_a_profile_out_of_place_is_rejected(tmp_path):
         rings.verify(r[r > 100000], tau[r > 100000], B)   # does not cover the C ring
 
 
-PAGE = """<html><body><pre>
-Ring       Distance (km)       Width (km)
-D          66,900 -  74,510      7,500
-C          74,658 -  92,000     17,500
-B          92,000 - 117,580     25,500
-Cassini Division 117,580 - 122,170  4,700
-A         122,170 - 136,775     14,600
-Encke Gap      133,589            325
-F         140,180 (center)    30 - 500
-Colombo Gap    77,870             150
-Maxwell Gap    87,491             270
-Huygens Gap   117,680          285 - 440
-Keeler Gap    136,505              35
-</pre></body></html>"""
+# The numeric lines of the NSSDC page as run 47466862095's log printed them (one number per line), with the
+# prose lines around them.
+PAGE_LINES = ["width:1000px;", "60,268", "66,900", "74,510", "74,658", "77,871", "87,491", "91,975", "91,975",
+              "117,507", "122,340", "133,410", "136,487", "136,780", "139,826", "166,000", "173,000", "180,000",
+              "480,000",
+              "Rings, ringlets and gaps of width less than 1000 km are listed by inner edge radius.",
+              "Greenbelt, MD 20771", "+1-301-286-1258", "V1.0, 17 July 1995", "Last Updated: 19 April 2022, DRW"]
+PAGE = "<html><body>\n" + "\n".join(f"<td>{x}</td>" if x[0].isdigit() else f"<p>{x}</p>" for x in PAGE_LINES) + "\n</body></html>"
 
 
-def test_boundaries_found_on_their_rows():
-    assert rings.check_boundaries(PAGE, B) == []
-    wrong = PAGE.replace("117,580 - 122,170", "117,500 - 122,170")
-    missing = rings.check_boundaries(wrong, B)
-    assert missing == ["cassiniInner = 117580 km (row 'Cassini')"]
-    # A number on another ring's row does not count.
-    assert any(m.startswith("enckeCentre") for m in rings.check_boundaries(PAGE.replace("Encke Gap", "Keeler Gap"), B))
+def test_page_rows_reads_one_number_per_line():
+    rows = dict(rings.page_rows(PAGE))
+    assert rows["91,975"] == [91975.0] and rows["136,780"] == [136780.0]
+    assert rows["Greenbelt, MD 20771"] == [] and rows["Last Updated: 19 April 2022, DRW"] == []
+    assert rows["width:1000px;"] == [] and rows["+1-301-286-1258"] == []
+    assert sum(1 for _, n in rings.page_rows(PAGE) if n) == 18
+
+
+def test_boundaries_found_on_the_page():
+    edges = {k: B[k] for k in ("dInner", "dOuter", "cInner", "cOuter", "bInner", "bOuter",
+                               "cassiniInner", "cassiniOuter", "aInner", "aOuter", "maxwellCentre")}
+    assert rings.check_boundaries(PAGE, B) != []   # widths and some centres are not in the log: still reported
+    missing = rings.check_boundaries(PAGE, B)
+    assert not any(m.split(" = ")[0] in edges for m in missing)
+    wrong = PAGE.replace("<td>117,507</td>", "<td>117,580</td>")
+    assert "bOuter = 117507 km (row 'B')" in rings.check_boundaries(wrong, B)
 
 
 def test_a_refusal_is_respected(monkeypatch, capsys):

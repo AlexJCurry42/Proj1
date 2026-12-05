@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v145**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v146**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -9,9 +9,9 @@ Updated: 5 December 2026 (chat 4). Development: `claude/universe-map-v119` (**v1
 - Development v145: Saturn's globe third pass (owner on v144: too illustrative, wants a middle ground with
   v142): soft bands, a few eddies and storm spots, thin ribbon, smooth blue hexagon; flagged. Pictures sent,
   verdict awaited. Real map NOT pinned (globes.py --probe). Reference pictures were in chat 4 only.
-- RING RADII DO NOT MATCH NSSDC (run 47466862095; also live in v139): page has 91,975 / 117,507 / 122,340 /
-  136,780 where rings.js has 92,000 / 117,580 / 122,170 / 136,775. Fix rings.js to the page and make the
-  checker read one number per line (rings.py page_rows). Small item, next.
+- RING EDGES (v146): set to the NSSDC page (91,975 / 117,507 / 122,340 / 136,780), "to verify" until rings.py
+  --check-boundaries passes on a runner; old edges LIVE in v143. Gap centres differ from the page (lists inner
+  edges): open. Live check now logs a heartbeat + crash report (exit 3): dispatch right after the next deploy.
 - WebKit trap (Aladin wasm): cause unknown; suite retries it; watchdog toast wording not yet approved by the owner.
 - PHOTOREAL BODIES (owner: "now"): rulings, architecture, item list in `docs/handoff/BODIES-PLAN.md`.
   Done: items 1, 2, 3, 6. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB built (47458055840), NOT published.

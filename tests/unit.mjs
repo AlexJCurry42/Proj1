@@ -5406,6 +5406,8 @@ await test('universe/layers/rings: the ring plane is Saturn\'s equator (its IAU 
   const order = [K.dInner, K.dOuter, K.cInner, K.cOuter, K.bOuter, K.cassiniOuter, K.enckeCentre, K.aOuter, K.fCentre];
   for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `boundary ${i} in order`);
   assert.equal(K.cOuter, K.bInner); assert.equal(K.bOuter, K.cassiniInner); assert.equal(K.cassiniOuter, K.aInner);
+  // The edges as the NSSDC fact sheet prints them (run 47466862095's log; to verify until the re-run passes).
+  assert.deepEqual([K.cOuter, K.bOuter, K.cassiniOuter, K.aOuter], [91975, 117507, 122340, 136780]);
   const { readFile } = await import('node:fs/promises');
   const header = (await readFile(new URL('../js/universe/layers/rings.js', import.meta.url), 'utf8')).split('\nimport ')[0];
   for (const [k, v] of Object.entries(K)) assert.ok(header.includes(v.toLocaleString('en-US')) || header.includes(`${v} km`), `${k} = ${v} is listed in the header`);
