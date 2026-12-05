@@ -221,10 +221,10 @@ END
         br.read_pds3_raster(label, dn.tobytes()[:-2])
 
 
-def test_moon_source_is_left_to_verify():
+def test_moon_source_is_pinned_from_runner_reads():
     e = br.ELEVATION["moon"]
-    assert not br.pinned(e)            # the licence is still to be read by a person (the probe prints the terms)
-    assert e["sha1"] == "28e92b7db17c0adc300d4cfa9ae53af1853a2334" and e["license"] is None and e["bytes"] is None
+    assert br.pinned(e)                # sha1 and terms of use read on runners, never typed from memory
+    assert e["sha1"] == "28e92b7db17c0adc300d4cfa9ae53af1853a2334" and "NASA" in e["license"] and e["bytes"] is None
     assert contract.AUX_VERTICAL_EXAGGERATION == 1.0
 
 

@@ -62,12 +62,15 @@ ELEVATION: dict[str, dict] = {
         "bytes": None,                                       # TO VERIFY ON A RUNNER (the probe prints it)
         "sha1": "28e92b7db17c0adc300d4cfa9ae53af1853a2334",  # read on runners (runs 47502096736, 47503730944)
         "max_source_bytes": 1_200_000_000,
-        "license": None,   # TO VERIFY: the PDS Geosciences Node's terms for LRO data, read by a person
+        # Read on a runner on 5 Dec 2026 (run 47514557317): NASA's media usage guidelines say NASA content
+        # "generally are not subject to copyright in the United States" and "NASA should be acknowledged as the
+        # source"; the PDS Geosciences Node's citation policy asks for "NASA Planetary Data System" as publisher.
+        "license": "Not subject to copyright in the United States (NASA media usage guidelines); credit NASA",
         "credit_id": "nasa_lro_lola",
         "credit": {
             "short": "NASA LRO LOLA",
             "text": "Moon relief: Lunar Orbiter Laser Altimeter (LOLA) Gridded Data Record, NASA Lunar Reconnaissance "
-                    "Orbiter, via the PDS Geosciences Node (wording TO VERIFY against the product's label).",
+                    "Orbiter. Publisher: NASA Planetary Data System (Geosciences Node).",
             "url": PDS_LOLA_GDR,
         },
         "accuracy": "Heights from the laser altimeter, gridded at 64 pixels a degree; relief drawn at true scale "
