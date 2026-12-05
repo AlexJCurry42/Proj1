@@ -1,0 +1,69 @@
+{
+ "format": "tiles1",
+ "body": "earth",
+ "frame": "Earth body-fixed (ITRF-like): longitude 0 Greenwich, east positive; +Z the north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 3,
+ "simulated": false,
+ "source": {
+  "title": "File:Whole world - land and oceans.jpg",
+  "url": "https://commons.wikimedia.org/wiki/File:Whole_world_-_land_and_oceans.jpg",
+  "sha1": "2038d723d825d9cc7612d34d42704ad5bcf9219c",
+  "bytes": 6121672,
+  "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'; NASA's media guidelines: texture maps 'generally are not subject to copyright in the United States'",
+  "credit_id": "nasa_blue_marble",
+  "credit": {
+   "short": "NASA Visible Earth (Blue Marble)",
+   "text": "Earth: NASA Earth Observatory / Goddard Space Flight Center, Blue Marble: Land Surface, Shallow Water, and Shaded Topography (2002), via Wikimedia Commons.",
+   "url": "https://commons.wikimedia.org/wiki/File:Whole_world_-_land_and_oceans.jpg",
+   "license": "U.S. Government work (NASA); public domain, credit requested. Wikimedia Commons states 'Public domain'; NASA's media guidelines: texture maps 'generally are not subject to copyright in the United States'"
+  },
+  "accuracy": "A cloud-free composite of satellite pictures, released in 2002, about 20 km a pixel; the globe turns with the app clock.",
+  "size": "8192 x 4096"
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////",
+    "2": "////////////////",
+    "3": "////////////////////////////////////////////////////////////////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24,
+    "2": 96,
+    "3": 384
+   },
+   "bytes": {
+    "0": 54906,
+    "1": 181035,
+    "2": 609461,
+    "3": 1997083
+   },
+   "simulated_fraction": null
+  }
+ },
+ "tiles_sha256": "df36fa52718a2d80e167f6ed74d2ce1be2ce300d0b65e29f8758d55164f89b9a"
+}
