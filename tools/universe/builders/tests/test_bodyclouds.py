@@ -317,7 +317,7 @@ def test_fetch_gibs_derives_fills_and_counts(tmp_path, monkeypatch):
     # the card: two sentences, every step said, nothing measured that is not
     acc = source["accuracy"]
     assert acc.count(". ") == 1 and acc.endswith(".")
-    for words in ("3 true-colour pictures", "clouds moved between them", "sun glint", "2.1 micron",
+    for words in ("3 true-colour pictures", "clouds moved between them", "sun-glint bands", "polar regions averaged", "2.1 micron",
                   "interpolated", "not measured", "clear", "not a measured optical depth"):
         assert words in acc, words
     assert any(source["mosaic_sha1"] in line for line in lines)
@@ -453,7 +453,7 @@ def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
     import base64
     monkeypatch.setenv("UNIVERSE_CACHE", str(tmp_path / "cache"))
     calls, lines = [], []
-    assert bc.trial(DAY, width=512, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None) == 0
+    assert bc.trial(DAY, width=1024, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None) == 0
     assert len(calls) == 12                            # 6 pictures of 2 pieces
     text = "\n".join(lines)
     names = [line.split()[1] for line in lines if line.startswith("BEGIN-BASE64 ")]
@@ -465,16 +465,17 @@ def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
         assert data[:2] == b"\xff\xd8" and len(data) <= bc.TRIAL_JPEG_MAX and int(lines[a].split()[2]) == len(data)
         with Image.open(io.BytesIO(data)) as im:
             assert im.width >= 400
-    for words in ("1 ice: Terra's cover lowered on", "2 median of 3 pictures: changed", "3 previous day: filled",
+    for words in ("1 ice: Terra's cover lowered on", "2 3 pictures: glint zone", "3 previous day: filled",
                   "4 gaps: interpolated", "trial GLOBAL mean cover: old", "measured, not tuned", "+60 .. +30",
-                  "trial size proxy", f"{B721} {DAY}: ", f"{NOAA20} {DAY}: "):
+                  "trial size proxy", f"{B721} {DAY}: ", f"{NOAA20} {DAY}: ", "trial size estimate: the channel's",
+                  "about", "trial pixels", "Ross Sea ice", "glint zone"):
         assert words in text, words
     # a companion layer that does not exist: said, left out, the trial goes on; a refusal stops it
     lines.clear()
     assert bc.trial(DAY, width=512, log=lines.append, opener=fake_gibs(calls), sleep=lambda s: None,
                     companions=(AQUA, "VIIRS_NOPE_CorrectedReflectance_TrueColor")) == 0
     assert any(line.startswith("  [missing] VIIRS_NOPE") for line in lines)
-    assert any("2 median of 2 pictures" in line for line in lines)
+    assert any("2 2 pictures: glint zone" in line for line in lines)
     with pytest.raises(bc.Refused):
         bc.trial("2025-01-02", width=512, log=lambda *_: None, opener=fake_gibs([], 429), sleep=lambda s: None)
     # the command line: names checked, 'none' for none
@@ -492,12 +493,25 @@ def _rgba(w=720, h=360, fill=OCEAN):
 
 def test_ice_score_tells_ice_from_cloud():
     px = np.array([[[*CYAN, 255], [*WHITE, 255], [5, 5, 20, 255], [60, 140, 40, 255], [*GLINT, 255],
-                    [175, 200, 230, 255], [60, 140, 170, 255], [0, 0, 0, 0]]], np.uint8)
-    s = bc.ice_score(px)[0]
-    assert s[0] == 1.0                                 # snow / sea ice: cyan
-    assert s[1] == 0 and s[4] == 0 and s[5] == 0       # water cloud, glint, an ice-crystal cloud (a little cyan)
+                    [175, 200, 230, 255], [60, 100, 120, 255], [0, 0, 0, 0]]], np.uint8)
+    s = bc.icy(px)[0]
+    assert s[0] == 1.0 and s[5] > 0.9                  # sea ice, and an ice-crystal cloud: both cyan on one day
+    assert s[1] == 0 and s[4] == 0                     # water cloud, glint: white (bright at 2.1 um)
     assert s[2] == 0 and s[3] == 0 and s[7] == 0       # dark sea, vegetation, no data
     assert 0 < s[6] < 1                                # shaded, melting ice: in part
+    # the trial's real samples (JPEG of its Antarctic 7-2-1 panel): the pale plateau and the deep-cyan sea ice
+    real = np.array([[[163, 199, 229, 255], [68, 228, 242, 255], [27, 190, 212, 255], [109, 220, 233, 255]]], np.uint8)
+    assert (bc.icy(real)[0] > 0.9).all()
+    # ice is what is icy on BOTH days: a cyan cloud that moved is not ice; sea ice drifting by a pixel still is
+    day = np.zeros((5, 8, 4), np.uint8)
+    day[...] = (5, 5, 20, 255)
+    prev = day.copy()
+    day[2, 1] = prev[2, 5] = (175, 200, 230, 255)      # a cyan cloud, elsewhere the day before
+    day[2, 3] = prev[2, 4] = (*CYAN, 255)              # sea ice, one pixel apart
+    day[2, 6] = (*CYAN, 255)
+    prev[2, 6] = (0, 0, 0, 0)                          # the day before did not see: the day's alone
+    ice = bc.ice_score(day, prev)
+    assert ice[2, 1] == 0 and ice[2, 5] == 0 and ice[2, 3] == 1.0 and ice[2, 6] == 1.0
 
 
 def test_lower_median():
@@ -562,11 +576,13 @@ def test_the_north_pole_cap_is_filled_softly():
     c = cover[..., 0]
     cap = lat[:, 0] > 87.5
     assert info["interpolated_percent"] == pytest.approx(_zone(87.5, 90), abs=0.02) and info["nodata_percent"] == 0
-    assert np.ptp(c[0]) < 1e-5                                       # the pole: one value, not a pinwheel
+    # filled on a polar grid: round the pole the fill varies smoothly (no spokes), and at the pole it is about the
+    # mean of the ring round about (the pattern's three waves cancel there)
+    assert np.abs(np.diff(c[0])).max() < 0.002 and np.ptp(c[0]) < 0.1
     ring_mean = float(c[(lat[:, 0] > 84) & ~cap].mean())
-    assert abs(float(c[0, 0]) - ring_mean) < 0.05                   # the average of round about
+    assert abs(float(c[0].mean()) - ring_mean) < 0.05
     rows = np.where(lat[:, 0] > 80)[0]
-    assert np.abs(np.diff(c[rows], axis=0)).max() < 0.15             # no hard edge at the rim (a clear cap: 0.86)
+    assert np.abs(np.diff(c[rows], axis=0)).max() < 0.3              # no hard edge at the rim (a clear cap: 0.86)
     seen = ~st["gap"]
     assert np.array_equal(c[seen], bc.derive_clean(np.where((lat > 87.5)[..., None], _rgba(), day))[0][..., 0][seen])
 
@@ -596,3 +612,54 @@ def test_pyramid_fill_keeps_the_seen_and_wraps_in_longitude():
     assert 0.2 <= mid.min() and mid.max() <= 0.8 and 0.35 < float(mid.mean()) < 0.65   # both sides, wrapped
     across = np.concatenate([out[90, 340:], out[90, :20]])          # the date line, in order (wrapped)
     assert np.abs(np.diff(across)).max() < 0.15                     # smooth across both rims
+
+
+def test_glint_is_replaced_only_where_broad_and_moving_clouds_keep_terra():
+    lon, lat = _grid(720, 360)
+    terra, aqua, noaa = _rgba(), _rgba(), _rgba()
+    terra[_sep(lon, lat, 100, 5) <= 1.0] = (*WHITE, 255)          # a small cloud that moved: Terra saw it here,
+    aqua[_sep(lon, lat, 101.5, 5) <= 1.0] = (*WHITE, 255)         # the later pictures a little east
+    noaa[_sep(lon, lat, 101.5, 5) <= 1.0] = (*WHITE, 255)
+    terra[(lon > -40) & (lon < -30) & (np.abs(lat) < 25)] = (*GLINT, 255)
+    cover, info, st = bc.derive_clean(terra, None, [aqua, noaa], stages=True)
+    assert _at(cover, 100, 5) == 1.0 and _at(cover, 101.9, 5) == 0.0      # Terra's own cloud, not a smear
+    assert _at(cover, -35, 0) == 0.0 and st["glint"][180, 290] == 1.0       # the glint band: replaced
+    assert st["glint"][180, 560] == 0.0                                     # the small cloud: not "glint"
+    assert info["glint_zone_percent"] == pytest.approx(100 * 10 / 360 * np.sin(np.radians(25)), abs=0.6)
+
+
+def test_near_a_pole_the_pictures_are_averaged_without_straight_edges():
+    lon, lat = _grid(720, 360)
+    grey = lambda v: (*(int(v),) * 3, 255)                        # noqa: E731
+    terra, aqua, noaa = _rgba(), _rgba(), _rgba()
+    for pic in (terra, aqua, noaa):
+        pic[lat < -60] = grey(200)                                 # a deck round Antarctica in every picture
+    terra[(lat < -60) & (lon > 120) & (lon < 160)] = grey(250)     # Terra's wedge: a time seam, straight edges
+    terra[(lat < -60) & (lon > -20) & (lon < 20)] = 0              # and a wedge Terra did not see
+    cover, _, _ = bc.derive_clean(terra, None, [aqua, noaa])
+    ring = cover[np.argmin(np.abs(lat[:, 0] + 75)), :, 0]          # round the pole at 75 S
+    old = bc.derive_cover(terra)[0][np.argmin(np.abs(lat[:, 0] + 75)), :, 0]
+    step_new, step_old = np.abs(np.diff(ring)).max(), np.abs(np.diff(old)).max()
+    assert step_old > 0.9 and step_new < 0.2                       # the wedge's edge: from a cliff to a slope
+    assert np.ptp(ring) < 0.35                                     # the seam's jump shared out over the pictures
+
+
+def test_the_build_smooths_only_when_over_the_cap_and_says_so(tmp_path, monkeypatch):
+    colour, _ = _pictures(2032, 1016)
+    rng = np.random.default_rng(1)
+    speckle = (rng.random((1016, 2032)) * 255).astype(np.uint8)    # incompressible: needs smoothing to fit
+    bt.tile_body(colour, "earth", tmp_path, max_level=None, source={"title": "t"}, log=lambda *_: None)
+    cover = bc.cover_field(speckle)
+    src = {"title": "s", "accuracy": "Derived from one picture."}
+    plain = bc.fit_cap(cover, "earth", tmp_path, source=src, log=lambda *_: None)["channels"]["clouds"]
+    size = sum(plain["bytes"].values())
+    assert "smoothed_px" not in plain and plain["source"]["accuracy"] == "Derived from one picture."
+    monkeypatch.setattr(bc, "CLOUDS_MAX_BYTES", int(size * 0.7))
+    lines = []
+    fit = bc.fit_cap(cover, "earth", tmp_path, source=src, log=lines.append)["channels"]["clouds"]
+    assert sum(fit["bytes"].values()) <= size * 0.7 and fit["smoothed_px"] in (3, 5, 7)
+    assert "smoothed over" in fit["source"]["accuracy"] and fit["source"]["accuracy"].endswith("size cap.")
+    assert any("over the cap" in line for line in lines)
+    box = bc.box_smooth(np.eye(5, 8, dtype=np.float32), 1)
+    assert box[2, 2] == pytest.approx(3 / 9) and box[0, 7] > 0 and box[0, 5] == 0   # wraps in longitude
+    assert bc.box_smooth(box, 0) is box

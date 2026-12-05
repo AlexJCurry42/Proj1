@@ -18,22 +18,25 @@ cached, never retried on 403/429/503. The pictures (CLOUDS: layer, companions, i
 Those are pictures, not a cloud product: the cover is DERIVED (index.json `derived: true`, each rule in words), in
 steps, each said in the notes and counted in index.json (percent of the sphere's area):
   1. COVER_RULE: bright, colourless pixels are cloud (every true-colour picture alike).
-  2. ICE_RULE_SWIR (`ice_masked_percent`): snow and ice are cyan in Terra's 7-2-1 picture; the day's Terra cover is
-     multiplied by (1 - ice). Where either day's 7-2-1 picture saw ice, the true-colour-only satellites cannot tell
-     ice from cloud: they take Terra's ice-checked value (or, unseen by Terra that day, count as not seen).
-  3. GLINT_RULE (`combined_changed_percent`): per place, the lower median of the day's (up to) three values: sun
-     glint on the sea lies in a different place in each satellite's picture, clouds mostly do not. A composite of
+  2. ICE_RULE_SWIR (`ice_masked_percent`): ice and snow are dark at 2.1 um (cyan in 7-2-1), a water cloud is not;
+     a place is ice where it looks icy on BOTH days (ice stays, low-sun ice clouds, also cyan, move). The day's Terra
+     cover is multiplied by (1 - ice); over ice the true-colour-only satellites take Terra's value.
+  3. GLINT_RULE (`glint_zone_percent`, `combined_changed_percent`): Terra's picture, except where it is brighter
+     than the others over about 3 degrees (a sun-glint band; moving clouds average out on that scale), where the
+     per-place lower median of the three is taken (glint lies elsewhere in each picture); poleward of 55-65 degrees
+     the pictures' feathered mean (no straight edges where one picture's swath or time seam ends). A composite of
      three pictures of one day; clouds moved between them (said on the card).
   4. FILL_RULE (`filled_percent`): what no picture of the day saw is taken from the previous day's Terra picture.
   5. GAP_RULE (`interpolated_percent`, `nodata_percent`): what is still unseen (the north-pole cap, the polar night)
-     is interpolated from the surrounding cover by a smooth pyramid fill (a polar cap averaged towards its pole),
+     is interpolated from the surrounding cover by a smooth pyramid fill (near a pole on a polar grid),
      full up to FILL_SOFT_DEG from seen places, fading to clear by FILL_MAX_DEG: no hard edge; not measured, said.
   - Pin: the LAYERs and the DATE (CLOUDS); the build prints the sha1 of each assembled raw mosaic (the decoded RGBA
     pixels) for the record. GIBS may reprocess: a sha1 that differs from CLOUDS["mosaic_sha1"] is a WARNING naming
     both, not a failure (index.json says so in `source.reprocessing`).
   - Licence and credit: NASA's data are open (no restrictions; credit requested); the wording is read by --probe
     from GIBS's own documentation pages (GIBS_DOCS). Until a person pins CLOUDS["license"] the body is unpublishable.
-  - Size: the channel may not grow past CLOUDS_MAX_BYTES (the repository's data cap): the build stops if it does.
+  - Size: the channel may not grow past CLOUDS_MAX_BYTES (the repository's data cap): over it the build smooths the
+    cover a little (SMOOTH_STEPS, said in the accuracy text and `smoothed_px`), and stops if that does not fit.
 SOURCE 2: a Commons cloud picture (white on black, grey value = opacity) if a probe ever finds one (COMMONS_CLOUDS,
 the earlier path; probe run 47518983264 found none: "Cloud combined 2048.jpg" does not exist).
 
@@ -152,30 +155,47 @@ ICE_RULE = ("where the Blue Marble colour map is itself white (V >= 0.75 and S <
             "counted; seasonal snow and sea ice elsewhere are not masked and can read as cloud")
 ICE_V, ICE_S = 0.75, 0.12
 
-# Snow and ice from the 7-2-1 picture (8-bit as GIBS serves it, r = R / 255 the 2.1 um band, b = B / 255 the 0.65 um
-# band): ice = ramp((b - r) / (b + r); ICE_INDEX) x ramp(b; ICE_BRIGHT). Snow and ice are dark at 2.1 um and bright
-# in the visible (cyan: index near 0.5 after GIBS's brightening stretch); water clouds are bright in both (white,
-# index near 0); ice-crystal clouds a little cyan (index about 0.15); vegetation and sea are dark in b. TO VERIFY on
-# the trial's Antarctic picture (its panel "ice").
-ICE_INDEX = (0.30, 0.45)
-ICE_BRIGHT = (0.50, 0.70)
-ICE_RULE_SWIR = ("snow and ice told from cloud by MODIS Terra's bands 7-2-1 picture of the same day (2.1, 0.86, 0.65 "
-                 "um; ice is dark at 2.1 um, cloud is not): with r and b its red (2.1 um) and blue (0.65 um) over 255, "
-                 "ice = ramp((b - r) / (b + r) from 0.30 to 0.45) x ramp(b from 0.50 to 0.70); Terra's cover is "
-                 "multiplied by (1 - ice); where either day's 7-2-1 picture saw ice the true-colour-only pictures take "
-                 "Terra's value (none if Terra did not see the place that day)")
-GLINT_RULE = ("per place the lower median of the covers derived from the day's true-colour pictures of up to three "
-              "satellites a few hours apart (the middle of three, the lower of two, the one of one): sun glint on the "
-              "sea lies in a different place in each picture, clouds mostly do not; clouds moved between the "
-              "pictures, so cloud edges are those of one picture or another")
+# Snow and ice from the 7-2-1 picture (8-bit as GIBS serves it; r = R / 255 is the 2.1 um band, b = B / 255 the
+# 0.65 um band). Ice and snow are DARK at 2.1 um and bright in the visible; a water cloud is bright at 2.1 um. The
+# trial of 5 Dec 2026 (JPEG samples of its Antarctic panel) read ice as pale to deep cyan, b - r from about 0.2 (the
+# plateau at low sun, [163, 199, 229]) to 0.7 (sea ice, [27, 190, 212]); but low-sun ice-crystal clouds over the
+# Southern Ocean and the Pacific are cyan too (b - r about 0.25). So: icy = ramp(b - r; ICE_DIFF) x ramp(b;
+# ICE_BRIGHT) on each day's picture, and a place counts as ICE only if it is icy on BOTH days (the previous day's
+# taken as the largest of 3 x 3 pixels, for drifting sea ice): ice stays, clouds move. TO VERIFY on the trial's
+# sample table and its Antarctic picture.
+ICE_DIFF = (0.10, 0.22)
+ICE_BRIGHT = (0.40, 0.60)
+ICE_RULE_SWIR = ("snow and ice told from cloud by MODIS Terra's bands 7-2-1 pictures of the day and the day before "
+                 "(ice is dark at 2.1 um, a water cloud is not): with r and b a pixel's red (2.1 um) and blue (0.65 um) "
+                 "over 255, icy = ramp(b - r from 0.10 to 0.22) x ramp(b from 0.40 to 0.60); ice = the lower of the "
+                 "two days' icy (ice stays, clouds move; the day before's as its largest over 3 x 3 pixels); Terra's "
+                 "cover is multiplied by (1 - ice); over ice the true-colour-only pictures take Terra's value")
+# Glint: Terra is compared with the other pictures over about 3 degrees; where it is brighter by GLINT_DIFF on that
+# scale (a glint band is hundreds of km wide; moving clouds average out), the per-place lower median of all the
+# pictures is taken instead of Terra's. Poleward of POLAR_LAT the pictures are averaged instead (no glint there; their
+# swath edges and time seams fall in different places, and each picture's weight falls to 0 at its own no-data
+# edge over FEATHER_DEG, so no straight edges).
+GLINT_DIFF = (0.10, 0.22)
+POLAR_LAT = (55.0, 65.0)
+FEATHER_DEG = 2.0
+GLINT_RULE = ("Terra's picture, except where it is brighter than the day's other pictures over about 3 degrees by "
+              "0.10 to 0.22 (a sun-glint band: weight ramping 0 to 1), where it is replaced by the per-place lower "
+              "median of all the pictures (glint lies in a different place in each, clouds mostly do not); where "
+              "Terra did not see, the lower median of the others; poleward of 55 to 65 degrees (ramp) the mean of "
+              "the pictures, each weighted down to 0 within 2 degrees of its own no-data edge; clouds moved between "
+              "the pictures")
 FILL_SOFT_DEG, FILL_MAX_DEG = 3.0, 6.0
+POLE_FILL_DEG = 12.0
 GAP_RULE = ("what no picture of the day or the previous day saw is interpolated from the surrounding cover (a "
-            "smooth pyramid fill; a cap round a pole averaged towards the pole): in full up to 3 degrees from a seen "
+            "smooth pyramid fill, within 12 degrees of a pole on a polar grid): in full up to 3 degrees from a seen "
             "place, fading to clear by 6 degrees; interpolated, not measured")
 CHANGE = 0.1               # a step "changed" a pixel when its cover moved by more than this (the counts)
-# The repository's data cap: the published v157 channel (8192 x 4096 source, levels 0..3) is about 19 MB; the new one
-# may not be bigger. The manager may set this to the published byte count exactly.
+# The repository's data cap: the published v157 channel (8192 x 4096 source, levels 0..3) is 17,854,303 bytes; the new
+# one may not be bigger than the cap. Over it, the build smooths the cover by SMOOTH_STEPS (box of 2k+1 source pixels,
+# said in the notes) until it fits, and stops if none does.
 CLOUDS_MAX_BYTES = 18_000_000
+PUBLISHED_BYTES = 17_854_303
+SMOOTH_STEPS = (0, 1, 2, 3)
 # ---- SOURCE 2: a Commons cloud picture (white on black), the earlier path, if a probe ever finds one.
 COMMONS_CLOUDS: dict = {
     "title": None,              # e.g. "File:....jpg"
@@ -452,15 +472,33 @@ def derive_cover(day: np.ndarray, previous: np.ndarray | None = None, colour: np
 
 # ---------------------------------------------------------------- the cleaner cover (v164): ICE, GLINT, FILL, GAP
 
-def ice_score(rgba721: np.ndarray) -> np.ndarray:
-    """float32 (H, W) 0..1: how surely a 7-2-1 pixel is snow or ice (ICE_INDEX, ICE_BRIGHT); 0 where no data."""
+def icy(rgba721: np.ndarray) -> np.ndarray:
+    """float32 (H, W) 0..1: how icy one 7-2-1 pixel looks (ICE_DIFF, ICE_BRIGHT); 0 where no data."""
     out = np.zeros(rgba721.shape[:2], np.float32)
     for r0 in range(0, rgba721.shape[0], 512):
         c = rgba721[r0:r0 + 512].astype(np.float32) / 255.0
         r, b = c[..., 0], c[..., 2]
-        index = (b - r) / np.maximum(b + r, 1e-6)
-        out[r0:r0 + 512] = _ramp(index, *ICE_INDEX) * _ramp(b, *ICE_BRIGHT) * (rgba721[r0:r0 + 512, :, 3] > 0)
+        out[r0:r0 + 512] = _ramp(b - r, *ICE_DIFF) * _ramp(b, *ICE_BRIGHT) * (rgba721[r0:r0 + 512, :, 3] > 0)
     return out
+
+
+def _max3(a: np.ndarray) -> np.ndarray:
+    """The largest of each pixel's 3 x 3 neighbours (longitude wraps)."""
+    v = a.copy()
+    v[1:] = np.maximum(v[1:], a[:-1])
+    v[:-1] = np.maximum(v[:-1], a[1:])
+    return np.maximum(v, np.maximum(np.roll(v, 1, 1), np.roll(v, -1, 1)))
+
+
+def ice_score(swir: np.ndarray, swir_previous: np.ndarray | None = None) -> np.ndarray:
+    """float32 (H, W) 0..1: ICE_RULE_SWIR: the lower of the day's icy and the previous day's (its 3 x 3 largest);
+    where the previous day did not see, the day's alone; where the day did not see, the previous day's."""
+    day = icy(swir)
+    if swir_previous is None:
+        return day
+    prev = _max3(icy(swir_previous))
+    seen_day, seen_prev = ~nodata(swir), ~nodata(swir_previous)
+    return np.where(seen_day & seen_prev, np.minimum(day, prev), np.where(seen_day, day, prev)).astype(np.float32)
 
 
 def lower_median(values: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -483,12 +521,13 @@ def _halvable(a: np.ndarray) -> bool:
 
 
 def _half(a: np.ndarray) -> np.ndarray:
-    """The 2 x 2 mean of an equirectangular field of even height and width (so each level covers the same sphere)."""
+    """The 2 x 2 mean of a field of even height and width (so each level covers the same area)."""
     return 0.25 * (a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2])
 
 
-def _grow(a: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """A coarse equirectangular field resampled bilinearly to `shape` (longitude wraps, latitude clamps)."""
+def _grow(a: np.ndarray, shape: tuple[int, int], wrap: bool = True) -> np.ndarray:
+    """A coarse field resampled bilinearly to `shape` (equirectangular: longitude wraps, latitude clamps; a plane,
+    wrap=False: both clamp)."""
     hc, wc = a.shape
     h, w = shape
     y = (np.arange(h) + 0.5) * hc / h - 0.5
@@ -498,7 +537,10 @@ def _grow(a: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     y1, y0 = np.clip(y0 + 1, 0, hc - 1), np.clip(y0, 0, hc - 1)
     x0 = np.floor(x).astype(int)
     fx = (x - x0).astype(np.float32)
-    x1, x0 = (x0 + 1) % wc, x0 % wc
+    if wrap:
+        x1, x0 = (x0 + 1) % wc, x0 % wc
+    else:
+        x1, x0 = np.clip(x0 + 1, 0, wc - 1), np.clip(x0, 0, wc - 1)
     out = np.empty(shape, np.float32)
     for r0 in range(0, h, 512):
         sl = slice(r0, r0 + 512)
@@ -508,11 +550,10 @@ def _grow(a: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return out
 
 
-def pyramid_fill(field: np.ndarray, gap: np.ndarray) -> np.ndarray:
+def pyramid_fill(field: np.ndarray, gap: np.ndarray, wrap: bool = True) -> np.ndarray:
     """float32 (H, W): `field` where not gap, and in the gaps a smooth interpolation of the surrounding values (a
-    push-pull pyramid: each coarser level the mean of the seen values, read back bilinearly into the unseen part).
-    Seen pixels are returned unchanged. A gap cap round a pole (whole rows) is then averaged towards its pole, so
-    the pole is one value, not a pinwheel."""
+    push-pull pyramid: each coarser level the mean of the seen values, read back bilinearly into the unseen part; a
+    block's own mean is trusted in full once a quarter of it is seen, so far places do not bleed in)."""
     seen = (~gap).astype(np.float32)
     cs, ws = [np.where(gap, 0.0, field).astype(np.float32)], [seen]
     while _halvable(cs[-1]):
@@ -521,31 +562,57 @@ def pyramid_fill(field: np.ndarray, gap: np.ndarray) -> np.ndarray:
     mean = float(cs[-1].sum() / max(float(ws[-1].sum()), 1e-12))        # the top: a block nothing saw takes the mean
     f = np.where(ws[-1] > 0, cs[-1] / np.maximum(ws[-1], 1e-12), mean).astype(np.float32)
     for k in range(len(cs) - 2, -1, -1):
-        # a block's own mean, trusted in full once a quarter of it is seen (so far places do not bleed in)
         a = np.clip(4.0 * ws[k], 0.0, 1.0)
-        f = a * (cs[k] / np.maximum(ws[k], 1e-12)) + (1.0 - a) * _grow(f, cs[k].shape)
-    whole = gap.all(1)
-    h = gap.shape[0]
-    for rows in (np.arange(h), np.arange(h)[::-1]):      # the north cap from the top row, the south from the bottom
-        r = 0
-        while r < h and whole[rows[r]]:
-            r += 1
-        for i in range(r if r < h else 0):
-            t = (r - i) / r
-            f[rows[i]] = (1 - t) * f[rows[i]] + t * f[rows[i]].mean()
+        f = a * (cs[k] / np.maximum(ws[k], 1e-12)) + (1.0 - a) * _grow(f, cs[k].shape, wrap)
     return np.where(gap, f, field).astype(np.float32)
 
 
-def gap_fade(gap: np.ndarray) -> np.ndarray:
-    """float32 (H, W): 1 within FILL_SOFT_DEG of a seen place, falling smoothly to 0 at FILL_MAX_DEG (distance in
-    degrees of the map, on a grid of about 1 degree, read back bilinearly)."""
-    h = gap.shape[0]
-    seen = (~gap).astype(np.float32)
+def _polar_xy(lat: np.ndarray, lon: np.ndarray, sign: int, radius: float) -> tuple[np.ndarray, np.ndarray]:
+    """(x, y) in -1..1 of view_grid's polar view of (lat, lon) (its inverse)."""
+    r = (90.0 - sign * lat) / radius
+    x = r * np.sin(np.radians(lon))
+    y = r * np.cos(np.radians(lon)) * (1 if sign > 0 else -1)
+    return x, y
+
+
+def polar_fill(cover: np.ndarray, gap: np.ndarray, n: int = 256) -> np.ndarray:
+    """float32 (H, W): `cover` with the gaps within POLE_FILL_DEG of each pole filled on a polar (azimuthal) grid of
+    n x n, where a fill is the same in every direction (no pinwheel, no disc), blended into the map's own fill
+    (pyramid_fill) between 0.6 and 0.9 of that radius. Elsewhere `cover` unchanged."""
+    h, w = gap.shape
+    out = cover.astype(np.float32).copy()
+    lat_rows = 90 - (np.arange(h) + 0.5) / h * 180
+    for sign in (1, -1):
+        rows = np.where(sign * lat_rows > 90 - POLE_FILL_DEG)[0]
+        if not gap[rows].any():
+            continue
+        glat, glon = view_grid(("pole", "pole", sign, POLE_FILL_DEG), n)
+        filled = pyramid_fill(sample(cover, glat, glon), sample(gap, glat, glon), wrap=False)
+        lon = (np.arange(w) + 0.5) / w * 360 - 180
+        la, lo = np.meshgrid(lat_rows[rows], lon, indexing="ij")
+        x, y = _polar_xy(la, lo, sign, POLE_FILL_DEG)
+        u, v = (x + 1) / 2 * n - 0.5, (y + 1) / 2 * n - 0.5
+        u0 = np.clip(np.floor(u).astype(int), 0, n - 2)
+        v0 = np.clip(np.floor(v).astype(int), 0, n - 2)
+        fu, fv = np.clip(u - u0, 0, 1), np.clip(v - v0, 0, 1)
+        val = ((filled[v0, u0] * (1 - fu) + filled[v0, u0 + 1] * fu) * (1 - fv)
+               + (filled[v0 + 1, u0] * (1 - fu) + filled[v0 + 1, u0 + 1] * fu) * fv)
+        t = 1.0 - _ramp(90.0 - sign * la, 0.6 * POLE_FILL_DEG, 0.9 * POLE_FILL_DEG)
+        g = gap[rows]
+        out[rows] = np.where(g, t * val + (1 - t) * out[rows], out[rows])
+    return out
+
+
+def distance_deg(src: np.ndarray) -> np.ndarray:
+    """float32 (H, W): about how far (degrees of the map) each pixel is from the nearest pixel of `src` (bool),
+    on a grid of about 1 degree read back bilinearly; at most FILL_MAX_DEG + one cell; 0 on `src`'s cells."""
+    h = src.shape[0]
+    s = src.astype(np.float32)
     for _ in range(max(0, int(np.floor(np.log2(h / 180))))):
-        if not _halvable(seen):
+        if not _halvable(s):
             break
-        seen = _half(seen)
-    cur = seen > 0
+        s = _half(s)
+    cur = s > 0
     step = 180.0 / cur.shape[0]
     n = int(np.ceil(FILL_MAX_DEG / step)) + 1
     dist = np.where(cur, 0.0, n + 1.0).astype(np.float32)
@@ -556,7 +623,46 @@ def gap_fade(gap: np.ndarray) -> np.ndarray:
         grown |= np.roll(grown, 1, 1) | np.roll(grown, -1, 1)
         dist[grown & ~cur] = i
         cur = grown
-    return (1.0 - _ramp(_grow(dist * step, gap.shape), FILL_SOFT_DEG, FILL_MAX_DEG)).astype(np.float32)
+    return _grow(dist * step, src.shape)
+
+
+def gap_fade(gap: np.ndarray) -> np.ndarray:
+    """float32 (H, W): 1 within FILL_SOFT_DEG of a seen place, falling smoothly to 0 at FILL_MAX_DEG."""
+    return (1.0 - _ramp(distance_deg(~gap), FILL_SOFT_DEG, FILL_MAX_DEG)).astype(np.float32)
+
+
+def feather(unseen: np.ndarray) -> np.ndarray:
+    """float32 (H, W): a picture's weight, 0 at its own no-data edge rising to 1 FEATHER_DEG inside (1 everywhere
+    if it saw everything)."""
+    if not unseen.any():
+        return np.ones(unseen.shape, np.float32)
+    return _ramp(distance_deg(unseen), 0.0, FEATHER_DEG).astype(np.float32)
+
+
+def blur_masked(field: np.ndarray, valid: np.ndarray, deg: float = 3.0) -> np.ndarray:
+    """float32 (H, W): the mean of `field` over `valid` in cells of about `deg` degrees, read back bilinearly (0
+    where a cell saw nothing)."""
+    c, w = np.where(valid, field, 0.0).astype(np.float32), valid.astype(np.float32)
+    for _ in range(max(0, int(round(np.log2(field.shape[0] / (180.0 / deg)))))):
+        if not _halvable(c):
+            break
+        c, w = _half(c), _half(w)
+    return _grow(np.where(w > 0, c / np.maximum(w, 1e-12), 0.0).astype(np.float32), field.shape)
+
+
+def box_smooth(cover: np.ndarray, k: int) -> np.ndarray:
+    """The mean over (2k + 1) x (2k + 1) pixels (longitude wraps, latitude clamps); k = 0: unchanged."""
+    if k <= 0:
+        return cover
+    a = cover.astype(np.float32)
+    rows = np.zeros_like(a)
+    pad = np.concatenate([np.repeat(a[:1], k, 0), a, np.repeat(a[-1:], k, 0)], 0)
+    for d in range(2 * k + 1):
+        rows += pad[d:d + a.shape[0]]
+    out = np.zeros_like(a)
+    for d in range(-k, k + 1):
+        out += np.roll(rows, d, 1)
+    return out / (2 * k + 1) ** 2
 
 
 def _changed(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -594,27 +700,25 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
                      *((f"companion {i + 1}", c) for i, c in enumerate(companions))):
         if a is not None and a.shape[:2] != shape:
             raise ValueError(f"the {label} mosaic is {a.shape}, the day's {day.shape}")
+    lat = (90 - (np.arange(shape[0]) + 0.5) / shape[0] * 180)[:, None]
     gap_day = nodata(day)
     terra = cover_from_truecolour(day)
     terra[gap_day] = np.nan
     # 1. snow and ice
     if swir is not None:
-        ice_day = ice_score(swir)
-        ice_prev = ice_score(swir_previous) if swir_previous is not None else None
+        ice = ice_score(swir, swir_previous)
         known = ~nodata(swir) if swir_previous is None else ~(nodata(swir) & nodata(swir_previous))
-        surface = ice_day if ice_prev is None else np.maximum(ice_day, ice_prev)
-        if (~known).any() and known.any():       # unseen by both 7-2-1 pictures: the ice of the surroundings
-            surface = pyramid_fill(surface, ~known)
+        surface = pyramid_fill(ice, ~known) if (~known).any() and known.any() else ice
         ice_rule = ICE_RULE_SWIR
     elif colour is not None:
-        ice_day = ice_mask(colour, shape).astype(np.float32)
-        ice_prev, surface, ice_rule = ice_day, ice_day, ICE_RULE
+        ice = surface = ice_mask(colour, shape).astype(np.float32)
+        ice_rule = ICE_RULE
     else:
-        ice_day = np.zeros(shape, np.float32)
-        ice_prev, surface, ice_rule = None, ice_day, "none: snow and ice can read as cloud"
-    after_ice = terra * (1.0 - ice_day)
-    # 2. the day's pictures, per place the lower median (glint)
-    values = [after_ice]
+        ice = surface = np.zeros(shape, np.float32)
+        ice_rule = "none: snow and ice can read as cloud"
+    after_ice = terra * (1.0 - ice)
+    # 2. the day's other pictures: glint bands and the poles
+    values, weights = [after_ice], [np.where(gap_day, 0.0, feather(gap_day)).astype(np.float32)]
     seen_by = [area_percent(~gap_day)]
     for comp in companions:
         c = cover_from_truecolour(comp)
@@ -624,36 +728,60 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
         own = np.where(np.isfinite(own), own, np.where(surface < 0.5, (1.0 - surface) * c, np.nan))
         own[unseen] = np.nan
         values.append(own.astype(np.float32))
+        weights.append(np.where(np.isfinite(own), feather(unseen), 0.0).astype(np.float32))
         del c, own
-    combined, count = lower_median(values) if companions else (after_ice.copy(), (~gap_day).astype(np.int8))
-    del values
+    glint = np.zeros(shape, np.float32)
+    if companions:
+        median, count = lower_median(values)
+        n_others = sum(np.isfinite(v).astype(np.float32) for v in values[1:])
+        others = np.where(n_others > 0, sum(np.nan_to_num(v) for v in values[1:]) / np.maximum(n_others, 1), np.nan)
+        del n_others
+        both = np.isfinite(after_ice) & np.isfinite(others)
+        glint = _ramp(blur_masked(np.nan_to_num(after_ice - others), both), *GLINT_DIFF).astype(np.float32)
+        glint[gap_day] = 0.0
+        del others
+        low = np.where(gap_day, median, (1.0 - glint) * after_ice + glint * median)
+        total = sum(weights)
+        mean = sum(np.where(wt > 0, np.nan_to_num(v) * wt, 0.0) for v, wt in zip(values, weights))
+        polar = np.where(total > 1e-3, mean / np.maximum(total, 1e-12), median)
+        p = _ramp(np.abs(lat), *POLAR_LAT).astype(np.float32)
+        combined = np.where(count > 0, (1.0 - p) * low + p * np.where(np.isfinite(polar), polar, low), np.nan)
+        del total, mean, polar, low
+    else:
+        combined, count = after_ice.copy(), (~gap_day).astype(np.int8)
+    combined = combined.astype(np.float32)
+    del values, weights
     cover = combined.copy()
     gap = count == 0
     # 3. the previous day's Terra picture
     filled = np.zeros(shape, bool)
     if previous is not None:
         prev_cover = cover_from_truecolour(previous)
-        if ice_prev is not None:
-            prev_cover *= 1.0 - ice_prev
+        if swir_previous is not None:
+            prev_cover *= 1.0 - _max3(icy(swir_previous))
+        elif swir is None and colour is not None:
+            prev_cover *= 1.0 - ice
         filled = gap & ~nodata(previous)
         cover[filled] = prev_cover[filled]
         gap = gap & ~filled
         del prev_cover
-    # 4. what nothing saw: interpolated near seen places, clear far from them
+    # 4. what nothing saw: interpolated near seen places (on a polar grid near a pole), clear far from them
     interpolated = np.zeros(shape, bool)
     fade = np.ones(shape, np.float32)
     if gap.any() and not gap.all():
         fade = gap_fade(gap)
-        fill = pyramid_fill(np.nan_to_num(cover), gap)
+        base = np.nan_to_num(cover)
+        fill = polar_fill(pyramid_fill(base, gap), gap)
         cover = np.where(gap, fill * fade, cover)
         interpolated = gap & (fade >= 0.5)
-        del fill
+        del fill, base
     cover = np.nan_to_num(np.clip(cover, 0.0, 1.0)).astype(np.float32)
     real = ~gap
     info = {
         "companions": list(names),
         "seen_percent": [round(p, 2) for p in seen_by],
         "ice_masked_percent": round(area_percent(_changed(terra, after_ice)), 2),
+        "glint_zone_percent": round(area_percent(glint >= 0.5), 2),
         "combined_changed_percent": round(area_percent(_changed(after_ice, combined)), 2),
         "same_day_filled_percent": round(area_percent(gap_day & (count > 0)), 2),
         "filled_percent": round(area_percent(filled), 2),
@@ -666,8 +794,8 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
     }
     out = {}
     if stages:
-        out = {"terra": terra, "ice": ice_day, "surface": surface, "after_ice": after_ice, "combined": combined,
-               "gap": gap, "filled": filled, "interpolated": interpolated, "fade": fade}
+        out = {"terra": terra, "ice": ice, "surface": surface, "after_ice": after_ice, "combined": combined,
+               "glint": glint, "gap": gap, "filled": filled, "interpolated": interpolated, "fade": fade}
     return cover[:, :, None], info, out
 
 
@@ -799,7 +927,8 @@ def derived_texts(layer: str, date: str, fill_date: str | None, info: dict) -> t
             when.setdefault(GIBS_PASS.get(n, "at its pass (to verify)"), []).append(satellite(n).split(" (")[0])
         passes = ", ".join(f"{_and(v)} {k}" for k, v in when.items())
         what = (f"{len(names)} true-colour pictures of {date} (UTC) from NASA GIBS ({passes}; clouds moved between "
-                "them): per place the middle value, which removes sun glint")
+                "them): Terra's, with sun-glint bands replaced by the middle of the three and the polar regions "
+                "averaged")
     else:
         what = (f"NASA's {sats[0]} true-colour mosaic of {date} (UTC), each place seen once "
                 f"{GIBS_PASS.get(layer, 'at its pass (to verify)')} local time, not one instant")
@@ -954,6 +1083,33 @@ def check_size(index: dict, report) -> None:
     report.gate()
 
 
+def smoothed_note(k: int, width: int) -> str:
+    """The words for a cover smoothed over 2k + 1 source pixels of a width-pixel map."""
+    return (f"smoothed over {2 * k + 1} x {2 * k + 1} source pixels (about {(2 * k + 1) * 40075 / width:.0f} km) to "
+            "fit the repository's size cap")
+
+
+def fit_cap(cover: np.ndarray, body: str, out: Path, *, source: dict, max_level: int | None = None,
+            extra: dict | None = None, log=print) -> dict:
+    """tile_clouds, and while the channel is over CLOUDS_MAX_BYTES, again with the cover smoothed by the next of
+    SMOOTH_STEPS (said in the accuracy text and as `smoothed_px` in index.json). Returns the last index (over the
+    cap if no step fits: check_size stops the build then)."""
+    index = {}
+    for k in SMOOTH_STEPS:
+        src, ext = dict(source), dict(extra or {})
+        if k:
+            note = smoothed_note(k, cover.shape[1])
+            log(f"clouds: over the cap; {note}")
+            if src.get("accuracy"):
+                src["accuracy"] = src["accuracy"].rstrip(".") + f"; {note}."
+            ext["smoothed_px"] = 2 * k + 1
+        index = tile_clouds(box_smooth(cover[..., 0], k)[..., None] if k else cover, body, out, source=src,
+                            max_level=max_level, extra=ext, log=log)
+        if sum(index["channels"][CHANNEL]["bytes"].values()) <= CLOUDS_MAX_BYTES:
+            break
+    return index
+
+
 def build(arg, body: str, out: Path, report_cls, *, from_file: bool, max_level: int | None = None,
           colour: np.ndarray | None = None, date: str | None = None, layer: str | None = None,
           truecolour: bool = False, previous: Path | None = None, log=print) -> str:
@@ -980,7 +1136,7 @@ def build(arg, body: str, out: Path, report_cls, *, from_file: bool, max_level: 
         cover = cover_field(img)
     else:
         cover, source, extra = fetch_gibs(report_cls("bodyclouds"), layer=layer, date=date, colour=colour, log=log)
-    index = tile_clouds(cover, body, out, source=source, max_level=max_level, extra=extra, log=log)
+    index = fit_cap(cover, body, out, source=source, max_level=max_level, extra=extra, log=log)
     try:
         check_size(index, report_cls("bodyclouds size"))
     except Exception as err:  # noqa: BLE001  (a ValidationError or a test's SystemExit: the build stops)
@@ -1082,20 +1238,72 @@ def _png_bytes(cover: np.ndarray) -> int:
     return buf.tell()
 
 
+# Known places for the trial's pixel table (name, lat, lon): ice, sea ice, cloud decks, open sea.
+TRIAL_POINTS = (("Antarctic plateau", -80.0, 90.0), ("Antarctic plateau", -85.0, 0.0), ("Ross Sea ice", -75.0, 180.0),
+                ("Weddell Sea ice", -70.0, -40.0), ("Greenland summit", 72.0, -38.0), ("Arctic sea ice", 85.0, 0.0),
+                ("Peru stratocumulus", -18.0, -80.0), ("Namibia stratocumulus", -18.0, 6.0),
+                ("ITCZ Pacific", 7.0, -140.0), ("open sea S Pacific", -25.0, -130.0),
+                ("open sea Indian", -25.0, 80.0), ("Southern Ocean", -58.0, 60.0))
+
+
+def log_samples(day, swir, swir_prev, old, new, st, log=print) -> None:
+    """A table of real pixel values (3 x 3 medians) at TRIAL_POINTS: Terra true colour, the 7-2-1 of the day and the
+    day before, the icy scores, ice, the glint weight, the old and the new cover: to set ICE_DIFF from data."""
+    h, w = old.shape
+
+    def at(arr, lat, lon):
+        r = int(np.clip((90 - lat) / 180 * h, 1, h - 2))
+        c = int(((lon + 180) % 360) / 360 * w)
+        block = arr[r - 1:r + 2][:, [(c - 1) % w, c, (c + 1) % w]]
+        return np.median(block.reshape(9, -1).astype(np.float64), 0)
+
+    def rgb(arr, lat, lon):
+        if arr is None:
+            return "     -     "
+        v = at(arr, lat, lon)
+        return "no data    " if v[3] == 0 else f"{int(v[0]):3d},{int(v[1]):3d},{int(v[2]):3d}"
+
+    log("trial pixels (3 x 3 medians): place lat lon | Terra RGB | 7-2-1 day RGB | 7-2-1 prev RGB | icy day, prev | "
+        "ice | glint | old -> new cover")
+    icy_d = icy(swir) if swir is not None else None
+    icy_p = icy(swir_prev) if swir_prev is not None else None
+    for name, lat, lon in TRIAL_POINTS:
+        def num(a):
+            return "  -  " if a is None else f"{float(at(a, lat, lon)[0]):.2f}"
+        log(f"  {name:22s} {lat:+5.0f} {lon:+5.0f} | {rgb(day, lat, lon)} | {rgb(swir, lat, lon)} | "
+            f"{rgb(swir_prev, lat, lon)} | {num(icy_d)}, {num(icy_p)} | {num(st['ice'])} | {num(st['glint'])} | "
+            f"{num(old)} -> {num(new)}")
+
+
+def channel_bytes(cover: np.ndarray, top: int) -> int:
+    """The bytes of the channel's PNG tiles, levels 0..top, made exactly as tile_clouds makes them (not written)."""
+    mips = bt.build_mips(cover.astype(np.float32))
+    faces = [bt.render_face(mips, f, bt.face_px(top)) for f in range(6)]
+    del mips
+    total = 0
+    for level in range(top, -1, -1):
+        if level < top:
+            faces = [bt.halve(f) for f in faces]
+        for p in bt.pad_faces(faces):
+            for _, _, tile in bt.cut(p):
+                total += len(png(encode(tile)))
+    return total
+
+
 def trial_pictures(date: str, pictures: dict, old: np.ndarray, new: np.ndarray, st: dict, log=print) -> list[str]:
     """The trial's JPEGs in the log (base64): the whole map (Terra true colour, the old cover, the new cover, what
     each step changed) and each TRIAL_VIEWS view (the pictures and the steps side by side). Returns their names."""
     from tools.universe.builders import globes  # noqa: PLC0415
     h, w = old.shape
     names = []
-    # what changed, as colour: red = lowered as ice, green = changed by the median (glint), blue = interpolated or
+    # what changed, as colour: red = lowered as ice, green = the glint weight (median there), blue = interpolated or
     # filled from the previous day (bright blue interpolated, dim blue the previous day)
     change = np.zeros((h, w, 3), np.uint8)
     change[..., 0] = np.clip(255 * np.nan_to_num(st["terra"] - st["after_ice"]), 0, 255).astype(np.uint8)
-    change[..., 1] = np.clip(255 * np.abs(np.nan_to_num(st["after_ice"] - st["combined"])), 0, 255).astype(np.uint8)
+    change[..., 1] = np.clip(255 * st["glint"], 0, 255).astype(np.uint8)
     change[..., 2] = np.where(st["interpolated"], 255, np.where(st["filled"], 110, 0)).astype(np.uint8)
     full = {"Terra": _rgb(pictures["terra"], (h, w)), "old cover": _grey(old), "new cover": _grey(new),
-            "R ice G median B fill": change}
+            "R ice G glint B fill": change}
     pw = min(640, w)
     lat, lon = view_grid(("map", "box", -180.0, 180.0, -90.0, 90.0), pw)
     name = f"clouds_trial_map_{date}.jpg"
@@ -1108,7 +1316,7 @@ def trial_pictures(date: str, pictures: dict, old: np.ndarray, new: np.ndarray, 
             panels.append((satellite(pictures["companion_names"][k]), sample(_rgb(comp, (h, w)), lat, lon)))
         panels.append(("7-2-1", sample(_rgb(pictures["swir"], (h, w)), lat, lon)))
         panels += [("old cover", sample(full["old cover"], lat, lon)), ("ice", sample(_grey(st["ice"]), lat, lon)),
-                   ("median", sample(_grey(st["combined"]), lat, lon)),
+                   ("combined", sample(_grey(st["combined"]), lat, lon)),
                    ("new cover", sample(full["new cover"], lat, lon))]
         name = f"clouds_trial_{view[0]}_{date}.jpg"
         globes.log_base64(name, jpeg(_sheet(panels, 4)), log)
@@ -1159,7 +1367,8 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
     log("trial steps (percent of the sphere's area; 'changed' = cover moved by more than "
         f"{CHANGE}):\n"
         f"  1 ice: Terra's cover lowered on {info['ice_masked_percent']}%\n"
-        f"  2 median of {1 + len(got)} pictures: changed {info['combined_changed_percent']}%; Terra's gaps seen by "
+        f"  2 {1 + len(got)} pictures: glint zone {info['glint_zone_percent']}%; changed (glint and polar mean) "
+        f"{info['combined_changed_percent']}%; Terra's gaps seen by "
         f"the others {info['same_day_filled_percent']}%\n"
         f"  3 previous day: filled {info['filled_percent']}%\n"
         f"  4 gaps: interpolated {info['interpolated_percent']}%, left clear {info['nodata_percent']}%\n"
@@ -1170,9 +1379,21 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
         log(f"  {a:+3d} .. {b:+3d}: {o:.3f} -> {n:.3f}")
     log(f"trial GLOBAL mean cover: old {area_mean(old):.3f} -> new {area_mean(new):.3f} (MODIS cloud fraction is "
         "usually quoted near 0.6-0.7; this is an opacity, thin cloud counts in part: measured, not tuned)")
+    try:
+        top = bt.top_level(width, width // 2)
+    except ValueError:
+        top = None
+        log(f"trial size estimate: none ({width} px is below the tiles' level 0)")
+    to, tn = (channel_bytes(old[..., None], top), channel_bytes(new[..., None], top)) if top is not None else (0, 0)
+    if top is not None:
+        log(f"trial size estimate: the channel's tiles built as the build does (levels 0..{top} from {width} x "
+            f"{width // 2}): old {to:,} bytes, new {tn:,} (x {tn / max(to, 1):.3f}); x the published {PUBLISHED_BYTES:,}"
+            f" = about {PUBLISHED_BYTES * tn / max(to, 1):,.0f} bytes (cap {CLOUDS_MAX_BYTES:,}; over it the build "
+            "smooths, said)")
     po, pn = _png_bytes(old), _png_bytes(new)
     log(f"trial size proxy: the cover as one 8-bit PNG at {width} x {width // 2}: old {po:,} bytes, new {pn:,} "
-        f"bytes (x {pn / max(po, 1):.3f}); the published channel is about 19 MB, the cap {CLOUDS_MAX_BYTES:,}")
+        f"bytes (x {pn / max(po, 1):.3f}); the cap {CLOUDS_MAX_BYTES:,}")
+    log_samples(day, swir, swir_prev, old, new, st, log)
     pictures = {"terra": day, "swir": swir, "companions": [m for _, m in got], "companion_names": [c for c, _ in got]}
     trial_pictures(date, pictures, old, new, st, log)
     log(f"trial info: {json.dumps({k: v for k, v in info.items() if k != 'ice_rule'})}")
