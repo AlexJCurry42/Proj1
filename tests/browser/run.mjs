@@ -8073,6 +8073,205 @@ await scenario('universe map: the Moon\'s relief: aux streams behind the colour,
   }
 });
 
+// Earth's night lights, water and the Sun's glint (bodystream.js resolveExtra, shaders/bodies.js tileFragment with
+// earthx, layers/bodies.js), on the Earth tile fixture's earthx channel (tests/fixtures/universe-tiles/make_earth.py:
+// MADE-UP lights round real places, one made-up cluster in the Sahara flagged simulated, water derived from the
+// colour; a fixture, NOT Black Marble). Read from the drawing buffer (universeReadPixels). At the March equinox,
+// 18:00 UTC, looking down on 0 E 20 N, Earth 600 px in radius: the terminator crosses the disc, Europe, Africa and
+// the Middle East are in the night, the Atlantic in the day. The same view is drawn from a build whose index has no
+// earthx (meta.json naming that index) and from the fixture as made: while every earthx tile is held back the colour
+// tiles are all drawn, their own (earthx never blocks colour), and the globe matches the build without earthx; once
+// earthx arrives night cities are lit, a city in twilight partly, day-side land is unchanged (no lights by day, land
+// matte), and the ocean at the mirror point glints; "Real data only" leaves out the simulated cluster and keeps the
+// measured lights. EARTHX_SHOTS=<folder> writes the pictures (with, without, real data only, held).
+await scenario('universe map: Earth\'s night lights and glint: earthx streams behind the colour; cities lit at night only, fading in through twilight; the sea glints by day, land stays matte; "Real data only" drops the simulated lights', async () => {
+  const DATE = '2025-03-20T18:00:00Z', R = 6378137;
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  const entry = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles[0];
+  const fullIndex = await readFile(path.join(tilesDir, 'earth/index.json'));
+  const stripped = JSON.parse(fullIndex.toString('utf8'));
+  delete stripped.channels.earthx;
+  const strippedBody = Buffer.from(JSON.stringify(stripped));
+  const open = async (withX) => {
+    /** @type {string[]} */ const tileRequests = [];
+    /** @type {(() => void)[]} */ const held = [];
+    const ctl = { hold: withX, tileRequests, held };
+    const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: 1400, height: 1400 }, deviceScaleFactor: 1,
+      beforeGoto: async (c) => {
+        await routeUniverseFixture(c);
+        const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+        meta.tiles = [withX ? entry : { ...entry, bytes: strippedBody.length, sha256: createHash('sha256').update(strippedBody).digest('hex') }];
+        const metaBody = JSON.stringify(meta);
+        await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+        c.on('request', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/universe/tiles/')) tileRequests.push(p); });
+        await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+          const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+          if (ctl.hold && /^earth\/earthx\//.test(rel)) await new Promise((resolve) => held.push(resolve));
+          const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.png') ? 'image/png' : 'image/jpeg';
+          try {
+            const body = rel === 'earth/index.json' && !withX ? strippedBody : await readFile(path.join(tilesDir, rel));
+            await route.fulfill({ body, contentType: type });
+          } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+        });
+      } });
+    return { ctx, page, ctl };
+  };
+  const shots = process.env.EARTHX_SHOTS;
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    await mkdir(shots, { recursive: true });
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+    await (await import('node:fs/promises')).writeFile(path.join(shots, `earthx-${name}-${ENGINE}.png`), png);
+  };
+  const lum = (img, x, y) => {
+    let s = 0;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const q = ((Math.round(y) + j) * img.w + Math.round(x) + i) * 4;
+      s += 0.2126 * img.data[q] + 0.7152 * img.data[q + 1] + 0.0722 * img.data[q + 2];
+    }
+    return s / 9;
+  };
+  // Drive one page to the view; returns helpers bound to it.
+  const drive = async (page) => {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    const debug = () => page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug());
+    const tiles = async () => (await debug()).layers.bodies.tiles;
+    const until = async (what, ok) => {
+      let t;
+      for (let i = 0; i < 200; i++) { t = await tiles(); if (ok(t)) return t; await page.waitForTimeout(125); }
+      throw new Error(`${what}: ${JSON.stringify(t)}`);
+    };
+    await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(t)), DATE);
+    const g = await page.evaluate(async (t) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t));
+      return { earth: ss.positionsM.earth, sun: ss.positionsM.sun, rot: ss.rotations.earth };
+    }, DATE);
+    const toW = (v) => [0, 1, 2].map((i) => g.rot[i] * v[0] + g.rot[3 + i] * v[1] + g.rot[6 + i] * v[2]);
+    const norm = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const dirBody = (lon, lat) => { const a = lon * Math.PI / 180, b = lat * Math.PI / 180; return [Math.cos(b) * Math.cos(a), Math.cos(b) * Math.sin(a), Math.sin(b)]; };
+    const eyeDir = toW(dirBody(0, 20));
+    const sunDir = norm(g.sun.map((s, i) => s - g.earth[i]));
+    const view = (dist) => ({ focus: g.earth, logD: Math.log10(dist), yaw: Math.atan2(eyeDir[1], eyeDir[0]), pitch: Math.asin(eyeDir[2]) });
+    const set = async (dist) => { await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v), view(dist)); await page.waitForTimeout(300); };
+    await set(20 * R);
+    const k = (await debug()).earth.r * 20 * R;
+    const dist = k / 600;
+    await set(dist);
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    const read = async () => {
+      const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const Q = 6356752.3 / 6378136.6;
+    // A place: where it is on screen, the Sun's and the eye's cosines there (smooth sphere; the eye far off along eyeDir).
+    const place = async (lon, lat) => {
+      const v = dirBody(lon, lat), n = toW(v);
+      const P = await project(toW([v[0], v[1], v[2] * Q]).map((x, i) => g.earth[i] + R * x));
+      return { P, mu0: dot(n, sunDir), mu: dot(n, eyeDir) };
+    };
+    // The mirror point: the normal halfway between the Sun and the eye.
+    const h = norm(sunDir.map((s, i) => s + eyeDir[i]));
+    const glintP = await project(g.earth.map((x, i) => x + R * h[i]));
+    return { debug, tiles, until, set, dist, read, place, glintP, h, sunDir, eyeDir };
+  };
+  const colourDrawn = (x) => x.bodies.earth === 'ready' && x.frame.patches > 0 && x.frame.own === x.frame.patches && x.frame.fading === 0;
+  // 1. Without earthx: the colour alone, by TILE_FRAGMENT.
+  let without, heldImg, withImg, realImg;
+  {
+    const { ctx, page, ctl } = await open(false);
+    try {
+      const d = await drive(page);
+      const t = await d.until('the colour tiles, no earthx in the index', (x) => colourDrawn(x) && x.inFlight === 0);
+      assert(t.frame.earthx === 0, `no earthx drawn: ${JSON.stringify(t.frame)}`);
+      assert(!ctl.tileRequests.some((p) => /earthx/.test(p)), 'an index without earthx: no earthx tile asked for');
+      without = await d.read();
+      await shoot('without', without);
+      assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+    } finally { await ctx.close(); }
+  }
+  // 2. With earthx: first held back (colour unblocked), then loaded.
+  const { ctx, page, ctl } = await open(true);
+  try {
+    const d = await drive(page);
+    let t = await d.until('the colour tiles drawn in full while every earthx tile is held back', (x) => colourDrawn(x) && x.inFlight <= ctl.held.length && ctl.held.length > 0);
+    assert(t.frame.earthx === t.frame.patches && t.frame.earthxNone === t.frame.patches, `earthx program, nothing loaded: ${JSON.stringify(t.frame)}`);
+    heldImg = await d.read();
+    await shoot('held', heldImg);
+    const firstX = ctl.tileRequests.findIndex((p) => /\/earthx\//.test(p));
+    assert(firstX > 0 && ctl.tileRequests.slice(0, firstX).some((p) => /\/color\//.test(p)), 'colour is asked for before earthx');
+    ctl.hold = false;
+    for (const r of ctl.held.splice(0)) r();
+    t = await d.until('the earthx tiles load', (x) => colourDrawn(x) && x.frame.earthxOwn === x.frame.patches && x.inFlight === 0);
+    await page.waitForTimeout(600);
+    t = await d.tiles();
+    console.log(`      ${JSON.stringify(t.frame)}; earthx resident ${t.extras?.earthx}`);
+    withImg = await d.read();
+    await shoot('with', withImg);
+    // Held back, the globe is the build without earthx: the same light on the same colour.
+    let diff = 0, n = 0;
+    for (let y = 7; y < without.h - 7; y += 7) for (let x = 7; x < without.w - 7; x += 7) { diff += Math.abs(lum(heldImg, x, y) - lum(without, x, y)); n++; }
+    console.log(`      held against without earthx: mean |difference| ${(diff / n).toFixed(3)}`);
+    assert(diff / n < 0.5, `held back, the globe is drawn as without earthx: ${diff / n}`);
+    const at = async (name, lon, lat) => {
+      const p = await d.place(lon, lat);
+      assert(p.P && p.mu > 0.2 && p.P.x > 2 && p.P.y > 2 && p.P.x < withImg.w - 3 && p.P.y < withImg.h - 3, `${name} is on the visible disc: ${JSON.stringify(p)}`);
+      const a = lum(withImg, p.P.x, p.P.y), b = lum(without, p.P.x, p.P.y);
+      console.log(`      ${name} (${lon}, ${lat}): Sun ${(Math.asin(p.mu0) * 180 / Math.PI).toFixed(1)} degrees, with ${a.toFixed(1)}, without ${b.toFixed(1)}`);
+      return { ...p, a, b };
+    };
+    // Night cities: lit, warm (red over blue).
+    for (const [name, lon, lat] of [['Cairo', 31.2, 30.0], ['Istanbul', 28.9, 41.0], ['Moscow', 37.6, 55.8]]) {
+      const c = await at(name, lon, lat);
+      assert(c.mu0 < -0.2, `${name} is in the night`);
+      assert(c.a > c.b + 40 && c.b < 15, `${name}: city lights at night: ${c.a} against ${c.b}`);
+      const q = (Math.round(c.P.y) * withImg.w + Math.round(c.P.x)) * 4;
+      assert(withImg.data[q] > withImg.data[q + 2] + 20, `${name}: warm lights: ${[...withImg.data.subarray(q, q + 3)]}`);
+    }
+    // A city in twilight (the Sun a few degrees down): partly lit, less than a city in full night of the same made-up brightness.
+    const lagos = await at('Lagos (twilight)', 3.4, 6.5), mumbai = await at('Cairo', 31.2, 30.0);
+    assert(lagos.mu0 < 0 && lagos.mu0 > -0.17, `Lagos is in twilight: ${lagos.mu0}`);
+    assert(lagos.a > lagos.b + 3 && lagos.a - lagos.b < 0.8 * (mumbai.a - mumbai.b), `twilight lights fade in: ${lagos.a - lagos.b} against ${mumbai.a - mumbai.b}`);
+    // Day-side land: no lights by day (New York is a fixture city), land matte (no glint).
+    for (const [name, lon, lat] of [['New York (day)', -74.0, 40.7], ['Amazon (day)', -60, -5], ['Greenland (day)', -40, 72]]) {
+      const c = await at(name, lon, lat);
+      assert(c.mu0 > 0.1, `${name} is in the day`);
+      assert(Math.abs(c.a - c.b) < 2.5, `${name}: unchanged by day: ${c.a} against ${c.b}`);
+    }
+    // The ocean at the mirror point glints; land never.
+    const gp = d.glintP;
+    assert(gp && gp.x > 2 && gp.y > 2, 'the mirror point is on screen');
+    const ga = lum(withImg, gp.x, gp.y), gb = lum(without, gp.x, gp.y);
+    console.log(`      glint at the mirror point (${gp.x.toFixed(0)}, ${gp.y.toFixed(0)}): with ${ga.toFixed(1)}, without ${gb.toFixed(1)}`);
+    assert(ga > gb + 15 && ga > 1.3 * gb, `the sea glints at the mirror point: ${ga} against ${gb}`);
+    // The simulated Sahara cluster: lit with earthx; left out under "Real data only" (Cairo stays).
+    const sahara = await at('Sahara (simulated)', 10, 23);
+    assert(sahara.a > sahara.b + 20, `the simulated cluster is drawn by default: ${sahara.a} against ${sahara.b}`);
+    await page.evaluate(async () => (await import('./js/universe/mode.js')).universeSetRealOnly(true));
+    await page.waitForTimeout(500);
+    realImg = await d.read();
+    await shoot('realonly', realImg);
+    const sR = lum(realImg, sahara.P.x, sahara.P.y), cR = lum(realImg, mumbai.P.x, mumbai.P.y);
+    console.log(`      Real data only: Sahara ${sR.toFixed(1)} (without ${sahara.b.toFixed(1)}), Cairo ${cR.toFixed(1)}`);
+    assert(Math.abs(sR - sahara.b) < 3, `Real data only drops the simulated lights: ${sR} against ${sahara.b}`);
+    assert(Math.abs(cR - mumbai.a) < 2, `and keeps the measured ones: ${cR} against ${mumbai.a}`);
+    assert(ctl.tileRequests.every((p) => /^\/universe\/tiles\/earth\//.test(p)), 'only Earth\'s tiles');
+    assert(!ctl.tileRequests.some((p) => /\/earthx\/[2-9]\//.test(p)), 'no earthx level the index does not hold');
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally {
+    for (const r of ctl.held.splice(0)) r();
+    await ctx.close();
+  }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

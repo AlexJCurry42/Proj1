@@ -316,7 +316,129 @@ void main() {
 }
 `;
 
-export const TILE_FRAGMENT = `${FRAGMENT_HEAD}
+
+// ---------------------------------------------------------------- Earth's night side and Sun glint
+
+/**
+ * Earth's night lights on the tiled globe (the earthx channel: R lights, relative radiance (R/255)^2; G water
+ * fraction; B simulated fraction; FORMATS.md section 6). Display choices, not measurements: the bodies are drawn
+ * straight to the screen with the scene's fixed light (exposure.js: the Solar System keeps its own brightness, it
+ * does not go through the web's HDR exposure), so the lights are put on a display scale of their own:
+ *  - they fade in as the Sun sinks below the local horizon: none while it is up (mu0 >= 0, so never on the day
+ *    side), in full once it is `fullBelowDeg` down (nautical twilight), smoothly in between;
+ *  - shown = colour * (1 - exp(-gain * relative radiance)): the source's brightest lights reach 1 - exp(-gain) of
+ *    white, never clipped; faint towns stay faint (the curve is linear near 0);
+ *  - warm: a sodium-and-LED mix, the brightest cores whiter. Illustrative colours: the composite's brightness only.
+ */
+export const EARTH_LIGHTS = Object.freeze({
+  fullBelowDeg: 10,
+  gain: 1.6,
+  warm: Object.freeze([1.0, 0.66, 0.34]),
+  core: Object.freeze([1.0, 0.88, 0.7])
+});
+
+/**
+ * The Sun's glint on water: COMPUTED LIGHTING, not data (the card says so). A microfacet sea: Beckmann slopes of
+ * the Cox and Munk (1954) clean-surface variance, sigma^2 = 0.003 + 0.00512 U for a wind of U m/s (ILLUSTRATIVE:
+ * one wind everywhere, `windMs`), Schlick's Fresnel term from water's normal-incidence reflectance (0.02, n = 1.33)
+ * and Smith-Schlick masking. In the scene's units (white Lambert ground under an overhead Sun = 1) the glint's
+ * radiance factor is pi F D G / (4 mu): about 0.13 with the Sun and the eye overhead, brighter toward grazing
+ * angles where the Fresnel term grows (never dimmed at the limb by a fudge). Shown as 1 - exp(-glint) of white.
+ * Water only (the channel's G); land stays matte.
+ */
+export const SEA_GLINT = Object.freeze({
+  windMs: 7,
+  slopeVariance: 0.003 + 0.00512 * 7,
+  f0: 0.02,
+  minMu: 0.02,
+  sun: Object.freeze([1.0, 0.97, 0.92])
+});
+
+const smoothstepJs = (/** @type {number} */ e0, /** @type {number} */ e1, /** @type {number} */ x) => {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
+const LIGHTS_FULL_MU0 = -Math.sin(EARTH_LIGHTS.fullBelowDeg * Math.PI / 180);
+const GLINT_K = Math.sqrt(SEA_GLINT.slopeVariance) * Math.sqrt(2 / Math.PI);
+
+/** How much of the night lights shows at a point whose Sun is mu0 = cos(zenith angle) (JS twin of the GLSL). @param {number} mu0 */
+export const nightLightsWeight = (mu0) => 1 - smoothstepJs(LIGHTS_FULL_MU0, 0, mu0);
+
+/** The lights' display level, 0..1 of white, from relative radiance (0..1). @param {number} rel */
+export const lightsDisplay = (rel) => 1 - Math.exp(-EARTH_LIGHTS.gain * Math.max(0, rel));
+
+/**
+ * The glint's radiance factor (JS twin of the GLSL): mu0, mu the cosines of the Sun's and the eye's angles from
+ * the normal, nh the normal against the half vector, vh the eye against it.
+ * @param {number} mu0 @param {number} mu @param {number} nh @param {number} vh
+ */
+export function seaGlint(mu0, mu, nh, vh) {
+  if (mu0 <= 0 || mu <= 0 || nh <= 0) return 0;
+  const m2 = SEA_GLINT.slopeVariance, k = GLINT_K, m = Math.max(mu, SEA_GLINT.minMu), c2 = nh * nh;
+  const d = Math.exp(-(1 - c2) / (c2 * m2)) / (c2 * c2);                    // pi m^2 times Beckmann's D
+  const f = SEA_GLINT.f0 + (1 - SEA_GLINT.f0) * (1 - Math.max(0, vh)) ** 5;
+  const g = mu0 / (mu0 * (1 - k) + k) * (m / (m * (1 - k) + k));
+  return f * g * d / (4 * m * m2);
+}
+
+/** The GLSL twin of EARTH_LIGHTS, SEA_GLINT, nightLightsWeight, lightsDisplay and seaGlint (TILE_* with earthx). */
+const EARTHX_CHUNK = `
+const float LIGHTS_FULL_MU0 = ${f(+LIGHTS_FULL_MU0.toFixed(6))};
+const float LIGHTS_GAIN = ${f(EARTH_LIGHTS.gain)};
+const vec3 LIGHTS_WARM = ${v3(EARTH_LIGHTS.warm)};
+const vec3 LIGHTS_CORE = ${v3(EARTH_LIGHTS.core)};
+const float GLINT_M2 = ${f(+SEA_GLINT.slopeVariance.toFixed(6))};
+const float GLINT_K = ${f(+GLINT_K.toFixed(6))};
+const float GLINT_F0 = ${f(SEA_GLINT.f0)};
+const float GLINT_MIN_MU = ${f(SEA_GLINT.minMu)};
+const vec3 GLINT_SUN = ${v3(SEA_GLINT.sun)};
+float nightLightsWeight(float mu0) { return 1.0 - smoothstep(LIGHTS_FULL_MU0, 0.0, mu0); }
+float seaGlint(float mu0, float mu, float nh, float vh) {
+  if (mu0 <= 0.0 || mu <= 0.0 || nh <= 0.0) return 0.0;
+  float m = max(mu, GLINT_MIN_MU), c2 = nh * nh;
+  float d = exp(-(1.0 - c2) / (c2 * GLINT_M2)) / (c2 * c2);
+  float fr = GLINT_F0 + (1.0 - GLINT_F0) * pow(1.0 - max(vh, 0.0), 5.0);
+  float g = mu0 / (mu0 * (1.0 - GLINT_K) + GLINT_K) * (m / (m * (1.0 - GLINT_K) + GLINT_K));
+  return fr * g * d / (4.0 * m * GLINT_M2);
+}
+// The night lights and the glint added to the lit ground. x: the earthx texel (R lights coded, G water, B simulated);
+// n: the smooth spheroid's normal (the sea is flat at a tile's scale); realOnly 1: what the data flag simulated is left out.
+vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float realOnly) {
+  float keep = 1.0 - realOnly * step(0.5 / 255.0, x.b);
+  float rel = x.r * x.r * keep;
+  float mu0 = dot(n, toSun);
+  vec3 lights = mix(LIGHTS_WARM, LIGHTS_CORE, smoothstep(0.25, 1.0, rel)) * (1.0 - exp(-LIGHTS_GAIN * rel)) * nightLightsWeight(mu0);
+  vec3 h = normalize(toSun + toEye);
+  float glint = seaGlint(mu0, dot(n, toEye), dot(n, h), dot(toEye, h));
+  return lit + lights + x.g * keep * (1.0 - exp(-glint)) * GLINT_SUN;
+}
+`;
+
+// ---------------------------------------------------------------- the tiled globe's fragment programs
+
+/**
+ * The fragment program of a tiled globe, by what its index lists (layers/bodies.js picks one per body):
+ *  - neither relief nor earthx: TILE_FRAGMENT, the colour lit by the Sun in world axes;
+ *  - relief (aux, RELIEF_CHUNK): normals from the aux tile, light worked out in the BODY frame (the sphere normal is
+ *    the vertex direction, the Sun and the eye given in body axes); the Moon (uLunar 1) in the illustrative
+ *    airless-body light (reliefLunarLight), any other body Lambert with the relief normal;
+ *  - earthx (EARTHX_CHUNK): Earth's night lights and the Sun's glint on its water, added to the lit ground.
+ * Each data channel X (Aux, Earthx) has the same uniforms: uXSrc / uXUnder (the arrays), uXWin / uXUnderWin
+ * (bodytiles.js tileUvWindow at the channel's level), uXFade (0: nothing loaded) and uXUnderOn (0: nothing
+ * under). A later shell (the atmosphere) or channel (clouds) is one more option here and one more name in
+ * bodystream.js EXTRA_CHANNELS; every variant keeps `colour` in linear display units until the last line.
+ * @param {{relief?: boolean, earthx?: boolean}} [opts]
+ */
+export function tileFragment({ relief = false, earthx = false } = {}) {
+  const bodyFrame = relief || earthx;
+  const extra = (/** @type {string} */ x, /** @type {string} */ what) => `uniform sampler2DArray u${x}Src;   // ${what} (or the ancestor standing in for it)
+uniform sampler2DArray u${x}Under; // what it fades in over
+uniform vec4 u${x}Win;           // layer, scale, offsetS, offsetT (bodytiles.js tileUvWindow at the channel's level)
+uniform vec4 u${x}UnderWin;
+uniform float u${x}Fade;         // 0: nothing loaded; 1: the channel tile
+uniform float u${x}UnderOn;      // 1: u${x}Under holds the channel; 0: nothing under
+`;
+  return `${FRAGMENT_HEAD}
 precision highp sampler2DArray;
 in vec2 vPQ;
 in vec3 vNormal;
@@ -330,74 +452,50 @@ uniform float uUnderPicture;    // 1: under is the body's small picture (or its 
 uniform sampler2D uMap;
 uniform float uMapped;
 uniform vec3 uTint;
-uniform vec3 uSunDir;
-out vec4 outColour;
-const float PI = 3.14159265;
-${PICTURE_CHUNK}
-vec3 tileColour(sampler2DArray t, vec4 w) {
-  return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
-}
-void main() {
-  vec3 n = normalize(vNormal);
-  float day = max(dot(n, uSunDir), 0.0);
-  // The picture is read in every fragment (derivatives must be taken in uniform control flow).
-  vec3 far = uMapped > 0.5 ? picture(normalize(vBody)) : uTint;
-  vec3 under = uUnderPicture > 0.5 ? far : tileColour(uUnder, uUnderWin);
-  vec3 surface = uFade > 0.0 ? mix(under, tileColour(uSrc, uSrcWin), uFade) : under;
-  outColour = vec4(surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day), 1.0);
-}
-`;
-
-// A tiled globe whose index lists relief (the aux channel, relief.js; RELIEF_CHUNK): the same colour as
-// TILE_FRAGMENT, lit with the relief normal read from the aux tile (or its nearest loaded ancestor's, faded in
-// over the smooth sphere's). The Moon (uLunar 1) takes the illustrative airless-body light (Lommel-Seeliger,
-// reliefLunarLight); any other body a Lambert term with the relief normal. Light is worked out in the BODY frame:
-// the sphere normal is the vertex direction, the Sun and the eye are given in body axes. A body WITHOUT aux is
-// drawn by TILE_FRAGMENT, unchanged.
-export const TILE_RELIEF_FRAGMENT = `${FRAGMENT_HEAD}
-precision highp sampler2DArray;
-in vec2 vPQ;
-in vec3 vNormal;
-in vec3 vBody;
-uniform sampler2DArray uSrc;
-uniform sampler2DArray uUnder;
-uniform vec4 uSrcWin;
-uniform vec4 uUnderWin;
-uniform float uFade;
-uniform float uUnderPicture;
-uniform sampler2D uMap;
-uniform float uMapped;
-uniform vec3 uTint;
-uniform vec3 uShape;            // (1, 1, c / a): the spheroid, as the vertex shader's
-uniform sampler2DArray uAuxSrc;   // the aux tile (or the ancestor standing in for it)
-uniform sampler2DArray uAuxUnder; // what it fades in over
-uniform vec4 uAuxWin;           // layer, scale, offsetS, offsetT (bodytiles.js tileUvWindow at the aux level)
-uniform vec4 uAuxUnderWin;
-uniform float uAuxFade;         // 0: no relief (the smooth sphere); 1: the aux tile
-uniform float uAuxUnderOn;      // 1: uAuxUnder holds relief; 0: the smooth sphere is under
-uniform vec3 uFaceRight;        // the patch's cube face's right axis (bodytiles.js faceAxes(face).r), body frame
+${bodyFrame ? `uniform vec3 uShape;            // (1, 1, c / a): the spheroid, as the vertex shader's
 uniform vec3 uSunBody;          // toward the Sun, body frame, unit
 uniform vec3 uEyeBody;          // the eye, body frame, units of the equatorial radius, from the body's centre
+` : `uniform vec3 uSunDir;
+`}${relief ? `${extra('Aux', 'the aux tile')}uniform vec3 uFaceRight;        // the patch's cube face's right axis (bodytiles.js faceAxes(face).r), body frame
 uniform float uLunar;           // 1: the illustrative airless-body light (the Moon)
-out vec4 outColour;
+` : ''}${earthx ? `${extra('Earthx', 'the earthx tile')}uniform float uRealOnly;        // 1: "Real data only": lights and water the data flag simulated are left out
+` : ''}out vec4 outColour;
 const float PI = 3.14159265;
 ${PICTURE_CHUNK}
-${RELIEF_CHUNK}
+${relief ? RELIEF_CHUNK : ''}${earthx ? EARTHX_CHUNK : ''}
 vec3 tileColour(sampler2DArray t, vec4 w) {
   return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
 }
 void main() {
+${bodyFrame ? '' : `  vec3 n = normalize(vNormal);
+  float day = max(dot(n, uSunDir), 0.0);
+`}  // The picture is read in every fragment (derivatives must be taken in uniform control flow).
   vec3 far = uMapped > 0.5 ? picture(normalize(vBody)) : uTint;
   vec3 under = uUnderPicture > 0.5 ? far : tileColour(uUnder, uUnderWin);
   vec3 surface = uFade > 0.0 ? mix(under, tileColour(uSrc, uSrcWin), uFade) : under;
-  vec3 d = normalize(vBody);                       // the direction the colour texel was found from
+${bodyFrame ? `  vec3 d = normalize(vBody);                       // the direction the colour texel was found from
   vec3 dS = normalize(d / uShape);                 // the smooth spheroid's normal
-  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAuxUnder, uAuxUnderWin)) : vec3(0.0, 0.0, 1.0);
+  vec3 toEye = normalize(uEyeBody - d * uShape);
+${relief ? `  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAuxUnder, uAuxUnderWin)) : vec3(0.0, 0.0, 1.0);
   vec3 nts = uAuxFade > 0.0 ? normalize(mix(ntsUnder, reliefNormalTS(tileColour(uAuxSrc, uAuxWin)), uAuxFade)) : ntsUnder;
   vec3 nB = reliefToBody(d, uFaceRight, nts);     // the writer's frame: N = d (bodyrelief.py)
-  vec3 toEye = normalize(uEyeBody - d * uShape);
-  float light = uLunar > 0.5 ? reliefLunarLight(nB, dS, uSunBody, toEye)
+  float day = uLunar > 0.5 ? reliefLunarLight(nB, dS, uSunBody, toEye)
     : max(dot(nB, uSunBody), 0.0) * smoothstep(-RELIEF_TERMINATOR_SOFTNESS, RELIEF_TERMINATOR_SOFTNESS, dot(dS, uSunBody));
-  outColour = vec4(surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * light), 1.0);
+` : `  float day = max(dot(dS, uSunBody), 0.0);
+`}` : ''}  vec3 colour = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day);
+${earthx ? `  vec3 xUnder = uEarthxUnderOn > 0.5 ? tileColour(uEarthxUnder, uEarthxUnderWin) : vec3(0.0);
+  vec3 x = uEarthxFade > 0.0 ? mix(xUnder, tileColour(uEarthxSrc, uEarthxWin), uEarthxFade) : xUnder;
+  colour = earthNightAndGlint(colour, x, dS, uSunBody, toEye, uRealOnly);
+` : ''}  outColour = vec4(colour, 1.0);
 }
 `;
+}
+
+/** A tiled globe without relief or earthx (the colour, lit in world axes). */
+export const TILE_FRAGMENT = tileFragment();
+
+/** A tiled globe whose index lists relief (aux): see tileFragment. A body WITHOUT aux is drawn by TILE_FRAGMENT. */
+export const TILE_RELIEF_FRAGMENT = tileFragment({ relief: true });
+
+/** Earth's tiled globe when its index lists earthx: night lights and the Sun's glint on water (tileFragment). */
+export const TILE_EARTHX_FRAGMENT = tileFragment({ earthx: true });

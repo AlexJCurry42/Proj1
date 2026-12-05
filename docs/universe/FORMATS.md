@@ -241,7 +241,24 @@ with right axis r: tangent frame T = normalize(r - (r.d) d), B = d x T, N = d.
   P[left]) x (P[up] - P[down]) across face edges too, less the same stencil's bias on the bare
   sphere. True scale: vertical exaggeration 1; any display exaggeration is a named, flagged
   renderer setting (relief.js DISPLAY_EXAGGERATION), never in the data.
-Channel names `earthx`, `clouds` are reserved for later; readers ignore unknown channels.
+Channel `earthx` (Earth only: night lights, water, simulated mask; writer builders/bodyearthx.py through
+`bodytiles.py --body earth --earthx`, reader js/universe/bodystream.js resolveExtra and shaders/bodies.js
+EARTHX_CHUNK): 8-bit RGB PNG, extension `png`, DATA (no colour conversion). Same faces, tiles, borders
+and level numbering as `color`; its levels are 0..min(colour top, the finer of its two sources' top
+levels, `--earthx-max-level`) (the coarser source is resampled bilinearly to that level; a reader
+takes earthx from the nearest ancestor that has it). Per texel, each an area average (levels below
+the top: 2 x 2 box averages, of the linear quantities):
+- R: night lights, relative radiance = (R / 255)^2 (square-root coded). 1 is the source's brightest
+  lights (its 99.99th percentile above a floor); the source is a display picture (NASA Black Marble
+  2016, the composite of the year's cloud-free nights), so this is its linear brightness above the
+  floor (`lights.floor_linear`), not calibrated radiance.
+- G: water, the fraction of the texel that is sea or lake, G / 255. From a pinned land/water product,
+  or, while none is pinned, DERIVED from the Blue Marble colour map by the rule in `water.rule`
+  (`water.derived` true, said on the card).
+- B: simulated, the fraction of the texel whose lights or water are simulated (filled, not measured),
+  B / 255; 0 for measured data and for data derived from measurements by a stated rule. "Real data
+  only" leaves out every texel with B > 0. The channel's `simulated_fraction` is filled from B.
+Channel name `clouds` is reserved for later; readers ignore unknown channels.
 There are no per-tile checksums in the index; meta.json carries the index's sha256 and one digest
 over every tile (`tiles_sha256`, above).
 
@@ -259,6 +276,12 @@ over every tile (`tiles_sha256`, above).
 aux adds: "encoding" (text), "height": {offset_m, scale_m, reference_radius_m, min_m, max_m},
   "vertical_exaggeration": 1, "source_level_max", "source": {title, url, label, sha1, bytes, size,
   values (how the raw numbers became metres), license, credit_id, credit, accuracy, pinned}
+earthx adds: "encoding" (text), "lights": {date (the composite's year), relative_to, floor_linear,
+  peak_linear, percentiles_linear, lit_fraction, source_level_max}, "water": {derived, rule,
+  fraction_of_surface, source_level_max}, "source_level_max", and instead of one source,
+  "sources": {"lights": {title, url, sha1, bytes, size, date, license, credit_id, credit, accuracy,
+  pinned}, "water": {... as the colour's source when derived, with derived true, rule, accuracy}};
+  a body fragment credits every source of every channel and is refused while any is unpinned.
 ```
 - Presence bitmap of level L: 6 * 4^L bits, bit k = face * 4^L + y * 2^L + x; bit k is bit (k & 7)
   (least significant first) of byte k >> 3. A set bit means the file exists; the files on disk
@@ -269,4 +292,5 @@ aux adds: "encoding" (text), "height": {offset_m, scale_m, reference_radius_m, m
 - Contact sheet (not part of the format): `<body>_contact.png` next to the body folder, the six
   level-2 faces (or the top level, if lower) as a cross: faces 3, 0, 1, 2 left to right
   (longitude 90 W, 0, 90 E, 180) with face 4 above and face 5 below face 0; with aux also
-  `<body>_aux_contact.png`, a hillshade of the same faces (Sun low in the local east).
+  `<body>_aux_contact.png`, a hillshade of the same faces (Sun low in the local east); with earthx
+  `earth_earthx_contact.png`, the lights warm on black over dim blue water.

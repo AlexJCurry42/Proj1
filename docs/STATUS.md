@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v152**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v153**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -13,13 +13,15 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   the gap widths stay as they are, no second-source item. Old edges LIVE in v143.
 - PHOTOREAL BODIES (BODIES-PLAN.md): items 1-6 done. Tile publishing path merged (tools/universe/tiles1.py;
   meta.json `tiles`; publish mirrors universe/tiles/<body>/). v151: the app streams a body only when meta.json
-  names it (index sha256 checked; card credits; governor scales tiles, unmeasured). EARTH PUBLISHED (`338b966`,
-  build u-20261205-5db522c, 510 tiles, finest level 3); Checks green on it (one WebKit spectrum scenario failed
-  once, passed on re-run). Real tiled Earth pictures sent to the owner (chat 6). MOON colour built on dev run
-  47491472387 (keep_output; NOT read, NOT published: publish with reuse_runs). Open: no mipmaps.
+  names it. EARTH and MOON colour tiles PUBLISHED (build u-20261205-47515d7: Earth 510, Moon 2046 tiles).
+  OWNER 5 Dec: the real tiled Earth "looks good"; v148 star dimming "looks good". Open: no mipmaps.
+- EARTH LIGHTS v153 (item 7): `earthx` channel (R lights, G water, B simulated), bodyearthx.py; night lights,
+  water glint, card. Fixture only: Black Marble NOT pinned (dispatch bodyearthx.py --probe, then bodytiles.py
+  --body earth --earthx --lights-title .. --lights-sha1 ..). Water derived from colour (flagged). Far Earth has
+  no night picture yet (needs scene.js PICTURE_LAYERS + contract layer; contract.TILES1_EXTENSION lacks earthx).
 - MOON RELIEF v152: wired (bodystream.js resolveAux, TILE_RELIEF_FRAGMENT; aux behind colour, governor drops aux
   first; card credits the index; fixture tests/fixtures/universe-tiles/moon, heights made up). LOLA probe run
-  47491474314: ldem_64.lbl reachable; sha1 and licence still TO VERIFY (bodyrelief.py --probe --hash). OPEN: the
+  47501135294: ldem_64.img sha1 28e92b7d..2334 verified (licence TO VERIFY); Moon aux build dispatched. OPEN: the
   camera stops 7,330 km from its focus (camera.js LOG_D_MIN_EARTH; setLimits never called), so the Moon stays
   under the 400 px where tiles start: neither Moon tiles nor relief show on a normal screen until that is fixed.
 - WEBKIT FIRST-VISIT CRASH: diagnosis stopped (engineer's kill of its own WebKit process was refused; owner to

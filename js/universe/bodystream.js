@@ -20,15 +20,19 @@
 //    TILE_FADE_MS from that ancestor (or from the body's small picture);
 //  · a lost context drops every slot (the GPU objects went with it); the
 //    pool refills from the network or the service worker's tile cache;
-//  · relief (the `aux` channel, relief.js), when the index lists it: the same
-//    tiles' aux tiles (or their nearest ancestor that has aux: an aux level may
-//    stop coarser than the colour's) go through the same queue, pool, upload
-//    cap and fade, behind every colour tile: they are asked for after all the
-//    frame's colour (AUX_PRIORITY), uploaded after it, and a colour tile that
-//    finds every slot drawn takes an aux slot (relief falls back to the
-//    smooth sphere's normal; colour is never held back by aux). Decoded
-//    without colour conversion (data, not a picture). setAux(false) stops
-//    asking for aux and frees every aux slot (the governor's first drop).
+//  · data channels behind the colour (EXTRA_CHANNELS: `aux`, relief,
+//    relief.js; `earthx`, Earth's night lights, water and simulated mask),
+//    each when the index lists it: the same tiles' channel tiles (or their
+//    nearest ancestor that has the channel: its levels may stop coarser than
+//    the colour's) go through the same queue, pool, upload cap and fade,
+//    behind every colour tile: they are asked for after all the frame's colour
+//    (AUX_PRIORITY), uploaded after it, and a colour tile that finds every
+//    slot drawn takes a data slot (relief falls back to the smooth sphere's
+//    normal, lights and water to none; colour is never held back by them).
+//    Decoded without colour conversion (data, not a picture). setExtras(false)
+//    (or setAux) stops asking for any of them and frees their slots (the
+//    governor's first drop). resolveExtra(channel, ...) serves every channel
+//    alike, so a later one (clouds) is one more name in EXTRA_CHANNELS.
 //
 // The GPU side is a small interface (createTileArrays), so the pool, the
 // queue and the stream are unit-tested without a GL context.
@@ -69,11 +73,20 @@ export function tileSlots(tier) {
 
 /** The key of a tile in the pool and the queue. @param {string} body @param {number} level @param {number} face @param {number} x @param {number} y */
 export const tileKey = (body, level, face, x, y) => `${body}/${level}/${face}/${y}_${x}`;
+/** The data channels streamed behind the colour when an index lists them (FORMATS.md section 6). */
+export const EXTRA_CHANNELS = Object.freeze(['aux', 'earthx']);
+/**
+ * The key of a data channel's tile. @param {string} body @param {string} channel
+ * @param {number} level @param {number} face @param {number} x @param {number} y
+ */
+export const extraKey = (body, channel, level, face, x, y) => tileKey(`${body}:${channel}`, level, face, x, y);
 /** The key of an aux (relief) tile. @param {string} body @param {number} level @param {number} face @param {number} x @param {number} y */
-export const auxKey = (body, level, face, x, y) => tileKey(`${body}:aux`, level, face, x, y);
+export const auxKey = (body, level, face, x, y) => extraKey(body, 'aux', level, face, x, y);
 /** Whether a pool or queue key is an aux tile's. @param {string} key */
 export const isAuxKey = (key) => key.includes(':aux/');
-/** Aux loads rank after every colour load of the frame (colour priorities are level * 1e6 + order). */
+/** Whether a pool or queue key is any data channel's (not colour). @param {string} key */
+export const isExtraKey = (key) => /:[a-z]+\//.test(key);
+/** Data loads rank after every colour load of the frame (colour priorities are level * 1e6 + order). */
 export const AUX_PRIORITY = 1e9;
 
 // ---------------------------------------------------------------- slot pool
@@ -299,8 +312,9 @@ export function createTileArrays(renderer) {
 
 /** @typedef {{state: 'off'|'index'|'ready'|'none', index: import('./bodytiles.js').TileIndex | null, json: any,
  *             selector: ReturnType<typeof createTileSelector>, maxLevel: number, ext: string, folder: string,
- *             auxMax: number, auxExt: string}} BodyTiles
- *          folder: the URL of the index's folder (ends in "/"), where its tiles are; auxMax: the finest aux level (-1: none) */
+ *             extra: Record<string, {max: number, ext: string}>}} BodyTiles
+ *          folder: the URL of the index's folder (ends in "/"), where its tiles are; extra: per data channel, its
+ *          finest level (-1: not in the index) and extension */
 
 /** @typedef {Pick<import('../types/providers.js').TileSource, 'body' | 'url' | 'sha256'> & Partial<import('../types/providers.js').TileSource>} StreamSource */
 
@@ -320,17 +334,17 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
   /** @type {Map<string, StreamSource>} */ let sources = new Map();
   /** @type {Map<string, string>} */ const urlOf = new Map();
   const queue = createFetchQueue({ limit: budget.fetches, onSettle: onChange,
-    load: (key, signal) => fetchImage(/** @type {string} */ (urlOf.get(key)), signal, isAuxKey(key) ? 'data' : 'colour') });
+    load: (key, signal) => fetchImage(/** @type {string} */ (urlOf.get(key)), signal, isExtraKey(key) ? 'data' : 'colour') });
   /** @type {Map<string, number>} */ const readyAt = new Map();      // key -> when it was uploaded
   /** @type {Map<string, number>} */ let wanted = new Map();         // key -> priority, this frame
-  let stamp = 0, fading = false, uploads = 0, lostCount = 0, disposed = false, auxOn = true, auxGaveWay = 0;
-  /** @type {TileDraw[]} */ let auxDraws = [];   // this frame's relief, in case a slot it reads gives way to colour
+  let stamp = 0, fading = false, uploads = 0, lostCount = 0, disposed = false, extrasOn = true, auxGaveWay = 0;
+  /** @type {TileDraw[]} */ let extraDraws = [];   // this frame's data draws, in case a slot one reads gives way to colour
 
   /** @param {string} id @returns {BodyTiles} */
   function bodyOf(id) {
     let b = bodies.get(id);
     if (!b) {
-      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg', folder: '', auxMax: -1, auxExt: 'png' };
+      b = { state: 'off', index: null, json: null, selector: createTileSelector(), maxLevel: -1, ext: 'jpg', folder: '', extra: {} };
       bodies.set(id, b);
     }
     return b;
@@ -344,13 +358,13 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     return f;
   }
 
-  /** @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y @param {number} priority @param {boolean} [aux] */
-  function want(id, level, face, x, y, priority, aux = false) {
-    const b = bodyOf(id), channel = aux ? 'aux' : 'color';
+  /** @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y @param {number} priority @param {string} [channel] */
+  function want(id, level, face, x, y, priority, channel = 'color') {
+    const b = bodyOf(id), colour = channel === 'color';
     if (!b.index?.has(channel, level, face, x, y)) return;
-    const key = (aux ? auxKey : tileKey)(id, level, face, x, y);
+    const key = colour ? tileKey(id, level, face, x, y) : extraKey(id, channel, level, face, x, y);
     if (pool.slot(key) >= 0 || queue.failed(key)) return;
-    if (!urlOf.has(key)) urlOf.set(key, b.folder + tilePath(id, channel, level, face, x, y, aux ? b.auxExt : b.ext).slice(id.length + 1));
+    if (!urlOf.has(key)) urlOf.set(key, b.folder + tilePath(id, channel, level, face, x, y, colour ? b.ext : b.extra[channel].ext).slice(id.length + 1));
     const p = wanted.get(key);
     if (p === undefined || priority < p) wanted.set(key, priority);
   }
@@ -384,8 +398,7 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         b.json = json;
         b.maxLevel = index.maxLevel('color');
         b.ext = /** @type {string} */ (index.extension('color'));
-        b.auxMax = index.maxLevel('aux');
-        b.auxExt = index.extension('aux') ?? 'png';
+        for (const ch of EXTRA_CHANNELS) b.extra[ch] = { max: index.maxLevel(ch), ext: index.extension(ch) ?? 'png' };
         b.state = 'ready';
       }).catch(() => { b.state = 'none'; }).finally(onChange);
       return b.state;
@@ -408,39 +421,41 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     },
     /** @param {string} id */
     maxLevel: (id) => bodies.get(id)?.maxLevel ?? -1,
+    /** Whether a body's loaded index lists a data channel (EXTRA_CHANNELS). @param {string} id @param {string} channel */
+    hasChannel: (id, channel) => hasChannel(id, channel),
     /** Whether a body's loaded index lists relief (an aux channel). @param {string} id */
-    hasAux: (id) => { const b = bodies.get(id); return b?.state === 'ready' && b.auxMax >= 0; },
+    hasAux: (id) => hasChannel(id, 'aux'),
     /**
-     * What the loaded index says about a body's relief (its aux channel), else null: the channel's source,
-     * whether parts of it are simulated, its finest level.
-     * @param {string} id
-     * @returns {{source: any, simulated: boolean, maxLevel: number} | null}
+     * What the loaded index says about a body's data channel, else null: its `source` (null for a channel with
+     * several, earthx: channelJson gives them), whether parts of it are simulated, its finest level.
+     * @param {string} id @param {string} channel
      */
-    reliefInfo(id) {
-      const b = bodies.get(id);
-      if (b?.state !== 'ready' || b.auxMax < 0) return null;
-      const aux = b.json?.channels?.aux ?? {};
-      const sim = aux.simulated_fraction;
-      return { source: aux.source ?? null, simulated: sim !== null && sim !== undefined, maxLevel: b.auxMax };
-    },
+    channelInfo: (id, channel) => channelInfo(id, channel),
+    /** The loaded index's own entry for a data channel (its sources, encoding), else null. @param {string} id @param {string} channel */
+    channelJson: (id, channel) => (hasChannel(id, channel) ? bodies.get(id)?.json?.channels?.[channel] ?? null : null),
+    /** What the loaded index says about a body's relief (its aux channel), else null. @param {string} id */
+    reliefInfo: (id) => channelInfo(id, 'aux'),
     /**
-     * Relief on or off for every body (the governor's first drop, layers/bodies.js). Off: no aux tile is asked
-     * for, uploaded or resolved, and every aux slot is freed for colour. Back on, aux streams again.
+     * Every data channel on or off for every body (the governor's first drop, layers/bodies.js). Off: no data
+     * tile is asked for, uploaded or resolved, and every data slot is freed for colour. Back on, they stream again.
      * @param {boolean} on
      */
-    setAux(on) {
-      if (auxOn === !!on) return;
-      auxOn = !!on;
-      if (!auxOn) for (const key of pool.keys()) if (isAuxKey(key)) { pool.release(key); readyAt.delete(key); }
+    setExtras(on) {
+      if (extrasOn === !!on) return;
+      extrasOn = !!on;
+      if (!extrasOn) for (const key of pool.keys()) if (isExtraKey(key)) { pool.release(key); readyAt.delete(key); }
     },
-    auxOn: () => auxOn,
+    /** setExtras, by the name relief first had. @param {boolean} on */
+    setAux(on) { this.setExtras(on); },
+    extrasOn: () => extrasOn,
+    auxOn: () => extrasOn,
 
     /** Start a frame: a new stamp for the pool's LRU, an empty want list. A lost context drops every slot. */
     beginFrame() {
       stamp++;
       fading = false;
       wanted = new Map();
-      auxDraws = [];
+      extraDraws = [];
       if (gpu.lost()) {
         if (pool.highWater() > 0 || readyAt.size) { pool.drop(); readyAt.clear(); gpu.reset(); lostCount++; }
         return false;
@@ -485,24 +500,25 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     },
 
     /**
-     * The relief (aux) for tile (level, face, x, y) of a body: its own aux tile at min(level, the finest aux
-     * level), or the nearest loaded ancestor's, fading in over the next one below (under < 0: the smooth
-     * sphere). src < 0: no relief to draw (none loaded, no aux in the index, or aux off). Asks for what is
-     * missing behind every colour tile of the frame; never changes what `resolve` gives the colour.
-     * @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y @param {number} order
-     * @param {TileDraw} [out]
+     * A data channel (EXTRA_CHANNELS) for tile (level, face, x, y) of a body: its own channel tile at min(level,
+     * the channel's finest level), or the nearest loaded ancestor's, fading in over the next one below (under
+     * < 0: none; the smooth sphere for relief, no lights or water for earthx). src < 0: nothing to draw (none
+     * loaded, not in the index, or data off). Asks for what is missing behind every colour tile of the frame;
+     * never changes what `resolve` gives the colour.
+     * @param {string} channel @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y
+     * @param {number} order @param {TileDraw} [out]
      * @returns {TileDraw}
      */
-    resolveAux(id, level, face, x, y, order, out = { src: -1, srcLevel: 0, fade: 0, under: -1, underLevel: 0 }) {
+    resolveExtra(channel, id, level, face, x, y, order, out = { src: -1, srcLevel: 0, fade: 0, under: -1, underLevel: 0 }) {
       out.src = -1; out.under = -1; out.fade = 0; out.srcLevel = 0; out.underLevel = 0;
-      const b = bodies.get(id);
-      if (!auxOn || !b || b.state !== 'ready' || b.auxMax < 0) return out;
-      auxDraws.push(out);
-      for (let l = Math.min(level, b.auxMax); l >= 0; l--) {
+      const b = bodies.get(id), max = b?.extra[channel]?.max ?? -1;
+      if (!extrasOn || !b || b.state !== 'ready' || max < 0) return out;
+      extraDraws.push(out);
+      for (let l = Math.min(level, max); l >= 0; l--) {
         const k = level - l, ax = x >> k, ay = y >> k;
-        const key = auxKey(id, l, face, ax, ay);
+        const key = extraKey(id, channel, l, face, ax, ay);
         const s = pool.slot(key);
-        if (s < 0) { want(id, l, face, ax, ay, AUX_PRIORITY + l * 1e6 + order, true); continue; }
+        if (s < 0) { want(id, l, face, ax, ay, AUX_PRIORITY + l * 1e6 + order, channel); continue; }
         pool.touch(key, stamp);
         if (out.src < 0) {
           out.src = s; out.srcLevel = l; out.fade = fadeOf(key);
@@ -514,6 +530,14 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       }
       return out;
     },
+
+    /**
+     * The relief (aux) for a tile: resolveExtra('aux', ...).
+     * @param {string} id @param {number} level @param {number} face @param {number} x @param {number} y @param {number} order
+     * @param {TileDraw} [out]
+     * @returns {TileDraw}
+     */
+    resolveAux(id, level, face, x, y, order, out) { return this.resolveExtra('aux', id, level, face, x, y, order, out); },
 
     /** End a frame: queue this frame's loads, upload what arrived (at most uploadsPerFrame), drop what is no longer wanted. */
     endFrame() {
@@ -527,13 +551,13 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         if (!wanted.has(key)) { closeImage(queue.take(key)); continue; }
         if (n >= budget.uploadsPerFrame) continue;
         let got = pool.acquire(key, stamp);
-        // Every slot drawn this frame: a colour tile takes an aux slot (relief gives way); else it waits.
-        if (!got && !isAuxKey(key)) {
-          const freed = pool.releaseOldest(isAuxKey);
+        // Every slot drawn this frame: a colour tile takes a data slot (relief, lights give way); else it waits.
+        if (!got && !isExtraKey(key)) {
+          const freed = pool.releaseOldest(isExtraKey);
           if (freed >= 0) {
             auxGaveWay++;
-            // This frame's relief that read the freed slot draws the smooth sphere instead (the slot now holds colour).
-            for (const d of auxDraws) {
+            // This frame's data draws that read the freed slot go without it (the slot now holds colour).
+            for (const d of extraDraws) {
               if (d.under === freed) d.under = -1;
               if (d.src === freed) { d.src = d.under; d.srcLevel = d.underLevel; d.fade = d.src >= 0 ? 1 : 0; d.under = -1; }
             }
@@ -566,10 +590,17 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
     stats() {
       /** @type {Record<string, string>} */ const states = {};
       for (const [id, b] of bodies) states[id] = b.state;
+      /** @type {Record<string, number>} */ const extras = Object.fromEntries(EXTRA_CHANNELS.map((c) => [c, 0]));
       let aux = 0;
-      for (const key of pool.keys()) if (isAuxKey(key)) aux++;
+      for (const key of pool.keys()) {
+        if (!isExtraKey(key)) continue;
+        aux++;
+        const c = key.slice(key.indexOf(':') + 1, key.indexOf('/'));
+        extras[c] = (extras[c] ?? 0) + 1;
+      }
+      // aux: every data channel together (the governor drops them together); extras: resident slots per channel.
       return { ...queue.stats(), resident: pool.size(), capacity: pool.capacity, slotsMade: pool.highWater(), evictions: pool.evictions(),
-        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states, aux: { on: auxOn, resident: aux, gaveWay: auxGaveWay } };
+        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states, aux: { on: extrasOn, resident: aux, gaveWay: auxGaveWay }, extras };
     },
 
     dispose() {
@@ -579,6 +610,21 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       gpu.dispose();
     }
   };
+
+  /** @param {string} id @param {string} channel */
+  function hasChannel(id, channel) {
+    const b = bodies.get(id);
+    return b?.state === 'ready' && (b.extra[channel]?.max ?? -1) >= 0;
+  }
+
+  /** @param {string} id @param {string} channel @returns {{source: any, simulated: boolean, maxLevel: number} | null} */
+  function channelInfo(id, channel) {
+    const b = bodies.get(id);
+    if (!b || !hasChannel(id, channel)) return null;
+    const ch = b.json?.channels?.[channel] ?? {};
+    const sim = ch.simulated_fraction;
+    return { source: ch.source ?? null, simulated: sim !== null && sim !== undefined, maxLevel: b.extra[channel].max };
+  }
 }
 
 /** @param {ArrayBuffer} buffer */

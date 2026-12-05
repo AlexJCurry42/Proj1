@@ -6202,7 +6202,8 @@ await test('meta.json tiles: only the bodies meta.json names are streamed, from 
   const indexBytes = readFileSync(new URL('./fixtures/universe-tiles/earth/index.json', import.meta.url));
   assert.equal(entry.sha256, createHash('sha256').update(indexBytes).digest('hex'), 'the entry names the index by its sha256');
   assert.equal(entry.bytes, indexBytes.length);
-  const tileFiles = readdirSync(new URL('./fixtures/universe-tiles/earth/color', import.meta.url), { recursive: true }).filter((f) => /\.jpg$/.test(String(f)));
+  // Every tile of the body folder, of every channel (color and, since make_earth.py, earthx).
+  const tileFiles = readdirSync(new URL('./fixtures/universe-tiles/earth', import.meta.url), { recursive: true }).filter((f) => /\.(jpg|png)$/.test(String(f)));
   assert.equal(entry.count, tileFiles.length);
   const metaUrl = 'https://example.org/app/universe/meta.json';
   assert.deepEqual(tileSources(readMeta(structuredClone(main)), metaUrl), [], 'a build without a tiles list names no body');
@@ -6485,6 +6486,214 @@ await test('relief: the Moon tile fixture (colour + aux, made by make_moon.py wi
   assert.equal(json.channels.aux.source.license, 'test heights');
   const files = readdirSync(new URL('./fixtures/universe-tiles/moon', import.meta.url), { recursive: true }).filter((f) => /\.(jpg|png)$/.test(String(f)));
   assert.equal(files.length, entry.count);
+});
+
+// ------------------------------------- Earth's night lights and glint ---
+// bodystream.js resolveExtra / setExtras (earthx behind the colour, like aux); shaders/bodies.js EARTH_LIGHTS,
+// SEA_GLINT and tileFragment; layers/bodies.js earthx program, card (earthxCardNote), "Real data only", the governor's
+// drop; the Earth tile fixture's earthx channel (tests/fixtures/universe-tiles/make_earth.py).
+/** fullIndex plus an earthx channel of levels 0..xTop. @param {string} body @param {number} top @param {number} xTop @param {any} [extra] */
+function earthxIndex(body, top, xTop, extra = {}) {
+  const j = fullIndex(body, top), a = fullIndex(body, xTop).channels.color;
+  j.channels.earthx = { ...a, extension: 'png', sources: {
+    lights: { title: 'BlackMarble.jpg', date: '2016', license: 'PD', credit: { text: 'Night lights: NASA Black Marble 2016.' } },
+    water: { title: 'blue.jpg', derived: true, rule: 'blue pixels', license: 'PD' } }, ...extra };
+  return j;
+}
+
+await test('earthx: Earth\'s lights and water stream behind the colour through the same generic path as relief (decoded as data, nearest ancestor, given way first); setExtras drops them with aux', async () => {
+  assert.deepEqual([...BS.EXTRA_CHANNELS], ['aux', 'earthx']);
+  assert.equal(BS.extraKey('earth', 'earthx', 1, 2, 0, 1), 'earth:earthx/1/2/1_0');
+  assert.ok(BS.isExtraKey('earth:earthx/1/2/1_0') && BS.isExtraKey(BS.auxKey('moon', 0, 0, 0, 0)) && !BS.isExtraKey(BS.tileKey('earth', 0, 0, 0, 0)));
+  assert.ok(!BS.isAuxKey('earth:earthx/1/2/1_0'));
+  let t = 0;
+  /** @type {string[]} */ const fetched = [];
+  /** @type {Map<string, () => void>} */ const release = new Map();
+  const s = BS.createTileStream({ tier: 'desktop', gpu: fakeGpu(), now: () => t, fetchJson: async () => earthxIndex('earth', 2, 1),
+    fetchImage: (url, signal, kind) => { fetched.push(`${url} ${kind}`); return new Promise((resolve) => release.set(url, () => resolve({ url }))); }, closeImage: () => {} });
+  s.setSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64) }]);
+  s.activate('earth');
+  await settle();
+  assert.deepEqual([s.hasChannel('earth', 'earthx'), s.hasAux('earth'), s.reliefInfo('earth')], [true, false, null]);
+  assert.deepEqual(s.channelInfo('earth', 'earthx'), { source: null, simulated: false, maxLevel: 1 });
+  assert.equal(s.channelJson('earth', 'earthx').sources.lights.date, '2016');
+  const frame = () => { s.beginFrame(); const c = { ...s.resolve('earth', 2, 0, 3, 1, 0) }; const x = { ...s.resolveExtra('earthx', 'earth', 2, 0, 3, 1, 0) }; s.endFrame(); return { c, x }; };
+  let f = frame();
+  await settle();
+  assert.equal(f.x.src, -1);
+  assert.deepEqual(fetched, ['T/earth/color/0/0/0_0.jpg colour', 'T/earth/color/1/0/0_1.jpg colour', 'T/earth/color/2/0/1_3.jpg colour',
+    'T/earth/earthx/0/0/0_0.png data', 'T/earth/earthx/1/0/0_1.png data'], 'colour first, then earthx from its finest level (1) down, as data');
+  for (const u of ['T/earth/color/0/0/0_0.jpg', 'T/earth/color/1/0/0_1.jpg', 'T/earth/color/2/0/1_3.jpg']) release.get(u)?.();
+  await settle(); await settle();
+  t = 10; frame(); t = 1000; f = frame();
+  assert.deepEqual([f.c.srcLevel, f.c.fade, f.x.src], [2, 1, -1], 'the colour is drawn in full while earthx loads');
+  for (const u of ['T/earth/earthx/0/0/0_0.png', 'T/earth/earthx/1/0/0_1.png']) release.get(u)?.();
+  await settle(); await settle();
+  t = 1100; frame(); t = 3000; f = frame();
+  assert.deepEqual([f.x.srcLevel, f.x.fade, f.x.under], [1, 1, -1]);
+  assert.deepEqual([s.stats().extras.earthx, s.stats().extras.aux, s.stats().aux.resident], [2, 0, 2]);
+  // The governor's drop takes earthx with aux: every data slot freed, none asked for; the colour untouched.
+  s.setExtras(false);
+  fetched.length = 0;
+  f = frame();
+  await settle();
+  assert.deepEqual([f.x.src, s.stats().extras.earthx, s.extrasOn(), s.auxOn(), f.c.srcLevel], [-1, 0, false, false, 2]);
+  assert.deepEqual(fetched, []);
+  s.setAux(true);
+  frame();
+  await settle();
+  assert.deepEqual(fetched, ['T/earth/earthx/0/0/0_0.png data', 'T/earth/earthx/1/0/0_1.png data'], 'back on, earthx streams again');
+  s.dispose();
+  // A colour tile that finds every slot drawn takes an earthx slot (lights give way), as it takes an aux slot.
+  let clock = 0;
+  const s2 = BS.createTileStream({ tier: 'phone', gpu: fakeGpu(), now: () => clock, fetchJson: async () => earthxIndex('earth', 2, 2),
+    fetchImage: async (url) => ({ url }), closeImage: () => {} });
+  s2.setSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64) }]);
+  s2.activate('earth');
+  await settle();
+  const run = (faces) => {
+    clock += 1000;
+    s2.beginFrame();
+    const out = [];
+    for (const face of faces) for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+      const i = out.length;
+      out.push({ c: s2.resolve('earth', 2, face, x, y, i), x: s2.resolveExtra('earthx', 'earth', 2, face, x, y, i) });
+    }
+    s2.endFrame();
+    return out;
+  };
+  for (let i = 0; i < 200; i++) { run([0, 1, 2, 3, 4]); await settle(); }
+  let out = [];
+  for (let i = 0; i < 100; i++) { out = run([0, 1, 2, 3, 4, 5]); await settle(); }
+  /** @type {Map<number, string>} */ const keyOf = new Map();
+  for (const k of s2.pool.keys()) keyOf.set(s2.pool.slot(k), k);
+  assert.ok(s2.stats().aux.gaveWay > 0, `lights gave way: ${JSON.stringify(s2.stats().aux)}`);
+  assert.ok(out.every(({ c }) => c.src >= 0 && c.fade === 1), 'every colour tile is drawn');
+  for (const { x } of out) for (const slot of [x.src, x.under]) if (slot >= 0) assert.match(/** @type {string} */ (keyOf.get(slot)), /:earthx\//, 'lights read earthx');
+  s2.dispose();
+});
+
+await test('earthx: the lights fade in through twilight and never show on the day side; they reach under white; the glint is a broad physical lobe, brighter toward grazing angles, on water only', async () => {
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const { RELIEF_CHUNK } = await import('../js/universe/shaders/relief.js');
+  const { nightLightsWeight: w, lightsDisplay, seaGlint, SEA_GLINT, EARTH_LIGHTS } = SH;
+  // Never on the day side; full once the Sun is 10 degrees down; smooth and monotone between.
+  for (const mu0 of [1, 0.5, 0.05, 0.001, 0]) assert.equal(w(mu0), 0, `day side ${mu0}`);
+  const full = -Math.sin(EARTH_LIGHTS.fullBelowDeg * Math.PI / 180);
+  assert.equal(w(full), 1);
+  assert.equal(w(-1), 1);
+  let prev = 0;
+  for (let e = 0; e <= 10; e += 0.5) { const v = w(-Math.sin(e * Math.PI / 180)); assert.ok(v >= prev - 1e-12); prev = v; }
+  assert.ok(w(-Math.sin(5 * Math.PI / 180)) > 0.3 && w(-Math.sin(5 * Math.PI / 180)) < 0.7, 'half on in civil twilight');
+  // The brightest lights stay under white (no clipping); faint ones stay faint (linear near 0).
+  assert.ok(lightsDisplay(1) < 0.85 && lightsDisplay(1) > 0.7, String(lightsDisplay(1)));
+  assert.ok(Math.abs(lightsDisplay(0.01) / 0.01 - EARTH_LIGHTS.gain) < 0.02);
+  // Sun and eye overhead: pi F D G / (4 mu) with F = 0.02, D = 1 / (pi m^2): about 0.129.
+  assert.ok(Math.abs(seaGlint(1, 1, 1, 1) - 0.02 / (4 * SEA_GLINT.slopeVariance)) < 0.01 * 0.13, String(seaGlint(1, 1, 1, 1)));
+  assert.ok(Math.abs(SEA_GLINT.slopeVariance - (0.003 + 0.00512 * SEA_GLINT.windMs)) < 1e-12, 'Cox and Munk');
+  // Mirror geometry at ever lower angles: the glint grows (Fresnel), it is never dimmed toward the limb.
+  let g0 = 0;
+  for (const deg of [0, 30, 50, 65, 75, 80]) {
+    const c = Math.cos(deg * Math.PI / 180), g = seaGlint(c, c, 1, c);
+    assert.ok(g > g0, `glint at ${deg} degrees ${g} > ${g0}`);
+    g0 = g;
+  }
+  // A broad lobe: 10 degrees off the mirror direction (half vector 5 degrees from the normal) it keeps a good part.
+  const off = seaGlint(1, Math.cos(10 * Math.PI / 180), Math.cos(5 * Math.PI / 180), Math.cos(5 * Math.PI / 180)) / seaGlint(1, 1, 1, 1);
+  assert.ok(off > 0.4 && off < 1, `broad: ${off}`);
+  assert.equal(seaGlint(0, 1, 1, 1), 0, 'no glint with the Sun down');
+  assert.equal(seaGlint(-0.1, 1, 1, 1), 0);
+  // The GLSL carries the same numbers; land stays matte (the glint is multiplied by the water fraction x.g).
+  const X = SH.TILE_EARTHX_FRAGMENT;
+  assert.ok(X.includes('float seaGlint(') && X.includes('nightLightsWeight(mu0)') && X.includes('x.g * keep * (1.0 - exp(-glint))'));
+  assert.ok(X.includes(`const float GLINT_F0 = ${SEA_GLINT.f0};`) && X.includes(`const float LIGHTS_GAIN = ${EARTH_LIGHTS.gain};`));
+  assert.ok(X.includes('uniform float uRealOnly;') && X.includes('uEarthxSrc') && !X.includes(RELIEF_CHUNK));
+  assert.ok(!SH.TILE_FRAGMENT.includes('relief') && !SH.TILE_FRAGMENT.includes('Earthx') && SH.TILE_FRAGMENT.includes('uniform vec3 uSunDir;'), 'TILE_FRAGMENT as before');
+  assert.ok(SH.TILE_RELIEF_FRAGMENT.includes(RELIEF_CHUNK) && !SH.TILE_RELIEF_FRAGMENT.includes('Earthx'));
+  const both = SH.tileFragment({ relief: true, earthx: true });
+  assert.ok(both.includes(RELIEF_CHUNK) && both.includes('earthNightAndGlint(') && both.includes('uAuxSrc') && both.includes('uEarthxSrc'));
+});
+
+await test('earthx: the layer draws Earth with lights by its earthx program (Sun and eye in the body frame, units 6 and 7, Real data only passed on); the card credits the index and calls the glint computed; the governor drops earthx first', async () => {
+  const { createBodiesLayer, earthxCardNote, RELIEF_DROP_SCALE } = await import('../js/universe/layers/bodies.js');
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const noop = () => {};
+  /** @type {string[]} */ let used = [];
+  /** @type {Record<string, any>} */ let set = {};
+  const gl = new Proxy({}, { get: (t, k) => (typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false
+    : k === 'useProgram' ? (h) => used.push(h.name) : /^uniform/.test(String(k)) ? (loc, ...v) => { if (loc) set[loc] = v; } : noop) });
+  const renderer = /** @type {any} */ ({ gl, vertexArray: () => ({}), buffer: () => ({}), free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop,
+    program: (vs, fs) => {
+      const name = fs === SH.TILE_EARTHX_FRAGMENT ? 'earthx' : fs === SH.TILE_FRAGMENT ? 'tile' : 'other';
+      return { handle: { name }, attributes: {}, uniforms: new Proxy({}, { get: (t, k) => `${name}.${String(k)}` }) };
+    } });
+  const R = 6378137;
+  const FS = { eye: [2 * R, 0, 0], d: 2 * R, forward: [-1, 0, 0], fy: 1 / Math.tan(0.4), cssW: 1200, cssH: 900, dpr: 1 };
+  const make = async (index) => {
+    const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(), fetchJson: async () => index, fetchImage: async () => ({}) } }));
+    layer.init(renderer);
+    layer.setTileSources([{ body: 'earth', url: 'T/earth/index.json', sha256: '0'.repeat(64), simulated: false, license: 'PD', credits: ['NASA'] }]);
+    layer.setState({ positionsM: { sun: [0, 1.5e11, 0], earth: [0, 0, 0], moon: [3.8e8, 0, 0] }, orbitsAu: {} });
+    for (let i = 0; i < 20; i++) { layer.prepare(FS); await settle(); }
+    used = []; set = {};
+    layer.opaque(FS, { kind: 'opaque', depthOnly: false });
+    return layer;
+  };
+  let layer = await make(fullIndex('earth', 1));
+  assert.ok(used.includes('tile') && !used.includes('earthx'), `no earthx: TILE_FRAGMENT: ${used}`);
+  assert.doesNotMatch(layer.cardNote('earth'), /Night side/);
+  assert.equal(layer.stats().tiles.frame.earthx, 0);
+  layer.dispose();
+  layer = await make(earthxIndex('earth', 1, 1));
+  assert.ok(used.includes('earthx') && !used.includes('tile'), `earthx: its program: ${used}`);
+  assert.deepEqual(set['earthx.uSunBody'].map((v) => Math.round(v * 1e3) / 1e3), [0, 1, 0]);
+  assert.deepEqual(set['earthx.uEyeBody'].map((v) => Math.round(v * 1e6) / 1e6), [2, 0, 0]);
+  assert.deepEqual([set['earthx.uRealOnly'], set['earthx.uEarthxSrc'], set['earthx.uEarthxUnder']], [[0], [6], [7]]);
+  assert.ok(!('earthx.uLunar' in set) && !('earthx.uAuxSrc' in set), 'no relief uniform without aux');
+  const fr = layer.stats().tiles.frame;
+  assert.ok(fr.earthx === fr.patches && fr.patches > 0 && fr.earthxOwn > 0 && fr.relief === 0, JSON.stringify(fr));
+  assert.match(layer.cardNote('earth'), / Night side: city lights from Night lights: NASA Black Marble 2016, a composite of 2016, not live; .* Water \(for the glint\): derived from the colour map by a stated rule, not a measured mask \(blue pixels\)\. The Sun's glint on the water is computed lighting \(an illustrative sea roughened by a 7 m\/s wind\), not data\.$/);
+  layer.setRealOnly(true);
+  layer.prepare(FS);
+  set = {};
+  layer.opaque(FS, { kind: 'opaque', depthOnly: false });
+  assert.deepEqual(set['earthx.uRealOnly'], [1], 'Real data only: the shader leaves out what the data flag simulated');
+  assert.match(layer.cardNote('earth'), /Night side/, 'measured lights stay under Real data only');
+  layer.setRealOnly(false);
+  // The governor: at its first step down earthx is dropped with aux (no slot kept); the colour stays.
+  layer.setGovernorScale(RELIEF_DROP_SCALE + 0.2);
+  layer.prepare(FS);
+  assert.deepEqual([layer.tiles().aux.on, layer.tiles().extras.earthx], [false, 0]);
+  assert.ok(layer.tiles().frame.earthxNone === layer.tiles().frame.patches && layer.tiles().frame.own + layer.tiles().frame.ancestor === layer.tiles().frame.patches);
+  assert.match(layer.cardNote('earth'), /Set aside for now to keep the frame rate/);
+  layer.dispose();
+  // Lights the index flags partly simulated: said on the card; under Real data only, said to be left out.
+  const simIdx = earthxIndex('earth', 1, 1, { simulated_fraction: { 0: 'AAAAAAAA', 1: 'A'.repeat(32) } });
+  assert.match(earthxCardNote(simIdx.channels.earthx, { simulated: true, realOnly: false, dropped: false }), /Parts of the lights or water are simulated, not measured \(left out under Real data only\)\.$/);
+  assert.match(earthxCardNote(simIdx.channels.earthx, { simulated: true, realOnly: true, dropped: false }), /Lights and water the data flag as simulated are left out \(Real data only\)\.$/);
+  // A measured water mask is credited by its source; an undated lights picture is not given a year.
+  assert.match(earthxCardNote({ sources: { lights: { title: 'l.png', date: 'test', license: 'test picture' }, water: { title: 'w.png', license: 'CC0' } } },
+    { simulated: false, realOnly: false, dropped: false }), /^Night side: city lights from l\.png \(test picture\), an undated composite, not live; .* Water \(for the glint\): w\.png \(CC0\)\. /);
+});
+
+await test('earthx: the Earth tile fixture (make_earth.py) lists earthx beside the colour: made-up lights (test licence), water derived from the colour, a simulated patch flagged per tile; its meta entry names it', async () => {
+  const { createHash } = await import('node:crypto');
+  const entry = JSON.parse(readFileSync(new URL('./fixtures/universe-tiles/meta-tiles.json', import.meta.url), 'utf8')).tiles[0];
+  const bytes = readFileSync(new URL('./fixtures/universe-tiles/earth/index.json', import.meta.url));
+  assert.equal(entry.sha256, createHash('sha256').update(bytes).digest('hex'));
+  const json = JSON.parse(bytes.toString('utf8'));
+  const idx = BT.parseIndex(json);
+  assert.deepEqual([idx.maxLevel('color'), idx.maxLevel('earthx'), idx.extension('earthx')], [1, 1, 'png']);
+  const x = json.channels.earthx;
+  assert.deepEqual([x.sources.lights.license, x.sources.water.derived, x.water.derived], ['test picture', true, true]);
+  assert.ok(Math.abs(x.water.fraction_of_surface - 0.71) < 0.02, `water ${x.water.fraction_of_surface}`);
+  // One uint8 per tile in bit order: the Sahara patch (face 0, about 10 E 23 N) is flagged at level 1, the Pacific not.
+  const sim1 = Buffer.from(x.simulated_fraction['1'], 'base64');
+  assert.equal(sim1.length, 24);
+  const faceTile = (lon, lat) => { const d = [Math.cos(lat * Math.PI / 180) * Math.cos(lon * Math.PI / 180), Math.cos(lat * Math.PI / 180) * Math.sin(lon * Math.PI / 180), Math.sin(lat * Math.PI / 180)];
+    const p = BT.dirToFace(d[0], d[1], d[2]); return p.face * 4 + (p.b > 0 ? 0 : 1) * 2 + (p.a > 0 ? 1 : 0); };
+  assert.ok(sim1[faceTile(10, 23)] > 0 && sim1[faceTile(-150, 0)] === 0, `${[...sim1]}`);
+  assert.equal(readdirSync(new URL('./fixtures/universe-tiles/earth/earthx', import.meta.url), { recursive: true }).filter((f) => /\.png$/.test(String(f))).length, 30);
 });
 
 // ------------------------------------------------------------- summary ---

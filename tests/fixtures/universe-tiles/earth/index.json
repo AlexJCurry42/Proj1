@@ -47,6 +47,77 @@
     "1": 160026
    },
    "simulated_fraction": null
+  },
+  "earthx": {
+   "extension": "png",
+   "media_type": "image/png",
+   "colour_space": "none (data: decode without colour conversion)",
+   "encoding": "R: night lights, relative radiance = (R / 255)^2 (1 = the source's brightest lights); G: water fraction of the texel = G / 255; B: simulated fraction of the texel = B / 255 (0: measured, or derived from measurements by a stated rule)",
+   "lights": {
+    "date": "test",
+    "relative_to": "the source's 99.99 percentile above its floor",
+    "source_level_max": 1,
+    "floor_linear": 0.0,
+    "peak_linear": 0.6651557087898254,
+    "percentiles_linear": {
+     "50": 0.0,
+     "60": 0.0,
+     "90": 0.0,
+     "99": 0.000585139321628958,
+     "99.9": 0.1027030497789383,
+     "99.99": 0.474481999874115
+    },
+    "lit_fraction": 0.003974437713623047
+   },
+   "water": {
+    "source_level_max": 1,
+    "derived": true,
+    "rule": "derived from the Blue Marble colour map: a pixel is water where its blue exceeds its red by more than 8 and is not more than 10 below its green (8-bit sRGB values); the texel's water is the fraction of such pixels",
+    "fraction_of_surface": 0.7098
+   },
+   "source_level_max": 1,
+   "sources": {
+    "lights": {
+     "title": "earth_lights_test.png",
+     "sha256": "f49aff666f1db128c30fe39a652e2f268695e10d4bf71f59edceb38048bc8d19",
+     "bytes": 89592,
+     "size": "2048 x 1024",
+     "date": "test",
+     "license": "test picture",
+     "credit_id": null,
+     "accuracy": "A local test picture: not night lights."
+    },
+    "water": {
+     "title": "earth_color_2048.jpg",
+     "sha256": "a7d2bf4ba012994533707ffcd2740fc3a503c04d31a035e1d6610a90de53d44f",
+     "bytes": 260208,
+     "size": "2048 x 1024",
+     "license": "test picture",
+     "derived": true,
+     "rule": "derived from the Blue Marble colour map: a pixel is water where its blue exceeds its red by more than 8 and is not more than 10 below its green (8-bit sRGB values); the texel's water is the fraction of such pixels",
+     "accuracy": "Water derived from the colour map by a stated rule (its blue pixels), not a measured mask: shallow seas, lakes and coasts are approximate."
+    }
+   },
+   "levels": [
+    0,
+    1
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24
+   },
+   "bytes": {
+    "0": 54692,
+    "1": 154563
+   },
+   "simulated_fraction": {
+    "0": "AgAAAAAA",
+    "1": "AAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   }
   }
  }
 }

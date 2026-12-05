@@ -14,8 +14,10 @@ level is the 2 x 2 box average of the one above (254 * 2^L px a face, so levels 
 Publishing: per body it also writes the manifest fragment out/manifest-bodytiles-<body>.json (layer
 <body>_tiles, format tiles1, the folder, index sha256, tile count, bytes and digest, licence, credits,
 accuracy, simulated false), which tools/universe/gather.py reads like any builder's; the build then
-carries the folder to universe/tiles/<body>/ (tools/universe/tiles1.py). A body whose relief channel
-has no pinned, licensed source yet, or a body with no tiles layer, gets no fragment (said so in the log).
+carries the folder to universe/tiles/<body>/ (tools/universe/tiles1.py). A body any of whose channel
+sources (relief; Earth's night lights or water, earthx) has no pinned, licensed source yet, or a body with
+no tiles layer, gets no fragment (said so in the log). With --earthx, Earth also gets the earthx channel
+(bodyearthx.py: night lights, water, simulated mask) and out/bodytiles/earth_earthx_contact.png.
 --from-file tiles carry the licence "test picture", which validate --forbid-fixture refuses to publish.
 
 The top level is the largest L whose face (254 * 2^L px for 90 degrees) is not finer than the source
@@ -28,6 +30,7 @@ and prints the tile count and bytes per level.
   python tools/universe/builders/bodytiles.py                       # earth and moon (network)
   python tools/universe/builders/bodytiles.py --body moon --max-level 3
   python tools/universe/builders/bodytiles.py --body moon --aux --aux-max-level 3 --elevation-sha1 HEX   # + relief
+  python tools/universe/builders/bodytiles.py --body earth --earthx     # + night lights, water (bodyearthx.py)
   python tools/universe/builders/bodytiles.py --from-file pic.png --name test   # a local equirectangular picture
 """
 
@@ -421,11 +424,22 @@ def fragment(out: Path, body: str, *, log=print) -> Path | None:
         log(f"{body}: no layer {layer} in contract.LAYERS; no manifest fragment (not publishable)")
         return None
     credits, credit_ids, licences, accuracy = {}, [], [], []
+    test_licences = (tiles1.TEST_LICENSE, "test heights")
+    # Every source of every channel: color's is the index's own; aux has one; earthx one per role (lights, water).
+    named = []
     for channel, ch in index["channels"].items():
-        src = index["source"] if channel == "color" else ch.get("source") or {}
-        if src.get("license") in (tiles1.TEST_LICENSE, "test heights") or not src.get("credit_id"):
-            if src.get("license") not in (tiles1.TEST_LICENSE, "test heights"):
-                log(f"{body}: channel {channel} has no credit; no manifest fragment (not publishable)")
+        if channel == "color":
+            named.append((channel, "", index["source"]))
+        elif "sources" in ch:
+            named += [(channel, role, src) for role, src in (ch["sources"] or {}).items()]
+        else:
+            named.append((channel, "", ch.get("source")))
+    for channel, role, src in named:
+        src = src or {}
+        if src.get("license") in test_licences or not src.get("credit_id"):
+            if src.get("license") not in test_licences:
+                log(f"{body}: channel {channel}{f' {role}' if role else ''} has no credit; no manifest fragment "
+                    "(not publishable)")
                 return None
             cid = "test_picture"
             credits[cid] = {"short": "Test picture",
@@ -434,7 +448,7 @@ def fragment(out: Path, body: str, *, log=print) -> Path | None:
             licence = tiles1.TEST_LICENSE
         else:
             if not src.get("license") or src.get("pinned") is False:
-                log(f"{body}: channel {channel} has no pinned source with a licence; no manifest fragment "
+                log(f"{body}: channel {channel}{f' {role}' if role else ''} has no pinned source with a licence; no manifest fragment "
                     "(not publishable)")
                 return None
             cid = src["credit_id"]
@@ -446,7 +460,9 @@ def fragment(out: Path, body: str, *, log=print) -> Path | None:
         if licence not in licences:
             licences.append(licence)
         if src.get("accuracy"):
-            accuracy.append(src["accuracy"] if channel == "color" else f"Relief: {src['accuracy']}")
+            label = {"color": "", "aux": "Relief: ", "earthx": f"{role.capitalize()}: "}.get(channel, f"{channel}: ")
+            if label + src["accuracy"] not in accuracy:
+                accuracy.append(label + src["accuracy"])
     entry = tiles1.describe(folder, {"layer": layer, "license": "; ".join(licences), "credit_ids": credit_ids})
     frag = {
         "credits": credits,
@@ -508,6 +524,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--heights-from-file", type=Path,
                         help="with --from-file: a .npy equirectangular height raster (metres, lon -180..180) for aux")
     parser.add_argument("--radius-m", type=float, default=None, help="with --heights-from-file: the body radius")
+    parser.add_argument("--earthx", action="store_true",
+                        help="also build Earth's earthx channel (night lights, water, simulated mask; bodyearthx.py)")
+    parser.add_argument("--earthx-max-level", type=int, default=None, help="cap the finest earthx level")
+    parser.add_argument("--lights-title", default=None,
+                        help="the night-lights Commons file (underscores for spaces), until pinned in bodyearthx.py")
+    parser.add_argument("--lights-sha1", default=None, help="its Commons sha1, read from a probe, until pinned")
+    parser.add_argument("--lights-floor", type=float, default=None,
+                        help="linear floor taken off the lights picture (default: bodyearthx.LIGHTS_FLOOR)")
+    parser.add_argument("--lights-from-file", type=Path, help="with --from-file: a local night-lights picture")
+    parser.add_argument("--water-from-file", type=Path,
+                        help="with --from-file: a local water mask (white = water); default: derived from the colour")
+    parser.add_argument("--simulated-from-file", type=Path,
+                        help="with --from-file: a local mask of simulated lights and water (white = simulated)")
     args = parser.parse_args(argv)
     from tools.universe.builders.nearby import adapter  # noqa: PLC0415
     from tools.universe.builders.nearby.report import Report  # noqa: PLC0415
@@ -530,8 +559,15 @@ def main(argv: list[str] | None = None) -> int:
         if (out / body).exists():
             shutil.rmtree(out / body)           # no tile of an earlier run may stay beside this one's
         tile_body(img, body, out, max_level=args.max_level, source=source)
-        del img
         sheets = [f"{body}_contact.png"]
+        if args.earthx:
+            if body != "earth":
+                parser.error("--earthx is Earth's channel: use it with --body earth (or --from-file --name earth)")
+            if args.from_file and not args.lights_from_file:
+                parser.error("--earthx with --from-file needs --lights-from-file")
+            earthx(args, img, source, out, Report)
+            sheets.append(f"{body}_earthx_contact.png")
+        del img
         if args.aux:
             from tools.universe.builders import bodyrelief  # noqa: PLC0415
             if args.from_file:
@@ -562,6 +598,49 @@ def main(argv: list[str] | None = None) -> int:
                 small.save(buf, "JPEG", quality=85)
                 globes.log_base64(sheet.replace(".png", ".jpg"), buf.getvalue())
     return 0
+
+
+def earthx(args, colour: np.ndarray, colour_source: dict, out: Path, report_cls) -> dict:
+    """Earth's earthx channel (bodyearthx.py): lights from the pinned source (or --lights-title/--lights-sha1, or
+    --lights-from-file); water from --water-from-file, else derived from the colour picture by
+    bodyearthx.WATER_RULE and flagged derived (no land/water product is pinned yet)."""
+    from tools.universe.builders import bodyearthx as bx  # noqa: PLC0415
+    if args.from_file:
+        data = args.lights_from_file.read_bytes()
+        lights_rgb = load_picture(data)
+        lsrc = {"title": args.lights_from_file.name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+                "size": f"{lights_rgb.shape[1]} x {lights_rgb.shape[0]}", "date": "test", "license": "test picture",
+                "credit_id": None, "accuracy": "A local test picture: not night lights."}
+    else:
+        title = args.lights_title.replace("_", " ") if args.lights_title else None
+        lights_rgb, lsrc = bx.fetch_lights(report_cls("bodyearthx lights"), title=title, sha1=args.lights_sha1)
+    floor = args.lights_floor if args.lights_floor is not None else bx.LIGHTS_FLOOR
+    lights, linfo = bx.lights_field(lights_rgb, floor)
+    del lights_rgb
+    if args.from_file and args.water_from_file:
+        data = args.water_from_file.read_bytes()
+        water = bx.water_from_mask(load_picture(data), "white")
+        wsrc = {"title": args.water_from_file.name, "sha256": hashlib.sha256(data).hexdigest(), "license": "test picture",
+                "credit_id": None, "derived": False}
+        winfo = {"derived": False, "rule": "a local mask: white is water"}
+    elif bx.pinned(bx.WATER) and not args.from_file:
+        raise SystemExit("bodyearthx.WATER is pinned but no reader for it is written yet: read the probe, add it")
+    else:
+        water = bx.water_from_colour(colour)
+        keep = ("title", "url", "sha1", "sha256", "bytes", "size", "license", "credit_id", "credit")
+        wsrc = {**{k: colour_source[k] for k in keep if colour_source.get(k) is not None}, "derived": True,
+                "rule": bx.WATER_RULE,
+                "accuracy": "Water derived from the colour map by a stated rule (its blue pixels), not a measured "
+                            "mask: shallow seas, lakes and coasts are approximate."}
+        winfo = {"derived": True, "rule": bx.WATER_RULE}
+    winfo["fraction_of_surface"] = round(bx.area_fraction(water), 4)
+    print(f"earth earthx: water {100 * winfo['fraction_of_surface']:.1f}% of the surface"
+          f"{' (derived from the colour)' if winfo['derived'] else ''}")
+    sim = None
+    if args.from_file and args.simulated_from_file:
+        sim = bx.water_from_mask(load_picture(args.simulated_from_file.read_bytes()), "white")
+    return bx.tile_earthx(lights, water, "earth", out, sources={"lights": lsrc, "water": wsrc}, lights_info=linfo,
+                          water_info=winfo, sim_img=sim, max_level=args.earthx_max_level)
 
 
 if __name__ == "__main__":
