@@ -4973,6 +4973,315 @@ await test('watchdog: recognises the sky engine\'s WebKit traps in its per-frame
   assert.ok(!isEngineTrap(''));
 });
 
+// ------------------------------------------- bodytiles: tiles1 tile maths ---
+// js/universe/bodytiles.js: the cube-sphere projection, tile windows, the
+// index reader and the screen-space-error tile selector (FORMATS.md 6).
+
+const BT = await import('../js/universe/bodytiles.js');
+
+await test('bodytiles: projection agrees with the Python builder (bodytiles.py)', () => {
+  // Reference values made by running tools/universe/builders/bodytiles.py's dir_to_face() and
+  // face_dir() (numpy, float64) on these inputs with python3 on 5 December 2026, printed with repr().
+  const fwd = [
+    [[1, 0.3, -0.2], 0, 0.3710943163109694, -0.2513318327560048],
+    [[0.1, 2, 0.5], 1, -0.06360900502470551, 0.3119165215094773],
+    [[-3, 0.4, 1.1], 2, -0.16876985263536545, 0.44747340951662523],
+    [[0.2, -1, -0.7], 3, 0.2513318327560048, -0.7776004488568592],
+    [[0.3, -0.4, 5], 4, -0.10164269466446359, -0.07630289694334494],
+    [[0.6, 0.2, -4], 5, 0.06360900502470551, 0.1895725691099585],
+    [[1, 1, 1], 0, 1.0, 1.0],
+    [[1, -1, -1], 0, -1.0, -1.0],
+    [[-1, 0, 0], 2, 0.0, 0.0],
+    [[0, 0, 1], 4, 0.0, 0.0],
+    [[0.5, 0.5, 0], 0, 1.0, 0.0]
+  ];
+  for (const [d, face, a, b] of fwd) {
+    const r = BT.dirToFace(d[0], d[1], d[2]);
+    assert.equal(r.face, face, `face of ${d}`);
+    near(r.a, a, 1e-15, `a of ${d}`);
+    near(r.b, b, 1e-15, `b of ${d}`);
+  }
+  const inv = [
+    [0, 0.25, -0.5, [0.9086633352183306, 0.18074437515937392, -0.37638067707860257]],
+    [1, -0.9, 0.1, [0.6482881788799114, 0.7590479329574326, 0.059738367885448486]],
+    [2, 0.7, 0.7, [-0.7557023530826018, -0.4630949975682196, 0.4630949975682196]],
+    [3, -1, 1, [-0.5773502691896257, -0.5773502691896258, 0.5773502691896257]],
+    [4, 0.3, -0.6, [0.44394699300180984, 0.20917943015992344, 0.8712950323527736]],
+    [5, -0.2, 0.8, [0.5830185184376282, -0.1270965678982287, -0.802456148077441]]
+  ];
+  for (const [face, a, b, v] of inv) {
+    const d = BT.faceToDir(face, a, b);
+    for (let i = 0; i < 3; i++) near(d[i], v[i], 1e-15, `face ${face} (${a}, ${b}) [${i}]`);
+  }
+  // The face table's handedness: r x u = c for every face.
+  for (let f = 0; f < 6; f++) {
+    const { c, r, u } = BT.faceAxes(f);
+    assert.deepEqual([r[1] * u[2] - r[2] * u[1], r[2] * u[0] - r[0] * u[2], r[0] * u[1] - r[1] * u[0]].map((v) => v + 0), c);
+  }
+});
+
+await test('bodytiles: direction -> (face, a, b) -> direction round trip, edges and corners included', () => {
+  const vals = [];
+  for (let i = 0; i <= 40; i++) vals.push(-1 + i / 20);
+  vals.push(-1 + 1e-12, 1 - 1e-12, 1e-15, -1e-15, 0.9999999, -0.9999999);
+  let worst = 0, n = 0;
+  const fp = { face: 0, a: 0, b: 0 }, d2 = new Float64Array(3);
+  for (let f = 0; f < 6; f++) {
+    for (const a of vals) {
+      for (const b of vals) {
+        const d = BT.faceToDir(f, a, b);
+        BT.dirToFace(d[0], d[1], d[2], fp);
+        assert.ok(Math.abs(fp.a) <= 1 + 1e-15 && Math.abs(fp.b) <= 1 + 1e-15, 'a, b within the face');
+        BT.faceToDir(fp.face, fp.a, fp.b, d2);
+        worst = Math.max(worst, Math.hypot(d[0] - d2[0], d[1] - d2[1], d[2] - d2[2]));
+        if (Math.abs(a) < 0.999 && Math.abs(b) < 0.999) {
+          assert.equal(fp.face, f);
+          near(fp.a, a, 1e-14); near(fp.b, b, 1e-14);
+        }
+        n++;
+      }
+    }
+  }
+  // Directions not built from face coordinates: the cube's corners, edges, axes and a spiral.
+  const extra = [];
+  for (const sx of [-1, 0, 1]) for (const sy of [-1, 0, 1]) for (const sz of [-1, 0, 1]) if (sx || sy || sz) extra.push([sx, sy, sz]);
+  for (let i = 0; i < 2000; i++) {
+    const z = 1 - (2 * i + 1) / 2000, rr = Math.sqrt(1 - z * z), lon = i * 2.399963229728653;
+    extra.push([rr * Math.cos(lon), rr * Math.sin(lon), z]);
+  }
+  for (const v of extra) {
+    const l = Math.hypot(...v);
+    BT.dirToFace(v[0], v[1], v[2], fp);
+    BT.faceToDir(fp.face, fp.a, fp.b, d2);
+    worst = Math.max(worst, Math.hypot(v[0] / l - d2[0], v[1] / l - d2[1], v[2] / l - d2[2]));
+    n++;
+  }
+  assert.ok(worst < 1e-12, `worst round-trip error ${worst} over ${n} directions`);
+  // Ties go to the lowest face index (as numpy's argmax).
+  assert.equal(BT.dirToFace(1, 1, 1).face, 0);
+  assert.equal(BT.dirToFace(-1, -1, 1).face, 2);
+  assert.equal(BT.dirToFace(0, -1, -1).face, 3);
+});
+
+await test('bodytiles: tile bounds tile each face exactly at levels 0-4, corners shared bit for bit', () => {
+  const tb = { a0: 0, a1: 0, b0: 0, b1: 0 }, nb = { a0: 0, a1: 0, b0: 0, b1: 0 };
+  for (let L = 0; L <= 4; L++) {
+    const t = 1 << L;
+    let area = 0;
+    for (let y = 0; y < t; y++) {
+      for (let x = 0; x < t; x++) {
+        BT.tileBounds(L, x, y, tb);
+        assert.ok(tb.a1 > tb.a0 && tb.b1 > tb.b0);
+        area += (tb.a1 - tb.a0) * (tb.b1 - tb.b0);
+        if (x === 0) assert.equal(tb.a0, -1);
+        if (x === t - 1) assert.equal(tb.a1, 1);
+        if (y === 0) assert.equal(tb.b1, 1);
+        if (y === t - 1) assert.equal(tb.b0, -1);
+        if (x + 1 < t) { BT.tileBounds(L, x + 1, y, nb); assert.equal(nb.a0, tb.a1, 'no gap or overlap in a'); }
+        if (y + 1 < t) { BT.tileBounds(L, x, y + 1, nb); assert.equal(nb.b1, tb.b0, 'no gap or overlap in b'); }
+      }
+    }
+    assert.equal(area, 4, `level ${L} covers the face once`);
+    // Every face point falls in exactly one tile (half-open bounds), the one floor() names.
+    for (let i = 0; i < 200; i++) {
+      const a = Math.sin(i * 12.9898) * 0.999999, b = Math.cos(i * 78.233) * 0.999999;
+      let hits = 0;
+      for (let y = 0; y < t; y++) {
+        for (let x = 0; x < t; x++) {
+          BT.tileBounds(L, x, y, tb);
+          if (a >= tb.a0 && a < tb.a1 && b > tb.b0 && b <= tb.b1) {
+            hits++;
+            assert.equal(x, Math.floor((a + 1) / 2 * t)); assert.equal(y, Math.floor((1 - b) / 2 * t));
+          }
+        }
+      }
+      assert.equal(hits, 1);
+    }
+  }
+  // Neighbouring tiles' corner directions agree exactly; the centre is inside.
+  const d = BT.tileDirections(3, 1, 2, 5), e = BT.tileDirections(3, 1, 3, 5), g = BT.tileDirections(3, 1, 2, 6);
+  assert.deepEqual([...d.slice(3, 6)], [...e.slice(0, 3)], 'top-right = right neighbour\'s top-left');
+  assert.deepEqual([...d.slice(6, 9)], [...e.slice(9, 12)]);
+  assert.deepEqual([...d.slice(9, 12)], [...g.slice(0, 3)], 'bottom-left = lower neighbour\'s top-left');
+  const c = BT.dirToFace(d[12], d[13], d[14]);
+  BT.tileBounds(3, 2, 5, tb);
+  assert.ok(c.face === 1 && c.a > tb.a0 && c.a < tb.a1 && c.b > tb.b0 && c.b < tb.b1);
+});
+
+await test('bodytiles: texture windows skip the border; a parent stands in for a child at the same picture point', () => {
+  // The picture spans texels 1..254 of 256: a tile's (a, b) bounds map to s, t = 1/256 and 255/256.
+  const tb = BT.tileBounds(2, 1, 3), uv = { s: 0, t: 0 };
+  BT.faceUv(2, 1, 3, tb.a0, tb.b1, uv); assert.equal(uv.s, 1 / 256); assert.equal(uv.t, 1 / 256);
+  BT.faceUv(2, 1, 3, tb.a1, tb.b0, uv); assert.equal(uv.s, 255 / 256); assert.equal(uv.t, 255 / 256);
+  // Face pixel i's centre is tile pixel i - 254 x + 1 (FORMATS.md): pixel 254 x is texel 1's centre.
+  BT.faceUv(2, 1, 3, 2 * (254 + 0.5) / (254 * 4) - 1, 1 - 2 * (3 * 254 + 0.5) / (254 * 4), uv);
+  near(uv.s, 1.5 / 256, 1e-15); near(uv.t, 1.5 / 256, 1e-15);
+  const own = BT.tileUvWindow(4, 9, 6);
+  assert.deepEqual(own, { level: 4, x: 9, y: 6, scale: 254 / 256, offsetS: 1 / 256, offsetT: 1 / 256 });
+  const win = { level: 0, x: 0, y: 0, scale: 0, offsetS: 0, offsetT: 0 };
+  for (const [L, x, y] of [[4, 9, 6], [3, 0, 7], [5, 31, 0], [4, 5, 10]]) {
+    const b = BT.tileBounds(L, x, y);
+    for (let k = 0; k <= L; k++) {
+      BT.tileUvWindow(L, x, y, L - k, win);
+      assert.equal(win.level, L - k);
+      assert.equal(win.x, x >> k); assert.equal(win.y, y >> k);
+      for (const [p, q] of [[0, 0], [1, 1], [0.3, 0.8], [0.5, 0.5], [1, 0], [0.01, 0.99]]) {
+        const a = b.a0 + p * (b.a1 - b.a0), bb = b.b1 - q * (b.b1 - b.b0);
+        BT.faceUv(L - k, win.x, win.y, a, bb, uv);   // where the ancestor's own picture has that face point
+        near(win.offsetS + win.scale * p, uv.s, 1e-13, `L${L} k${k} s`);
+        near(win.offsetT + win.scale * q, uv.t, 1e-13, `L${L} k${k} t`);
+        assert.ok(uv.s >= 1 / 256 - 1e-15 && uv.s <= 255 / 256 + 1e-15, 'inside the ancestor\'s picture');
+      }
+    }
+  }
+  assert.throws(() => BT.tileUvWindow(2, 0, 0, 3), /ancestor level/);
+});
+
+await test('bodytiles: tile paths follow the builder\'s layout', () => {
+  // bodytiles.py tile_paths() gives "color/0/0/0_0.jpg" (channel/L/face/y_x.ext) under <body>/.
+  assert.equal(BT.tilePath('synth', 'color', 0, 0, 0, 0, 'jpg'), 'synth/color/0/0/0_0.jpg');
+  assert.equal(BT.tilePath('earth', 'color', 3, 4, 2, 5, 'jpg'), 'earth/color/3/4/5_2.jpg');
+  assert.throws(() => BT.tilePath('earth', 'color', 1, 0, 2, 0, 'jpg'), /not on a level-1 face/);
+  assert.throws(() => BT.tilePath('earth', 'color', 1, 6, 0, 0, 'jpg'), /face 6/);
+  assert.throws(() => BT.tilePath('earth', 'color', 1.5, 0, 0, 0, 'jpg'), /level/);
+});
+
+await test('bodytiles: index.json from the builder is read; malformed ones are refused', () => {
+  // index.json as bodytiles.py tile_body() wrote it for a synthetic 1024 x 512 picture (levels 0..0),
+  // python3, 5 December 2026; the level-2 bitmap below is bodytiles.py bitmap() of bits {0, 5, 17, 40, 95}
+  // and the level-1 one of all 24 bits.
+  const real = {
+    format: 'tiles1', body: 'synth', frame: 'body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole',
+    projection: 'cube-equal-angle', faces: ['+X', '+Y', '-X', '-Y', '+Z', '-Z'], tile_px: 256, border_px: 1,
+    face_px_level0: 254, source_level_max: 0, simulated: false, source: { title: 'synthetic' },
+    channels: { color: {
+      extension: 'jpg', media_type: 'image/jpeg', quality: 85, colour_space: 'sRGB', levels: [0],
+      presence: { 0: 'Pw==' }, tiles: { 0: 6 }, bytes: { 0: 33609 }, simulated_fraction: null
+    } }
+  };
+  const idx = BT.parseIndex(real);
+  assert.equal(idx.body, 'synth');
+  assert.deepEqual(idx.channels, ['color']);
+  assert.equal(idx.maxLevel('color'), 0);
+  assert.equal(idx.maxLevel('aux'), -1);
+  assert.equal(idx.extension('color'), 'jpg');
+  for (let f = 0; f < 6; f++) assert.ok(idx.has('color', 0, f, 0, 0));
+  assert.ok(!idx.has('color', 1, 0, 0, 0) && !idx.has('color', 0, 6, 0, 0) && !idx.has('color', 0, 0, 1, 0));
+  assert.ok(!idx.has('clouds', 0, 0, 0, 0));
+  const sparse = structuredClone(real);
+  Object.assign(sparse.channels.color, { levels: [0, 1, 2], presence: { 0: 'Pw==', 1: '////', 2: 'IQACAAABAAAAAACA' },
+    tiles: { 0: 6, 1: 24, 2: 5 } });
+  sparse.channels.future = { anything: true };              // unknown channels are ignored
+  const sp = BT.parseIndex(sparse);
+  assert.equal(sp.maxLevel('color'), 2);
+  const on = [];
+  for (let f = 0; f < 6; f++) for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) if (sp.has('color', 2, f, x, y)) on.push(f * 16 + y * 4 + x);
+  assert.deepEqual(on, [0, 5, 17, 40, 95]);
+  assert.ok(sp.has('color', 1, 5, 1, 1));
+  const bad = (mutate, re) => {
+    const j = structuredClone(real);
+    mutate(j);
+    assert.throws(() => BT.parseIndex(j), re);
+  };
+  bad((j) => { j.format = 'tiles2'; }, /format/);
+  bad((j) => { j.channels.color.levels = [0, 2]; j.channels.color.presence[2] = 'IQACAAABAAAAAACA'; }, /levels must be/);
+  bad((j) => { j.channels.color.presence[0] = '//8='; }, /2 bytes, expected 1/);
+  bad((j) => { j.channels.color.presence[0] = '/w=='; }, /bits set past the last tile/);
+  bad((j) => { j.channels.color.tiles[0] = 5; }, /tiles says 5/);
+  bad((j) => { j.channels.color.presence[0] = 'P*=='; }, /not base64/);
+  bad((j) => { j.faces = ['+X', '-X', '+Y', '-Y', '+Z', '-Z']; }, /faces/);
+  assert.throws(() => BT.parseIndex(null), /not a JSON object/);
+});
+
+await test('bodytiles: tile selection by screen-space error, horizon and view cone', () => {
+  const R = 6371e3;
+  const lon = 20 * Math.PI / 180, lat = 30 * Math.PI / 180;
+  const up = [Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)];
+  const east = [-Math.sin(lon), Math.cos(lon), 0];
+  const fovY = 50 * Math.PI / 180, viewportPx = 1000, K = viewportPx / (2 * Math.tan(fovY / 2));
+  const sel = BT.createTileSelector();
+  const run = (alt, extra = {}) => {
+    const eye = up.map((v) => v * (R + alt));
+    const p = { radius: R, eye, forward: up.map((v) => -v), fovY, aspect: 16 / 9, viewportPx, pixelTarget: 1,
+      governorScale: 1, maxLevel: 8, maxTiles: 4096, ...extra };
+    const l = sel.select(p);
+    const tiles = [];
+    for (let i = 0; i < l.count; i++) {
+      tiles.push({ level: l.level[i], face: l.face[i], x: l.x[i], y: l.y[i], dist: l.distance[i], px: l.texelPx[i] });
+    }
+    return { tiles, capped: l.capped, p };
+  };
+  // Independent checks of one result by dense sampling of each tile (33 x 33 points, edges included).
+  const check = ({ tiles, capped, p }) => {
+    const e = p.eye.map((v) => v / R), h = Math.hypot(...e) - 1;
+    const d = new Float64Array(3);
+    for (let i = 0; i < tiles.length; i++) {
+      const t = tiles[i];
+      if (i) assert.ok(t.dist >= tiles[i - 1].dist, 'near to far');
+      assert.ok(Number.isFinite(t.dist) && Number.isFinite(t.px) && t.dist > 0);
+      const b = BT.tileBounds(t.level, t.x, t.y);
+      let nearSide = false, dmin = Infinity;
+      for (let j = 0; j <= 32; j++) {
+        for (let k = 0; k <= 32; k++) {
+          BT.faceToDir(t.face, b.a0 + (b.a1 - b.a0) * j / 32, b.b0 + (b.b1 - b.b0) * k / 32, d);
+          if (e[0] * d[0] + e[1] * d[1] + e[2] * d[2] >= 1 - 1e-12) nearSide = true;
+          dmin = Math.min(dmin, Math.hypot(e[0] - d[0], e[1] - d[1], e[2] - d[2]));
+        }
+      }
+      assert.ok(nearSide, `tile ${t.level}/${t.face}/${t.y}_${t.x} is wholly beyond the horizon (h ${h})`);
+      assert.ok(t.dist <= dmin * (1 + 1e-9), 'the reported distance is not beyond the tile\'s nearest point');
+      if (t.level < p.maxLevel && !capped) {
+        const px = BT.texelAngle(t.level) / dmin * K;
+        assert.ok(px <= p.pixelTarget * p.governorScale * (1 + 1e-9), `leaf texel ${px} px over the target`);
+      }
+    }
+  };
+  // Far away (10 million km): no more than the roots, the far face culled.
+  const far = run(1e10);
+  check(far);
+  assert.ok(far.tiles.length <= 6 && far.tiles.every((t) => t.level === 0), JSON.stringify(far.tiles));
+  assert.ok(!far.tiles.some((t) => t.face === 2), 'the face opposite the eye is beyond the horizon');
+  // One radius up, and 300 km up: deeper tiles, the deepest near the sub-eye point.
+  for (const alt of [R, 300e3]) {
+    const r = run(alt);
+    check(r);
+    const deepest = Math.max(...r.tiles.map((t) => t.level));
+    assert.ok(deepest >= (alt === R ? 2 : 4), `deepest level ${deepest} at ${alt} m`);
+    const sub = BT.dirToFace(up[0], up[1], up[2]);
+    const t0 = r.tiles[0], b0 = BT.tileBounds(t0.level, t0.x, t0.y);
+    assert.ok(t0.level === deepest && t0.face === sub.face && sub.a >= b0.a0 && sub.a <= b0.a1 && sub.b >= b0.b0 && sub.b <= b0.b1,
+      'the nearest tile holds the sub-eye point and is of the deepest level');
+    const dDeep = Math.max(...r.tiles.filter((t) => t.level === deepest).map((t) => t.dist));
+    for (const t of r.tiles) if (t.dist > 4 * dDeep) assert.ok(t.level < deepest, 'far tiles are coarser');
+  }
+  // 10 m above the ground, looking at the horizon: a few tiles, all of the deepest level, finite.
+  const low = run(10, { forward: east });
+  check(low);
+  assert.ok(low.tiles.length >= 1 && low.tiles.length <= 16, `${low.tiles.length} tiles at 10 m`);
+  assert.ok(low.tiles.every((t) => t.level === 8), 'all at the deepest level');
+  near(low.tiles[0].dist, 10 / R, 1e-15, 'nearest distance is the altitude');
+  // The governor's factor coarsens monotonically; maxTiles caps, keeping the near tiles fine.
+  let prev = Infinity;
+  const counts = [];
+  for (const g of [1, 1.5, 2, 3, 4, 8, 16]) {
+    const n = run(300e3, { governorScale: g }).tiles.length;
+    counts.push(n);
+    assert.ok(n <= prev, `governor ${g}: ${n} tiles after ${prev}`);
+    prev = n;
+  }
+  assert.ok(counts[counts.length - 1] < counts[0], counts.join());
+  const full = run(300e3);
+  const capped = run(300e3, { maxTiles: 40 });
+  check(capped);
+  assert.ok(capped.capped && capped.tiles.length <= 40 && full.tiles.length > 40);
+  assert.equal(capped.tiles[0].level, full.tiles[0].level, 'the nearest tile is still refined fully');
+  // Without a view cone (forward null) at least as many tiles; the result is deterministic.
+  assert.ok(run(300e3, { forward: null }).tiles.length >= full.tiles.length);
+  assert.deepEqual(run(300e3).tiles, full.tiles);
+  // maxLevel caps the depth.
+  assert.ok(run(300e3, { maxLevel: 2 }).tiles.every((t) => t.level <= 2));
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

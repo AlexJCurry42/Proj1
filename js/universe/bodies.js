@@ -29,12 +29,11 @@
 // periodic terms of several degrees, so its rotation is null here. Earth's
 // frame in the scene stays the sidereal-time one the sky view shares; its IAU
 // model is listed so the check covers it.
-// UNVERIFIED until tools/universe/builders/solsys_poles_check.py passes on a
-// runner: it compares every one of these numbers (a and c, the pole, W and its
-// rate, each kept periodic term) with NAIF's generic planetary constants kernel
-// pck00011.tpc and fails on any disagreement. Until it has passed, the shapes
-// are not drawn and the frames turn only plain tinted spheres (no visible
-// change); no map may be laid on them.
+// CHECKED on a runner by tools/universe/builders/solsys_poles_check.py, which
+// compares every one of these numbers (a and c, the pole, W and its rate, each
+// kept periodic term) with NAIF's generic planetary constants kernel
+// pck00011.tpc and fails on any disagreement (passed 5 December 2026, dev run
+// 47459028844). A changed value must pass that check again before it ships.
 //
 // COLOURS are illustrative, not measured: a flat tint so a planet reads as
 // itself. The card says "Size and position real; surface not drawn"

@@ -1,17 +1,17 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v137**). Live: **v135** (`06aeb74`), pushed 5 Dec on the owner's word.
+Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v138**). Live: **v135** (`06aeb74`), pushed 5 Dec on the owner's word.
 
 ## Now
 - Live is v135 (`06aeb74`), green on that commit (run 47453456145). OWED: live check after the Pages deploy.
-- Development v137 = v136 + IAU body frames and shapes (unverified until the runner check passes); v136 = v135 (card extras, map-scenario flake fixes, `galaxy.py --skip m31`, published Milky Way
+- Development v138 = v136 + IAU body frames and shapes (unverified until the runner check passes); v136 = v135 (card extras, map-scenario flake fixes, `galaxy.py --skip m31`, published Milky Way
   stars `u-20261205-4e8fdda`) + sky-engine WebKit trap handling + `bodytiles.py`. Not live; needs the owner's word.
 - WebKit trap (Aladin wasm `webclient_update`): NOT reproduced in 8 local chaos runs; cause unknown, no fix on
   our side. Done instead: suite retries both wordings (CRASH_RE); js/watchdog.js `isEngineTrap` ends on a
   "reload the page" toast; `CHAOS_TILES=1` switch kept for investigation. Owner has not yet seen the toast wording.
 - PHOTOREAL BODIES (owner, 5 Dec, "now"): plan, rulings and item list in `docs/handoff/BODIES-PLAN.md`.
   Items 1, 2 merged. Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB (dev run 47458055840; sheets sent).
-  IAU frames VERIFIED against NAIF pck00011 (dev run 47459028844): bodies.js header still says unverified, fix at next merge.
+  IAU frames VERIFIED against NAIF pck00011 (dev run 47459028844). Item 3 (js/universe/bodytiles.js) merged.
 - Milky Way first look done (pictures sent). Owner: fix the Milky Way view now (second slot): glow off the
   disc line, only tier 0 (35k of 2.8M stars) ever loaded, disc geometry.
 - Engineers' commits are refused by the permission check; owner's standing word: the manager reviews the diff
@@ -37,5 +37,4 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v137**). Li
 
 ## Waiting on the owner
 - Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete branch
-  `data-refresh/47274451659-1`. iPhone checks. `main`: keep as is.
-- Backlog: `docs/handoff/ADDITIONAL-ITEMS.txt`; GPU pick pass; Andromeda stars; Dependabot PR #2.
+  `data-refresh/47274451659-1`. iPhone checks. `main`: keep as is. Backlog: `docs/handoff/ADDITIONAL-ITEMS.txt`.

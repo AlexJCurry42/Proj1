@@ -37,9 +37,10 @@ Horizons mosaic + DEM, far side filled. Sun: SDO HMI continuum.
 
 ## Items (one engineer each; every item: unit test, scenario on Chromium AND WebKit, lint, type check)
 1. DONE (v136): tiles1 format + bodytiles.py (Earth L3 510 tiles, Moon L4 2046 tiles). Dev run + pictures owed.
-2. Body frames and shapes: IAU pole, prime meridian, a/b/c radii for all bodies, checked on a runner
+2. DONE (v137, verified on a runner). Body frames and shapes: IAU pole, prime meridian, a/b/c radii for all bodies, checked on a runner
    (bodies.js, solarsystem.js, solsys_radii_check.py, new solsys_poles_check.py).
-3. Cube-sphere tile maths, pure JS (new js/universe/bodytiles.js). Parallel with 2.
+3. DONE (v138). Cube-sphere tile maths, pure JS (js/universe/bodytiles.js: projection, uv windows, parseIndex,
+   createTileSelector). Selector treats the body as a sphere: pass the largest radius.
 4. Tile stream + GPU cache (new bodystream.js, loader.js, tiers.js, sw.js, shell lock). After 3.
 5. Tiled globes in the app: first in-app picture (layers/bodies.js, shaders/bodies.js, geometry.js, scene.js).
 6. Saturn's rings (new layers/rings.js, shaders/rings.js, builders/rings.py). After 2; parallel with 4.

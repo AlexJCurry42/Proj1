@@ -80,6 +80,7 @@
     "js/universe/galaxymodel.js",
     "js/universe/shaders/galaxymodel.js",
     "js/universe/bodies.js",
+    "js/universe/bodytiles.js",
     "js/universe/solarsystem.js",
     "js/universe/smallbodies.js",
     "js/universe/sbf.js",
