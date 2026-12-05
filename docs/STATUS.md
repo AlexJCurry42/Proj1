@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v153**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v154**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143 (`c912b48`), deployed 5 Dec 04:06 UTC on the owner's word (chat 4). Live check 47477385902 FAILED
@@ -21,9 +21,9 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   no night picture yet (needs scene.js PICTURE_LAYERS + contract layer; contract.TILES1_EXTENSION lacks earthx).
 - MOON RELIEF v152: wired (bodystream.js resolveAux, TILE_RELIEF_FRAGMENT; aux behind colour, governor drops aux
   first; card credits the index; fixture tests/fixtures/universe-tiles/moon, heights made up). LOLA probe run
-  47501135294: ldem_64.img sha1 28e92b7d..2334 verified (licence TO VERIFY); Moon aux build dispatched. OPEN: the
-  camera stops 7,330 km from its focus (camera.js LOG_D_MIN_EARTH; setLimits never called), so the Moon stays
-  under the 400 px where tiles start: neither Moon tiles nor relief show on a normal screen until that is fixed.
+  47501135294: ldem_64.img sha1 28e92b7d..2334 verified (licence TO VERIFY); Moon aux build dispatched. v154: the camera's
+  nearest approach is 1.15 x the focused body's equatorial radius (camera.js focusLimit), so Moon tiles and
+  relief show on phone and desktop. Open: an off-centre focus can still pass the eye through a globe.
 - WEBKIT FIRST-VISIT CRASH: diagnosis stopped (engineer's kill of its own WebKit process was refused; owner to
   decide). 4 of 16 WebKit live checks crashed 23-33 s into the first visit; 0 of 2 locally; cause unknown.
 - MILKY WAY v147 glow (layers/galaxyglow.js; flagged; owner: looks good) + v148: measured stars fade to 0.1

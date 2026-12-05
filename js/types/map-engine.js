@@ -70,6 +70,10 @@
  * @property {() => View} view   the current pose, frozen
  * @property {(view: Partial<View>) => void} set  jump; omitted fields keep their value; clamped
  * @property {(limits: {minLogD?: number, maxLogD?: number, maxFocusM?: number}) => void} setLimits
+ *           minLogD: the nearest approach with no body in focus
+ * @property {(bodies: readonly {id: string, posM: readonly number[], radiusM: number}[]) => void} setBodies
+ *           the bodies whose own limit replaces it near them (camera.js focusLimit; radiusM: the largest radius)
+ * @property {() => {id: string | null, minLogD: number}} limit  the body in focus and the nearest approach now
  * @property {(dYaw: number, dPitch: number) => void} orbit  radians
  * @property {(xCss: number, yCss: number, factor: number, viewport: Viewport) => void} zoomAt
  *           zoom by `factor` (new d / old d) about a screen point

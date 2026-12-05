@@ -37,7 +37,11 @@ export const NEAR_D = 1e-3;
 export const BODY_CLEARANCE = 1.15;
 /** Farthest view, log10 metres: three edge radii, where the whole observable universe fits across the short side. */
 export const LOG_D_MAX = Math.log10(3 * EDGE_RADIUS_M);
-/** Closest view of Earth, log10 metres. */
+/**
+ * The closest view with no body in focus, log10 metres: BODY_CLEARANCE of
+ * Earth's mean radius, the camera's one limit before the limit followed the
+ * focused body (focusLimit). Near a body its own limit replaces it.
+ */
 export const LOG_D_MIN_EARTH = Math.log10(BODY_CLEARANCE * EARTH_RADIUS_M);
 /**
  * Where float64 itself runs out. A focus r metres from Earth is only known
@@ -48,6 +52,55 @@ export const LOG_D_MIN_EARTH = Math.log10(BODY_CLEARANCE * EARTH_RADIUS_M);
  * 15 kpc for a galaxy), so no view the map offers is lost.
  */
 export const FOCUS_PRECISION_FLOOR = 1e-10;
+
+/**
+ * A body the camera keeps its distance from: its centre (metres, the world
+ * frame) and its LARGEST radius (equatorial: globes are drawn flattened, the
+ * equatorial radius is their unit). Rings are not a limit.
+ * @typedef {{id: string, posM: readonly number[], radiusM: number}} FocusBody
+ */
+
+/**
+ * The nearest approach for a focus: the body in focus sets it, else `baseLogD`.
+ *
+ * A body's clearance is a = BODY_CLEARANCE x its largest radius. With the
+ * focus x metres from its centre the eye stays at least a + x from the focus,
+ * so in EVERY direction it stays a from the centre: the eye is never inside
+ * the globe, however the view is turned. The body is "in focus" while x is
+ * within its zone, where its limit differs from the base; at the zone's edge
+ * the two are equal, so the limit is CONTINUOUS in the focus: a focus that
+ * moves (a flight, the drift of a pinch, the clock moving a body) pushes the
+ * eye out smoothly, never with a jump.
+ *   a below the base (the Moon, Pluto, Mercury, Mars, Venus):
+ *     a + x up to x = base - a, then the base (the zoom stops at the surface
+ *     for a centred focus and goes no nearer than the base elsewhere).
+ *   a at or above the base (Earth, the giants, the Sun):
+ *     a + x up to x = a, then 3a - x down to the base at x = 3a - base.
+ * Of several bodies whose zones hold the focus (none overlap in practice),
+ * the one nearest in units of its clearance wins.
+ * What a limit cannot give: a focus OFF a body's centre, with the eye on the
+ * body's side of it (looking away from the body), may still put the eye in
+ * the globe when it orbits or zooms OUT; a focus on a body never can.
+ * @param {readonly number[]} focus  metres
+ * @param {readonly FocusBody[]} bodies
+ * @param {number} [baseLogD]  the limit with no body in focus
+ * @returns {{id: string | null, minLogD: number}}
+ */
+export function focusLimit(focus, bodies, baseLogD = LOG_D_MIN_EARTH) {
+  const base = 10 ** baseLogD;
+  let id = null, limit = base, best = Infinity;
+  for (const b of bodies) {
+    const a = BODY_CLEARANCE * b.radiusM;
+    if (!(a > 0)) continue;
+    const x = Math.hypot(focus[0] - b.posM[0], focus[1] - b.posM[1], focus[2] - b.posM[2]);
+    const zone = a < base ? base - a : 3 * a - base;
+    if (!(x < zone) || x / a >= best) continue;
+    best = x / a;
+    id = b.id;
+    limit = a < base || x <= a ? a + x : 3 * a - x;
+  }
+  return { id, minLogD: Math.log10(limit) };
+}
 
 const DEFAULT_YAW = 0.6, DEFAULT_PITCH = 0.3;
 const EARTH = Object.freeze([0, 0, 0]);
@@ -213,13 +266,17 @@ export function createCamera(view = VIEWS.whole) {
   /** @type {Vec3} */
   let focus = [0, 0, 0];
   let logD = 0, yaw = 0, pitch = 0;
-  // minLogD follows what is focused (BODY_CLEARANCE of a body's radius, or a
-  // galaxy's 15 kpc): the navigation stream sets it when the focus changes.
+  // limits.minLogD is the limit with no body in focus (setLimits: a galaxy's
+  // 15 kpc, say); near a body the body's own limit replaces it (focusLimit,
+  // from the bodies setBodies gave, re-evaluated at every move).
   const limits = { minLogD: LOG_D_MIN_EARTH, maxLogD: LOG_D_MAX, maxFocusM: EDGE_RADIUS_M };
+  /** @type {readonly FocusBody[]} */
+  let bodies = [];
 
   // The closest view of the current focus: the focused thing's own limit,
   // or float64's (FOCUS_PRECISION_FLOOR), whichever is farther.
-  const minLogD = () => Math.max(limits.minLogD, Math.log10(FOCUS_PRECISION_FLOOR * Math.hypot(focus[0], focus[1], focus[2])));
+  const minLogD = () => Math.max(focusLimit(focus, bodies, limits.minLogD).minLogD,
+    Math.log10(FOCUS_PRECISION_FLOOR * Math.hypot(focus[0], focus[1], focus[2])));
 
   /** @param {Partial<View>} v */
   function set(v) {
@@ -243,6 +300,14 @@ export function createCamera(view = VIEWS.whole) {
     set,
     /** Change the zoom range (for a newly focused body or galaxy) and re-clamp. */
     setLimits(next) { Object.assign(limits, next); set({}); },
+    /**
+     * The bodies the camera keeps its distance from, where they are now (focusLimit); re-clamps,
+     * so a body the clock moved onto the eye pushes it out. A copy is kept.
+     * @param {readonly FocusBody[]} list
+     */
+    setBodies(list) { bodies = list.map((b) => Object.freeze({ id: b.id, posM: Object.freeze([...b.posM]), radiusM: b.radiusM })); set({}); },
+    /** The body in focus now (focusLimit), or null, and the nearest approach the camera holds to. */
+    limit: () => ({ id: focusLimit(focus, bodies, limits.minLogD).id, minLogD: minLogD() }),
     /** Turn about the focus by angles in radians (positive pitch raises the eye toward north). */
     orbit(dYaw, dPitch) { set({ yaw: yaw + dYaw, pitch: pitch + dPitch }); },
     /**

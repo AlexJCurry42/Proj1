@@ -58,6 +58,7 @@ import { readoutLines, distanceText, createCosmology, SCALE_RUNGS, nearestRung, 
 import { motionOK } from '../motion.js';
 import { SOLAR_SYSTEM_ACCURACY } from './solarsystem.js';
 import { skyMapDissolve } from './handover.js';
+import { bodyById } from './bodies.js';
 
 /** The event every entry control listens for. detail: { state: 'off'|'on', reason }. */
 export const UNIVERSE_STATE_EVENT = 'universe:state';
@@ -103,7 +104,7 @@ let card = null, cardTitle = null, cardBody = null, cardSky = null, cardFly = nu
 let cardOf = null;
 /** @type {HTMLElement | null} */
 let cardOpener = null;
-/** A tapped body is framed at this many of its radii. */
+/** A tapped body is framed at this many of its LARGEST radii (the camera's own limit is 1.15 of them: camera.js focusLimit). */
 const CARD_FRAME_RADII = 5;
 // The scale ladder (decision 19): its panel, its rung buttons by id, the gold dot.
 let ladder = null, ladderMarker = null, ladderCurrent = '';
@@ -306,7 +307,8 @@ function openCard(marker) {
   card.style.opacity = '';
   card.style.display = 'block';
   document.body.classList.add('universe-card-open');
-  flights.flyTo({ focus: posM, ...(marker.radiusM ? { logD: Math.log10(marker.radiusM * CARD_FRAME_RADII) } : {}) });
+  const radiusM = largestRadiusM(marker);
+  flights.flyTo({ focus: posM, ...(radiusM ? { logD: Math.log10(radiusM * CARD_FRAME_RADII) } : {}) });
   // The view the flight ends on, as the navigator holds it (with Animations off it is already there).
   const to = flights.target() ?? camera.view();
   cardOf = { id: marker.id, posM, to: { focus: [...(to.focus ?? posM)], logD: to.logD ?? camera.view().logD } };
@@ -364,6 +366,34 @@ function onTap(x, y) {
   const hit = marks.pick(lastFs, x, y);
   if (hit) openCard(hit);
   else closeCard();
+}
+
+/**
+ * A marker's largest radius: a Solar System body's equatorial radius (globes are drawn flattened, and the
+ * equatorial radius is their unit; the marker carries the mean), else the marker's own. 0: none.
+ * @param {{id: string, radiusM?: number}} marker
+ */
+function largestRadiusM(marker) {
+  const b = bodyById(marker.id === 'home:earth' ? 'earth' : marker.id.replace(/^body:/, ''));
+  return b && (marker.id === 'home:earth' || marker.id.startsWith('body:')) ? b.equatorialRadiusKm * 1000 : marker.radiusM ?? 0;
+}
+
+/**
+ * The bodies the camera keeps its distance from, where they are now (camera.js focusLimit): Earth, and the
+ * body markers at the app clock (the Sun alone before the scene is up), each with its largest radius.
+ * @param {readonly import('./markers.js').Marker[]} markers
+ * @returns {import('./camera.js').FocusBody[]}
+ */
+function focusBodies(markers) {
+  /** @type {import('./camera.js').FocusBody[]} */
+  const out = [{ id: 'earth', posM: [0, 0, 0], radiusM: largestRadiusM({ id: 'home:earth' }) }];
+  for (const m of markers) {
+    if (!m.id.startsWith('body:')) continue;
+    const o = m.origin === 'geocentre' ? [0, 0, 0] : sunM;
+    out.push({ id: m.id.slice(5), posM: [o[0] + m.posM[0], o[1] + m.posM[1], o[2] + m.posM[2]], radiusM: largestRadiusM(m) });
+  }
+  if (!out.some((b) => b.id === 'sun')) out.push({ id: 'sun', posM: [...sunM], radiusM: largestRadiusM({ id: 'body:sun' }) });
+  return out;
 }
 
 // ---- the scale ladder ----
@@ -884,9 +914,11 @@ function updateSun() {
     const ss = scene.setTime(appNow());
     sunM = [...ss.sunM];
     setMarks('bodies', ss.markers);
+    camera.setBodies(focusBodies(ss.markers));
   } else {
     const s = computeSunPosition(appNow());
     sunM = raDecToVec(s.ra, s.dec).map((x) => x * s.distanceAu * AU_M);
+    camera.setBodies(focusBodies([]));
   }
   invalidate();
 }
@@ -1111,6 +1143,7 @@ export function universeDebug() {
     looping: raf != null,
     releasePending: releaseTimer != null,
     view: camera.view(),
+    limit: camera.limit(),
     opened: opened ? { kind: opened.kind, id: opened.kind === 'object' ? opened.object.id : null, name: 'name' in opened ? opened.name : null } : null,
     handback,
     earth,

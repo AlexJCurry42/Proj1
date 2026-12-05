@@ -6696,6 +6696,90 @@ await test('earthx: the Earth tile fixture (make_earth.py) lists earthx beside t
   assert.equal(readdirSync(new URL('./fixtures/universe-tiles/earth/earthx', import.meta.url), { recursive: true }).filter((f) => /\.png$/.test(String(f))).length, 30);
 });
 
+await test('universe/camera: the nearest approach follows the body in focus (1.15 of its largest radius), continuous in the focus, never inside a globe', async () => {
+  const { createCamera, createNavigator, focusLimit, frameState, sizePx, LOG_D_MIN_EARTH, BODY_CLEARANCE } = U.camera;
+  const { BODIES } = await import('../js/universe/bodies.js');
+  const SS = await import('../js/universe/solarsystem.js');
+  const { TILE_START_PX } = await import('../js/universe/bodystream.js');
+  const ss = SS.solarSystemAt(new Date(Date.UTC(2026, 11, 5)));
+  const list = BODIES.map((b) => ({ id: b.id, posM: b.id === 'earth' ? [0, 0, 0] : ss.positionsM[b.id], radiusM: b.equatorialRadiusKm * 1000 }));
+  const byId = Object.fromEntries(list.map((b) => [b.id, b]));
+  // Every body a view can focus on: centred on it, the limit is 1.15 of its equatorial radius (Pluto 1,367 km, the Sun 800,055 km).
+  for (const b of list) {
+    const r = focusLimit(b.posM, list);
+    assert.equal(r.id, b.id);
+    near(10 ** r.minLogD, BODY_CLEARANCE * b.radiusM, 1e-6 * b.radiusM, `${b.id}: clearance x largest radius`);
+  }
+  near(10 ** focusLimit(byId.pluto.posM, list).minLogD, 1366.545e3, 1, 'Pluto');
+  // With no body in focus, today's limit stays.
+  assert.deepEqual(focusLimit([1e13, 2e12, -3e12], list), { id: null, minLogD: LOG_D_MIN_EARTH });
+  // Continuous in the focus (a moving focus moves the eye smoothly), and from a focus within a body's clearance the eye is outside
+  // the globe in every direction (limit = a + x); the zone ends where the limit meets the base.
+  const base = 10 ** LOG_D_MIN_EARTH;
+  for (const id of ['moon', 'pluto', 'venus', 'earth', 'jupiter', 'saturn', 'sun']) {
+    const b = byId[id], a = BODY_CLEARANCE * b.radiusM;
+    let prev = null;
+    for (let k = 0; k <= 4000; k++) {
+      const x = k / 4000 * (3 * a + base);
+      const lim = 10 ** focusLimit([b.posM[0] + x, b.posM[1], b.posM[2]], list).minLogD;
+      if (x <= Math.min(a, Math.abs(base - a))) near(lim, a + x, 1e-6 * a, `${id}: a + x at ${x}`);
+      if (prev) assert.ok(Math.abs(lim - prev.lim) <= Math.abs(x - prev.x) * 1.000001 + 1e-6 * a, `${id}: continuous at ${x} m (${prev.lim} -> ${lim})`);
+      prev = { x, lim };
+    }
+    near(prev.lim, base, 1e-6 * base, `${id}: the base limit beyond the zone`);
+  }
+  // Rings are not a limit: Saturn's is its globe's.
+  near(10 ** focusLimit(byId.saturn.posM, list).minLogD, 1.15 * 60268e3, 1);
+
+  // The camera holds to it: a zoom stops at the body's own limit; zoom steps are the same factor near Pluto as near Earth.
+  const cam = createCamera();
+  cam.setBodies(list);
+  for (const id of ['moon', 'pluto', 'jupiter', 'sun', 'earth']) {
+    cam.set({ focus: byId[id].posM, logD: -5 });
+    near(10 ** cam.view().logD, BODY_CLEARANCE * byId[id].radiusM, 1e-6 * byId[id].radiusM, `${id}: zoomed in to the limit`);
+    assert.equal(cam.limit().id, id);
+    cam.set({ logD: Math.log10(10 * byId[id].radiusM) });
+    const was = cam.view().logD;
+    cam.zoomAt(PHONE_VIEW.cssW / 2, PHONE_VIEW.cssH / 2, 0.5, PHONE_VIEW);
+    near(cam.view().logD - was, Math.log10(0.5), 1e-9, `${id}: a zoom step is a factor in distance`);
+  }
+  // A pinch off the centre drifts the focus: the eye is pushed out with it, never into the globe.
+  cam.set({ focus: byId.moon.posM, logD: Math.log10(1.3 * byId.moon.radiusM), yaw: 0.4, pitch: 0.2 });
+  for (let i = 0; i < 60; i++) {
+    cam.zoomAt(60 + i, 120, 0.9, PHONE_VIEW);
+    const fs = cam.frameState(PHONE_VIEW);
+    assert.ok(Math.hypot(...fs.eye.map((e, k) => e - byId.moon.posM[k])) >= BODY_CLEARANCE * byId.moon.radiusM * (1 - 1e-9), 'outside the Moon');
+  }
+
+  // Flights between bodies of very different size, from the Moon's closest approach: to Jupiter's card framing (5 radii), Pluto's,
+  // the Sun's, the Moon's: at every step the eye is outside every globe and the distance moves smoothly; each lands on its own
+  // framing, not Earth's.
+  let t = 0;
+  const nav = createNavigator(cam, { now: () => t, animate: () => true });
+  cam.set({ focus: byId.moon.posM, logD: -5, yaw: 0.3, pitch: 0.1 });
+  for (const id of ['jupiter', 'pluto', 'sun', 'moon']) {
+    const to = { focus: byId[id].posM, logD: Math.log10(5 * byId[id].radiusM) };
+    nav.flyTo(to);
+    let last = cam.view().logD;
+    for (t = 0; nav.step(t); t += 5) {
+      const fs = cam.frameState(PHONE_VIEW);
+      for (const b of list) assert.ok(Math.hypot(...fs.eye.map((e, k) => e - b.posM[k])) > b.radiusM, `flight to ${id}: inside ${b.id} at ${t} ms`);
+      assert.ok(Math.abs(fs.logD - last) < 0.1, `flight to ${id}: a smooth step at ${t} ms (${last} -> ${fs.logD})`);
+      last = fs.logD;
+    }
+    near(cam.view().logD, to.logD, 1e-12, `flight to ${id} lands at 5 of its radii`);
+  }
+
+  // At the closest approach the Moon passes TILE_START_PX (layers/bodies.js measures sizePx of the equatorial radius at the eye's
+  // distance) on a phone and on a desktop, so its tiles and relief begin on a normal screen.
+  for (const vp of [PHONE_VIEW, { cssW: 1200, cssH: 900 }]) {
+    cam.set({ focus: byId.moon.posM, logD: -5 });
+    const fs = frameState(cam.view(), vp);
+    const px = sizePx(fs, byId.moon.radiusM, 1);
+    assert.ok(px > TILE_START_PX, `the Moon is ${px.toFixed(0)} px in radius on ${vp.cssW}x${vp.cssH}`);
+  }
+});
+
 // ------------------------------------------------------------- summary ---
 
 console.log(`\n${passed} passed, ${failures.length} failed`);
