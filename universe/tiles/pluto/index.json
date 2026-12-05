@@ -1,0 +1,82 @@
+{
+ "format": "tiles1",
+ "body": "pluto",
+ "frame": "body-fixed: +X lon 0 lat 0, +Y lon 90 E, +Z north pole",
+ "projection": "cube-equal-angle",
+ "faces": [
+  "+X",
+  "+Y",
+  "-X",
+  "-Y",
+  "+Z",
+  "-Z"
+ ],
+ "tile_px": 256,
+ "border_px": 1,
+ "face_px_level0": 254,
+ "source_level_max": 2,
+ "simulated": false,
+ "source": {
+  "title": "File:Pluto color mapmosaic.jpg",
+  "url": "https://commons.wikimedia.org/wiki/File:Pluto_color_mapmosaic.jpg",
+  "sha1": "bb6726dc5c8d52443ffc9d071c55c49ce1b0cdaa",
+  "bytes": 3972946,
+  "commons_licence": "Public domain",
+  "license": "U.S. Government work (NASA/JPL/USGS); public domain, credit requested. Wikimedia Commons states 'Public domain' (checked per file by the build)",
+  "credit_id": "nasa_new_horizons_pluto",
+  "credit": {
+   "short": "NASA/JHUAPL/SwRI (New Horizons)",
+   "text": "Pluto: NASA/Johns Hopkins University Applied Physics Laboratory/Southwest Research Institute, New Horizons global mosaic, via Wikimedia Commons.",
+   "url": "https://commons.wikimedia.org/wiki/File:Pluto_color_mapmosaic.jpg"
+  },
+  "accuracy": "New Horizons' 2015 flyby: the encounter hemisphere is sharp, the far side coarse, and the south below about 30 degrees S was in darkness (no data). Unimaged: 21.1% of the surface has no data in the source (left as it is, not painted).",
+  "pinned": true,
+  "longitude": "east_centre_180",
+  "latitude": "planetocentric",
+  "size": "5926 x 2963",
+  "unimaged_percent": 21.14
+ },
+ "channels": {
+  "color": {
+   "extension": "jpg",
+   "media_type": "image/jpeg",
+   "quality": 85,
+   "colour_space": "sRGB",
+   "levels": [
+    0,
+    1,
+    2
+   ],
+   "presence": {
+    "0": "Pw==",
+    "1": "////",
+    "2": "////////////////"
+   },
+   "tiles": {
+    "0": 6,
+    "1": 24,
+    "2": 96
+   },
+   "bytes": {
+    "0": 66849,
+    "1": 232259,
+    "2": 776782
+   },
+   "simulated_fraction": null,
+   "unimaged_fraction": {
+    "0": "IxsGHADq",
+    "1": "AABERwAARSUAAAAXAAAwPgAAAAD///6s",
+    "2": "AAAAAAAAAAAAAAAAcaCqcwAAAAAAAAAAAAAAAHOiiwsAAAAAAAAAAAAAAAABACQ6AAAAAAAAAAAAAAAAOoeQaQAAAAAAAAAAAAAAAAAAAAD//////////////v///ZYd"
+   }
+  }
+ },
+ "coverage": {
+  "note": "encounter hemisphere fine, far side coarse, the south in darkness in 2015 has no data",
+  "unimaged_percent": 21.14,
+  "unimaged_rule": "black (brightest channel <= 6), in 8 x 8 px blocks at least 90% such pixels; left as in the source (not painted)",
+  "longitude_source": "east_centre_180",
+  "latitude_source": "planetocentric",
+  "budget_bytes": 6000000
+ },
+ "tiles_sha256": "c4658a969fb775bda930eb544741c9e4d73044264263c44099633b1433525ece"
+}
