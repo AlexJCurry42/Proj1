@@ -1,40 +1,42 @@
 # Status (manager updates on every merge; max 40 lines)
-Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v172**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (end of chat 6). Development: `claude/universe-map-v119` (**v172**). Live: **v171** (`79439b0`).
 
 ## Now
-- LIVE = v143, on the owner's word (chat 4). Nothing goes live without green Checks AND the owner's word.
-- OWNER'S MANDATE (5 Dec, chat 6): finish everything without asking: all deferred features and data sets, every
-  planet and the Sun with high quality models, Earth with atmosphere glow, clouds and full night lights.
-  Verdicts: real tiled Earth, v148, Saturn v145 "looks good"; 5 Dec late: "The clouds look good. So does
-  everything else" (v156-v171). Clouds fifth pass published (build a5af09c; ring, veil, strips fixed).
+- LIVE = v171, pushed on the owner's word with "All checks passed" green on the exact commit; the live branch's
+  run 47580273616 deployed; live check after the deploy (run 47582418208) green on WebKit and Chromium.
+  Nothing goes live without green Checks AND the owner's word, each time.
+- DEVELOPMENT = v172 = live + the Milky Way phone pass + browser-suite fixes. ITS CHECKS WERE RUNNING AT
+  HAND-OVER: READ THEM FIRST. The Milky Way patch was proven on v165 and grafted onto v171 (unit, lint, types
+  pass; its browser scenarios not yet run on the merged code).
+- OWNER'S MANDATE (5 Dec): finish everything without asking (full text: NEXT-CHAT.md rule 12). Verdict on the
+  v156-v171 pictures: "The clouds look good. So does everything else". No verdict yet: v172 phone sheet, the
+  south-polar picture. His word on dragging items: wrap up soon; finishing touches may continue.
 - PUBLISHED DATA (universe/ = 293 MB of the 300 MB cap: ASK THE OWNER before more): Earth colour + `earthx`
-  (night lights) + clouds (GIBS, 22 Sep 2025: Terra, Aqua, NOAA-20; one day, not live; build 2ca96a4, fourth pass: swath gaps matched and feathered, glint 2%); Moon
-  colour + relief (LOLA); Mars, Mercury (false colour, said so), Jupiter, Pluto; VENUS radar (Magellan, Commons
-  "Cylindrical Map of Venus.jpg", centre 60 E, pinned by sha1; build eeb15ba); `sun_disc` (SDO/HMI);
-  `saturn_rings_profile` (Cassini RSS Rev 7 X band, CORSS_8001; sha256 pinned in rings.py PRODUCT).
-- v156 atmosphere; v157 clouds; v158 living Sun; v159 planets from tiles; v160 Milky Way; v161 ring shadows,
-  Uranus rings, limb haze; v162 Uranus numbers = NSSDC sheet; v163 real Sun limb, early clouds; v164 Saturn's
-  rings from the real Cassini profile; v165 MOONS (20; moons.js); v166 Venus cloud deck + card switch Clouds /
-  Surface (radar); v167 Venus pinned; v168 moon orbits fitted to JPL Horizons (all 20 within 1.8 deg 1990-2050;
-  runs 47553595154 403 PASS, 47553729741 all 31 radii agree); v169 the small whole Earth shows clouds and
-  night lights from 60 px across (coarse tile levels 0-1 below the 400 px gate, faded in).
-- Not real, flagged: Saturn, Uranus, Neptune globes (no free map found); Venus cloud deck (illustrative; no free
-  cloud-top map found); haze and granulation constants; ring colours.
-- CHECKS were red on WebKit since v159/v163. v170: the Sun's limb profile and a tile's far colour are read from
-  the texture through a framebuffer (CI's older WebKit returns wrong 2D-canvas readbacks: white Sun, grey far
-  Jupiter; maybe real Safari too, unconfirmed); the Earth-unchanged test waits for all data. READ v170's Checks.
-- v171: the "white sheet over Africa" and the "wedges" were the simulated cloud drift (6 deg/day unbounded: 114
-  deg east after 439 days). Now a sway of at most 2 deg about the snapshot. Running: Milky Way phone pass; WebKit
-  shard 4/4 flaky sky scenarios (a different one fails each run).
-- Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit. Sandbox cannot
-  reach artifact storage, NASA/PDS or Commons: read runs through job logs. One universe-dev.yml run at a time.
+  (night lights) + clouds (GIBS, 22 Sep 2025: Terra, Aqua, NOAA-20; one day, not live; build a5af09c, fifth
+  pass); Moon colour + relief (LOLA); Mars, Mercury (false colour, said so), Jupiter, Pluto; Venus radar
+  (Magellan, centre 60 E, pinned); `sun_disc` (SDO/HMI); `saturn_rings_profile` (Cassini RSS, sha256 pinned).
+- This chat: v156 atmosphere; v157 clouds; v158 living Sun; v159 planets from tiles; v160 Milky Way; v161 ring
+  shadows, Uranus rings, haze; v162 Uranus numbers; v163 Sun limb; v164 real Saturn ring profile; v165 moons
+  (20); v166-v167 Venus deck + radar switch, pinned; v168 moon orbits fitted to Horizons (within 1.8 deg);
+  v169 small whole Earth with clouds and lights; v170 WebKit: texture readbacks (white Sun, grey far Jupiter
+  on an older WebKit; real Safari unconfirmed); v171 cloud drift bounded to a 2 deg sway (was 114 deg off);
+  v172 Milky Way on a phone (core keeps detail; hand-over ray reduced, not gone).
+- Not real, flagged: Saturn, Uranus, Neptune globes; Venus cloud deck; haze, granulation, ring colours.
+- Checks: Chromium in four shards, 55-minute limit. Flaky, each seen once, now self-reporting: coordinate grid,
+  navigation Back/Forward; also service-worker update (webkit 2/4); unit "meta.json tiles sha256" under load.
+- No engineer is running; wip/ is empty. Manager scripts: `docs/handoff/notes/chat6-tools/`.
+- Engineers cannot commit (manager reviews, commits, says so) and do not dispatch workflows; worktrees start
+  on an OLD commit. Sandbox cannot reach artifact storage, NASA/PDS or Commons: read runs through job logs.
 
-## Next items, in order (two engineers at a time; layers/bodies.js work is one at a time)
-1. WebKit Checks green (above). 2. Moon surface maps (Commons: Triton, Titania, Oberon, Ariel, Umbriel, Miranda,
-   Iapetus, Enceladus; probe the Galileans, Titan) and relief for Mars/Mercury/Pluto: owner's word on the cap.
-3. Phone pass (item 15): atmosphere and cloud cost unmeasured on a real phone. 4. Lift-off flight; sky -> card
-   link; Andromeda streaming; arcsecond positions; `docs/handoff/ADDITIONAL-ITEMS.txt`. 5. Live-check crash cause.
+## Next items, in order (detail in docs/handoff/NEXT-CHAT.md; two engineers at a time)
+1. Read Checks on the development tip; fix a Milky Way scenario if one fails on the merged code.
+2. South-polar look: Antarctica tan-grey, a blurred dark patch (lighting, unloaded tiles or cloud data: unknown).
+3. Milky Way finishing touches (ray at 10^20.15 m, blotchy patch near the Sun, hatching edge-on; real phone).
+4. With the owner's word on the cap: moon surface maps; relief for Mars, Mercury, Pluto.
+5. Phone pass on a real phone; lift-off flight; sky -> card link; Andromeda streaming; arcsecond positions;
+   `docs/handoff/ADDITIONAL-ITEMS.txt`; the deep dive into halted work under docs/handoff (not done).
 
 ## Waiting on the owner
-- Live: v171+ needs green Checks and the owner's explicit word for LIVE. Data cap: raise 300 MB, or choose what to leave out.
+- Data cap: raise 300 MB, or choose what to leave out (asked twice). Whether v172 goes live once green.
+- iPhone: white Sun (v170)? clouds and atmosphere cost; the Milky Way core.
 - Clicks: require "All checks passed" on live; Pages source = GitHub Actions; delete `data-refresh/47274451659-1`.

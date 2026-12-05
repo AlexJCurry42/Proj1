@@ -17,8 +17,10 @@ Written by the project-manager session when the owner moved to a new chat. Read 
 (the governing specification) and `docs/ROADMAP-IMPLEMENTATION.md` (the progress ledger, 297 rows).
 
 ## 1. Where the two branches stand
-> **5 December 2026: sections 1 to 3 below are history. `docs/STATUS.md` is the truth; the next manager's
-> opening brief is `docs/handoff/NEXT-CHAT.md`.** Live is v143 (`c912b48`); development is v151; the photoreal bodies plan is `docs/handoff/BODIES-PLAN.md`. Quirks learned:
+> **5 December 2026, end of the sixth chat: LIVE is v171 (`79439b0`, live check green on both engines);
+> development is v172. Read `docs/handoff/NEXT-CHAT.md` (complete: what was done, lessons, next items) and
+> `docs/STATUS.md`. The manager's scripts are in `docs/handoff/notes/chat6-tools/`.**
+> Earlier note (still true for its quirks): sections 1 to 3 below are history. At that time live was v143 (`c912b48`) and development v151; the photoreal bodies plan is `docs/handoff/BODIES-PLAN.md`. Quirks learned:
 > engineer worktrees start on an old commit (brief them to check out the development branch first); a new
 > js module must be added to sw.js SHELL and jsconfig.json "files" at merge; the dev-run log carries
 > pictures as base64 between BEGIN-BASE64/END-BASE64 lines (`--log-images`);
