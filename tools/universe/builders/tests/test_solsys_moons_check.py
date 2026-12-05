@@ -120,3 +120,52 @@ def test_a_synchronous_triaxial_moon_in_the_poles_check():
     wrong = copy.deepcopy(phobos)
     del wrong["synchronous"]
     assert any("quadratic" in p for p in pc.compare(wrong, model)), "a body that is not synchronous is held to W's terms"
+
+
+# ---- v167: Horizons' rows matched by date; the page dumped raw; the radii's other wordings ----
+
+HORIZONS_OUT_OF_ORDER = """header
+$$SOE
+2447892.500000000, A.D. 1990-Jan-01 00:00:00.0000, 1.0E-03, 0.0E+00, 0.0E+00, 0, 0, 0,
+2451545.000000000, A.D. 2000-Jan-01 12:00:00.0000, 0.0E+00, 2.0E-03, 0.0E+00, 0, 0, 0,
+2461379.500000000, A.D. 2026-Dec-05 00:00:00.0000, 0.0E+00, 0.0E+00, 3.0E-03, 0, 0, 0,
+$$EOE
+"""
+
+
+def test_horizons_rows_matched_to_the_epochs_by_date(monkeypatch):
+    # Horizons answers a TLIST in time order: v165's check zipped the rows in the order asked (J2000 first)
+    # and so compared the app's J2000 place with Horizons' 1990 one.
+    monkeypatch.setattr(mc.http, "fetch", lambda *a, **k: HORIZONS_OUT_OF_ORDER.encode())
+    got = mc.horizons_offsets_km("io", "jupiter", (2451545.0, 2447892.5, 2461379.5))
+    assert [max(range(3), key=lambda k: abs(v[k])) for v in got] == [1, 0, 2], "each epoch gets its own row"
+    assert abs(got[0][1] - 2e-3 * mc.AU_KM) < 1e-6
+    try:
+        mc.horizons_offsets_km("io", "jupiter", (2451545.0, 2469807.5))
+    except mc.jpl.JplFormatError as err:
+        assert "2469807.5" in str(err)
+    else:
+        raise AssertionError("an epoch Horizons did not answer fails")
+
+
+def test_page_dump_prints_raw_rows_and_text(capsys):
+    page = ("<html><body><script>x()</script><h3>Saturnian satellites</h3><p>Epoch 2000 Jan. 1.5 TDB; Laplace plane</p>"
+            "<table><tr><th>Sat.</th><th>a</th></tr><tr><td>Mimas</td><td>185539</td></tr>"
+            "<tr><td>Pan</td><td>133584</td></tr></table></body></html>")
+    mc.dump_page(page, {"mimas"})
+    out = capsys.readouterr().out
+    assert "| Epoch 2000 Jan. 1.5 TDB; Laplace plane" in out and "x()" not in out
+    assert "HEAD t0: Sat. | a" in out and "ROW  t0: Mimas | 185539" in out
+    assert "ANY  t0: Pan | 133584" in out, "a small table is printed whole (a legend)"
+
+
+def test_radius_in_every_wording_horizons_uses():
+    from tools.universe.builders.solsys_radii_check import parse_radius, compare
+    assert parse_radius("  Mean radius (km)       = 1821.49           Density")["km"] == 1821.49
+    bare = parse_radius("  Radius (km)             = 235.8+-0.7      Density (g cm^-3)   = 1.20")
+    assert bare["km"] == 235.8 and bare["how"] == "radius"
+    axes = parse_radius(" Mass x10^20 (kg)= 1.08   Radius (km) = 13.0x11.4x9.1")
+    assert axes["axes"] == [13.0, 11.4, 9.1] and abs(axes["km"] - 11.048) < 1e-3
+    assert parse_radius("  Equatorial radius (km) = 5\n  Polar radius (km) = 4")["km"] is None
+    phobos = {"radiusKm": 11.08, "shapeKm": [13.0, 11.4, 9.1]}
+    assert compare(phobos, axes) and not compare({**phobos, "shapeKm": [13.0, 9.1, 11.4]}, axes)

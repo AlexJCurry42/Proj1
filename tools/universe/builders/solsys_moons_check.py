@@ -21,6 +21,8 @@ runner (the sandbox cannot reach JPL):
 
   PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py            # both checks (a runner)
   PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --probe    # what the page holds: size, sha1, moons, columns
+  PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --dump     # both, and the page's text and raw
+      rows, and Horizons' places 1990-2050 (HV lines: the source of tests/fixtures/universe-moons/horizons.json)
   PYTHONPATH=. python tools/universe/builders/solsys_moons_check.py --from-file PAGE.html --no-horizons   # offline
 
 Licence: JPL's pages and Horizons are works of the US government (NASA/JPL-
@@ -155,6 +157,48 @@ def parse_page(page: str) -> dict[str, dict[str, float]]:
     return out
 
 
+def _visible_text(fragment: str) -> str:
+    fragment = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", fragment, flags=re.S | re.I)
+    fragment = re.sub(r"<(br|/p|/h[1-6]|/li|/div|/tr|/caption|/dt|/dd|/th|/td)[^>]*>", "\n", fragment, flags=re.I)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", fragment))
+    lines = (re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in text.split("\n"))
+    return "\n".join(ln for ln in lines if ln)
+
+
+def dump_page(page: str, wanted: set[str], cap: int = 24000) -> None:
+    """The page as JPL prints it, for the log: its text outside the tables (the epoch, frame and column
+    meanings), then per table its caption, the text just before it, its header rows and the app's moons'
+    rows, every cell raw (no column guessed)."""
+    tables = list(re.finditer(r"<table[^>]*>(.*?)</table>", page, flags=re.S | re.I))
+    outside, last = [], 0
+    for t in tables:
+        outside.append(page[last:t.start()])
+        last = t.end()
+    outside.append(page[last:])
+    text = _visible_text("\n".join(outside))
+    print(f"PAGE TEXT outside the tables ({len(text)} characters{', cut' if len(text) > cap else ''}):")
+    for ln in text[:cap].splitlines():
+        print(f"  | {ln}")
+    print(f"TABLES: {len(tables)}")
+    for k, t in enumerate(tables):
+        before = _visible_text(page[max(0, t.start() - 2000):t.start()]).splitlines()[-5:]
+        cap_m = re.search(r"<caption[^>]*>(.*?)</caption>", t.group(1), flags=re.S | re.I)
+        print(f"TABLE {k}: caption {(_visible_text(cap_m.group(1)) if cap_m else '')!r}; before it: {' / '.join(before)!r}")
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", t.group(1), flags=re.S | re.I)
+        small = len(rows) <= 30     # a legend or a table of the planets' systems: every row
+        for n, row in enumerate(rows):
+            cells = _cells(row)
+            if not cells:
+                continue
+            first = re.match(r"\s*([A-Za-z]+)", cells[0])
+            if re.search(r"<th", row, flags=re.I):
+                print(f"  HEAD t{k}: " + " | ".join(cells))
+            elif first and first.group(1).lower() in wanted:
+                print(f"  ROW  t{k}: " + " | ".join(cells))
+            elif small or n < 2:
+                print(f"  ANY  t{k}: " + " | ".join(cells))
+
+
 def _differ(kind: str, mine: float, theirs: float) -> float:
     if kind == "rel":
         return abs(mine / theirs - 1) if theirs else abs(mine)
@@ -188,10 +232,46 @@ def compare_elements(app: list[dict], page: dict[str, dict[str, float]]) -> list
 
 # ---------------------------------------------------------------- Horizons --
 
+def _horizons_rows_km(text: str) -> dict[float, list[float]]:
+    return {round(jd, 4): [x * AU_KM for x in pos] for jd, pos, _vel in jpl.parse_horizons_vectors(text)}
+
+
 def horizons_offsets_km(moon: str, parent: str, jds: tuple[float, ...]) -> list[list[float]]:
+    """Horizons' place of `moon` from its parent's centre (km, ICRF) at each of `jds`, IN THE ORDER OF `jds`.
+
+    Horizons answers a TLIST in time order, whatever order it was asked in: the rows are matched to the
+    epochs by their Julian date (v165's check zipped them in the order asked and so compared the app's
+    J2000 place with Horizons' 1990 one and the reverse).
+    """
     url = jpl.horizons_vectors_url(NAIF_MOON[moon], list(jds), center=f"500@{NAIF_PARENT[parent]}")
     text = http.fetch(url, f"horizons-moon-{moon}", max_age_hours=24 * 30, accept=jpl.horizons_has_table).decode("utf-8", "replace")
-    return [[x * AU_KM for x in pos] for _jd, pos, _vel in jpl.parse_horizons_vectors(text)]
+    rows = _horizons_rows_km(text)
+    missing = [jd for jd in jds if round(jd, 4) not in rows]
+    if missing:
+        raise jpl.JplFormatError(f"Horizons answered no row for {moon} at JD {missing}")
+    return [rows[round(jd, 4)] for jd in jds]
+
+
+# What --dump adds to the log so that the model can be fitted and tested OFFLINE from one run:
+# Horizons' place of every moon (km from its parent's centre, ICRF, geometric, TDB) every DUMP_STEP
+# from DUMP_START to DUMP_STOP, and densely (DENSE_POINTS points, DENSE_PER_PERIOD per orbit) from
+# each of DENSE_FROM, so that the mean motion is pinned without aliasing.
+DUMP_START, DUMP_STOP, DUMP_STEP = "1990-01-01", "2050-01-01", "30 d"
+DENSE_FROM = (2451545.0, 2461379.5)
+DENSE_POINTS, DENSE_PER_PERIOD = 25, 16
+
+
+def horizons_series_km(moon: str, parent: str, period_days: float) -> list[tuple[float, list[float]]]:
+    """(jd TDB, km) rows: the regular grid, the dense windows and EPOCHS, in time order."""
+    center = f"500@{NAIF_PARENT[parent]}"
+    url = jpl.horizons_vectors_span_url(NAIF_MOON[moon], DUMP_START, DUMP_STOP, DUMP_STEP, center=center)
+    text = http.fetch(url, f"horizons-moon-span-{moon}", max_age_hours=24 * 30, accept=jpl.horizons_has_table).decode("utf-8", "replace")
+    rows = _horizons_rows_km(text)
+    dense = [round(t0 + k * period_days / DENSE_PER_PERIOD, 6) for t0 in DENSE_FROM for k in range(DENSE_POINTS)]
+    url = jpl.horizons_vectors_url(NAIF_MOON[moon], dense + list(EPOCHS), center=center)
+    text = http.fetch(url, f"horizons-moon-dense-{moon}", max_age_hours=24 * 30, accept=jpl.horizons_has_table).decode("utf-8", "replace")
+    rows.update(_horizons_rows_km(text))
+    return sorted(rows.items())
 
 
 def compare_position(mine: list[float], theirs: list[float]) -> tuple[float, float]:
@@ -221,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--probe", action="store_true", help="list what the page holds and stop")
     ap.add_argument("--from-file", type=Path, help="read JPL's page from this file instead of the network")
     ap.add_argument("--no-horizons", action="store_true", help="skip the positions against Horizons")
+    ap.add_argument("--dump", action="store_true",
+                    help="also print the page's text and the app's moons' raw rows, and Horizons' places 1990-2050 (HV lines)")
     args = ap.parse_args(argv)
     try:
         page_bytes = args.from_file.read_bytes() if args.from_file else http.fetch(SEP_URL, "jpl-sat-elem-sep", max_age_hours=24 * 7)
@@ -231,6 +313,9 @@ def main(argv: list[str] | None = None) -> int:
         probe(page_bytes)
         return 0
     app = app_moons()
+    if args.dump:
+        print(f"{SEP_URL}: {len(page_bytes):,} bytes, sha1 {hashlib.sha1(page_bytes).hexdigest()}")
+        dump_page(page_bytes.decode("utf-8", "replace"), {el["id"] for el in app})
     page = parse_page(page_bytes.decode("utf-8", "replace"))
     rows = compare_elements(app, page)
     for r in rows:
@@ -254,6 +339,15 @@ def main(argv: list[str] | None = None) -> int:
                 positions.append({"moon": el["id"], "jd": jd, "angle_deg": angle, "distance_rel": dist, "verdict": "PASS" if ok else "FAIL"})
                 print(f"  {'PASS' if ok else 'FAIL':<7} {el['id']:<9} place at JD {jd}: {angle:.3f} degrees from Horizons, distance off {dist:.2%}")
             print(f"  worst for {el['id']}: {worst:.3f} degrees (the card's 'position approximate')")
+            if args.dump:
+                try:
+                    series = horizons_series_km(el["id"], el["parent"], el["periodDays"])
+                except (http.FetchError, jpl.JplFormatError) as err:
+                    print(f"Horizons did not answer the series for {el['id']}; not retried further: {err}")
+                    return 2
+                # HV moon jd_tdb x y z: km from the parent's centre, ICRF, geometric (Horizons, VEC_CORR NONE).
+                for jd, (x, y, z) in series:
+                    print(f"HV {el['id']} {jd:.6f} {x:.3f} {y:.3f} {z:.3f}")
         failed += [p for p in positions if p["verdict"] == "FAIL"]
     write_json(out_dir() / "solsys_moons_check.json", {
         "page": SEP_URL, "page_sha1": hashlib.sha1(page_bytes).hexdigest(), "tolerances": TOLERANCES,

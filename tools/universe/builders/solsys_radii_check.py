@@ -34,6 +34,39 @@ TOLERANCE = 0.005
 # Horizons states the mean radius in several wordings, e.g. "Vol. mean radius (km) = 6371.01+-0.02",
 # "Vol. Mean Radius (km) =  2440+-1", "Mean radius (km)      = 1737.53+-0.03", "Vol. mean radius, km = 695700".
 MEAN_RADIUS = re.compile(r"(?:Vol\.\s*)?[Mm]ean\s+[Rr]adius[^=\n]*=\s*([0-9][0-9,]*\.?[0-9]*)")
+# For some moons it states only "Radius (km) = 235.8+-0.7" (the v165 run found no "mean radius" for Phobos,
+# Deimos, Iapetus, Uranus's five and Charon), or three radii "Radius (km) = 13.0 x 11.4 x 9.1": a bare
+# "Radius" (not "Equatorial", "Polar" or "Mean" radius) starting a column, then 1 or 3 numbers.
+BARE_RADIUS = re.compile(r"(?:^|\s\s|\t)\s*Radius\b[^=\n]*=\s*([0-9][0-9,]*\.?[0-9]*)"
+                         r"(?:\s*(?:\+-|\+/-|±)\s*[0-9.]+)?"
+                         r"(?:\s*[xX×]\s*([0-9]+\.?[0-9]*)\s*[xX×]\s*([0-9]+\.?[0-9]*))?", re.M)
+
+
+def parse_radius(text: str) -> dict:
+    """{'km': the mean radius Horizons states (for three radii: their volumetric mean, (abc)^(1/3)),
+    'axes': [a, b, c] when it states three, 'line': the line it came from, 'how': 'mean' / 'radius' / 'axes'}."""
+    lines = text.splitlines()
+    for ln in lines:
+        m = MEAN_RADIUS.search(ln)
+        if m:
+            return {"km": float(m.group(1).replace(",", "")), "axes": None, "line": ln.strip()[:160], "how": "mean"}
+    for ln in lines:
+        m = BARE_RADIUS.search(ln)
+        if m:
+            first = float(m.group(1).replace(",", ""))
+            if m.group(2):
+                axes = sorted([first, float(m.group(2)), float(m.group(3))], reverse=True)
+                return {"km": (axes[0] * axes[1] * axes[2]) ** (1 / 3), "axes": axes, "line": ln.strip()[:160], "how": "axes"}
+            return {"km": first, "axes": None, "line": ln.strip()[:160], "how": "radius"}
+    return {"km": None, "axes": None, "line": "", "how": None}
+
+
+def radius_lines(text: str, limit: int = 40) -> list[str]:
+    """What Horizons printed about the body (its physical-data block, up to `limit` non-blank lines), for the log."""
+    start = text.find("Revised")
+    body = text[start:] if start >= 0 else text
+    body = body.split("$$SOE")[0].split("*******************************************************************************\n Ephemeris")[0]
+    return [ln.rstrip() for ln in body.splitlines() if ln.strip()][:limit]
 
 
 def app_bodies() -> list[dict]:
@@ -45,23 +78,37 @@ def app_bodies() -> list[dict]:
     return json.loads(done.stdout)
 
 
-def horizons_radius(horizons_id: str) -> tuple[float | None, str]:
+def horizons_radius(horizons_id: str) -> tuple[dict, str]:
     params = {"format": "text", "COMMAND": f"'{horizons_id}'", "OBJ_DATA": "'YES'", "MAKE_EPHEM": "'NO'"}
     url = jpl.HORIZONS_ENDPOINT + "?" + urlencode(params, quote_via=quote)
     text = http.fetch(url, f"horizons-objdata-{horizons_id}", max_age_hours=24 * 30).decode("utf-8", "replace")
-    m = MEAN_RADIUS.search(text)
-    line = next((ln.strip() for ln in text.splitlines() if MEAN_RADIUS.search(ln)), "")
-    return (float(m.group(1).replace(",", "")) if m else None), line[:160]
+    return parse_radius(text), text
+
+
+def compare(body: dict, found: dict) -> bool:
+    """The app's mean radius within TOLERANCE of Horizons'; where Horizons gives three radii, the app's shapeKm too."""
+    if found["km"] is None or abs(body["radiusKm"] / found["km"] - 1) > TOLERANCE:
+        return False
+    if found["axes"] and body.get("shapeKm"):
+        return all(abs(mine / theirs - 1) <= TOLERANCE for mine, theirs in zip(body["shapeKm"], found["axes"]))
+    return True
 
 
 def main() -> int:
     rows, failures = [], []
     for body in app_bodies():
-        found, line = horizons_radius(body["horizonsId"])
-        ok = found is not None and abs(body["radiusKm"] / found - 1) <= TOLERANCE
-        rows.append({"id": body["id"], "app_km": body["radiusKm"], "horizons_km": found, "ok": ok, "horizons_line": line})
+        found, text = horizons_radius(body["horizonsId"])
+        ok = compare(body, found)
+        km = found["km"]
+        rows.append({"id": body["id"], "app_km": body["radiusKm"], "horizons_km": km, "horizons_axes": found["axes"],
+                     "how": found["how"], "ok": ok, "horizons_line": found["line"]})
+        shown = "not found" if km is None else f"{km:.2f}" if found["axes"] else f"{km:g}"
         print(f"  {'ok  ' if ok else 'FAIL'} {body['name']:<9} app {body['radiusKm']:>10,.4f} km  Horizons "
-              f"{found if found is not None else 'not found':>10}  [{line}]")
+              f"{shown:>10}  [{found['line']}]" + (f"  axes {found['axes']} app {body.get('shapeKm')}" if found["axes"] else ""))
+        if km is None:
+            # What Horizons printed instead, so that the next reading of the log needs no further run.
+            for ln in radius_lines(text):
+                print(f"         | {ln}")
         if not ok:
             failures.append(body["id"])
     write_json(out_dir() / "solsys_radii_check.json", {"tolerance": TOLERANCE, "bodies": rows})
