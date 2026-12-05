@@ -37,7 +37,7 @@ folder (and, if that is missing too, the folder above): two requests at most, a 
 that refuses (403, 429, 503) is never asked again: exit status 3.
 
 DEFAULT PRODUCT, TO VERIFY ON THE RUNNER: Cassini RSS occultation, Rev 7 egress, X band, DSN station 43
-(2005 May 3), 1 km resolution, volume CORS_8001 ("Cassini Radio Science ring occultation profiles",
+(2005 May 3), 1 km resolution, volume CORSS_8001 (address confirmed on run 47547928498) ("Cassini Radio Science ring occultation profiles",
 Marouf et al.), product RSS_2005_123_X43_E_TAU_01KM. Rev 7 is the classic near-diametric occultation at
 a high ring opening; X band saturates in the core of the B ring (the threshold column says where). The
 path below follows the volume's documented layout; it has not been fetched from here. If it moves, pass
@@ -89,7 +89,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 RINGS_JS = ROOT / "js" / "universe" / "layers" / "rings.js"
 
-DEFAULT_URL = ("https://pds-rings.seti.org/holdings/volumes/CORS_8xxx/CORS_8001/data/Rev007/Rev007E/"
+DEFAULT_URL = ("https://pds-rings.seti.org/holdings/volumes/CORSS_8xxx/CORSS_8001/data/Rev007/Rev007E/"
                "Rev007E_RSS_2005_123_X43_E/RSS_2005_123_X43_E_TAU_01KM.TAB")
 NSSDC_URL = "https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html"
 USER_AGENT = "planetarium-universe-builder/1 (static open-data pipeline on GitHub Actions)"
