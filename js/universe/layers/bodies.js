@@ -54,6 +54,17 @@
 //   lights and the water from the index (earthxCardNote).
 // The fragment program of a tiled globe is chosen per body from what its
 // index lists (tileVariant: relief, earthx), made the first time it is used.
+// - Atmospheres (js/universe/atmosphere.js; Earth, and Mars and Venus as
+//   illustrative hazes): COMPUTED LIGHTING, single scattering, not data. Each
+//   body with air gets a transmittance LUT (built on the CPU the first time it
+//   is drawn, 16 KB on the GPU). Its globe's programs (BODY_FRAGMENT far away,
+//   every tile variant close up) take the sunlight through the air and the haze
+//   toward the eye (uAtmOn per body); the rim is a shell drawn additively in the
+//   blended "lines" pass, on the sky beyond the limb, box-filtered over a pixel
+//   so a far globe's rim neither flickers nor grows, and analytic below
+//   ANALYTIC_BELOW_PX. The governor halves the march steps, then drops the
+//   ground haze; the rim stays. "Real data only" keeps it (lighting, not data;
+//   the card says so).
 //
 // The scene positions everything through setTime(date), called by the mode
 // when the clock moves (never per frame, ENGINE-DESIGN 7).
@@ -69,6 +80,9 @@ import { sizePx, project } from '../camera.js';
 import { sizeWindowAlpha } from '../handover.js';
 import { BODIES, SATURN_HEXAGON } from '../bodies.js';
 import { AU_M, M_PER_KM } from '../units.js';
+import { ATMOSPHERE_SHELL_VERTEX, ATMOSPHERE_SHELL_FRAGMENT } from '../shaders/atmosphere.js';
+import { atmosphereOf, atmosphereUnits, transmittanceLut, transmittance, toHalf, atmosphereLevel, analyticShare, atmosphereCardNote,
+  LUT_W, LUT_H, MIN_PX } from '../atmosphere.js';
 import { profileTexture, illustrativeProfile, RING_INNER_KM, RING_OUTER_KM } from './rings.js';
 
 /** @typedef {import('../../types/map-engine.js').Layer} Layer */
@@ -221,6 +235,17 @@ export function createBodiesLayer(opts = {}) {
   /** The bodies meta.json names tiles for (data.js tileSources). @type {readonly import('../../types/providers.js').TileSource[]} */
   let tileSources = [];
   /** @type {Set<string>} */ const tilesOn = new Set();
+  // The atmospheres: a LUT and the parameters in units of a, by body, made when first drawn; the rim's program.
+  /** @type {Map<string, {texture: WebGLTexture, units: import('../atmosphere.js').AtmosphereUnits, tDown: number[]}>} */
+  const airs = new Map();
+  /** @type {Program | null} */ let shellProgram = null;
+  /** @type {WebGLVertexArrayObject | null} */ let shellVao = null;
+  /** @type {WebGLBuffer | null} */ let spherePositions = null;
+  /** @type {WebGLBuffer | null} */ let sphereIndices = null;
+  let tier = 'desktop';
+  // What the last frame drew of the air: the rims (id, radius on screen, analytic share), the steps, the haze.
+  /** @type {{rims: {id: string, px: number, analytic: number}[], steps: number, haze: boolean}} */
+  let airFrame = { rims: [], steps: 0, haze: true };
   /** @typedef {{level: number, face: number, x: number, y: number, draw: import('../bodystream.js').TileDraw,
    *             aux: import('../bodystream.js').TileDraw | null, earthx: import('../bodystream.js').TileDraw | null}} Patch
    *             aux: its relief, earthx: its lights and water (null: the body has none drawn) */
@@ -260,6 +285,8 @@ export function createBodiesLayer(opts = {}) {
       const indices = r.buffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indices);
       gl.bindVertexArray(null);
       owned.push(positions, indices);
+      spherePositions = positions;
+      sphereIndices = indices;
       sphereIndexCount = mesh.indices.length;
       bytes = mesh.positions.byteLength + mesh.indices.byteLength;
       const made = profileTexture(r, illustrativeProfile());
@@ -279,7 +306,7 @@ export function createBodiesLayer(opts = {}) {
       gridIndexCount = g.indices.length;
       bytes += g.grid.byteLength + g.indices.byteLength;
       const t = opts.tiles ?? {};
-      const tier = t.tier ?? (typeof globalThis.window?.matchMedia === 'function' ? detectTier() : 'desktop');
+      tier = t.tier ?? (typeof globalThis.window?.matchMedia === 'function' ? detectTier() : 'desktop');
       stream = createTileStream({ ...t, tier, gpu: t.gpu ?? createTileArrays(r) });
       stream.setSources(tileSources.filter((x) => TILED_BODIES.includes(x.body)));
     },
@@ -328,13 +355,14 @@ export function createBodiesLayer(opts = {}) {
     cardNote(id) {
       if (id === 'saturn') return saturnCardNote({ mapped: pictures.has(id), realOnly });
       const info = stream?.info(id), b = BODIES.find((x) => x.id === id);
-      // Not drawn under "Real data only" (prepareTiles): nothing to say.
-      if (!info || !b || (realOnly && info.entry.simulated)) return null;
+      const air = atmosphereCardNote(id, { hazeDropped: !atmosphereLevel(tier, governorScale).haze, realOnly });
+      // Not drawn under "Real data only" (prepareTiles): nothing to say but the air.
+      if (!info || !b || (realOnly && info.entry.simulated)) return air;
       const note = tileCardNote(info, b.equatorialRadiusKm);
       const relief = reliefDrawn(id) ? stream?.reliefInfo(id) : null;
       const night = earthxDrawn(id) ? earthxCardNote(stream?.channelJson(id, 'earthx'),
         { simulated: !!stream?.channelInfo(id, 'earthx')?.simulated, realOnly, dropped: !stream?.extrasOn() }) : null;
-      return [note, relief ? reliefCardNote(relief, b.equatorialRadiusKm, { lunar: id === 'moon', dropped: !stream?.auxOn() }) : null, night]
+      return [note, relief ? reliefCardNote(relief, b.equatorialRadiusKm, { lunar: id === 'moon', dropped: !stream?.auxOn() }) : null, air, night]
         .filter(Boolean).join(' ');
     },
 
@@ -391,7 +419,7 @@ export function createBodiesLayer(opts = {}) {
       }
       prepared = { fs, orbitAlpha };
       const animating = prepareTiles(fs);
-      return { want: 0, bytes: bytes + ringBytes + (stream?.bytes() ?? 0), animating };
+      return { want: 0, bytes: bytes + ringBytes + airBytes() + (stream?.bytes() ?? 0), animating };
     },
 
     opaque(fs, pass) {
@@ -424,6 +452,7 @@ export function createBodiesLayer(opts = {}) {
         gl.uniform3fv(u.uTint, b.tint);
         gl.uniform1f(u.uGlow, b.kind === 'star' ? 1 : 0);
         gl.uniformMatrix3fv(u.uBodyRot, false, state.rotations?.[b.id] ?? IDENTITY);
+        bindAir(u, b.id, fs, at, aKm * M_PER_KM, state.rotations?.[b.id] ?? IDENTITY, d);
         const picture = pictures.get(b.id);
         gl.uniform1f(u.uMapped, picture ? 1 : 0);
         if (picture) {
@@ -439,7 +468,9 @@ export function createBodiesLayer(opts = {}) {
     },
 
     lines(fs) {
-      if (prepared?.fs !== fs || !prepared.orbitAlpha.size) return;
+      if (prepared?.fs !== fs) return;
+      drawRims(fs);
+      if (!prepared.orbitAlpha.size) return;
       gl.useProgram(orbitProgram.handle);
       renderer.bindFrame(orbitProgram, fs);
       renderer.bindLattice(orbitProgram, fs, fs.origins.heliocentre, ORBIT_STEP_M);
@@ -469,14 +500,171 @@ export function createBodiesLayer(opts = {}) {
       ringProfile = null;
       for (const v of variants.values()) { renderer.free(v.vao); renderer.free(v.program); }
       variants.clear();
+      for (const a of airs.values()) renderer.free(a.texture);
+      airs.clear();
+      if (shellVao) renderer.free(shellVao);
+      if (shellProgram) renderer.free(shellProgram);
+      shellVao = null; shellProgram = null;
       for (const o of [...owned, sphereVao, bodyProgram, orbitProgram, gridVao, tileProgram]) renderer.free(o);
       owned.length = 0;
       prepared = null;
     },
 
     stats: () => ({ state: state ? 'ready' : 'empty', resident: state ? BODIES.length : 0, drawn,
-      bytes: bytes + ringBytes + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined })
+      bytes: bytes + ringBytes + airBytes() + (stream?.bytes() ?? 0), tiles: stream ? { ...stream.stats(), frame: tileFrame } : undefined,
+      atmosphere: { ...airFrame, rims: airFrame.rims.map((r) => ({ ...r })), luts: [...airs.keys()] } })
   };
+
+  /** GPU bytes of the atmospheres' LUTs (RGBA16F). */
+  function airBytes() { return airs.size * LUT_W * LUT_H * 8; }
+
+  /**
+   * A body's air: its LUT and units, made the first time (null: no air drawn for it).
+   * @param {string} id
+   */
+  function airOf(id) {
+    const p = atmosphereOf(id);
+    if (!p) return null;
+    let a = airs.get(id);
+    if (!a) {
+      const b = /** @type {typeof BODIES[number]} */ (BODIES.find((x) => x.id === id));
+      const units = atmosphereUnits(p, b.equatorialRadiusKm);
+      const texture = renderer.texture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, LUT_W, LUT_H, 0, gl.RGBA, gl.HALF_FLOAT, toHalf(transmittanceLut(units)));
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      a = { texture, units, tDown: transmittance(units, 0, 1) };
+      airs.set(id, a);
+    }
+    return a;
+  }
+
+  /**
+   * A body's radius on screen (CSS px) and its distance from the eye (m), in this frame.
+   * @param {FrameState} fs @param {Vec3} at @param {number} aM
+   */
+  function onScreen(fs, at, aM) {
+    const eye = fs.eye ?? at;
+    const dist = Math.hypot(eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]);
+    return { dist, px: dist > aM ? sizePx(fs, aM, dist / fs.d) : Infinity };
+  }
+
+  /**
+   * The atmosphere's uniforms on a globe program (BODY_FRAGMENT or a tile variant): the eye and the Sun in the
+   * body frame always; the air's parameters and LUT (unit 8) where the body has air drawn, else uAtmOn 0.
+   * @param {Record<string, any>} u @param {string} id @param {FrameState} fs @param {Vec3} at @param {number} aM
+   * @param {readonly number[]} m  body -> world, column-major @param {readonly number[]} toSun  (any length)
+   */
+  function bindAir(u, id, fs, at, aM, m, toSun) {
+    const toBody = (/** @type {readonly number[]} */ w) => [0, 1, 2].map((i) => m[3 * i] * w[0] + m[3 * i + 1] * w[1] + m[3 * i + 2] * w[2]);
+    const n = Math.hypot(toSun[0], toSun[1], toSun[2]) || 1;
+    const sunB = toBody([toSun[0] / n, toSun[1] / n, toSun[2] / n]);
+    const eye = fs.eye ?? at;
+    const eyeB = toBody([(eye[0] - at[0]) / aM, (eye[1] - at[1]) / aM, (eye[2] - at[2]) / aM]);
+    gl.uniform3f(u.uSunBody, sunB[0], sunB[1], sunB[2]);
+    gl.uniform3f(u.uEyeBody, eyeB[0], eyeB[1], eyeB[2]);
+    gl.uniform1i(u.uAtmLut, 8);
+    const air = onScreen(fs, at, aM).px >= MIN_PX ? airOf(id) : null;
+    gl.uniform1f(u.uAtmOn, air ? 1 : 0);
+    if (!air) return;
+    const level = atmosphereLevel(tier, governorScale);
+    airFrame.steps = level.steps;
+    airFrame.haze = level.haze;
+    setAirUniforms(u, air, level);
+  }
+
+  /**
+   * @param {Record<string, any>} u @param {{texture: WebGLTexture, units: import('../atmosphere.js').AtmosphereUnits, tDown: number[]}} air
+   * @param {{steps: number, haze: boolean}} level
+   */
+  function setAirUniforms(u, air, level) {
+    const a = air.units;
+    gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, air.texture);
+    gl.uniform1i(u.uAtmLut, 8);
+    gl.uniform1f(u.uAtmHaze, level.haze ? 1 : 0);
+    gl.uniform1i(u.uAtmSteps, level.steps);
+    gl.uniform3fv(u.uAtmRay, a.ray);
+    gl.uniform3fv(u.uAtmMieSca, a.mieSca);
+    gl.uniform3fv(u.uAtmMieExt, a.mieExt);
+    gl.uniform3fv(u.uAtmAbs, a.abs);
+    gl.uniform4f(u.uAtmH, a.hR, a.hM, a.top, a.absCentre);
+    gl.uniform2f(u.uAtmAbsG, a.absHalf, a.g);
+    gl.uniform3fv(u.uAtmTau0, a.tau0);
+    gl.uniform3fv(u.uAtmTau0R, a.tau0R);
+    gl.uniform3fv(u.uAtmTau0M, a.tau0M);
+    gl.uniform3fv(u.uAtmTDown, air.tDown);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /**
+   * The rims: for each body with air, large enough on screen, a shell over its globe, added to what is drawn
+   * (depth-tested, so a body in front hides it). Its radius covers the top of the air, a pixel's band and the
+   * mesh's flat facets.
+   * @param {FrameState} fs
+   */
+  function drawRims(fs) {
+    airFrame.rims = [];
+    if (!state || !fs.eye) return;
+    const sun = state.positionsM.sun;
+    /** @type {{b: typeof BODIES[number], at: Vec3, aM: number, px: number, dist: number, air: NonNullable<ReturnType<typeof airOf>>}[]} */
+    const list = [];
+    for (const b of BODIES) {
+      const at = state.positionsM[b.id];
+      if (!at || !atmosphereOf(b.id)) continue;
+      const aM = b.equatorialRadiusKm * M_PER_KM, { px, dist } = onScreen(fs, at, aM);
+      const air = px >= MIN_PX ? airOf(b.id) : null;
+      if (air) list.push({ b, at, aM, px, dist, air });
+    }
+    if (!list.length) return;
+    if (!shellProgram) {
+      shellProgram = renderer.program(ATMOSPHERE_SHELL_VERTEX, ATMOSPHERE_SHELL_FRAGMENT);
+      shellVao = renderer.vertexArray();
+      gl.bindVertexArray(shellVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, spherePositions);
+      gl.enableVertexAttribArray(shellProgram.attributes.aPos);
+      gl.vertexAttribPointer(shellProgram.attributes.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sphereIndices);
+      gl.bindVertexArray(null);
+    }
+    const p = shellProgram, u = p.uniforms;
+    gl.useProgram(p.handle);
+    renderer.bindFrame(p, fs);
+    gl.bindVertexArray(shellVao);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    for (const { b, at, aM, px, dist } of list) {
+      const m = state.rotations?.[b.id] ?? IDENTITY;
+      const q = b.polarRadiusKm / b.equatorialRadiusKm;
+      // A device pixel's size at the body's distance, units of a.
+      const pxA = dist / aM * 2 / (fs.fy * fs.cssH * fs.dpr);
+      const analytic = analyticShare(px);
+      renderer.bindLocal(p, fs, at, aM);
+      gl.uniformMatrix3fv(u.uBodyRot, false, m);
+      gl.uniform3f(u.uShape, 1, 1, q);
+      bindAir(u, b.id, fs, at, aM, m, [sun[0] - at[0], sun[1] - at[1], sun[2] - at[2]]);
+      // The unit sphere's facets (128 x 64) lie within 1 / cos(pi / 64) of the true sphere.
+      gl.uniform1f(u.uShellR, (1 + (airs.get(b.id)?.units.top ?? 0) + pxA) / Math.cos(Math.PI / 64));
+      gl.uniform1f(u.uPxA, pxA);
+      gl.uniform1f(u.uAnalytic, analytic);
+      // Far (the analytic profile in full): one draw, limb pixels mixed by coverage. Close: the sky's pixels added,
+      // then the limb's blended MAX (shaders/atmosphere.js uLimbMode).
+      const close = analytic < 1;
+      gl.uniform1i(u.uLimbMode, close ? 1 : 0);
+      gl.drawElements(gl.TRIANGLES, sphereIndexCount, gl.UNSIGNED_SHORT, 0);
+      if (close) {
+        gl.uniform1i(u.uLimbMode, 2);
+        gl.blendEquation(gl.MAX);
+        gl.drawElements(gl.TRIANGLES, sphereIndexCount, gl.UNSIGNED_SHORT, 0);
+        gl.blendEquation(gl.FUNC_ADD);
+      }
+      airFrame.rims.push({ id: b.id, px, analytic });
+    }
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
 
   /**
    * Whether a tiled body is drawn with relief: its loaded index lists aux, and under "Real data only" a relief
@@ -630,15 +818,8 @@ export function createBodiesLayer(opts = {}) {
     gl.uniform1i(u.uMap, 0);
     gl.uniform1i(u.uSrc, 2);
     gl.uniform1i(u.uUnder, 3);
-    if (v) {
-      // The Sun and the eye in the body's frame (rotation body -> world, column-major: its transpose turns back).
-      const toBody = (/** @type {readonly number[]} */ w) => [0, 1, 2].map((i) => m[3 * i] * w[0] + m[3 * i + 1] * w[1] + m[3 * i + 2] * w[2]);
-      const sunB = toBody([d[0] / n, d[1] / n, d[2] / n]);
-      const eye = fs.eye ?? at;
-      const eyeB = toBody([(eye[0] - at[0]) / aM, (eye[1] - at[1]) / aM, (eye[2] - at[2]) / aM]);
-      gl.uniform3f(u.uSunBody, sunB[0], sunB[1], sunB[2]);
-      gl.uniform3f(u.uEyeBody, eyeB[0], eyeB[1], eyeB[2]);
-    }
+    // The Sun and the eye in the body's frame (every variant: the atmosphere needs them), and the body's air.
+    bindAir(u, id, fs, at, aM, m, d);
     if (relief) {
       gl.uniform1f(u.uLunar, id === 'moon' ? 1 : 0);
       gl.uniform1i(u.uAuxSrc, 4);

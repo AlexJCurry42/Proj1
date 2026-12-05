@@ -12,6 +12,7 @@
 import { GIANT_LOOK, SATURN_HEXAGON } from '../bodies.js';
 import { VERTEX_HEAD, FRAGMENT_HEAD, FRAME_CHUNK, LATTICE_CHUNK, LOCAL_CHUNK } from './chunks.js';
 import { RELIEF_CHUNK } from './relief.js';
+import { ATMOSPHERE_CHUNK } from './atmosphere.js';
 
 export const BODY_VERTEX = `${VERTEX_HEAD}${FRAME_CHUNK}${LOCAL_CHUNK}
 in vec3 aPos;          // the unit sphere in the body's own frame (+X longitude 0, +Y 90 E, +Z its north)
@@ -236,12 +237,15 @@ uniform vec2 uRingRange;         // its inner and outer radius, units of a
 uniform float uGiant;    // 1 for a gas giant (Saturn): its own light (limb darkening, haze rim, soft terminator)
 uniform float uFill;     // 1: Saturn's illustrative stand-in where there is no map, or where the map has no data
 uniform float uPolarFlat; // (a / c)^2: planetocentric -> planetographic latitude
+uniform vec3 uShape;     // (1, 1, c / a), as the vertex shader's
+uniform vec3 uEyeBody;   // the eye, body frame, units of a (the atmosphere)
+uniform vec3 uSunBody;   // toward the Sun, body frame, unit (the atmosphere)
 in vec3 vBody;
 in vec3 vSurface;
 in vec3 vToEye;
 out vec4 outColour;
 const float PI = 3.14159265;
-${PICTURE_CHUNK}// Sunlight let through the rings to this point of the globe (1 where its ray toward the Sun misses them).
+${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}// Sunlight let through the rings to this point of the globe (1 where its ray toward the Sun misses them).
 float ringShadow() {
   vec3 s = transpose(uBodyRot) * uSunDir;
   float t = -vSurface.z / (abs(s.z) > 1e-5 ? s.z : 1e-5);
@@ -269,8 +273,11 @@ void main() {
     float w = uMapped > 0.5 ? 1.0 - smoothstep(0.015, 0.05, max(surface.r, max(surface.g, surface.b))) : 1.0;
     if (w > 0.0) surface = mix(surface, saturnStandIn(normalize(vSurface)), w);
   }
-  vec3 lit = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day);
+  // The air (shaders/atmosphere.js; uAtmOn 0 for a body without): the sunlight through it, then the haze.
+  vec3 inv = vec3(1.0, 1.0, 1.0 / uShape.z), pS = normalize(vSurface * inv);
+  vec3 lit = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day * atmSunlight(pS, uSunBody));
   if (uGiant > 0.5) lit = giantHaze(lit, mu, mu0, day);
+  lit = atmAerial(lit, pS, uEyeBody * inv, uSunBody);
   outColour = vec4(mix(lit, uTint, uGlow), 1.0);
 }
 `;
@@ -402,15 +409,16 @@ float seaGlint(float mu0, float mu, float nh, float vh) {
   return fr * g * d / (4.0 * m * GLINT_M2);
 }
 // The night lights and the glint added to the lit ground. x: the earthx texel (R lights coded, G water, B simulated);
-// n: the smooth spheroid's normal (the sea is flat at a tile's scale); realOnly 1: what the data flag simulated is left out.
-vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float realOnly) {
+// n: the smooth spheroid's normal (the sea is flat at a tile's scale); realOnly 1: what the data flag simulated is left out;
+// sunTint: the sunlight let through the air (atmSunlight; 1 without), on the glint as on the ground.
+vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float realOnly, vec3 sunTint) {
   float keep = 1.0 - realOnly * step(0.5 / 255.0, x.b);
   float rel = x.r * x.r * keep;
   float mu0 = dot(n, toSun);
   vec3 lights = mix(LIGHTS_WARM, LIGHTS_CORE, smoothstep(0.25, 1.0, rel)) * (1.0 - exp(-LIGHTS_GAIN * rel)) * nightLightsWeight(mu0);
   vec3 h = normalize(toSun + toEye);
   float glint = seaGlint(mu0, dot(n, toEye), dot(n, h), dot(toEye, h));
-  return lit + lights + x.g * keep * (1.0 - exp(-glint)) * GLINT_SUN;
+  return lit + lights + x.g * keep * (1.0 - exp(-glint)) * GLINT_SUN * sunTint;
 }
 `;
 
@@ -425,8 +433,10 @@ vec3 earthNightAndGlint(vec3 lit, vec3 x, vec3 n, vec3 toSun, vec3 toEye, float 
  *  - earthx (EARTHX_CHUNK): Earth's night lights and the Sun's glint on its water, added to the lit ground.
  * Each data channel X (Aux, Earthx) has the same uniforms: uXSrc / uXUnder (the arrays), uXWin / uXUnderWin
  * (bodytiles.js tileUvWindow at the channel's level), uXFade (0: nothing loaded) and uXUnderOn (0: nothing
- * under). A later shell (the atmosphere) or channel (clouds) is one more option here and one more name in
- * bodystream.js EXTRA_CHANNELS; every variant keeps `colour` in linear display units until the last line.
+ * under). Every variant carries the atmosphere (shaders/atmosphere.js, ATMOSPHERE_CHUNK), switched per body by
+ * uAtmOn: the sunlight through the air on the day term (and the glint), then the haze between the ground and the
+ * eye (atmAerial) last. Clouds (BODIES-PLAN 9) are one more channel here and one more name in bodystream.js
+ * EXTRA_CHANNELS, laid over the lit ground BEFORE atmAerial (the seam is marked in main()).
  * @param {{relief?: boolean, earthx?: boolean}} [opts]
  */
 export function tileFragment({ relief = false, earthx = false } = {}) {
@@ -452,16 +462,16 @@ uniform float uUnderPicture;    // 1: under is the body's small picture (or its 
 uniform sampler2D uMap;
 uniform float uMapped;
 uniform vec3 uTint;
-${bodyFrame ? `uniform vec3 uShape;            // (1, 1, c / a): the spheroid, as the vertex shader's
+uniform vec3 uShape;            // (1, 1, c / a): the spheroid, as the vertex shader's
 uniform vec3 uSunBody;          // toward the Sun, body frame, unit
 uniform vec3 uEyeBody;          // the eye, body frame, units of the equatorial radius, from the body's centre
-` : `uniform vec3 uSunDir;
+${bodyFrame ? '' : `uniform vec3 uSunDir;
 `}${relief ? `${extra('Aux', 'the aux tile')}uniform vec3 uFaceRight;        // the patch's cube face's right axis (bodytiles.js faceAxes(face).r), body frame
 uniform float uLunar;           // 1: the illustrative airless-body light (the Moon)
 ` : ''}${earthx ? `${extra('Earthx', 'the earthx tile')}uniform float uRealOnly;        // 1: "Real data only": lights and water the data flag simulated are left out
 ` : ''}out vec4 outColour;
 const float PI = 3.14159265;
-${PICTURE_CHUNK}
+${ATMOSPHERE_CHUNK}${PICTURE_CHUNK}
 ${relief ? RELIEF_CHUNK : ''}${earthx ? EARTHX_CHUNK : ''}
 vec3 tileColour(sampler2DArray t, vec4 w) {
   return texture(t, vec3(w.zw + w.y * vPQ, w.x)).rgb;
@@ -482,11 +492,16 @@ ${relief ? `  vec3 ntsUnder = uAuxUnderOn > 0.5 ? reliefNormalTS(tileColour(uAux
   float day = uLunar > 0.5 ? reliefLunarLight(nB, dS, uSunBody, toEye)
     : max(dot(nB, uSunBody), 0.0) * smoothstep(-RELIEF_TERMINATOR_SOFTNESS, RELIEF_TERMINATOR_SOFTNESS, dot(dS, uSunBody));
 ` : `  float day = max(dot(dS, uSunBody), 0.0);
-`}` : ''}  vec3 colour = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day);
+`}` : ''}  // The air: sphere space (z over c / a) makes the ground the unit sphere, where this point is the direction it was found from.
+  vec3 pS = normalize(vBody), inv = vec3(1.0, 1.0, 1.0 / uShape.z);
+  vec3 sunTint = atmSunlight(pS, uSunBody);
+  vec3 colour = surface * (${NIGHT_LIGHT.toFixed(3)} + (1.0 - ${NIGHT_LIGHT.toFixed(3)}) * day * sunTint);
 ${earthx ? `  vec3 xUnder = uEarthxUnderOn > 0.5 ? tileColour(uEarthxUnder, uEarthxUnderWin) : vec3(0.0);
   vec3 x = uEarthxFade > 0.0 ? mix(xUnder, tileColour(uEarthxSrc, uEarthxWin), uEarthxFade) : xUnder;
-  colour = earthNightAndGlint(colour, x, dS, uSunBody, toEye, uRealOnly);
-` : ''}  outColour = vec4(colour, 1.0);
+  colour = earthNightAndGlint(colour, x, dS, uSunBody, toEye, uRealOnly, sunTint);
+` : ''}  // (Clouds and their shadows, BODIES-PLAN 9, go here: over the lit ground, under the haze.)
+  colour = atmAerial(colour, pS, uEyeBody * inv, uSunBody);
+  outColour = vec4(colour, 1.0);
 }
 `;
 }

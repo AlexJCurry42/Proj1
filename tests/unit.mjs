@@ -6172,7 +6172,7 @@ await test('bodystream: the patch grid is 33 x 33 with a skirt round it; the til
   layer.prepare(fsAt(3e7));
   await settle();
   assert.deepEqual(asked, [], 'first open: no request');
-  assert.equal(layer.cardNote('earth'), null);
+  assert.equal(withoutAir(layer.cardNote('earth')), null);
   layer.prepare(fsAt(2 * R));
   await settle();
   assert.ok(px(2 * R) > BS.TILE_START_PX);
@@ -6180,7 +6180,7 @@ await test('bodystream: the patch grid is 33 x 33 with a skirt round it; the til
   layer.prepare(fsAt(2 * R));
   await settle();
   assert.ok(asked.some((u) => /^T\/earth\/color\/0\//.test(u)), 'then its tiles, coarse first');
-  assert.match(layer.cardNote('earth'), /^Surface: A test map \(2002\)\. Source picture 8 x 4 px\. Shown in tiles as you come closer, down to about 9\.9 km a texel\.$/);
+  assert.match(withoutAir(layer.cardNote('earth')), /^Surface: A test map \(2002\)\. Source picture 8 x 4 px\. Shown in tiles as you come closer, down to about 9\.9 km a texel\.$/);
   layer.opaque(fsAt(2 * R), { kind: 'opaque', depthOnly: true });
   assert.equal(layer.stats().drawn, 0);
   layer.dispose();
@@ -6267,7 +6267,7 @@ await test('meta.json tiles: only the bodies meta.json names are streamed, from 
   let { layer, got } = make();
   await frames(layer);
   assert.deepEqual(got, [], 'meta.json names no tiles: no request, no 404, at 2 R from Earth');
-  assert.equal(layer.cardNote('earth'), null);
+  assert.equal(withoutAir(layer.cardNote('earth')), null);
   assert.equal(layer.stats().tiles.frame.patches, 0, 'Earth stays its picture');
   layer.dispose();
   ({ layer, got } = make());
@@ -6276,19 +6276,19 @@ await test('meta.json tiles: only the bodies meta.json names are streamed, from 
   assert.equal(got[0], `${src.url} ${entry.sha256}`, 'the index meta.json names, with its sha256');
   assert.ok(got.slice(1).every((u) => u.startsWith('https://example.org/app/universe/tiles/earth/color/')), `then its tiles, beside it: ${got.slice(1, 3)}`);
   assert.ok(layer.stats().tiles.frame.patches > 0);
-  assert.match(layer.cardNote('earth'), / Map measured by Natural Earth\. Licence: test picture\.$/, 'the card credits the entry');
+  assert.match(withoutAir(layer.cardNote('earth')), / Map measured by Natural Earth\. Licence: test picture\.$/, 'the card credits the entry');
   assert.equal(layer.cardNote('moon'), null, 'the Moon is not named');
   layer.dispose();
   // A map meta.json calls simulated: said on the card, credited to nobody's measurement, not drawn under "Real data only".
   ({ layer, got } = make());
   layer.setTileSources([{ ...src, simulated: true }]);
   await frames(layer);
-  assert.match(layer.cardNote('earth'), / This map is simulated, not measured; made by Natural Earth\. Licence: test picture\.$/);
+  assert.match(withoutAir(layer.cardNote('earth')), / This map is simulated, not measured; made by Natural Earth\. Licence: test picture\.$/);
   assert.doesNotMatch(layer.cardNote('earth'), /measured by|Parts of this map/);
   layer.setRealOnly(true);
   await frames(layer);
   assert.equal(layer.stats().tiles.frame.patches, 0, 'real data only: the simulated map is not drawn');
-  assert.equal(layer.cardNote('earth'), null);
+  assert.equal(withoutAir(layer.cardNote('earth')), null);
   layer.dispose();
   assert.match(tileCardNote({ source: { title: 'x' }, simulated: true, maxLevel: 0, entry: { simulated: false, license: 'CC0', credits: ['A', 'B'] } }, 1000),
     / Map measured by A and B\. Licence: CC0\. Parts of this map are simulated, not measured\.$/);
@@ -6778,6 +6778,198 @@ await test('universe/camera: the nearest approach follows the body in focus (1.1
     const px = sizePx(fs, byId.moon.radiusM, 1);
     assert.ok(px > TILE_START_PX, `the Moon is ${px.toFixed(0)} px in radius on ${vp.cssW}x${vp.cssH}`);
   }
+});
+
+// ------------------------------------------------------------- atmospheres (BODIES-PLAN item 8) ---
+
+/** A card note without its atmosphere sentence (the tests of the surface's own line, written before the air). @param {string | null} s */
+function withoutAir(s) {
+  const t = (s ?? '').replace(/ ?Atmosphere: .*?(?=( Night side)|$)/, '');
+  return t === '' ? null : t;
+}
+
+await test('atmosphere: Earth\'s Rayleigh scattering is worked out from air\'s refractive index (lambda^-4 with dispersion; the column 0.0973 at 550 nm); only Earth, Mars and Venus are drawn; Mars and Venus and Earth\'s haze are called illustrative', async () => {
+  const { ATMOSPHERES, rayleighAirPerKm } = await import('../js/universe/bodies.js');
+  const e = ATMOSPHERES.earth;
+  // Close to the textbook sea-level values (Bucholtz 1995: about 0.0116 per km at 550 nm).
+  assert.ok(Math.abs(rayleighAirPerKm(0.55) - 0.01148) < 2e-4, `${rayleighAirPerKm(0.55)}`);
+  const k = Math.log(e.rayleighPerKm[2] / e.rayleighPerKm[1]) / Math.log(550 / 440);
+  assert.ok(k > 4.0 && k < 4.2, `lambda^-${k}`);
+  assert.ok(e.rayleighPerKm[0] < e.rayleighPerKm[1] && e.rayleighPerKm[1] < e.rayleighPerKm[2], 'blue scatters most');
+  const column = e.rayleighPerKm[1] * e.rayleighHKm;
+  assert.ok(Math.abs(column - 0.0973) < 0.005, `the column's optical depth at 550 nm: ${column}`);
+  assert.deepEqual(Object.entries(ATMOSPHERES).filter(([, p]) => p.on).map(([id]) => id), ['earth', 'mars', 'venus']);
+  assert.ok(!e.illustrative && /illustrative/.test(e.basis) && ATMOSPHERES.mars.illustrative && ATMOSPHERES.venus.illustrative);
+  for (const p of Object.values(ATMOSPHERES)) {
+    assert.ok(p.mieExtPerKm.every((x, i) => x >= p.mieScaPerKm[i]), 'extinction holds scattering');
+    assert.equal(p.rayleighPerKm.length, 3);
+  }
+});
+
+await test('atmosphere: the transmittance LUT: let through straight down as the column says, nothing below the horizon (the planet\'s shadow), more higher up; read back as the shader reads it; half floats exact for simple values', async () => {
+  const A = await import('../js/universe/atmosphere.js');
+  const { ATMOSPHERES } = await import('../js/universe/bodies.js');
+  const u = A.atmosphereUnits(ATMOSPHERES.earth, 6378.1366);
+  const down = A.transmittance(u, 0, 1);
+  // Rayleigh + haze + ozone columns, straight down.
+  const want = [0, 1, 2].map((c) => Math.exp(-(u.ray[c] * u.hR + u.mieExt[c] * u.hM + u.abs[c] * u.absHalf)));
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(down[c] - want[c]) < 0.01, `channel ${c}: ${down[c]} against ${want[c]}`);
+  assert.ok(down[2] < down[1] && down[1] < down[0], `blue is let through least: ${down}`);
+  assert.deepEqual(A.transmittance(u, 0, -0.01), [0, 0, 0], 'below the horizon at the ground: the planet');
+  assert.ok(A.transmittance(u, 0.003, -0.01)[0] > 0, 'from 19 km up, a little below the horizontal still clears it');
+  assert.ok(A.transmittance(u, 0.002, 0)[2] > A.transmittance(u, 0, 0)[2], 'higher up, more is let through');
+  const lut = A.transmittanceLut(u);
+  assert.equal(lut.length, A.LUT_W * A.LUT_H * 4);
+  for (const [h, mu] of [[0, 1], [0.001, 0.3], [0.004, 0.05], [0.0005, 0.6]]) {
+    const t = A.transmittance(u, h, mu), r = A.lutRead(lut, u, h, mu);
+    for (let c = 0; c < 3; c++) assert.ok(Math.abs(t[c] - r[c]) < 0.02, `LUT at h ${h}, mu ${mu}: ${r} against ${t}`);
+  }
+  assert.deepEqual([...A.toHalf(new Float32Array([1, 0.5, 0, 2, -1]))], [0x3c00, 0x3800, 0, 0x4000, 0xbc00]);
+  // A grazing ray's optical depth: blue thick, red thinner.
+  assert.ok(u.tau0[2] > 5 && u.tau0[0] < 3 && u.tau0.every((t, c) => t >= u.tau0R[c] + u.tau0M[c] - 1e-9), `${u.tau0}`);
+});
+
+await test('atmosphere: single scattering (the JS twin of the shader\'s march): the rim is blue above the sunlit limb, redder low down at the terminator, dark on the night side; the analytic rim keeps its light whatever a pixel spans', async () => {
+  const A = await import('../js/universe/atmosphere.js');
+  const { ATMOSPHERES } = await import('../js/universe/bodies.js');
+  const u = A.atmosphereUnits(ATMOSPHERES.earth, 6378.1366);
+  const lut = A.transmittanceLut(u);
+  const rim = (hKm, sun) => {
+    const h = hKm / 6378.1366, R = 1 + u.top, L = Math.sqrt(R * R - (1 + h) ** 2);
+    return A.march(u, lut, [0, 1 + h, 0], [-1, 0, 0], -L, L, sun, 16).light;
+  };
+  const noon = [0, 1, 0], term = [0, 0, 1], night = [0, -1, 0];
+  const n20 = rim(20, noon);
+  assert.ok(n20[2] > n20[1] && n20[1] > n20[0], `blue above the sunlit limb: ${n20}`);
+  const low = (sun) => [2, 5, 8].map((h) => rim(h, sun)).reduce((a, x) => a.map((v, i) => v + x[i]), [0, 0, 0]);
+  const ln = low(noon), lt = low(term);
+  assert.ok(lt[0] / lt[2] > ln[0] / ln[2] + 0.2, `redder low down at the terminator: ${lt[0] / lt[2]} against ${ln[0] / ln[2]}`);
+  assert.ok(ln[1] > lt[1], 'brighter toward the Sun');
+  assert.deepEqual(rim(10, night), [0, 0, 0], 'the night side\'s limb: no light');
+  // Past the terminator, high air is still lit (the twilight arc): the Sun 4 degrees below the tangent point's horizon.
+  const a = -4 * Math.PI / 180;
+  assert.ok(rim(30, [0, Math.sin(a), Math.cos(a)])[0] > 0, 'the twilight arc');
+  // The march converges: 16 steps against 64.
+  const r64 = (() => { const h = 10 / 6378.1366, R = 1 + u.top, L = Math.sqrt(R * R - (1 + h) ** 2); return A.march(u, lut, [0, 1 + h, 0], [-1, 0, 0], -L, L, noon, 64).light; })();
+  const r16 = rim(10, noon);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(r16[c] - r64[c]) < 0.08 * r64[c], `16 steps against 64: ${r16} against ${r64}`);
+  // Ein: the series and the rational form meet at 1; Ein against a numeric integral.
+  assert.ok(Math.abs(A.ein(1 - 1e-9) - A.ein(1)) < 1e-4);
+  for (const z of [0.3, 2, 9]) {
+    let s = 0; const n = 20000;
+    for (let i = 0; i < n; i++) { const t = (i + 0.5) / n * z; s += (1 - Math.exp(-t)) / t * z / n; }
+    assert.ok(Math.abs(A.ein(z) - s) < 1e-4, `Ein(${z}) ${A.ein(z)} against ${s}`);
+  }
+  // The analytic rim, summed over the pixels across the limb, keeps the same light whatever a pixel spans (no bloat, no loss).
+  const total = (p) => { let s = 0; for (let hc = -3 * p + p / 7; hc < u.top + 3 * p; hc += p) s += A.rimAnalytic(u, lut, hc, p, 1, 0)[1] * p; return s; };
+  const ref = total(0.0005);
+  for (const p of [0.002, 0.01, 0.05, 0.3]) assert.ok(Math.abs(total(p) - ref) < 0.03 * ref, `pixel ${p}: ${total(p)} against ${ref}`);
+  // Close up, it is the profile itself: as bright as the march to within the illustrative model's spread.
+  const an = A.rimAnalytic(u, lut, 15 / 6378.1366, 1e-6, 1, 0), mr = rim(15, noon);
+  assert.ok(an[1] > 0.5 * mr[1] && an[1] < 2 * mr[1], `analytic ${an} against marched ${mr}`);
+});
+
+await test('atmosphere: the ground\'s haze keeps the map where the eye looks straight down and thickens toward the limb; the governor halves the steps, then drops the haze (never the rim); the rim turns analytic below 48 px; the card calls it computed lighting', async () => {
+  const A = await import('../js/universe/atmosphere.js');
+  const { BUDGETS, TIERS } = await import('../js/universe/tiers.js');
+  const tDown = [0.95, 0.88, 0.78];
+  const g = [0.1, 0.2, 0.3];
+  assert.deepEqual(A.groundHaze(g, { light: [0.05, 0.06, 0.1], trans: tDown }, tDown), g, 'straight down: the map as it is');
+  const slant = A.groundHaze(g, { light: [0.1, 0.15, 0.3], trans: [0.5, 0.3, 0.1] }, tDown);
+  assert.ok(slant[2] > g[2] && slant[0] < g[0] + 0.1, `toward the limb: dimmer ground, more blue haze: ${slant}`);
+  const grazing = A.groundHaze(g, { light: [0.2, 0.3, 0.4], trans: [0, 0, 0] }, tDown);
+  assert.deepEqual(grazing, [0.2, 0.3, 0.4], 'at the limb: the haze alone');
+  assert.deepEqual(TIERS.map((t) => BUDGETS[t].atmosphereSteps), [8, 12, 16]);
+  assert.deepEqual(A.atmosphereLevel('desktop', 1), { steps: 16, haze: true });
+  assert.deepEqual(A.atmosphereLevel('phone', 1), { steps: 8, haze: true });
+  assert.deepEqual(A.atmosphereLevel('desktop', 1.15), { steps: 8, haze: true });
+  assert.deepEqual(A.atmosphereLevel('phone', 1.4), { steps: 4, haze: false });
+  assert.deepEqual([A.analyticShare(100), A.analyticShare(72), A.analyticShare(60), A.analyticShare(48), A.analyticShare(3)], [0, 0, 0.5, 1, 1]);
+  assert.equal(A.atmosphereCardNote('earth', { hazeDropped: false, realOnly: false }),
+    'Atmosphere: computed lighting (single scattering of sunlight), not data: the scattering by air is worked out from its standard refractive index (physics); the haze and the ozone layer are a typical clear day, illustrative.');
+  assert.match(A.atmosphereCardNote('mars', { hazeDropped: false, realOnly: false }), /^Atmosphere: computed lighting .*chosen by eye \(illustrative: not measured\)\.$/);
+  assert.match(A.atmosphereCardNote('earth', { hazeDropped: true, realOnly: true }), / Kept under Real data only: it is lighting, not data\. The haze on the ground is set aside for now to keep the frame rate \(the rim stays/);
+  assert.equal(A.atmosphereCardNote('moon', { hazeDropped: false, realOnly: false }), null);
+  assert.equal(A.atmosphereCardNote('saturn', { hazeDropped: false, realOnly: false }), null, 'the giants\' hazes are listed, not drawn');
+  A.setAtmospheresEnabled(false);
+  assert.equal(A.atmosphereOf('earth'), null, 'the debug lever turns every atmosphere off');
+  A.setAtmospheresEnabled(true);
+  assert.ok(A.atmosphereOf('earth'));
+});
+
+await test('atmosphere: the layer gives Earth\'s globe its air (LUT on unit 8, Sun and eye in the body frame), not the Moon\'s; draws the rim in the blended pass (sky added, limb MAX close up; one coverage draw far away); the card says it; every globe program carries the seam for clouds', async () => {
+  const { createBodiesLayer } = await import('../js/universe/layers/bodies.js');
+  const SH = await import('../js/universe/shaders/bodies.js');
+  const AS = await import('../js/universe/shaders/atmosphere.js');
+  const A = await import('../js/universe/atmosphere.js');
+  const noop = () => {};
+  /** @type {Record<string, any>} */ let set = {};
+  /** @type {any[]} */ let draws = [];
+  let current = '', equation = 'add';
+  const gl = new Proxy({}, { get: (t, k) => (k === 'MAX' ? 'max' : k === 'FUNC_ADD' ? 'add' : typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : k === 'isContextLost' ? () => false
+    : k === 'useProgram' ? (h) => { current = h.name; } : k === 'blendEquation' ? (e) => { equation = e; }
+      : k === 'drawElements' ? () => draws.push({ program: current, atmOn: set[`${current}.uAtmOn`]?.[0], limb: set[`${current}.uLimbMode`]?.[0], equation, lut: set[`${current}.uAtmLut`]?.[0] })
+        : /^uniform/.test(String(k)) ? (loc, ...v) => { if (loc) set[loc] = v.length === 1 && ArrayLike(v[0]) ? [...v[0]] : v; } : noop) });
+  function ArrayLike(x) { return x && typeof x === 'object' && typeof x.length === 'number'; }
+  const renderer = /** @type {any} */ ({ gl, vertexArray: () => ({}), buffer: () => ({}), free: noop, texture: () => ({}), bindFrame: noop, bindLocal: noop,
+    program: (vs, fs) => {
+      const name = fs === SH.BODY_FRAGMENT ? 'body' : fs === AS.ATMOSPHERE_SHELL_FRAGMENT ? 'shell' : 'other';
+      return { handle: { name }, attributes: {}, uniforms: new Proxy({}, { get: (t, k) => `${name}.${String(k)}` }) };
+    } });
+  const R = 6378137;
+  const layer = /** @type {any} */ (createBodiesLayer({ tiles: { tier: 'desktop', gpu: fakeGpu(), fetchJson: async () => ({}), fetchImage: async () => ({}) } }));
+  layer.init(renderer);
+  layer.setState({ positionsM: { sun: [0, 1.5e11, 0], earth: [0, 0, 0], moon: [0, 0, 3.8e8] }, orbitsAu: {} });
+  const frame = (dist) => {
+    const FS = { eye: [dist, 0, 0], d: dist, forward: [-1, 0, 0], fy: 1 / Math.tan(0.35), cssW: 1000, cssH: 1000, dpr: 1, origins: { heliocentre: [0, 0, 0] } };
+    layer.prepare(FS);
+    set = {}; draws = [];
+    layer.opaque(FS, { kind: 'opaque', depthOnly: false });
+    const opaque = draws;
+    draws = [];
+    layer.lines(FS, { kind: 'lines' });
+    return { opaque, lines: draws };
+  };
+  // Earth about 150 px in radius (the far globe, BODY_FRAGMENT); the Moon in view too.
+  let f = frame(R * 18);
+  const earthDraw = f.opaque.filter((d) => d.program === 'body' && d.atmOn === 1);
+  assert.equal(earthDraw.length, 1, `one globe with air: ${JSON.stringify(f.opaque)}`);
+  assert.ok(f.opaque.some((d) => d.program === 'body' && d.atmOn === 0), 'bodies without air: uAtmOn 0');
+  assert.equal(earthDraw[0].lut, 8);
+  assert.deepEqual(set['body.uSunBody'].map((v) => Math.round(v * 100) / 100 + 0), [0, 1, 0], 'the Sun in the body frame');
+  const st = layer.stats().atmosphere;
+  assert.deepEqual(st.luts, ['earth'], 'a LUT is made for Earth only (the Moon has none; Mars and Venus were not in view)');
+  assert.equal(st.rims.length, 1);
+  assert.ok(st.rims[0].id === 'earth' && st.rims[0].analytic === 0 && st.steps === 16 && st.haze);
+  assert.deepEqual(f.lines.map((d) => [d.program, d.limb, d.equation]), [['shell', 1, 'add'], ['shell', 2, 'max']], 'close: the sky\'s pixels added, the limb\'s MAX');
+  assert.ok(layer.stats().bytes >= A.LUT_W * A.LUT_H * 8);
+  // Far (about 5 px): one draw, coverage.
+  f = frame(R * 550);
+  assert.deepEqual(f.lines.map((d) => [d.program, d.limb, d.equation]), [['shell', 0, 'add']]);
+  assert.equal(layer.stats().atmosphere.rims[0].analytic, 1);
+  // Too small: no rim.
+  f = frame(R * 1e5);
+  assert.equal(f.lines.length, 0);
+  // The card: the air, said to be computed lighting; kept under Real data only; the haze set aside under pressure.
+  assert.match(layer.cardNote('earth'), /^Atmosphere: computed lighting \(single scattering of sunlight\), not data: /);
+  layer.setRealOnly(true);
+  assert.match(layer.cardNote('earth'), /Kept under Real data only: it is lighting, not data\./);
+  layer.setGovernorScale(1.4);
+  assert.match(layer.cardNote('earth'), /The haze on the ground is set aside/);
+  f = frame(R * 18);
+  assert.equal(set['body.uAtmHaze'][0], 0, 'the ground haze dropped');
+  assert.deepEqual(f.lines.map((d) => d.program), ['shell', 'shell'], 'the rim stays');
+  assert.equal(layer.cardNote('moon'), null);
+  assert.match(layer.cardNote('mars'), /illustrative: not measured/);
+  layer.dispose();
+  // Every globe program carries the air, the glint goes through it, and the clouds' seam is marked before the haze.
+  for (const src of [SH.TILE_FRAGMENT, SH.TILE_RELIEF_FRAGMENT, SH.TILE_EARTHX_FRAGMENT, SH.tileFragment({ relief: true, earthx: true })]) {
+    assert.ok(/atmSunlight\(pS, uSunBody\)/.test(src) && /colour = atmAerial\(colour, pS, uEyeBody \* inv, uSunBody\);/.test(src));
+    assert.ok(src.indexOf('Clouds and their shadows') < src.indexOf('colour = atmAerial('), 'the seam is before the haze');
+  }
+  assert.match(SH.TILE_EARTHX_FRAGMENT, /GLINT_SUN \* sunTint/);
+  assert.ok(/lit = atmAerial\(lit, pS, uEyeBody \* inv, uSunBody\);/.test(SH.BODY_FRAGMENT));
+  assert.ok(AS.ATMOSPHERE_CHUNK.includes(`(x * ${A.LUT_W - 1}.0 + 0.5) / ${A.LUT_W}.0`));
 });
 
 // ------------------------------------------------------------- summary ---

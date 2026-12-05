@@ -8377,6 +8377,226 @@ await scenario('universe map: the camera comes close to every body: 1.15 of its 
   }
 });
 
+// Earth's atmosphere (BODIES-PLAN item 8; js/universe/atmosphere.js): computed lighting, single scattering, not
+// data. Read from the drawing buffer (universeReadPixels), with the air switched off and on (atmosphere.js
+// setAtmospheresEnabled, a debug lever) on the same view. The Earth tile fixture (made-up colours and lights).
+// ATMO_SHOTS=<dir> writes the pictures (whole Earth by day, a crescent, the limb close up, a far Earth; each with
+// and without the air) as PNGs.
+await scenario('universe map: Earth\'s atmosphere: a blue rim outside the solid limb, brighter toward the Sun, redder at the terminator, dark on the night side; the ground hazed toward the limb, nearly unchanged at the disc\'s centre; a far Earth\'s rim neither flickers nor grows', async () => {
+  const DATE = '2025-03-20T18:00:00Z', R = 6378137, RP = 6356752;
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  const entry = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles.json'), 'utf8')).tiles[0];
+  const W = 1000, H = 1000;
+  const { ctx, page } = await newPage(browser, baseURL, { hash: '?universe=1', viewport: { width: W, height: H }, deviceScaleFactor: 1,
+    beforeGoto: async (c) => {
+      await routeUniverseFixture(c);
+      const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+      meta.tiles = [entry];
+      const metaBody = JSON.stringify(meta);
+      await c.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+      await c.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+        const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+        const type = rel.endsWith('.json') ? 'application/json' : rel.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        try { await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: type }); } catch { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+      });
+    } });
+  const shots = process.env.ATMO_SHOTS;
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  const shoot = async (name, img) => {
+    if (!shots) return;
+    await mkdir(shots, { recursive: true });
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    const raw = Buffer.alloc((img.w * 4 + 1) * img.h);
+    for (let y = 0; y < img.h; y++) img.data.copy(raw, y * (img.w * 4 + 1) + 1, y * img.w * 4, (y + 1) * img.w * 4);
+    for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) raw[y * (img.w * 4 + 1) + 1 + x * 4 + 3] = 255;
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+    await (await import('node:fs/promises')).writeFile(path.join(shots, `atmosphere-${name}-${ENGINE}.png`), png);
+  };
+  // The mean colour of the 3 x 3 pixels round a point (bilinear-free: rounded centre).
+  const rgb = (img, x, y) => {
+    const s = [0, 0, 0];
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const q = ((Math.round(y) + j) * img.w + Math.round(x) + i) * 4;
+      for (let c = 0; c < 3; c++) s[c] += img.data[q + c] / 9;
+    }
+    return s;
+  };
+  const px1 = (img, x, y) => { const q = (Math.floor(y) * img.w + Math.floor(x)) * 4; return [img.data[q], img.data[q + 1], img.data[q + 2]]; };
+  const lumOf = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const fmt = (c) => c.map((x) => x.toFixed(0)).join(',');
+  const air = (on) => page.evaluate(async (o) => (await import('./js/universe/atmosphere.js')).setAtmospheresEnabled(o), on);
+  try {
+    await cosmosOn(page);
+    await page.evaluate(() => document.querySelector('#cosmos-legend .legend-close')?.click());
+    const debug = () => page.evaluate(async () => (await import('./js/universe/mode.js')).universeDebug());
+    await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(t)), DATE);
+    const g = await page.evaluate(async (t) => {
+      const ss = (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t));
+      return { earth: ss.positionsM.earth, sun: ss.positionsM.sun };
+    }, DATE);
+    const norm = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const add = (a, b, k = 1) => a.map((x, i) => x + k * b[i]);
+    const sunDir = norm(g.sun.map((s, i) => s - g.earth[i]));
+    const north = [0, 0, 1];
+    // The eye's direction from Earth: the Sun's turned by `deg` about the polar axis (the equinox Sun is in the equator's plane).
+    const side = norm(cross(north, sunDir));
+    const eyeAt = (deg) => { const a = deg * Math.PI / 180; return norm(add(sunDir.map((x) => x * Math.cos(a)), side, Math.sin(a))); };
+    let eye = null;
+    const set = async (eyeDir, dist, focus = g.earth) => {
+      await page.evaluate(async (v) => (await import('./js/universe/mode.js')).universeSetView(v),
+        { focus, logD: Math.log10(dist), yaw: Math.atan2(eyeDir[1], eyeDir[0]), pitch: Math.asin(eyeDir[2]) });
+      eye = add(focus, eyeDir, dist);
+      await page.waitForTimeout(250);
+    };
+    const project = (p) => page.evaluate(async (q) => (await import('./js/universe/mode.js')).universeProject(q), p);
+    const read = async () => {
+      const r = await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels(null));
+      return { w: r.w, h: r.h, data: Buffer.from(r.data, 'base64') };
+    };
+    const both = async () => { await air(false); const off = await read(); await air(true); const on = await read(); return { on, off }; };
+    // Where on screen a ray from the eye grazes Earth at height hKm, on the limb toward world direction s
+    // (the spheroid's local radius at that latitude: the shell is drawn oblate).
+    const rimAt = async (s, hKm) => {
+      const e = eye.map((x, i) => x - g.earth[i]), D = Math.hypot(...e), eh = e.map((x) => x / D);
+      const sp = norm(add(s, eh, -dot(s, eh)));
+      // The grazing point's own latitude sets the local radius: found by a few rounds.
+      let rho = R + hKm * 1000, pt = null;
+      for (let k = 0; k < 4; k++) {
+        const cb = rho / D, sb = Math.sqrt(1 - cb * cb);
+        pt = eh.map((x, i) => cb * x + sb * sp[i]);
+        rho = R - (R - RP) * pt[2] ** 2 + hKm * 1000;
+      }
+      return project(g.earth.map((x, i) => x + rho * pt[i]));
+    };
+    const tiles = async () => (await debug()).layers.bodies.tiles;
+    const settled = async () => {
+      for (let i = 0; i < 200; i++) {
+        await page.evaluate(async () => (await import('./js/universe/mode.js')).universeReadPixels({ x: 0, y: 0, width: 2, height: 2 }));
+        const t = await tiles();
+        if (t && t.inFlight === 0 && t.frame.fading === 0 && t.frame.patches > 0 && t.frame.own + t.frame.ancestor === t.frame.patches) return t;
+        await page.waitForTimeout(100);
+      }
+      return tiles();
+    };
+
+    // 1. The whole Earth by day (the Sun 35 degrees behind the eye), 4 radii away (about 360 px in radius): the tiled globe.
+    let dayEye = eyeAt(35);
+    await set(dayEye, R * 4);
+    await settled();
+    let { on, off } = await both();
+    await shoot('day-with', on); await shoot('day-without', off);
+    const st = (await debug()).layers.bodies.atmosphere;
+    console.log(`      atmosphere stats: ${JSON.stringify(st)}`);
+    assert(st.rims.some((r) => r.id === 'earth' && r.analytic === 0) && st.luts.includes('earth') && st.steps >= 8 && st.haze, `the rim is marched close up: ${JSON.stringify(st)}`);
+    const C = await project(g.earth);
+    const centreOn = rgb(on, C.x, C.y), centreOff = rgb(off, C.x, C.y);
+    // A point on the day side half way to the limb (toward the Sun), and one near the limb.
+    const sunPerp = norm(add(sunDir, dayEye, -dot(sunDir, dayEye)));
+    // (frac: the share of the angle from the disc's centre to the visible limb, which the eye at 4 R sees at acos(1 / 4).)
+    const toward = async (frac) => { const t = frac * Math.acos(1 / 4); return project(g.earth.map((x, i) => x + R * (Math.cos(t) * dayEye[i] + Math.sin(t) * sunPerp[i]))); };
+    const mid = await toward(0.3), near = await toward(0.97);
+    const midOn = rgb(on, mid.x, mid.y), midOff = rgb(off, mid.x, mid.y), nearOn = rgb(on, near.x, near.y), nearOff = rgb(off, near.x, near.y);
+    console.log(`      day side: centre ${fmt(centreOn)} (without ${fmt(centreOff)}), a third of the way ${fmt(midOn)} (${fmt(midOff)}), near the limb ${fmt(nearOn)} (${fmt(nearOff)})`);
+    assert(Math.abs(lumOf(centreOn) - lumOf(centreOff)) < 0.15 * lumOf(centreOff) + 4, `the disc's centre changes little: ${fmt(centreOn)} against ${fmt(centreOff)}`);
+    assert(Math.abs(lumOf(midOn) - lumOf(midOff)) < 0.2 * lumOf(midOff) + 4, `the day side away from the limb changes little: ${fmt(midOn)} against ${fmt(midOff)}`);
+    const blueShare = (c) => c[2] / Math.max(1, c[0] + c[1] + c[2]);
+    const hazeNear = lumOf(nearOn) - lumOf(nearOff), hazeMid = lumOf(midOn) - lumOf(midOff);
+    assert(hazeNear > 8 && hazeNear > 3 * Math.abs(hazeMid), `the haze thickens toward the limb: ${hazeNear} near it against ${hazeMid} a third of the way`);
+    assert(nearOn[2] > nearOn[0] + 10, `and it is blue: ${fmt(nearOn)}`);
+    // The rim beyond the limb, toward the Sun: 10 to 30 km up.
+    const rims = [];
+    for (const h of [10, 20, 30]) { const p = await rimAt(sunPerp, h); rims.push({ h, p, on: rgb(on, p.x, p.y), off: rgb(off, p.x, p.y) }); }
+    console.log(`      rim toward the Sun: ${rims.map((r) => `${r.h} km ${fmt(r.on)} (without ${fmt(r.off)})`).join('; ')}`);
+    const rim20 = rims[1];
+    assert(lumOf(rim20.on) > lumOf(rim20.off) + 12, `the rim lies outside the solid limb: ${fmt(rim20.on)} against ${fmt(rim20.off)}`);
+    assert(blueShare(rim20.on) > blueShare(midOn) + 0.05 && rim20.on[2] > rim20.on[0], `the rim is bluer than the ground: ${fmt(rim20.on)} against ${fmt(midOn)}`);
+    const out = await rimAt(sunPerp, 150);
+    assert(lumOf(rgb(on, out.x, out.y)) < lumOf(rgb(off, out.x, out.y)) + 3, 'nothing 150 km up: the shell ends with the air');
+
+    // 2. The limb close up, at the closest approach (7,330 km from the focus, a point on the limb): the half-lit
+    //    Earth seen side on, the Sun 90 degrees from the eye. The sunward (noon) limb, the terminator limbs, the night limb.
+    const halfEye = eyeAt(90);
+    const closeAt = async (s, name) => {
+      const sp = norm(add(s, halfEye, -dot(s, halfEye)));
+      await set(halfEye, 7.4e6, g.earth.map((x, i) => x + R * sp[i]));
+      await settled();
+      const img = await both();
+      if (name) { await shoot(`${name}-with`, img.on); await shoot(`${name}-without`, img.off); }
+      const at = [];
+      // One pixel each (about 3.7 km at this distance): the rim is a few tens of pixels across.
+      for (const h of [2, 6, 10, 14, 18, 24, 30]) { const p = await rimAt(s, h); at.push({ h, on: px1(img.on, p.x, p.y), off: px1(img.off, p.x, p.y) }); }
+      return at;
+    };
+    const noon = await closeAt(sunDir, 'limb-close');
+    const nightRim = await closeAt(sunDir.map((x) => -x));
+    const term = await closeAt(north);
+    const sum = (list, f) => list.reduce((a, r) => a + f(r), 0);
+    const L = (list) => sum(list, (r) => lumOf(r.on) - lumOf(r.off)) / list.length;
+    // The rim's own colour: what the air adds to the sky behind it, low down (the lowest three heights).
+    const redness = (list) => sum(list.slice(0, 3), (r) => r.on[0] - r.off[0]) / Math.max(1, sum(list.slice(0, 3), (r) => r.on[2] - r.off[2]));
+    console.log(`      close up: noon rim ${noon.map((r) => `${r.h}:${fmt(r.on)}`).join(' ')}`);
+    console.log(`      close up: terminator rim ${term.map((r) => `${r.h}:${fmt(r.on)}`).join(' ')}`);
+    console.log(`      close up: night rim ${nightRim.map((r) => `${r.h}:${fmt(r.on)}/${fmt(r.off)}`).join(' ')}`);
+    console.log(`      brightness above the sky: noon ${L(noon).toFixed(1)}, terminator ${L(term).toFixed(1)}, night ${L(nightRim).toFixed(1)}; red/blue low down: noon ${redness(noon).toFixed(2)}, terminator ${redness(term).toFixed(2)}`);
+    assert(L(noon) > 25, `the sunward rim is bright: ${L(noon)}`);
+    assert(L(noon) > L(term) + 5 && L(noon) > L(nightRim) + 20, `brighter toward the Sun: noon ${L(noon)}, terminator ${L(term)}, night ${L(nightRim)}`);
+    assert(Math.abs(L(nightRim)) < 3, `the night-side limb is dark: ${L(nightRim)}`);
+    assert(redness(term) > redness(noon) + 0.1, `the terminator rim is redder than the noon rim: ${redness(term)} against ${redness(noon)}`);
+    assert(noon.every((r) => r.on[2] >= r.on[0] - 2) && noon[4].on[2] > noon[4].on[0] + 10, `the noon rim is blue: ${noon.map((r) => fmt(r.on)).join(' ')}`);
+
+    // 3. A crescent (the Sun 135 degrees from the eye): a picture, and the twilight arc past the terminator.
+    await set(eyeAt(135), R * 4);
+    await settled();
+    ({ on, off } = await both());
+    await shoot('crescent-with', on); await shoot('crescent-without', off);
+
+    // 4. A far Earth: about 3 and 20 px in radius, moved across the screen by thirds of a pixel. In linear light (the
+    //    display values decoded, where light adds up), the whole dot's light varies no more with the air than without
+    //    it (no flicker), the air adds light on and round the disc, and nothing more than a few pixels out (no bloat).
+    for (const rPx of [3, 20]) {
+      const farEye = eyeAt(70);
+      const dist = R / Math.tan(rPx / (H / 2) * Math.tan(20 * Math.PI / 180));
+      // The focus moved beside Earth, across the view: Earth moves on the screen.
+      const across = norm(add(side, farEye, -dot(side, farEye))), pixelM = dist * Math.tan(20 * Math.PI / 180) / (H / 2);
+      const lin = (v) => 1000 * (v / 255) ** 2.2;
+      const sumLin = (data, q) => lin(data[q]) + lin(data[q + 1]) + lin(data[q + 2]);
+      const centres = [], ons = [], offs = [];
+      let wide = 0;
+      for (let k = 0; k < 4; k++) {
+        await set(farEye, dist, add(g.earth, across, (k / 3 + 0.1) * pixelM));
+        const img = await both();
+        if (k === 0) { await shoot(`far${rPx}-with`, img.on); await shoot(`far${rPx}-without`, img.off); }
+        const c = await project(g.earth);
+        centres.push(c.x);
+        const r = (await debug()).earth.r;
+        let on = 0, off = 0, beyond = 0;
+        for (let y = Math.floor(c.y - r - 14); y <= c.y + r + 14; y++) for (let x = Math.floor(c.x - r - 14); x <= c.x + r + 14; x++) {
+          const q = (y * img.on.w + x) * 4, dd = Math.hypot(x + 0.5 - c.x, y + 0.5 - c.y);
+          if (dd < r + 4) { on += sumLin(img.on.data, q); off += sumLin(img.off.data, q); }
+          else if (dd >= r + 5) beyond += Math.abs(sumLin(img.on.data, q) - sumLin(img.off.data, q));
+        }
+        ons.push(on); offs.push(off);
+        wide = Math.max(wide, beyond);
+      }
+      const st2 = (await debug()).layers.bodies.atmosphere;
+      const spread = (list) => { const m = list.reduce((a, b) => a + b, 0) / list.length; return (Math.max(...list) - Math.min(...list)) / m; };
+      console.log(`      far Earth ${rPx} px at x ${centres.map((x) => x.toFixed(2)).join(', ')}: its light with the air ${ons.map((t) => t.toFixed(0)).join(', ')} ` +
+        `(spread ${spread(ons).toFixed(3)}), without ${offs.map((t) => t.toFixed(0)).join(', ')} (spread ${spread(offs).toFixed(3)}); added beyond 5 px ${wide.toFixed(1)}; ${JSON.stringify(st2.rims)}`);
+      assert(Math.abs(Math.abs(centres[3] - centres[0]) - 1) < 0.1, `Earth moved by a pixel in thirds: ${centres}`);
+      assert(ons.every((t, i) => t > offs[i]), `a far Earth keeps its air: ${ons} against ${offs}`);
+      assert(spread(ons) < spread(offs) + 0.05, `no flicker: the air adds no variation as Earth moves by fractions of a pixel: ${spread(ons)} against ${spread(offs)}`);
+      const added = ons.reduce((a, b, i) => a + b - offs[i], 0) / ons.length;
+      assert(wide < 0.02 * added + 1, `the rim does not grow beyond a few pixels: ${wide} against ${added}`);
+      if (rPx === 3) assert(st2.rims.some((x) => x.id === 'earth' && x.analytic === 1), 'a far rim is the analytic profile');
+    }
+    assert(page.__errors.length === 0, `page errors: ${page.__errors.join('; ')}`);
+  } finally { await air(true).catch(() => {}); await ctx.close(); }
+});
+
 // ---------------------------------------------------------------- done ---
 await browser.close();
 server.close();

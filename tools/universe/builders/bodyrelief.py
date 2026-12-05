@@ -60,7 +60,7 @@ ELEVATION: dict[str, dict] = {
         "image_url": PDS_LOLA_GDR + "img/ldem_64.img",       # TO VERIFY: path in the PDS directory (--probe)
         "label_url": PDS_LOLA_GDR + "img/ldem_64.lbl",       # TO VERIFY: the label may sit in a sibling folder
         "bytes": None,                                       # TO VERIFY ON A RUNNER (the probe prints it)
-        "sha1": None,                                        # TO VERIFY ON A RUNNER (--probe --hash)
+        "sha1": "28e92b7db17c0adc300d4cfa9ae53af1853a2334",  # read on runners (runs 47502096736, 47503730944)
         "max_source_bytes": 1_200_000_000,
         "license": None,   # TO VERIFY: the PDS Geosciences Node's terms for LRO data, read by a person
         "credit_id": "nasa_lro_lola",
@@ -84,6 +84,12 @@ CANDIDATES = {
             # USGS Astrogeology's LOLA DEM mosaic (GeoTIFF, about 118 m a pixel; very large; no reader written here).
             "https://planetarymaps.usgs.gov/mosaic/Lunar_LRO_LOLA_Global_LDEM_118m_Mar2014.tif",
         ],
+        # Pages that may state the terms of use of PDS data: the probe prints their sentences on copyright,
+        # public domain, restrictions and citation, for a person to read and pin ELEVATION's "license" from.
+        "terms_urls": ["https://pds.nasa.gov/datastandards/citing/",
+                       "https://pds-geosciences.wustl.edu/citations.html",
+                       "https://pds-geosciences.wustl.edu/missions/lro/lola.htm",
+                       "https://www.nasa.gov/nasa-brand-center/images-and-media/"],
         "commons_searches": ["LOLA Moon elevation", "Moon digital elevation model LOLA", "CGI Moon Kit ldem",
                              "Moon topography LRO LOLA equirectangular"],
     },
@@ -416,6 +422,17 @@ def probe(log=print, *, do_hash: bool = False) -> int:
                         f" Last-Modified {r.headers.get('Last-Modified')}")
             except Exception as err:  # noqa: BLE001
                 log(f"  [FAIL] {url}: {str(err)[:200]}")
+        for url in c.get("terms_urls", []):
+            try:
+                html = net.fetch(url, timeout=60.0, retries=1, max_bytes=3_000_000).decode("utf-8", "replace")
+                text = re.sub(r"\s+", " ", re.sub(r"<(script|style)\b.*?</\1>|<[^>]+>", " ", html, flags=re.S | re.I))
+                hits = [t.strip() for t in re.split(r"(?<=[.!?]) ", text)
+                        if re.search(r"copyright|public domain|restrict|free of|cite|citation|acknowledg", t, re.I)]
+                log(f"  [ ok ] terms {url}: {len(hits)} sentences")
+                for t in hits[:25]:
+                    log(f"      | {t[:400]}")
+            except Exception as err:  # noqa: BLE001
+                log(f"  [FAIL] terms {url}: {str(err)[:200]}")
         for words in c["commons_searches"]:
             try:
                 found = globes.commons({"action": "query", "list": "search", "srnamespace": "6", "srlimit": "8",

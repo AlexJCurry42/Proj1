@@ -29,22 +29,24 @@ export const TIERS = Object.freeze(['phone', 'tablet', 'desktop']);
  * @property {number} kernelCapPx       widest point kernel, CSS px
  * @property {number} hdrScale          light-target pixels per device pixel
  * @property {number} maxLabels         labels on screen at once
+ * @property {number} atmosphereSteps   samples of an atmosphere's single-scattering march along a view ray (atmosphere.js;
+ *                                      the governor halves them, then drops the ground haze, keeping the rim)
  */
 
 /** @type {Readonly<Record<string, Readonly<TierBudget>>>} */
 export const BUDGETS = Object.freeze({
   phone: Object.freeze({
     fraction: 0.10, realOnlyFraction: 0.10, detailTier: 0, galaxyPoints: 0.5e6, earthTexturePx: 2048, gpuCapBytes: 110 * MB,
-    pointsMoving: 1.2e6, pointsAtRest: 2.5e6, kernelCapPx: 6, hdrScale: 0.5, maxLabels: 12
+    pointsMoving: 1.2e6, pointsAtRest: 2.5e6, kernelCapPx: 6, hdrScale: 0.5, maxLabels: 12, atmosphereSteps: 8
   }),
   tablet: Object.freeze({
     fraction: 0.20, realOnlyFraction: 0.20, detailTier: 1, galaxyPoints: 1.2e6, earthTexturePx: 4096, gpuCapBytes: 220 * MB,
-    pointsMoving: 2e6, pointsAtRest: 5e6, kernelCapPx: 8, hdrScale: 0.5, maxLabels: 24
+    pointsMoving: 2e6, pointsAtRest: 5e6, kernelCapPx: 8, hdrScale: 0.5, maxLabels: 24, atmosphereSteps: 12
   }),
   desktop: Object.freeze({
     // At rest a desktop draws everything it holds: Infinity is "no cap".
     fraction: 0.40, realOnlyFraction: 1.0, detailTier: 1, galaxyPoints: 3e6, earthTexturePx: 4096, gpuCapBytes: 450 * MB,
-    pointsMoving: 4e6, pointsAtRest: Infinity, kernelCapPx: 8, hdrScale: 0.75, maxLabels: 24
+    pointsMoving: 4e6, pointsAtRest: Infinity, kernelCapPx: 8, hdrScale: 0.75, maxLabels: 24, atmosphereSteps: 16
   })
 });
 

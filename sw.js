@@ -56,7 +56,7 @@
 // kept, and the response goes through either way.
 
 // Bump together with js/version.js (shown in the About panel).
-const VERSION = 'dsa-shell-v155';
+const VERSION = 'dsa-shell-v156';
 // Runtime data, kept across deploys. Named under this app's own `dsa-`
 // prefix (sibling projects share the origin), and deliberately NOT under
 // `dsa-shell-`, which activation clears.
@@ -121,6 +121,8 @@ const SHELL = [
   'js/universe/bodystream.js',
   'js/universe/bodytiles.js',
   'js/universe/relief.js',
+  'js/universe/atmosphere.js',
+  'js/universe/shaders/atmosphere.js',
   'js/universe/chunks.js',
   'js/universe/data.js',
   'js/universe/decodepool.js',

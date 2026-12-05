@@ -159,6 +159,110 @@ export const GIANT_LOOK = deepFreeze({
 });
 
 /**
+ * Rayleigh scattering of standard dry air at sea level (15 C, 1013.25 hPa), per km, at a wavelength in micrometres:
+ * 8 pi^3 (n^2 - 1)^2 / (3 N lambda^4) times King's factor 1.048, n from Peck and Reeder (1972). See ATMOSPHERES.
+ * @param {number} um
+ */
+export function rayleighAirPerKm(um) {
+  const s2 = 1 / (um * um), n = 1 + (8060.51 + 2480990 / (132.274 - s2) + 17455.7 / (39.32957 - s2)) * 1e-8;
+  const N = 2.546899e25, lambdaM = um * 1e-6;
+  return 8 * Math.PI ** 3 * (n * n - 1) ** 2 / (3 * N * lambdaM ** 4) * 1.048 * 1000;
+}
+
+/**
+ * @typedef {Object} AtmosphereParams
+ * @property {boolean} on          drawn (js/universe/atmosphere.js); the others wait for their own item
+ * @property {boolean} illustrative  true: the numbers are chosen by eye, not checked against a source (the card says so)
+ * @property {string} basis        what the numbers rest on, for the card
+ * @property {number} topKm        height of the shell above the globe (a) where the air is taken to end
+ * @property {readonly number[]} rayleighPerKm   Rayleigh (molecular) scattering at the ground, per km, at 680, 550, 440 nm (R, G, B)
+ * @property {number} rayleighHKm  its scale height
+ * @property {readonly number[]} mieScaPerKm     haze / dust scattering at the ground, per km (R, G, B)
+ * @property {readonly number[]} mieExtPerKm     haze / dust extinction (scattering + absorption) at the ground, per km
+ * @property {number} mieHKm       its scale height
+ * @property {number} mieG         its asymmetry (Cornette-Shanks phase function; > 0 forward)
+ * @property {readonly number[]} absorbPerKm     an ozone-like absorbing layer's peak absorption, per km (R, G, B)
+ * @property {number} absorbCentreKm  ... its peak height (a tent profile)
+ * @property {number} absorbHalfWidthKm  ... and half width (zero at centre +- half width)
+ */
+
+/**
+ * Atmospheres (BODIES-PLAN item 8; drawn by js/universe/atmosphere.js as COMPUTED LIGHTING, single scattering, not
+ * data). Wavelengths: R 680 nm, G 550 nm, B 440 nm.
+ * EARTH. Rayleigh: computed from physics (rayleighAirPerKm): beta = 8 pi^3 (n^2 - 1)^2 / (3 N lambda^4) times the
+ * King correction factor F = 1.048 (depolarisation of air), for standard dry air (15 C, 1013.25 hPa: N = 2.546899e25
+ * per m^3) with the refractive index of Peck and Reeder (1972, J. Opt. Soc. Am. 62, 958), the method of Bucholtz
+ * (1995, Appl. Opt. 34, 2765) and Bodhaine et al. (1999, J. Atmos. Oceanic Technol. 16, 1854). Scale height 8.5 km,
+ * so that the column's optical depth at 550 nm is about Bodhaine et al.'s 0.0973 (checked in the unit tests, with
+ * the lambda^-4 law; the constants are as remembered, "to verify" against the papers, not fetched here).
+ * The haze (Mie: scattering 3.996e-6, extinction 4.44e-6 per metre, scale height 1.2 km, g = 0.8) and the ozone
+ * layer (absorption 0.650e-6, 1.881e-6, 0.085e-6 per metre at its peak, a tent from 10 to 40 km) are the same
+ * implementation's: a typical clear day, not any day's measurement: ILLUSTRATIVE ("to verify" against that source;
+ * not fetched here). Top of the air: 60 km (Bruneton's; above it Rayleigh is under 1e-3 of the ground's).
+ * MARS, VENUS: ILLUSTRATIVE, chosen by eye (Mars: a thin CO2 air and reddish dust of optical depth about 0.5,
+ * dust scale height about 11 km, absorbing more in the blue; Venus: a pale haze above the cloud tops, the globe
+ * being the cloud deck). TITAN-like haze and the giants' limb hazes (item 13) are listed, not drawn.
+ * @type {Readonly<Record<string, AtmosphereParams>>}
+ */
+export const ATMOSPHERES = deepFreeze({
+  earth: {
+    on: true, illustrative: false,
+    basis: 'the scattering by air is worked out from its standard refractive index (physics); the haze and the ozone layer are a typical clear day, illustrative',
+    topKm: 60,
+    rayleighPerKm: [0.68, 0.55, 0.44].map((um) => rayleighAirPerKm(um)), rayleighHKm: 8.5,
+    mieScaPerKm: [3.996e-3, 3.996e-3, 3.996e-3], mieExtPerKm: [4.44e-3, 4.44e-3, 4.44e-3], mieHKm: 1.2, mieG: 0.8,
+    absorbPerKm: [0.65e-3, 1.881e-3, 0.085e-3], absorbCentreKm: 25, absorbHalfWidthKm: 15
+  },
+  mars: {
+    on: true, illustrative: true,
+    basis: 'a thin carbon dioxide air and reddish dust, chosen by eye',
+    topKm: 80,
+    rayleighPerKm: [0.06e-3, 0.13e-3, 0.32e-3], rayleighHKm: 11.1,
+    mieScaPerKm: [0.044, 0.038, 0.024], mieExtPerKm: [0.046, 0.045, 0.043], mieHKm: 11, mieG: 0.65,
+    absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
+  },
+  venus: {
+    on: true, illustrative: true,
+    basis: 'a pale haze above the cloud deck, chosen by eye',
+    topKm: 60,
+    rayleighPerKm: [0.5e-3, 1.1e-3, 2.6e-3], rayleighHKm: 15.9,
+    mieScaPerKm: [0.012, 0.012, 0.011], mieExtPerKm: [0.0125, 0.0128, 0.013], mieHKm: 5, mieG: 0.7,
+    absorbPerKm: [0, 0.0005, 0.0025], absorbCentreKm: 5, absorbHalfWidthKm: 10
+  },
+  // Listed for later items (BODIES-PLAN 13, 16): not drawn.
+  titan: {
+    on: false, illustrative: true, basis: 'a thick orange haze, chosen by eye', topKm: 600,
+    rayleighPerKm: [0.002e-3, 0.005e-3, 0.012e-3], rayleighHKm: 40,
+    mieScaPerKm: [0.004, 0.003, 0.0015], mieExtPerKm: [0.005, 0.005, 0.005], mieHKm: 60, mieG: 0.6,
+    absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
+  },
+  jupiter: {
+    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 300,
+    rayleighPerKm: [0.01e-3, 0.02e-3, 0.05e-3], rayleighHKm: 27,
+    mieScaPerKm: [0.0006, 0.0006, 0.0005], mieExtPerKm: [0.0007, 0.0007, 0.0007], mieHKm: 40, mieG: 0.6,
+    absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
+  },
+  saturn: {
+    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 400,
+    rayleighPerKm: [0.008e-3, 0.016e-3, 0.04e-3], rayleighHKm: 60,
+    mieScaPerKm: [0.0004, 0.0004, 0.0003], mieExtPerKm: [0.0005, 0.0005, 0.0005], mieHKm: 60, mieG: 0.6,
+    absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
+  },
+  uranus: {
+    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 300,
+    rayleighPerKm: [0.01e-3, 0.025e-3, 0.06e-3], rayleighHKm: 28,
+    mieScaPerKm: [0.0002, 0.0002, 0.0002], mieExtPerKm: [0.0003, 0.0003, 0.0003], mieHKm: 30, mieG: 0.6,
+    absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
+  },
+  neptune: {
+    on: false, illustrative: true, basis: 'a limb haze, chosen by eye', topKm: 300,
+    rayleighPerKm: [0.01e-3, 0.025e-3, 0.06e-3], rayleighHKm: 20,
+    mieScaPerKm: [0.0002, 0.0002, 0.0002], mieExtPerKm: [0.0003, 0.0003, 0.0003], mieHKm: 20, mieG: 0.6,
+    absorbPerKm: [0, 0, 0], absorbCentreKm: 0, absorbHalfWidthKm: 1
+  }
+});
+
+/**
  * Saturn's north polar hexagon: a six-sided jet stream about 78 degrees N, found
  * in Voyager pictures (Godfrey 1988) and seen again by Cassini.
  * Its sides and latitude are well known; its turn about the pole here

@@ -223,8 +223,8 @@ END
 
 def test_moon_source_is_left_to_verify():
     e = br.ELEVATION["moon"]
-    assert not br.pinned(e)            # the sha1 and licence are read on a runner, never typed from memory
-    assert e["sha1"] is None and e["license"] is None and e["bytes"] is None
+    assert not br.pinned(e)            # the licence is still to be read by a person (the probe prints the terms)
+    assert e["sha1"] == "28e92b7db17c0adc300d4cfa9ae53af1853a2334" and e["license"] is None and e["bytes"] is None
     assert contract.AUX_VERTICAL_EXAGGERATION == 1.0
 
 

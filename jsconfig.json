@@ -88,6 +88,8 @@
     "js/universe/shaders/bodies.js",
     "js/universe/relief.js",
     "js/universe/shaders/relief.js",
+    "js/universe/atmosphere.js",
+    "js/universe/shaders/atmosphere.js",
     "js/universe/layers/rings.js",
     "js/universe/shaders/rings.js",
     "js/motion.js",
