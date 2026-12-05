@@ -8823,6 +8823,76 @@ await test('small whole Earth: from COARSE_START_PX its coarse levels (colour, l
   assert.ok(SH.CLOUD_FRAGMENT.includes('uniform float uOver;') && SH.CLOUD_FRAGMENT.includes(': under) * uOver * limb;'));
 });
 
+// WebKit on CI (5 December 2026): pictures are measured on their uploaded texture (gl.js readTexturePixels), never by
+// reading a 2D canvas back: the Sun picture's limb profile (sun.js setDisc) and a tile's far colour (bodystream.js).
+await test('pictures measured on the GPU: readTexturePixels reads a mip or an array layer through a framebuffer and restores the bindings; a tile\'s far colour comes from its slot (gpu.read), shown in the stream\'s stats; no 2D canvas is read', async () => {
+  const GL = await import('../js/universe/gl.js');
+  /** A WebGL2 stand-in that records the calls. @param {boolean} complete */
+  const fakeGl = (complete) => {
+    /** @type {any[]} */ const calls = [];
+    const gl = {
+      READ_FRAMEBUFFER: 1, READ_FRAMEBUFFER_BINDING: 2, PIXEL_PACK_BUFFER: 3, PIXEL_PACK_BUFFER_BINDING: 4, COLOR_ATTACHMENT0: 5,
+      TEXTURE_2D: 6, FRAMEBUFFER_COMPLETE: 7, RGBA: 8, UNSIGNED_BYTE: 9,
+      isContextLost: () => false,
+      getParameter: (/** @type {number} */ p) => (p === 2 ? 'prevRead' : p === 4 ? 'prevPack' : null),
+      createFramebuffer: () => 'fb',
+      deleteFramebuffer: (/** @type {any} */ f) => calls.push(['delete', f]),
+      bindFramebuffer: (/** @type {any[]} */ ...a) => calls.push(['bindFb', ...a]),
+      bindBuffer: (/** @type {any[]} */ ...a) => calls.push(['bindBuf', ...a]),
+      framebufferTexture2D: (/** @type {any[]} */ ...a) => calls.push(['tex2d', ...a]),
+      framebufferTextureLayer: (/** @type {any[]} */ ...a) => calls.push(['layer', ...a]),
+      checkFramebufferStatus: () => (complete ? 7 : 0),
+      readPixels: (/** @type {any[]} */ ...a) => { calls.push(['read', ...a.slice(0, 4)]); /** @type {Uint8Array} */ (a[6]).fill(200); }
+    };
+    return { gl: /** @type {any} */ (gl), calls };
+  };
+  {
+    const { gl, calls } = fakeGl(true);
+    const px = GL.readTexturePixels(gl, 'tex', { level: 2, w: 4, h: 2 });
+    assert.ok(px instanceof Uint8Array && px.length === 32 && px.every((v) => v === 200));
+    assert.deepEqual(calls, [['bindFb', 1, 'fb'], ['tex2d', 1, 5, 6, 'tex', 2], ['bindBuf', 3, null], ['read', 0, 0, 4, 2],
+      ['bindBuf', 3, 'prevPack'], ['bindFb', 1, 'prevRead'], ['delete', 'fb']], 'a mip of a 2D texture; the bindings put back');
+  }
+  {
+    const { gl, calls } = fakeGl(true);
+    GL.readTexturePixels(gl, 'arr', { layer: 5, x: 1, y: 1, w: 254, h: 254 });
+    assert.deepEqual(calls.slice(0, 2), [['bindFb', 1, 'fb'], ['layer', 1, 5, 'arr', 0, 5]], 'one layer of an array');
+    assert.deepEqual(calls.find((c) => c[0] === 'read'), ['read', 1, 1, 254, 254]);
+  }
+  {
+    const { gl, calls } = fakeGl(false);
+    assert.equal(GL.readTexturePixels(gl, 'tex', { w: 4, h: 4 }), null, 'an incomplete framebuffer: nothing read');
+    assert.ok(!calls.some((c) => c[0] === 'read') && calls.at(-1)[0] === 'delete' && calls.some((c) => c[0] === 'bindFb' && c[2] === 'prevRead'));
+    assert.equal(GL.readTexturePixels(gl, null, { w: 4, h: 4 }), null);
+  }
+  // measureTile: the slot's texels inside the 1 px border; null without a read.
+  /** @type {any[]} */ const asked = [];
+  const gpuRead = Object.assign(fakeGpu(), { read: (/** @type {any[]} */ ...a) => { asked.push(a); return new Uint8Array([255, 0, 0, 255, 0, 0, 0, 255]); } });
+  assert.deepEqual(BS.measureTile(gpuRead, 7), { sum: [1, 0, 0], n: 1, black: 1 });
+  assert.deepEqual(asked, [[7, 1, 1, 254, 254]], "inside the 1 px border of a 256 px tile");
+  assert.equal(BS.measureTile(fakeGpu(), 7), null);
+  // The stream's default measure reads each level-0 tile's slot (the decoded image is not looked at); the mean shows in stats.
+  const tex = Object.assign(fakeGpu(), { read: (/** @type {number} */ slot) => { const p = new Uint8Array(16); for (let i = 0; i < 16; i += 4) p.set([128, 64, 32, 255], i); return slot >= 0 ? p : null; } });
+  const s = BS.createTileStream({ tier: 'phone', gpu: tex, fetchJson: async () => fullIndex('mars', 0), fetchImage: async () => ({ notAPicture: true }) });
+  s.setSources([{ body: 'mars', url: 'T/mars/index.json', sha256: '0'.repeat(64), simulated: false, license: null, credits: [] }]);
+  s.activate('mars');
+  for (let i = 0; i < 4; i++) await settle();
+  for (let i = 0; i < 12 && !s.meanColour('mars'); i++) {
+    s.beginFrame();
+    s.select('mars', { radius: 1, eye: [3, 0, 0], forward: [-1, 0, 0], fovY: 1, aspect: 1, viewportPx: 900, governorScale: 1 });
+    let o = 0;
+    for (let f = 0; f < 6; f++) s.resolve('mars', 0, f, 0, 0, o++);
+    s.endFrame();
+    await settle();
+  }
+  assert.deepEqual(s.meanColour('mars')?.map((v) => +v.toFixed(6)), [128, 64, 32].map((v) => +(v / 255).toFixed(6)));
+  assert.deepEqual(s.stats().means, { mars: [128, 64, 32].map((v) => Math.round(v / 255 * 1e4) / 1e4) });
+  // Neither module reads a 2D canvas back any more; the Sun's profile is read from its texture.
+  const src = (f) => readFileSync(new URL(`../js/universe/${f}`, import.meta.url), 'utf8');
+  for (const f of ['sun.js', 'bodystream.js']) assert.ok(!src(f).includes('getImageData'), `${f}: no 2D canvas read back`);
+  assert.ok(src('sun.js').includes('readTexturePixels(gl, t, { level, w: pw, h: ph })'));
+});
+
 console.log(`\n${passed} passed, ${failures.length} failed`);
 if (failures.length) {
   process.exitCode = 1;

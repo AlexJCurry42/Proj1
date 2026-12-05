@@ -1,6 +1,6 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v169**). Live: **v143** (`c912b48`).
+Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v170**). Live: **v143** (`c912b48`).
 
 ## Now
 - LIVE = v143, on the owner's word (chat 4). Nothing goes live without green Checks AND the owner's word.
@@ -20,10 +20,10 @@ Updated: 5 December 2026 (chat 6). Development: `claude/universe-map-v119` (**v1
   night lights from 60 px across (coarse tile levels 0-1 below the 400 px gate, faded in).
 - Not real, flagged: Saturn, Uranus, Neptune globes (no free map found); Venus cloud deck (illustrative; no free
   cloud-top map found); haze and granulation constants; ring colours.
-- CHECKS ARE RED ON WEBKIT (since about v163; Chromium green): (1) living Sun + real-data fixes: the disc reads
-  255 where the law gives 237 / 214 (saturated on CI's WebKit); (2) planets from tiles: "the far globe has the
-  tiled map's colour"; (3) Saturn's shadows / Earth unchanged. NEXT ENGINEER ITEM, before anything else.
-- Running: WebKit Checks engineer; Milky Way phone pass (galaxyglow.js, shaders/galaxymodel.js). Clouds: wedges
+- CHECKS were red on WebKit since v159/v163. v170: the Sun's limb profile and a tile's far colour are read from
+  the texture through a framebuffer (CI's older WebKit returns wrong 2D-canvas readbacks: white Sun, grey far
+  Jupiter; maybe real Safari too, unconfirmed); the Earth-unchanged test waits for all data. READ v170's Checks.
+- Running: Milky Way phone pass (galaxyglow.js, shaders/galaxymodel.js). Clouds: wedges
   gone in the app; a wide white sheet over south-central Africa (September haze) reads too opaque: owner's eye.
 - Engineers cannot commit (manager reviews, commits, says so); worktrees start on an OLD commit; an engineer who
   ends its turn mid-run is messaged to carry on. Sandbox cannot reach artifact storage, NASA/PDS or Commons:

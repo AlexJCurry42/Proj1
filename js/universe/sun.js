@@ -71,6 +71,7 @@ import { iauRotation } from './solarsystem.js';
 import { computeSunPosition } from '../planets.js';
 import { sizePx } from './camera.js';
 import { SUN_VERTEX, sunDiscFragment, sunCoronaFragment } from './shaders/sun.js';
+import { readTexturePixels } from './gl.js';
 
 /** @typedef {import('../types/map-engine.js').FrameState} FrameState */
 /** @typedef {import('../types/map-engine.js').Renderer} Renderer */
@@ -503,24 +504,6 @@ export function discTextureSize(tier, w, h) {
 
 // ---------------------------------------------------------------- the painter
 
-/**
- * An image's pixels drawn at w x h (RGBA rows top first), or null where no 2D canvas can read them (Node, a tainted
- * image): the disc program then falls back to dividing by the law.
- * @param {any} image @param {number} w @param {number} h
- */
-function readImagePixels(image, w, h) {
-  try {
-    const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h)
-      : typeof document !== 'undefined' ? Object.assign(document.createElement('canvas'), { width: w, height: h }) : null;
-    const c2d = /** @type {CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null} */ (canvas?.getContext('2d', { willReadFrequently: true }) ?? null);
-    if (!c2d) return null;
-    c2d.drawImage(/** @type {CanvasImageSource} */ (image), 0, 0, w, h);
-    return c2d.getImageData(0, 0, w, h).data;
-  } catch {
-    return null;
-  }
-}
-
 let enabled = true;
 /** A debug lever (tests): false draws the Sun as before this module (the flat tint, no corona). @param {boolean} on */
 export function setSunEnabled(on) { enabled = !!on; }
@@ -703,8 +686,11 @@ export function createSunPainter(renderer, { positions, indices, count, tier }) 
       // The mip whose texel spans a sixteenth of the disc's diameter (read between four texels at the centre): the quiet
       // Sun's level there, for the fallback (the law) when the picture's own profile cannot be measured.
       discLod = Math.max(0, Math.log2(description.ru * 2 * size.w / 16));
-      const k = Math.min(1, DISC_PROFILE_PX / Math.max(iw, ih)), pw = Math.max(1, Math.round(iw * k)), ph = Math.max(1, Math.round(ih * k));
-      const px = readImagePixels(image, pw, ph);
+      // The profile is measured on the uploaded texture itself, at the first mip whose larger side is at most
+      // DISC_PROFILE_PX (gl.js readTexturePixels: what the program samples); none read, the law's fallback above.
+      const level = Math.max(0, Math.ceil(Math.log2(Math.max(size.w, size.h) / DISC_PROFILE_PX)));
+      const pw = Math.max(1, size.w >> level), ph = Math.max(1, size.h >> level);
+      const px = readTexturePixels(gl, t, { level, w: pw, h: ph });
       discProfile = px ? discLimbProfile(px, pw, ph, description) : null;
       disc = description;
       frame = discFrame(description.dateMs);

@@ -9876,11 +9876,22 @@ await scenario('universe map: Saturn\'s shadows both ways at two seasons, Uranus
         await v.page.waitForTimeout(250);
       }
       assert((await universeDebug(v.page)).data?.layers?.earth_color?.state === 'ready', 'Earth\'s picture loads');
-      const g = await v.at('2025-03-20T18:00:00Z');
+      // The app clock runs on from the time set (clock.js: now + offset), and a data file that lands later (the
+      // spacecraft, the small bodies: mode.js updateSun) puts the Solar System at the clock's time THEN: Earth turned
+      // by however long that load came after, different in each load of the page (up to 3 levels on its disc, WebKit
+      // on CI and here). So every file is in first, and the time is set again just before each view is read.
+      for (let i = 0; i < 120; i++) {
+        const d = (await universeDebug(v.page)).data;
+        if (d && !d.waiting && Object.values(d.layers ?? {}).every((l) => /** @type {any} */ (l).state !== 'loading')) break;
+        await v.page.waitForTimeout(250);
+      }
+      const T = '2025-03-20T18:00:00Z';
+      const g = await v.at(T);
       const e = g.pos.earth, s = unit(sub(g.pos.sun, e)), side = unit(cross([0, 0, 1], s));
       const out = [];
       for (const [deg, rPx] of [[35, 250], [90, 1600], [135, 250]]) {
         const a = deg * Math.PI / 180, eye = unit(s.map((x, k) => Math.cos(a) * x + Math.sin(a) * side[k]));
+        await v.at(T);
         await v.setView(e, eye, distFor(6378137, rPx));
         out.push(await v.read());
       }
@@ -9899,7 +9910,8 @@ await scenario('universe map: Saturn\'s shadows both ways at two seasons, Uranus
     }
     if (diff) console.log(`      ... the differing pixels lie within x ${x0}..${x1}, y ${y0}..${y1}`);
     console.log(`      Earth view ${i + 1} against ${ref}: ${diff} bytes differ (largest ${max})`);
-    // Two loads of the SAME build differ by 1 in a few hundred bytes here (Chromium, 5 Dec 2026: 256 and 18 bytes): the bound.
+    // Two loads of the SAME build differed by 1 in a few hundred bytes here (Chromium, 5 Dec 2026: 256 and 18 bytes)
+    // and by up to 3 on WebKit, before the time was pinned above (since: 0 bytes, WebKit); the bound stays at 1.
     assert(max <= 1, `Earth's pixels are unchanged in view ${i + 1}: ${diff} bytes differ, by up to ${max}`);
   });
 });
@@ -10926,6 +10938,128 @@ await scenario('universe map: the small whole Earth: from 60 px across its coars
       await ctx.close();
     }
   }
+});
+
+// WebKit on CI (Playwright 1.56, 5 December 2026): the real Sun picture's limb profile (sun.js) and a tiled body's far
+// colour (bodystream.js measureTile) were measured by drawing the decoded bitmap into a 2D canvas and reading it back,
+// and there that read gave wrong values, different from run to run (the Sun burnt white, a far Jupiter grey), while
+// the texture drawn from the same bitmap was right. Both are now read from the uploaded texture (gl.js
+// readTexturePixels). Here every 2D canvas readback in the page returns noise and is counted: the app reads none, the
+// Sun's centre seen with a law-grey picture is still the law's colour, and Jupiter's far colour is the one a page
+// without the noise measures.
+await scenario('universe map: pictures are measured on the GPU: with every 2D canvas readback turned to noise, the Sun\'s disc picture still divides out to the law and Jupiter\'s far colour is unchanged; no 2D canvas is read', async () => {
+  const S = await import('../../js/universe/sun.js');
+  const W = 1000, H = 1000, HALF = Math.tan(20 * Math.PI / 180), A = 71492e3, T0 = '2025-03-20T00:00:00Z';
+  const tilesDir = path.join(ROOT, 'tests/fixtures/universe-tiles');
+  const luma = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const law = (mu) => luma(S.limbRgb(mu)) / luma(S.limbRgb(1));
+  const crc = (buf) => { const x = Buffer.alloc(4); x.writeUInt32BE(zlib.crc32(buf) >>> 0); return x; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); return Buffer.concat([len, td, crc(td)]); };
+  // A 128 px disc picture (MADE UP), grey by the stated law's luminance: the quiet Sun everywhere, so its relative
+  // brightness is 1 wherever its own profile is divided out.
+  const PIC = 128, DISC = { cx: 0.5, cy: 0.5, r: 0.45 };
+  const raw = Buffer.alloc((PIC * 4 + 1) * PIC);
+  for (let y = 0; y < PIC; y++) for (let x = 0; x < PIC; x++) {
+    const dx = ((x + 0.5) / PIC - DISC.cx) / DISC.r, dy = ((y + 0.5) / PIC - DISC.cy) / DISC.r, rr = dx * dx + dy * dy;
+    const g = Math.round(rr < 1 ? 255 * law(Math.sqrt(1 - rr)) ** (1 / 2.2) : 0), q = y * (PIC * 4 + 1) + 1 + x * 4;
+    raw[q] = raw[q + 1] = raw[q + 2] = g; raw[q + 3] = 255;
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(PIC, 0); ihdr.writeUInt32BE(PIC, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const picBody = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+  const meta = JSON.parse(await readFile(path.join(ROOT, 'tests/fixtures/universe/meta.json'), 'utf8'));
+  meta.tiles = JSON.parse(await readFile(path.join(tilesDir, 'meta-tiles-planets.json'), 'utf8')).tiles;
+  meta.files.push({ id: 'sun_disc_128', path: 'u-20261205-sunfixture/sun_disc_128.png', format: 'image', layer: 'sun_disc', tier: null, fraction: null,
+    count: null, unit: null, origin: 'heliocentre', simulated: false, bytes: picBody.length, sha256: createHash('sha256').update(picBody).digest('hex'),
+    license: 'Public domain', credit_ids: ['sun_fixture'], width: PIC, height: PIC, media_type: 'image/png', date: '2025-03-16T00:00:00Z', disc: DISC });
+  meta.credits.sun_fixture = { short: 'Sun fixture', text: 'A made-up test picture, not SDO data.', url: 'https://example.org/', license: 'Public domain' };
+  const metaBody = JSON.stringify(meta);
+  // Every 2D canvas readback (a page's canvas or an OffscreenCanvas) gives noise and is counted.
+  const NOISE = () => {
+    /** @type {any} */ (window).__canvasReads = 0;
+    for (const C of [globalThis.CanvasRenderingContext2D, globalThis.OffscreenCanvasRenderingContext2D]) {
+      if (!C) continue;
+      const read = C.prototype.getImageData;
+      C.prototype.getImageData = function (...a) {
+        /** @type {any} */ (window).__canvasReads++;
+        const d = read.apply(this, a);
+        for (let i = 0; i < d.data.length; i++) d.data[i] = (i * 7919 + 13) & 255;
+        return d;
+      };
+    }
+  };
+  const open = async (noise) => {
+    const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+    await ctx.route('**/map-lab.html', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="css/style.css"><body style="margin:0;background:#000"><div id="toast-container"></div>' }));
+    await routeUniverseFixture(ctx);
+    await ctx.route((url) => url.pathname === '/universe/meta.json', (route) => route.fulfill({ body: metaBody, contentType: 'application/json' }));
+    await ctx.route((url) => url.pathname.endsWith('/sun_disc_128.png'), (route) => route.fulfill({ body: picBody, contentType: 'image/png' }));
+    await ctx.route((url) => url.pathname.startsWith('/universe/tiles/'), async (route) => {
+      const rel = new URL(route.request().url()).pathname.slice('/universe/tiles/'.length);
+      try {
+        await route.fulfill({ body: await readFile(path.join(tilesDir, rel)), contentType: rel.endsWith('.json') ? 'application/json' : 'image/jpeg' });
+      } catch (err) { await route.fulfill({ status: 404, body: 'not found' }).catch(() => {}); }
+    });
+    if (noise) await ctx.addInitScript(NOISE);
+    const page = await ctx.newPage();
+    lastPage = page;
+    page.__errors = [];
+    page.on('pageerror', (e) => page.__errors.push(e.message));
+    await page.goto(`${baseURL}/map-lab.html`);
+    await page.evaluate(async () => { window.__map = await import('./js/universe/mode.js'); await window.__map.setUniverseMap(true); });
+    const debug = () => page.evaluate(() => window.__map.universeDebug());
+    for (let i = 0; i < 80 && !(await debug()).data?.totalBytes; i++) await page.waitForTimeout(125);
+    await page.evaluate(async (t) => (await import('./js/clock.js')).setAppTime(new Date(t)), T0);
+    const ss = await page.evaluate(async (t) => (await import('./js/universe/solarsystem.js')).solarSystemAt(new Date(t)).positionsM, T0);
+    const look = async (focus, dir, dist) => {
+      await page.evaluate((v) => window.__map.universeSetView(v), { focus, logD: Math.log10(dist), yaw: Math.atan2(dir[1], dir[0]), pitch: Math.asin(dir[2]) });
+      await page.waitForTimeout(300);
+    };
+    /** Jupiter seen from its sunward side, 3 radii out, until its far colour is measured. */
+    const jupiterMean = async () => {
+      const j = ss.jupiter, toSun = ss.sun.map((x, i) => x - j[i]), n = Math.hypot(...toSun);
+      await look(j, toSun.map((x) => x / n), 3 * A);
+      let t;
+      for (let i = 0; i < 200; i++) { t = (await debug()).layers.bodies.tiles; if (t?.means?.jupiter) return t.means.jupiter; await page.waitForTimeout(125); }
+      throw new Error(`Jupiter's far colour is measured: ${JSON.stringify(t)}`);
+    };
+    return { ctx, page, debug, ss, look, jupiterMean };
+  };
+
+  // 1. With the noise: the Sun, 380 px in radius, from Earth's side; its centre is the law's at mu = 1.
+  const p = await open(true);
+  try {
+    const sunAt = p.ss.sun, toEarth = sunAt.map((x) => -x / Math.hypot(...sunAt));
+    const R = S.SUN_RADIUS_KM * 1000;
+    await p.look(sunAt, toEarth, R / (380 / (H / 2) * HALF));
+    let st;
+    for (let i = 0; i < 100; i++) { st = (await p.debug()).layers.bodies.sun; if (st?.disc) break; await p.page.waitForTimeout(100); }
+    assert(st?.disc && st.discProfile, `the disc picture is drawn and its profile measured: ${JSON.stringify(st)}`);
+    await p.page.waitForTimeout(300);
+    const img = await p.page.evaluate(() => window.__map.universeReadPixels(null));
+    const data = Buffer.from(img.data, 'base64');
+    const c = await p.page.evaluate((q) => window.__map.universeProject(q), sunAt);
+    const got = [0, 0, 0];
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const q = ((Math.round(c.y) + j) * img.w + Math.round(c.x) + i) * 4; for (let k = 0; k < 3; k++) got[k] += data[q + k] / 9; }
+    const want = S.limbRgb(1).map((x) => 255 * S.toDisplay(x));
+    console.log(`      the Sun's centre with every canvas read noisy: ${got.map((v) => v.toFixed(1))} / the law ${want.map((v) => v.toFixed(1))}`);
+    for (let k = 0; k < 3; k++) assert(Math.abs(got[k] - want[k]) <= 3 + 0.02 * want[k], `the Sun's centre, channel ${k}: ${got[k].toFixed(1)} against the law's ${want[k].toFixed(1)}`);
+
+    // 2. Jupiter's far colour with the noise, against a page without it.
+    const noisy = await p.jupiterMean();
+    const reads = await p.page.evaluate(() => /** @type {any} */ (window).__canvasReads);
+    assert(reads === 0, `the app reads no 2D canvas back: ${reads} reads`);
+    assert(p.page.__errors.length === 0, `page errors: ${p.page.__errors.join('; ')}`);
+    await p.ctx.close();
+    const q = await open(false);
+    try {
+      const clean = await q.jupiterMean();
+      console.log(`      Jupiter's far colour: ${noisy} with every canvas read noisy, ${clean} without`);
+      assert(clean[0] > clean[2] && clean.every((v) => v > 0.1 && v < 0.95), `a tan Jupiter: ${clean}`);
+      assert(noisy.every((v, k) => Math.abs(v - clean[k]) < 0.002), `the same far colour with the noise: ${noisy} against ${clean}`);
+      assert(q.page.__errors.length === 0, `page errors: ${q.page.__errors.join('; ')}`);
+    } finally { await q.ctx.close(); }
+  } finally { await p.ctx.close().catch(() => {}); }
 });
 
 // ---------------------------------------------------------------- done ---

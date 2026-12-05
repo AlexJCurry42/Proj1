@@ -57,6 +57,7 @@
 
 import { tilePath, parseIndex, createTileSelector, TILE_PX } from './bodytiles.js';
 import { BODIES } from './bodies.js';
+import { readTexturePixels } from './gl.js';
 
 const MB = 1024 * 1024;
 
@@ -333,6 +334,8 @@ export function createFetchQueue({ limit, load, onSettle = () => {} }) {
  * @property {(slots: number) => void} ensure     arrays exist for slots 0..slots-1
  * @property {(slot: number, image: any) => void} upload
  * @property {(slot: number) => (WebGLTexture | null)} texture  the array holding a slot
+ * @property {(slot: number, x: number, y: number, w: number, h: number) => (Uint8Array | null)} [read]  a slot's
+ *           texels in that rectangle, RGBA rows in upload order (top first); null: cannot be read
  * @property {() => number} bytes                 GPU bytes of the arrays made (estimate: SLOT_BYTES a layer)
  * @property {() => boolean} lost
  * @property {() => void} reset                    forget the arrays (a lost context took them)
@@ -372,6 +375,10 @@ export function createTileArrays(renderer) {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     },
     texture: (slot) => arrays[Math.floor(slot / SLOTS_PER_ARRAY)] ?? null,
+    read(slot, x, y, w, h) {
+      const t = arrays[Math.floor(slot / SLOTS_PER_ARRAY)];
+      return t ? readTexturePixels(gl, t, { layer: slot % SLOTS_PER_ARRAY, x, y, w, h }) : null;
+    },
     bytes: () => arrays.length * SLOTS_PER_ARRAY * SLOT_BYTES,
     lost: () => gl.isContextLost(),
     reset() { arrays = []; },
@@ -407,19 +414,15 @@ export function createTileArrays(renderer) {
  */
 
 /**
- * The default measure: the tile drawn down to 16 x 16 px on an OffscreenCanvas (once per level-0 colour tile, six a
- * body). Null where there is no OffscreenCanvas (the far globe keeps its tint).
- * @param {any} image @returns {TileMeasure | null}
+ * The default measure: the tile's texels as uploaded, read back from its slot (TileGpu read: gl.js
+ * readTexturePixels; once per level-0 colour tile, six a body), inside its 1 px border (the neighbours' texels).
+ * Not the decoded bitmap drawn into a 2D canvas: CI's WebKit read that back wrong (gl.js readTexturePixels). Null
+ * where the slot cannot be read (the far globe keeps its tint).
+ * @param {TileGpu} gpu @param {number} slot @returns {TileMeasure | null}
  */
-export function measureTile(image) {
-  if (typeof OffscreenCanvas !== 'function' || !image) return null;
-  try {
-    const c = new OffscreenCanvas(16, 16), g = c.getContext('2d', { willReadFrequently: true });
-    if (!g) return null;
-    // Inside the 1 px border (the neighbours' texels).
-    g.drawImage(image, 1, 1, TILE_PX - 2, TILE_PX - 2, 0, 0, 16, 16);
-    return measurePixels(g.getImageData(0, 0, 16, 16).data);
-  } catch { return null; }
+export function measureTile(gpu, slot) {
+  const px = gpu.read?.(slot, 1, 1, TILE_PX - 2, TILE_PX - 2);
+  return px ? measurePixels(px) : null;
 }
 
 /** measureTile's sum over RGBA bytes. @param {ArrayLike<number>} rgba @returns {TileMeasure} */
@@ -445,12 +448,13 @@ function bytesOf(s) {
  * @param {{tier: string, gpu: TileGpu, now?: () => number,
  *          fetchJson?: (url: string, sha256: string) => Promise<any>,
  *          fetchImage?: (url: string, signal: AbortSignal, kind?: 'colour' | 'data') => Promise<any>,
- *          closeImage?: (image: any) => void, onChange?: () => void, measure?: (image: any) => (TileMeasure | null)}} opts
- *        fetchJson: the index, checked against the sha256 meta.json gives; measure: a level-0 colour tile's texels, for
- *        the far globe's colour (default measureTile)
+ *          closeImage?: (image: any) => void, onChange?: () => void,
+ *          measure?: (image: any, slot: number) => (TileMeasure | null)}} opts
+ *        fetchJson: the index, checked against the sha256 meta.json gives; measure: a level-0 colour tile's texels
+ *        (the decoded image, and the slot it was just uploaded to), for the far globe's colour (default measureTile)
  */
 export function createTileStream({ tier, gpu, now = () => performance.now(),
-  fetchJson = defaultFetchJson, fetchImage = defaultFetchImage, closeImage = (im) => im?.close?.(), onChange = () => {}, measure = measureTile }) {
+  fetchJson = defaultFetchJson, fetchImage = defaultFetchImage, closeImage = (im) => im?.close?.(), onChange = () => {}, measure = (_image, slot) => measureTile(gpu, slot) }) {
   const budget = TILE_BUDGETS[/** @type {keyof typeof TILE_BUDGETS} */ (tier)];
   if (!budget) throw new Error(`unknown tier "${tier}"`);
   const pool = createSlotPool(tileSlots(tier));
@@ -761,7 +765,7 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
         const image = queue.take(key);
         gpu.ensure(pool.highWater());
         gpu.upload(got.slot, image);
-        noteMean(key, image);
+        noteMean(key, image, got.slot);
         closeImage(image);
         readyAt.set(key, now());
         fading = true;
@@ -782,7 +786,8 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
 
     stats() {
       /** @type {Record<string, string>} */ const states = {};
-      for (const [id, b] of bodies) states[id] = b.state;
+      /** @type {Record<string, number[]>} */ const means = {};   // the far colour (meanColour), once measured
+      for (const [id, b] of bodies) { states[id] = b.state; if (b.mean) means[id] = b.mean.map((v) => Math.round(v * 1e4) / 1e4); }
       /** @type {Record<string, number>} */ const extras = Object.fromEntries(EXTRA_CHANNELS.map((c) => [c, 0]));
       let aux = 0;
       for (const key of pool.keys()) {
@@ -794,7 +799,7 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
       // aux: every data channel together (the governor drops them together); extras: resident slots per channel.
       // aux.on: relief and earthx on (the governor's first drop); extrasOff: the channels set aside now.
       return { ...queue.stats(), resident: pool.size(), capacity: pool.capacity, slotsMade: pool.highWater(), evictions: pool.evictions(),
-        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states, aux: { on: !off.has('aux'), resident: aux, gaveWay: auxGaveWay }, extras,
+        uploads, bytes: gpu.bytes(), lost: lostCount, bodies: states, means, aux: { on: !off.has('aux'), resident: aux, gaveWay: auxGaveWay }, extras,
         extrasOff: [...off] };
     },
 
@@ -809,14 +814,14 @@ export function createTileStream({ tier, gpu, now = () => performance.now(),
   /**
    * A level-0 colour tile just uploaded: measured (once per face) for the far globe's colour; when every level-0 tile
    * the index holds is measured, their mean is kept (texels of unimaged black as UNIMAGED_GREY in a tile with holes).
-   * @param {string} key @param {any} image
+   * @param {string} key @param {any} image @param {number} slot  where it was uploaded
    */
-  function noteMean(key, image) {
+  function noteMean(key, image, slot) {
     if (isExtraKey(key)) return;
     const m = /^([a-z0-9]+)\/0\/(\d)\//.exec(key);
     const b = m ? bodies.get(m[1]) : null;
     if (!m || !b?.index || b.mean || b.means.has(Number(m[2]))) return;
-    const face = Number(m[2]), r = measure(image);
+    const face = Number(m[2]), r = measure(image, slot);
     if (!r || r.n + r.black === 0) return;
     const holes = (b.holes?.[0]?.[face] ?? 0) > 0;
     const g = holes ? UNIMAGED_GREY * r.black : 0, all = r.n + r.black;

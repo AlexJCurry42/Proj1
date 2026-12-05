@@ -47,6 +47,41 @@ const CLEAR_COLOUR = [0.012, 0.02, 0.063, 1];
 // js/types/map-engine.js.
 
 /**
+ * The bytes of an RGBA8 texture as uploaded (rows in texture order: row 0 first, i.e. the image's top row when it was
+ * uploaded without UNPACK_FLIP_Y), read back through a framebuffer: one mip `level` of a TEXTURE_2D, or one `layer`
+ * of a TEXTURE_2D_ARRAY; the rectangle (x, y, w, h). What the programs sample, by construction. Used where a picture
+ * just uploaded is measured (sun.js the disc picture's limb profile, bodystream.js a tile's mean colour) instead of
+ * drawing the decoded ImageBitmap into a 2D canvas and reading that back: Playwright 1.56's WebKit (the CI's) gave
+ * values there that changed from run to run (a Sun burnt white, a far Jupiter grey), while the texture drawn from
+ * the same bitmap, and readPixels, were right. A synchronous read, so only once per picture or level-0 tile.
+ * The framebuffer, read-framebuffer and pixel-pack bindings are restored. Null: the texture cannot be read.
+ * @param {WebGL2RenderingContext} gl @param {WebGLTexture} texture
+ * @param {{level?: number, layer?: number, x?: number, y?: number, w: number, h: number}} at  layer >= 0: an array's
+ * @returns {Uint8Array | null}
+ */
+export function readTexturePixels(gl, texture, { level = 0, layer = -1, x = 0, y = 0, w, h }) {
+  if (!gl || !texture || !(w > 0 && h > 0) || gl.isContextLost()) return null;
+  const prevRead = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING), prevPack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+  const fb = gl.createFramebuffer();
+  try {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
+    if (layer >= 0) gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, level, layer);
+    else gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, level);
+    if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const out = new Uint8Array(w * h * 4);
+    gl.readPixels(x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return out;
+  } catch {
+    return null;
+  } finally {
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, prevPack);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead);
+    gl.deleteFramebuffer(fb);
+  }
+}
+
+/**
  * Create the renderer on a canvas. Throws if the device offers no WebGL2
  * context (the mode then shows a toast and stays off).
  * @param {HTMLCanvasElement} canvas
