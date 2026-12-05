@@ -4,12 +4,13 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v139**). Li
 
 ## Now
 - Live is v135 (`06aeb74`), pushed 5 Dec on the owner's word, green (47459170354), deployed 01:23 UTC.
-  Live check dispatched 01:51 UTC: RESULT NOT YET READ (read the newest live-check.yml run once).
+  LIVE CHECK 47463960257 FAILED on WebKit only: "Target crashed" while loading the site (Chromium passed).
+  Re-dispatched once at ~02:05 UTC: READ IT FIRST. If WebKit crashes again, ask the owner (roll back by a
+  revert commit, or fix forward); iPhones may be affected. v134's live check passed on WebKit.
 - Development v139 = v135 + WebKit trap handling (v136) + IAU body frames/shapes, verified against NAIF on a
   runner (v137) + cube-sphere tile maths js/universe/bodytiles.js (v138) + Saturn's rings and the Milky Way view
   fix (v139). Last green Checks: v138 `9530eda` (47459960372). v139 not yet checked. Not live.
-- WebKit trap (Aladin wasm): not reproduced locally, cause unknown; suite retries it, watchdog shows a
-  "reload the page" toast (owner has not approved that wording).
+- WebKit trap (Aladin wasm): cause unknown; suite retries it; watchdog toast wording not yet approved by the owner.
 - PHOTOREAL BODIES (owner: "now"): rulings, architecture, item list in `docs/handoff/BODIES-PLAN.md`.
   Done: items 1, 2, 3, 6 (first version). Earth 510 tiles 2.8 MB, Moon 2046 tiles 20.2 MB built on a dev run
   (47458055840), NOT published. Rings: boundaries from the NSSDC fact sheet NOT yet checked on a runner;
@@ -22,7 +23,6 @@ Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v139**). Li
   positions: upgrade to arcsecond accuracy, in the BACKLOG (already at the app clock, a few arcmin today).
 - Engineers cannot commit (permission check); owner's standing word: the manager reviews, commits, says so.
   Engineer worktrees start on an OLD commit: every brief begins with a checkout of origin/claude/universe-map-v119.
-  The container restarts now and then: worktrees and scratch survive; read hand-backs from the task transcripts.
 
 ## Next items, in order (owner's choice; two engineers at a time)
 1. Saturn's rings, second pass (owner's verdict): brighter, real Cassini radial profile (`rings.py` on a

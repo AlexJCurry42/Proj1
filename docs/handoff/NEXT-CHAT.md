@@ -9,7 +9,8 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 `docs/handoff/wip/README.md`.
 
 ## State on 5 December 2026 (second chat of the day)
-- Live: v135 (`06aeb74`), deployed. The live check was dispatched at 01:51 UTC and its result was NOT read.
+- Live: v135 (`06aeb74`), deployed. Live check 47463960257 FAILED on WebKit ("Target crashed" on load;
+  Chromium passed). A second live check was dispatched at ~02:05 UTC and NOT read: see item 1.
 - Development: v139. Since v135: WebKit trap handling, IAU frames and shapes for every body (verified on a
   runner), cube-sphere tile maths, Saturn's rings (first version), Milky Way view fix. Last green Checks: v138
   (`9530eda`). Read Checks on the v139 tip once before anything else.
@@ -36,7 +37,9 @@ of `docs/HANDOFF.md`, HANDOFF sections 6 (rules that never bend) and 7 (commands
 10. Whenever you need something from the owner, ask with multiple-choice options.
 
 ## Next items, in order (the owner's choices)
-1. Read the live check result and Checks on the development tip; tell the owner. Ask (multiple choice) whether
+1. Read the newest live-check.yml run and Checks on the development tip; tell the owner. If WebKit crashed
+   on the live site again, ask the owner at once (multiple choice): revert live to v134 by a revert commit, or
+   fix forward; have a Haiku agent read the job log (tests/live-check.mjs line 40) for what loaded before the crash. Ask (multiple choice) whether
    v139 goes live once green.
 2. Two engineers at once: (a) Saturn's rings second pass, (b) Milky Way spiral disc: both as written in
    STATUS.md "Next items" 1 and 2, with the owner's verdicts quoted there. Pictures to the owner early.
