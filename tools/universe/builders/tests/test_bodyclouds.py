@@ -458,7 +458,8 @@ def test_trial_logs_numbers_and_pictures(tmp_path, monkeypatch):
     assert len(calls) == 12                            # 6 pictures of 2 pieces
     text = "\n".join(lines)
     names = [line.split()[1] for line in lines if line.startswith("BEGIN-BASE64 ")]
-    assert names == [f"clouds_trial_{v}_{DAY}.jpg" for v in ("map", "atlantic", "pacific", "antarctica", "northpole")]
+    assert names == [f"clouds_trial_{v}_{DAY}.jpg" for v in ("map", "southern_africa", "atlantic", "pacific",
+                                                                     "antarctica", "northpole")]
     for name in names:                                 # each a JPEG under the size the log can carry
         a = lines.index(next(line for line in lines if line.startswith(f"BEGIN-BASE64 {name}")))
         b = lines.index(f"END-BASE64 {name}")
@@ -698,3 +699,36 @@ def test_a_cyan_ice_cloud_at_low_latitude_stays_cloud():
     assert _at(cover, 0, -75) == 0.0                                       # the sea ice in the zone: ice
     assert info["ice_masked_percent"] == pytest.approx(_zone(-65, -90), abs=0.3)
     assert info["ice_zone_percent"] == pytest.approx(_zone(-57.5, -90) + _zone(64.5, 90), abs=0.3)
+
+
+def test_terra_gaps_over_land_are_filled_from_the_others_without_a_straight_edge():
+    # v168: hard white wedges over southern Africa where Terra's swath gaps were filled by afternoon pictures that
+    # read the hazy savanna brighter. Now: the others' value matched to Terra's around the gap, feathered in.
+    lon, lat = _grid(720, 360)
+    terra, aqua, noaa = _rgba(fill=(142, 142, 142)), _rgba(fill=(168, 168, 168)), _rgba(fill=(168, 168, 168))
+    gap = (lon > 20) & (lon < 30) & (np.abs(lat) < 40)
+    terra[gap] = 0
+    for pic in (aqua, noaa):
+        pic[_sep(lon, lat, 25, -20) <= 2] = (*WHITE, 255)          # a cloud only the others could see
+    colour = np.zeros((360, 720, 3), np.uint8)
+    colour[...] = (120, 110, 60)                                    # land: no glint test there
+    cover, info, st = bc.derive_clean(terra, None, [aqua, noaa], colour=colour, stages=True)
+    row = cover[np.argmin(np.abs(lat[:, 0] + 5)), :, 0]
+    assert np.abs(np.diff(row)).max() < 0.03                        # no step at the gap's edges (was 0.29)
+    assert abs(_at(cover, 25, -5) - _at(cover, 10, -5)) < 0.03      # the gap as bright as round about
+    assert _at(cover, 25, -20) > 0.6                                # the others' cloud in the gap: kept
+    assert info["gap_bias_mean"] == pytest.approx(-0.29, abs=0.03) and info["glint_zone_percent"] == 0
+
+
+def test_a_deck_that_thins_by_afternoon_is_not_glint_but_a_glint_band_is():
+    lon, lat = _grid(720, 360)
+    terra, aqua, noaa = _rgba(), _rgba(), _rgba()
+    deck = (lon > 0) & (lon < 15) & (lat > -25) & (lat < -10)       # a Namibian stratocumulus deck, off the coast
+    terra[deck] = (*WHITE, 255)
+    aqua[deck] = noaa[deck] = (168, 168, 168, 255)                  # thinner in the afternoon (cover ~0.6)
+    band = (lon > -40) & (lon < -30) & (np.abs(lat) < 25)
+    terra[band] = (*GLINT, 255)                                     # Terra's glint, over clear sea in the others
+    cover, info, st = bc.derive_clean(terra, None, [aqua, noaa], colour=colour_map(720, 360), stages=True)
+    assert _at(cover, 7, -18) == 1.0 and st["glint"][int((90 + 18) * 2), int((180 + 7) * 2)] == 0.0
+    assert _at(cover, -35, 0) == 0.0 and st["glint"][180, 290] == 1.0
+    assert info["glint_zone_percent"] == pytest.approx(100 * 10 / 360 * np.sin(np.radians(25)), abs=0.6)

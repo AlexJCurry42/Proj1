@@ -25,7 +25,9 @@ steps, each said in the notes and counted in index.json (percent of the sphere's
      62-67 N and 55-60 S; elsewhere high ice clouds (cyan in 7-2-1 too) stay clouds.
   3. GLINT_RULE (`glint_zone_percent`, `combined_changed_percent`): Terra's picture, except where it is brighter
      than the others over about 3 degrees (a sun-glint band; moving clouds average out on that scale), where the
-     per-place lower median of the three is taken (glint lies elsewhere in each picture); poleward of 55-65 degrees
+     per-place lower median of the three is taken (glint lies elsewhere in each picture; only over the sea and where
+     the others see clear sea, so a deck that thins by afternoon stays). Terra's swath gaps: the lower of the others,
+     matched to Terra's brightness round about and feathered in over 2 degrees. Poleward of 55-65 degrees
      the pictures' feathered mean (no straight edges where one picture's swath or time seam ends). A composite of
      three pictures of one day; clouds moved between them (said on the card).
   4. FILL_RULE (`filled_percent`): what no picture of the day saw is taken from the previous day's Terra picture.
@@ -192,15 +194,26 @@ ICE_RULE_SWIR = ("snow and ice told from cloud by MODIS Terra's bands 7-2-1 pict
 # pictures is taken instead of Terra's. Poleward of POLAR_LAT the pictures are averaged instead (no glint there; their
 # swath edges and time seams fall in different places, and each picture's weight falls to 0 at its own no-data
 # edge over FEATHER_DEG, so no straight edges).
-GLINT_DIFF = (0.10, 0.22)
+GLINT_DIFF = (0.15, 0.30)
+# A glint band lies on clear sea: where the others see cloud over the cell (their mean cover there above
+# GLINT_CLEAR), or over land (the colour map's water zone), it is not glint. Trial 3 (5 Dec 2026): with the
+# difference alone the "glint" zone was 12% of the sphere and took the Namibian stratocumulus deck, which thins
+# between morning and afternoon but is seen by all three.
+GLINT_CLEAR = (0.15, 0.35)
+# Terra's swath gaps: the others' value (the lower of two) plus their brightness difference from Terra measured round
+# about (over ~3 degrees where both saw, outside glint; at most BIAS_MAX), blended in over FEATHER_DEG from the gap's
+# edge (v168 showed hard white wedges over southern Africa at those gaps).
+BIAS_MAX = 0.3
 POLAR_LAT = (55.0, 65.0)
 FEATHER_DEG = 2.0
 GLINT_RULE = ("Terra's picture, except where it is brighter than the day's other pictures over about 3 degrees by "
-              "0.10 to 0.22 (a sun-glint band: weight ramping 0 to 1), where it is replaced by the per-place lower "
-              "median of all the pictures (glint lies in a different place in each, clouds mostly do not); where "
-              "Terra did not see, the lower median of the others; poleward of 55 to 65 degrees (ramp) the mean of "
-              "the pictures, each weighted down to 0 within 2 degrees of its own no-data edge; clouds moved between "
-              "the pictures")
+              "0.15 to 0.30 over the sea while they see clear sea there (their mean cover below 0.15 to 0.35): a "
+              "sun-glint band (weight ramping 0 to 1), where it is replaced by the per-place lower median of all "
+              "the pictures (glint lies in a different place in each, clouds mostly do not); in Terra's swath gaps "
+              "the lower of the others, matched to Terra's brightness around the gap (their difference over about "
+              "3 degrees, at most 0.3) and blended in over 2 degrees from the gap's edge; poleward of 55 to 65 "
+              "degrees (ramp) the mean of the pictures, each weighted down to 0 within 2 degrees of its own no-data "
+              "edge; clouds moved between the pictures")
 FILL_SOFT_DEG, FILL_MAX_DEG = 3.0, 6.0
 POLE_FILL_DEG = 12.0
 GAP_RULE = ("what no picture of the day or the previous day saw is interpolated from the surrounding cover (a "
@@ -680,6 +693,33 @@ def blur_masked(field: np.ndarray, valid: np.ndarray, deg: float = 3.0) -> np.nd
     return _grow(np.where(w > 0, c / np.maximum(w, 1e-12), 0.0).astype(np.float32), field.shape)
 
 
+def smooth_fill(field: np.ndarray, valid: np.ndarray, deg: float = 3.0) -> np.ndarray:
+    """float32 (H, W): the mean of `field` over `valid` in cells of about `deg` degrees, cells that saw nothing
+    filled from round about (pyramid_fill on the cell grid), read back bilinearly: a smooth field everywhere."""
+    c, w = np.where(valid, field, 0.0).astype(np.float32), valid.astype(np.float32)
+    for _ in range(max(0, int(round(np.log2(field.shape[0] / (180.0 / deg)))))):
+        if not _halvable(c):
+            break
+        c, w = _half(c), _half(w)
+    if not (w > 0).any():
+        return np.zeros(field.shape, np.float32)
+    cells = pyramid_fill(np.where(w > 0, c / np.maximum(w, 1e-12), 0.0).astype(np.float32), w <= 0)
+    return _grow(cells, field.shape)
+
+
+def water_zone(shape: tuple[int, int], colour: np.ndarray) -> np.ndarray:
+    """float32 (H, W) 0..1: the sea and lakes of the colour map (blue above red, darker than V 0.4), smoothed over
+    about 0.7 degrees (where sun glint can be)."""
+    h, w = shape
+    rows = np.minimum(((np.arange(h) + 0.5) * colour.shape[0] / h).astype(int), colour.shape[0] - 1)
+    cols = np.minimum(((np.arange(w) + 0.5) * colour.shape[1] / w).astype(int), colour.shape[1] - 1)
+    out = np.empty((h, w), np.float32)
+    for r0 in range(0, h, 512):
+        c = colour[rows[r0:r0 + 512]][:, cols, :3].astype(np.float32)
+        out[r0:r0 + 512] = (c[..., 2] > c[..., 0] + 8) & (c.mean(-1) < 0.4 * 255)
+    return blur_masked(out, np.ones(shape, bool), deg=0.7)
+
+
 def box_smooth(cover: np.ndarray, k: int) -> np.ndarray:
     """The mean over (2k + 1) x (2k + 1) pixels (longitude wraps, latitude clamps); k = 0: unchanged."""
     if k <= 0:
@@ -764,16 +804,32 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
         weights.append(np.where(np.isfinite(own), feather(unseen), 0.0).astype(np.float32))
         del c, own
     glint = np.zeros(shape, np.float32)
+    bias = np.zeros(shape, np.float32)
     if companions:
         median, count = lower_median(values)
+        comp_med, _ = lower_median(values[1:])               # the others alone: glint-safe (the lower of two)
         n_others = sum(np.isfinite(v).astype(np.float32) for v in values[1:])
         others = np.where(n_others > 0, sum(np.nan_to_num(v) for v in values[1:]) / np.maximum(n_others, 1), np.nan)
         del n_others
         both = np.isfinite(after_ice) & np.isfinite(others)
-        glint = _ramp(blur_masked(np.nan_to_num(after_ice - others), both), *GLINT_DIFF).astype(np.float32)
+        # glint: Terra brighter than the others over ~3 degrees, over the sea, where the others see clear sea
+        glint = _ramp(blur_masked(np.nan_to_num(after_ice - others), both), *GLINT_DIFF)
+        glint = glint * (1.0 - _ramp(blur_masked(np.nan_to_num(others), np.isfinite(others)), *GLINT_CLEAR))
+        if colour is not None:
+            glint = glint * water_zone(shape, colour)
+        glint = glint.astype(np.float32)
         glint[gap_day] = 0.0
         del others
-        low = np.where(gap_day, median, (1.0 - glint) * after_ice + glint * median)
+        terra_part = (1.0 - glint) * after_ice + glint * median
+        # Terra's gaps: the others' value matched to Terra's brightness round about, feathered in from the edge
+        match = both & np.isfinite(comp_med) & (glint < 0.5)
+        bias = smooth_fill(np.nan_to_num(after_ice - comp_med), match)
+        bias = np.clip(bias, -BIAS_MAX, BIAS_MAX).astype(np.float32)
+        comp_adj = np.clip(comp_med + bias, 0.0, 1.0)
+        w_terra = np.where(gap_day, 0.0, feather(gap_day)).astype(np.float32)
+        low = np.where(np.isfinite(comp_adj), w_terra * np.nan_to_num(terra_part) + (1.0 - w_terra) * comp_adj,
+                       terra_part)
+        del terra_part, comp_adj, w_terra, comp_med
         total = sum(weights)
         mean = sum(np.where(wt > 0, np.nan_to_num(v) * wt, 0.0) for v, wt in zip(values, weights))
         polar = np.where(total > 1e-3, mean / np.maximum(total, 1e-12), median)
@@ -817,6 +873,7 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
         "ice_zone_percent": round(area_percent(zone >= 0.5), 2) if zone is not None else None,
         "ice_zone_rule": ICE_ZONE_RULE if zone is not None else None,
         "glint_zone_percent": round(area_percent(glint >= 0.5), 2),
+        "gap_bias_mean": round(area_mean(bias, gap_day), 3),
         "combined_changed_percent": round(area_percent(_changed(after_ice, combined)), 2),
         "same_day_filled_percent": round(area_percent(gap_day & (count > 0)), 2),
         "filled_percent": round(area_percent(filled), 2),
@@ -831,7 +888,8 @@ def derive_clean(day: np.ndarray, previous: np.ndarray | None = None, companions
     if stages:
         out = {"terra": terra, "ice": ice, "zone": zone, "two_day": two_day if zone is not None else None,
                "surface": surface, "after_ice": after_ice, "combined": combined,
-               "glint": glint, "gap": gap, "filled": filled, "interpolated": interpolated, "fade": fade}
+               "glint": glint, "bias": bias, "gap": gap, "filled": filled, "interpolated": interpolated,
+               "fade": fade}
     return cover[:, :, None], info, out
 
 
@@ -963,8 +1021,8 @@ def derived_texts(layer: str, date: str, fill_date: str | None, info: dict) -> t
             when.setdefault(GIBS_PASS.get(n, "at its pass (to verify)"), []).append(satellite(n).split(" (")[0])
         passes = ", ".join(f"{_and(v)} {k}" for k, v in when.items())
         what = (f"{len(names)} true-colour pictures of {date} (UTC) from NASA GIBS ({passes}; clouds moved between "
-                "them): Terra's, with sun-glint bands replaced by the middle of the three and the polar regions "
-                "averaged")
+                "them): Terra's, its swath gaps filled from the others matched to its brightness, sun-glint "
+                "bands replaced by the middle of the three, the polar regions averaged")
     else:
         what = (f"NASA's {sats[0]} true-colour mosaic of {date} (UTC), each place seen once "
                 f"{GIBS_PASS.get(layer, 'at its pass (to verify)')} local time, not one instant")
@@ -1187,7 +1245,8 @@ def build(arg, body: str, out: Path, report_cls, *, from_file: bool, max_level: 
 
 # The trial's views: (name, kind, ...): a longitude/latitude box (lon0, lon1, lat0, lat1; lon1 may pass 180), or a
 # pole seen from above (+1 north, -1 south; the radius in degrees from the pole).
-TRIAL_VIEWS = (("atlantic", "box", -60.0, 30.0, -30.0, 40.0),
+TRIAL_VIEWS = (("southern_africa", "box", -10.0, 50.0, -40.0, 0.0),
+               ("atlantic", "box", -60.0, 30.0, -30.0, 40.0),
                ("pacific", "box", 120.0, 240.0, -40.0, 40.0),
                ("antarctica", "pole", -1, 35.0),
                ("northpole", "pole", 1, 25.0))
@@ -1282,10 +1341,13 @@ TRIAL_POINTS = (("Antarctic plateau", -80.0, 90.0), ("Antarctic plateau", -85.0,
                 ("Weddell Sea ice", -70.0, -40.0), ("Greenland summit", 72.0, -38.0), ("Arctic sea ice", 85.0, 0.0),
                 ("Peru stratocumulus", -18.0, -80.0), ("Namibia stratocumulus", -18.0, 6.0),
                 ("ITCZ Pacific", 7.0, -140.0), ("open sea S Pacific", -25.0, -130.0),
-                ("open sea Indian", -25.0, 80.0), ("Southern Ocean", -58.0, 60.0))
+                ("open sea Indian", -25.0, 80.0), ("Southern Ocean", -58.0, 60.0),
+                ("Angola", -12.0, 18.0), ("Zambia", -15.0, 28.0), ("Zimbabwe", -19.0, 30.0),
+                ("Botswana", -22.0, 24.0), ("Mozambique", -18.0, 34.0), ("South Atlantic", -30.0, 0.0),
+                ("South Atlantic", -35.0, 15.0))
 
 
-def log_samples(day, swir, swir_prev, old, new, st, log=print) -> None:
+def log_samples(day, swir, swir_prev, old, new, st, log=print, companions=()) -> None:
     """A table of real pixel values (3 x 3 medians) at TRIAL_POINTS: Terra true colour, the 7-2-1 of the day and the
     day before, the icy scores, ice, the glint weight, the old and the new cover: to set ICE_DIFF from data."""
     h, w = old.shape
@@ -1303,7 +1365,8 @@ def log_samples(day, swir, swir_prev, old, new, st, log=print) -> None:
         return "no data    " if v[3] == 0 else f"{int(v[0]):3d},{int(v[1]):3d},{int(v[2]):3d}"
 
     log("trial pixels (3 x 3 medians): place lat lon | Terra RGB | 7-2-1 day RGB | 7-2-1 prev RGB | icy day, prev | "
-        "ice | glint | old -> new cover")
+        "ice | glint | others' covers | gap bias | old -> new cover")
+    comp_covers = [np.where(nodata(c), np.nan, cover_from_truecolour(c)) for c in companions]
     icy_d = icy(swir) if swir is not None else None
     icy_p = icy(swir_prev) if swir_prev is not None else None
     for name, lat, lon in TRIAL_POINTS:
@@ -1311,7 +1374,7 @@ def log_samples(day, swir, swir_prev, old, new, st, log=print) -> None:
             return "  -  " if a is None else f"{float(at(a, lat, lon)[0]):.2f}"
         log(f"  {name:22s} {lat:+5.0f} {lon:+5.0f} | {rgb(day, lat, lon)} | {rgb(swir, lat, lon)} | "
             f"{rgb(swir_prev, lat, lon)} | {num(icy_d)}, {num(icy_p)} | {num(st['ice'])} | {num(st['glint'])} | "
-            f"{num(old)} -> {num(new)}")
+            f"{', '.join(num(c) for c in comp_covers) or '-'} | {num(st.get('bias'))} | {num(old)} -> {num(new)}")
 
 
 def channel_bytes(cover: np.ndarray, top: int) -> int:
@@ -1438,7 +1501,8 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
         f"  1 ice: Terra's cover lowered on {info['ice_masked_percent']}%\n"
         f"  2 {1 + len(got)} pictures: glint zone {info['glint_zone_percent']}%; changed (glint and polar mean) "
         f"{info['combined_changed_percent']}%; Terra's gaps seen by "
-        f"the others {info['same_day_filled_percent']}%\n"
+        f"the others {info['same_day_filled_percent']}% (their mean brightness offset to Terra there "
+        f"{info['gap_bias_mean']:+.3f}, feathered over {FEATHER_DEG:g} degrees)\n"
         f"  3 previous day: filled {info['filled_percent']}%\n"
         f"  4 gaps: interpolated {info['interpolated_percent']}%, left clear {info['nodata_percent']}%\n"
         f"  ice zone {info['ice_zone_percent']}% of the sphere\n"
@@ -1464,7 +1528,7 @@ def trial(date: str, layer: str = GIBS_LAYERS[0], width: int = 2048, log=print, 
     po, pn = _png_bytes(old), _png_bytes(new)
     log(f"trial size proxy: the cover as one 8-bit PNG at {width} x {width // 2}: old {po:,} bytes, new {pn:,} "
         f"bytes (x {pn / max(po, 1):.3f}); the cap {CLOUDS_MAX_BYTES:,}")
-    log_samples(day, swir, swir_prev, old, new, st, log)
+    log_samples(day, swir, swir_prev, old, new, st, log, [m for _, m in got])
     log_ice_bands(st, log)
     pictures = {"terra": day, "swir": swir, "companions": [m for _, m in got], "companion_names": [c for c, _ in got]}
     trial_pictures(date, pictures, old, new, st, log)
