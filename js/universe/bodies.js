@@ -8,7 +8,33 @@
 // on a runner by tools/universe/builders/solsys_radii_check.py, which reads
 // this file; a value that disagrees fails the check, so nothing here is
 // unverified. Bodies are drawn as spheres of that radius: true size, but not
-// their flattening (Saturn's poles are 10% closer than its equator).
+// yet their flattening (Saturn's poles are 10% closer than its equator).
+//
+// SHAPES AND FRAMES (equatorialRadiusKm, polarRadiusKm, rotation) are from the
+// same IAU report (Archinal et al. 2018). Each body is an
+// oblate spheroid: a = the equatorial radius, c = the polar radius (the mean of
+// the north and south polar radii where the report gives both, as for Mars).
+// None of these bodies has two unequal equatorial radii in the report; one that
+// did would take the mean of the pair here. The rotation model gives the north
+// pole's right ascension and declination (alpha0, delta0: J2000 equatorial,
+// degrees, constant + rate per Julian century T) and the prime meridian W
+// (degrees, constant + rate per day d), counted from J2000.0 TDB. Jupiter's
+// and Saturn's W are System III (the period of the magnetic field), not any
+// cloud band's. The report's periodic terms are left out where every one is
+// under 0.1 degree (Mercury, Jupiter); they are kept for Mars (its slow pole
+// precession: 0.42, 1.59 and 0.58 degrees) and Neptune (0.70, 0.51 and 0.48
+// degrees), in NAIF's kernel form: amplitude times the sine (alpha0, W) or
+// cosine (delta0) of phase + rate * T. The Moon keeps its own frame
+// (solarsystem.js moonRotation): the report's lunar model is dominated by
+// periodic terms of several degrees, so its rotation is null here. Earth's
+// frame in the scene stays the sidereal-time one the sky view shares; its IAU
+// model is listed so the check covers it.
+// UNVERIFIED until tools/universe/builders/solsys_poles_check.py passes on a
+// runner: it compares every one of these numbers (a and c, the pole, W and its
+// rate, each kept periodic term) with NAIF's generic planetary constants kernel
+// pck00011.tpc and fails on any disagreement. Until it has passed, the shapes
+// are not drawn and the frames turn only plain tinted spheres (no visible
+// change); no map may be laid on them.
 //
 // COLOURS are illustrative, not measured: a flat tint so a planet reads as
 // itself. The card says "Size and position real; surface not drawn"
@@ -17,29 +43,83 @@
 // POSITIONS come from js/planets.js at the app clock (geocentric, J2000).
 
 /**
+ * One periodic term, as NAIF's kernels write it: amplitude (degrees) times the
+ * sine (alpha0, W) or cosine (delta0) of phase + rate * T (degrees, degrees
+ * per Julian century).
+ * @typedef {readonly number[]} PeriodicTerm  [amplitudeDeg, phaseDeg, ratePerCenturyDeg]
+ */
+
+/**
+ * The IAU rotation model of a body (Archinal et al. 2018). T is Julian
+ * centuries and d days from J2000.0 TDB.
+ * @typedef {Object} RotationModel
+ * @property {readonly number[]} alpha0  north pole right ascension: [degrees, degrees per century]
+ * @property {readonly number[]} delta0  north pole declination: [degrees, degrees per century]
+ * @property {readonly number[]} w       prime meridian: [degrees, degrees per day]
+ * @property {{alpha0?: readonly PeriodicTerm[], delta0?: readonly PeriodicTerm[], w?: readonly PeriodicTerm[]}} [periodic]
+ *           the periodic terms kept (see the header)
+ */
+
+/**
  * @typedef {Object} Body
  * @property {string} id         'sun', 'earth', 'moon', or js/planets.js's body key
  * @property {string} name
  * @property {'star'|'planet'|'dwarf_planet'|'moon'} kind
  * @property {number} radiusKm   mean radius (see the header for sources)
+ * @property {number} equatorialRadiusKm  a (see the header)
+ * @property {number} polarRadiusKm       c (see the header)
+ * @property {RotationModel | null} rotation  IAU rotation model; null: the body keeps its own frame (the Moon)
  * @property {string} horizonsId JPL Horizons body id, for the radius check
  * @property {readonly number[]} tint  illustrative linear RGB, 0..1
  */
 
+/** @template T @param {T} o @returns {T} */
+const deepFreeze = (o) => {
+  if (o && typeof o === 'object') { for (const v of Object.values(o)) deepFreeze(v); Object.freeze(o); }
+  return o;
+};
+
 /** @type {readonly Body[]} */
-export const BODIES = Object.freeze(/** @type {Body[]} */ ([
-  { id: 'sun', name: 'Sun', kind: 'star', radiusKm: 695700, horizonsId: '10', tint: [1, 0.93, 0.8] },
-  { id: 'mercury', name: 'Mercury', kind: 'planet', radiusKm: 2439.4, horizonsId: '199', tint: [0.55, 0.53, 0.5] },
-  { id: 'venus', name: 'Venus', kind: 'planet', radiusKm: 6051.8, horizonsId: '299', tint: [0.9, 0.82, 0.62] },
-  { id: 'earth', name: 'Earth', kind: 'planet', radiusKm: 6371.0084, horizonsId: '399', tint: [0.25, 0.42, 0.7] },
-  { id: 'moon', name: 'Moon', kind: 'moon', radiusKm: 1737.4, horizonsId: '301', tint: [0.6, 0.59, 0.57] },
-  { id: 'mars', name: 'Mars', kind: 'planet', radiusKm: 3389.5, horizonsId: '499', tint: [0.75, 0.4, 0.25] },
-  { id: 'jupiter', name: 'Jupiter', kind: 'planet', radiusKm: 69911, horizonsId: '599', tint: [0.82, 0.72, 0.58] },
-  { id: 'saturn', name: 'Saturn', kind: 'planet', radiusKm: 58232, horizonsId: '699', tint: [0.88, 0.8, 0.6] },
-  { id: 'uranus', name: 'Uranus', kind: 'planet', radiusKm: 25362, horizonsId: '799', tint: [0.6, 0.82, 0.86] },
-  { id: 'neptune', name: 'Neptune', kind: 'planet', radiusKm: 24622, horizonsId: '899', tint: [0.36, 0.5, 0.85] },
-  { id: 'pluto', name: 'Pluto', kind: 'dwarf_planet', radiusKm: 1188.3, horizonsId: '999', tint: [0.7, 0.62, 0.52] }
-]).map((b) => Object.freeze({ ...b, tint: Object.freeze(b.tint) })));
+export const BODIES = deepFreeze(/** @type {Body[]} */ ([
+  { id: 'sun', name: 'Sun', kind: 'star', radiusKm: 695700, horizonsId: '10', tint: [1, 0.93, 0.8],
+    equatorialRadiusKm: 695700, polarRadiusKm: 695700,
+    rotation: { alpha0: [286.13, 0], delta0: [63.87, 0], w: [84.176, 14.1844] } },
+  { id: 'mercury', name: 'Mercury', kind: 'planet', radiusKm: 2439.4, horizonsId: '199', tint: [0.55, 0.53, 0.5],
+    equatorialRadiusKm: 2440.53, polarRadiusKm: 2438.26,
+    rotation: { alpha0: [281.0103, -0.0328], delta0: [61.4155, -0.0049], w: [329.5988, 6.1385108] } },
+  { id: 'venus', name: 'Venus', kind: 'planet', radiusKm: 6051.8, horizonsId: '299', tint: [0.9, 0.82, 0.62],
+    equatorialRadiusKm: 6051.8, polarRadiusKm: 6051.8,
+    rotation: { alpha0: [272.76, 0], delta0: [67.16, 0], w: [160.20, -1.4813688] } },
+  { id: 'earth', name: 'Earth', kind: 'planet', radiusKm: 6371.0084, horizonsId: '399', tint: [0.25, 0.42, 0.7],
+    equatorialRadiusKm: 6378.1366, polarRadiusKm: 6356.7519,
+    rotation: { alpha0: [0, -0.641], delta0: [90, -0.557], w: [190.147, 360.9856235] } },
+  { id: 'moon', name: 'Moon', kind: 'moon', radiusKm: 1737.4, horizonsId: '301', tint: [0.6, 0.59, 0.57],
+    equatorialRadiusKm: 1737.4, polarRadiusKm: 1737.4, rotation: null },
+  { id: 'mars', name: 'Mars', kind: 'planet', radiusKm: 3389.5, horizonsId: '499', tint: [0.75, 0.4, 0.25],
+    equatorialRadiusKm: 3396.19, polarRadiusKm: 3376.20,
+    rotation: {
+      alpha0: [317.269202, -0.10927547], delta0: [54.432516, -0.05827105], w: [176.049863, 350.891982443297],
+      periodic: { alpha0: [[0.419057, 79.398797, 0.5042615]], delta0: [[1.591274, 166.325722, 0.5042615]], w: [[0.584542, 95.391654, 0.5042615]] }
+    } },
+  { id: 'jupiter', name: 'Jupiter', kind: 'planet', radiusKm: 69911, horizonsId: '599', tint: [0.82, 0.72, 0.58],
+    equatorialRadiusKm: 71492, polarRadiusKm: 66854,
+    rotation: { alpha0: [268.056595, -0.006499], delta0: [64.495303, 0.002413], w: [284.95, 870.536] } },
+  { id: 'saturn', name: 'Saturn', kind: 'planet', radiusKm: 58232, horizonsId: '699', tint: [0.88, 0.8, 0.6],
+    equatorialRadiusKm: 60268, polarRadiusKm: 54364,
+    rotation: { alpha0: [40.589, -0.036], delta0: [83.537, -0.004], w: [38.90, 810.7939024] } },
+  { id: 'uranus', name: 'Uranus', kind: 'planet', radiusKm: 25362, horizonsId: '799', tint: [0.6, 0.82, 0.86],
+    equatorialRadiusKm: 25559, polarRadiusKm: 24973,
+    rotation: { alpha0: [257.311, 0], delta0: [-15.175, 0], w: [203.81, -501.1600928] } },
+  { id: 'neptune', name: 'Neptune', kind: 'planet', radiusKm: 24622, horizonsId: '899', tint: [0.36, 0.5, 0.85],
+    equatorialRadiusKm: 24764, polarRadiusKm: 24341,
+    rotation: {
+      alpha0: [299.36, 0], delta0: [43.46, 0], w: [249.978, 541.1397757],
+      periodic: { alpha0: [[0.70, 357.85, 52.316]], delta0: [[-0.51, 357.85, 52.316]], w: [[-0.48, 357.85, 52.316]] }
+    } },
+  { id: 'pluto', name: 'Pluto', kind: 'dwarf_planet', radiusKm: 1188.3, horizonsId: '999', tint: [0.7, 0.62, 0.52],
+    equatorialRadiusKm: 1188.3, polarRadiusKm: 1188.3,
+    rotation: { alpha0: [132.993, 0], delta0: [-6.163, 0], w: [302.695, 56.3625225] } }
+]));
 
 /**
  * The Sun seen from far away is a star like the others (rule H8): its

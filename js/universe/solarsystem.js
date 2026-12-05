@@ -87,6 +87,70 @@ export function moonRotation(moonPosM) {
   return [...x, ...y, ...z];
 }
 
+/** TT - UTC since 2017 (37 leap seconds + 32.184 s). Earlier it was a few seconds less (64.184 s in 2000), and
+ * TDB differs from TT by under 2 ms: at most 0.05 degree of Jupiter's turn, the fastest. */
+const TT_MINUS_UTC_MS = 69184;
+/** J2000.0 (2000-01-01 12:00 TT) as a UTC-based Date time, read as TT. */
+const J2000_MS = Date.UTC(2000, 0, 1, 12);
+
+/**
+ * A body's IAU pole and prime meridian at `date` (bodies.js RotationModel, with
+ * the periodic terms it keeps), degrees.
+ * @param {import('./bodies.js').RotationModel} model
+ * @param {Date} date
+ * @returns {{alpha0: number, delta0: number, w: number}}
+ */
+export function iauAngles(model, date) {
+  const d = (date.getTime() + TT_MINUS_UTC_MS - J2000_MS) / 86400000, T = d / 36525;
+  const r = Math.PI / 180, p = model.periodic ?? {};
+  /** @param {readonly (readonly number[])[] | undefined} terms @param {(x: number) => number} f */
+  const sum = (terms, f) => (terms ?? []).reduce((s, t) => s + t[0] * f((t[1] + t[2] * T) * r), 0);
+  return {
+    alpha0: model.alpha0[0] + model.alpha0[1] * T + sum(p.alpha0, Math.sin),
+    delta0: model.delta0[0] + model.delta0[1] * T + sum(p.delta0, Math.cos),
+    w: model.w[0] + model.w[1] * d + sum(p.w, Math.sin)
+  };
+}
+
+/**
+ * A body's frame in the world from its IAU rotation model: +Z its north pole
+ * (alpha0, delta0), +X its prime meridian (W from the node of its equator on
+ * the J2000 equator, at right ascension alpha0 + 90 degrees), +Y = Z x X. The
+ * same convention as earthRotation and moonRotation: column-major mat3, body ->
+ * world (J2000 equatorial). Light time is not applied, as positions are
+ * geometric too.
+ * @param {import('./bodies.js').RotationModel} model
+ * @param {Date} date
+ * @returns {number[]}
+ */
+export function iauRotation(model, date) {
+  const { alpha0, delta0, w } = iauAngles(model, date), r = Math.PI / 180;
+  const ca = Math.cos(alpha0 * r), sa = Math.sin(alpha0 * r), cd = Math.cos(delta0 * r), sd = Math.sin(delta0 * r);
+  const cw = Math.cos(w * r), sw = Math.sin(w * r);
+  const n = [-sa, ca, 0], q = [-sd * ca, -sd * sa, cd], z = [cd * ca, cd * sa, sd];   // node, pole x node, pole
+  const x = [0, 1, 2].map((i) => cw * n[i] + sw * q[i]), y = [0, 1, 2].map((i) => -sw * n[i] + cw * q[i]);
+  return [...x, ...y, ...z];
+}
+
+/**
+ * Every body's frame in the world at `date`, by id: Earth's from sidereal time
+ * (earthRotation), the Moon's facing Earth (moonRotation), the others' from their
+ * IAU model (iauRotation). Column-major mat3, body -> world.
+ * @param {Date} date
+ * @param {Record<string, number[]>} positionsM  from bodyPositions(date)
+ * @returns {Record<string, number[]>}
+ */
+export function bodyRotations(date, positionsM) {
+  /** @type {Record<string, number[]>} */
+  const out = {};
+  for (const b of BODIES) {
+    if (b.id === 'earth') out.earth = earthRotation(date);
+    else if (b.id === 'moon') out.moon = moonRotation(positionsM.moon);
+    else if (b.rotation) out[b.id] = iauRotation(b.rotation, date);
+  }
+  return out;
+}
+
 /**
  * Orbit guides at `date`: heliocentric AU triples by body id (the Earth-Moon barycentre's as 'earth').
  * @param {Date} date
@@ -129,6 +193,6 @@ export function solarSystemAt(date, previous = null) {
     orbitsAu: fresh ? orbitGuides(date) : /** @type {{orbitsAu: Record<string, Float64Array>}} */ (previous).orbitsAu,
     orbitsAtMs: fresh ? date.getTime() : /** @type {{atMs: number}} */ (previous).atMs,
     markers: bodyMarkers(positionsM),
-    rotations: { earth: earthRotation(date), moon: moonRotation(positionsM.moon) }
+    rotations: bodyRotations(date, positionsM)
   };
 }

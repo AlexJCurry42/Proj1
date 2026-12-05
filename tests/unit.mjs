@@ -2890,6 +2890,72 @@ await test('universe/solarsystem: Earth turns by sidereal time (the sky view\'s 
   assert.ok(ss.rotations.earth && ss.rotations.moon, 'the scene state carries both');
 });
 
+await test('universe/solarsystem: every body\'s IAU frame: rotations, pole at (alpha0, delta0), W at its rate, Saturn and Uranus tilted as known; Earth and Moon unchanged', async () => {
+  const SS = await import('../js/universe/solarsystem.js');
+  const { BODIES } = await import('../js/universe/bodies.js');
+  const { raDecToVec } = await import('../js/astro.js');
+  const apply = (m, v) => [0, 1, 2].map((i) => m[i] * v[0] + m[3 + i] * v[1] + m[6 + i] * v[2]);   // column-major
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const sepDeg = (a, b) => Math.atan2(Math.hypot(...cross(a, b)), dot(a, b)) * 180 / Math.PI;
+  const date = new Date('2026-12-04T21:30:00Z');
+  const ss = SS.solarSystemAt(date);
+  assert.deepEqual(Object.keys(ss.rotations).sort(), BODIES.map((b) => b.id).sort(), 'one frame per body');
+  // Shapes: oblate or round, a >= c, the mean radius between them.
+  for (const b of BODIES) {
+    assert.ok(b.equatorialRadiusKm >= b.polarRadiusKm && b.polarRadiusKm > 0, b.id);
+    assert.ok(b.radiusKm <= b.equatorialRadiusKm * 1.0001 && b.radiusKm >= b.polarRadiusKm * 0.9999, `${b.id}: mean radius between c and a`);
+  }
+  assert.ok(Math.abs(1 - 54364 / 60268 - (1 - BODIES.find((b) => b.id === 'saturn').polarRadiusKm / BODIES.find((b) => b.id === 'saturn').equatorialRadiusKm)) < 1e-12);
+  // Orthonormal, determinant +1.
+  for (const [id, m] of Object.entries(ss.rotations)) {
+    const c = [0, 3, 6].map((k) => [m[k], m[k + 1], m[k + 2]]);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) assert.ok(Math.abs(dot(c[i], c[j]) - (i === j ? 1 : 0)) < 1e-12, `${id} orthonormal`);
+    assert.ok(Math.abs(dot(cross(c[0], c[1]), c[2]) - 1) < 1e-12, `${id} determinant +1`);
+  }
+  // At J2000.0 TT the pole is (alpha0, delta0): the constants, plus the kept periodic terms at T = 0 (Mars, Neptune).
+  const j2000 = new Date(Date.UTC(2000, 0, 1, 12) - 69184), r = Math.PI / 180;
+  for (const b of BODIES.filter((x) => x.rotation)) {
+    const m = b.rotation, p = m.periodic ?? {};
+    const a = m.alpha0[0] + (p.alpha0 ?? []).reduce((s, t) => s + t[0] * Math.sin(t[1] * r), 0);
+    const d = m.delta0[0] + (p.delta0 ?? []).reduce((s, t) => s + t[0] * Math.cos(t[1] * r), 0);
+    const pole = apply(SS.iauRotation(m, j2000), [0, 0, 1]);
+    assert.ok(sepDeg(pole, raDecToVec(a, d)) < 1e-9, `${b.id}: pole at (${a}, ${d})`);
+    // W advances by its rate over a day, besides its periodic terms (Neptune's moves 1.2e-5 degree in a day).
+    const dw = (t) => {
+      const T = (t.getTime() - j2000.getTime()) / 86400000 / 36525;
+      return SS.iauAngles(m, t).w - (p.w ?? []).reduce((s, q) => s + q[0] * Math.sin((q[1] + q[2] * T) * r), 0);
+    };
+    const w0 = dw(j2000), w1 = dw(new Date(j2000.getTime() + 86400000));
+    assert.ok(Math.abs(w1 - w0 - m.w[1]) < 1e-9, `${b.id}: W advances ${w1 - w0} vs ${m.w[1]} per day`);
+    // The prime meridian is W from the equator's node at right ascension alpha0 + 90 degrees.
+    const R = SS.iauRotation(m, j2000), node = raDecToVec(a + 90, 0), x = apply(R, [1, 0, 0]);
+    assert.ok(Math.abs(sepDeg(node, x) - Math.abs(((SS.iauAngles(m, j2000).w % 360) + 540) % 360 - 180)) < 1e-6, `${b.id}: W from the node`);
+  }
+  // Sanity against the textbook: obliquity to the orbit (the orbit guide's normal at the clock), Saturn 26.73, Uranus 97.77 degrees.
+  for (const [id, want] of [['saturn', 26.73], ['uranus', 97.77]]) {
+    const o = ss.orbitsAu[id], k = Math.floor(o.length / 9) * 3;
+    const n0 = cross([o[0], o[1], o[2]], [o[k], o[k + 1], o[k + 2]]), eps = 84381.448 / 3600 * r;
+    const normal = dot(n0, [0, -Math.sin(eps), Math.cos(eps)]) > 0 ? n0 : n0.map((v) => -v);   // both orbit prograde: north of the ecliptic
+    // The IAU's "north" is the pole north of the invariable plane; obliquity is from the spin pole, the other one when W runs backwards (Uranus).
+    const spin = BODIES.find((b) => b.id === id).rotation.w[1] < 0 ? -1 : 1;
+    const tilt = sepDeg(apply(ss.rotations[id], [0, 0, spin]), normal);
+    assert.ok(Math.abs(tilt - want) < 1, `${id} tilted ${tilt.toFixed(2)} degrees, textbook ${want}`);
+  }
+  // Earth's IAU model and the sidereal-time frame the scene uses agree to within a degree (same convention).
+  const earthIau = SS.iauRotation(BODIES.find((b) => b.id === 'earth').rotation, date);
+  for (const v of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) assert.ok(sepDeg(apply(earthIau, v), apply(ss.rotations.earth, v)) < 1, 'Earth: IAU and GMST frames agree');
+  // Earth and Moon unchanged: the same as earthRotation and moonRotation, and as before this change (values from v136).
+  assert.deepEqual(ss.rotations.earth, SS.earthRotation(date));
+  assert.deepEqual(ss.rotations.moon, SS.moonRotation(ss.positionsM.moon));
+  const v136 = {
+    earth: [0.8068884530857965, 0.5907038380413745, 0, -0.5907038380413745, 0.8068884530857965, 0, 0, 0, 1],
+    moon: [0.8966207483736219, 0.36888690127233115, 0.24493608892040325, -0.4372087610272622, 0.8251467130865754, 0.35774488279139266,
+      -0.07014080743000174, -0.427849688503005, 0.9011242484701812]
+  };
+  for (const id of ['earth', 'moon']) ss.rotations[id].forEach((x, i) => assert.ok(Math.abs(x - v136[id][i]) < 1e-12, `${id} unchanged at ${i}`));
+});
+
 await test('universe/markers: a name belongs to what is in the scene; Earth always; the Sun keeps its name over Earth', async () => {
   const M = await import('../js/universe/markers.js');
   const { AU_M } = U.units;

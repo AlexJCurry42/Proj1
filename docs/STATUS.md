@@ -1,10 +1,10 @@
 # Status (manager updates on every merge; max 40 lines)
 
-Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v136**). Live: **v134** (`2af8646`).
+Updated: 5 December 2026. Development: `claude/universe-map-v119` (**v137**). Live: **v134** (`2af8646`).
 
 ## Now
 - Live is v134 (`2af8646`), green on that commit; live check 47440989220 PASSED.
-- Development v136 = v135 (card extras, map-scenario flake fixes, `galaxy.py --skip m31`, published Milky Way
+- Development v137 = v136 + IAU body frames and shapes (unverified until the runner check passes); v136 = v135 (card extras, map-scenario flake fixes, `galaxy.py --skip m31`, published Milky Way
   stars `u-20261205-4e8fdda`) + sky-engine WebKit trap handling + `bodytiles.py`. Not live; needs the owner's word.
 - WebKit trap (Aladin wasm `webclient_update`): NOT reproduced in 8 local chaos runs; cause unknown, no fix on
   our side. Done instead: suite retries both wordings (CRASH_RE); js/watchdog.js `isEngineTrap` ends on a
