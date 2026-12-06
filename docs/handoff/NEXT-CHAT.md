@@ -16,9 +16,9 @@ install), `docs/handoff/BODIES-PLAN.md` (the owner's rulings on the photoreal bo
   (0 crashed). The old first-visit WebKit crash has not been seen again; its cause was never found.
 - DEVELOPMENT: **v172** (`41006be` + this hand-over's doc commits) = live + the Milky Way phone pass + the
   browser-suite fixes for the flaky sky scenarios. NOT live: needs green Checks and the owner's word.
-- CHECKS on v172: were RUNNING when this was written: READ THEM FIRST (`checks-wait.sh <tip sha>`). The Milky
-  Way patch was built and proven by its engineer against v165 and grafted onto v171 by the manager: unit (241),
-  lint and typecheck pass, but its browser scenarios have NOT yet run on the merged code.
+- CHECKS on v172: ALL GREEN on `41006be` (the v172 code: every shard on both engines, unit, lint, types), so
+  the Milky Way patch, which was built against v165 and grafted onto v171, is proven on the merged code. The
+  commits after it are documents only; the tip's own run was queued at hand-over: read it before any live push.
 - ENGINEERS: none running. Nothing is in flight; `docs/handoff/wip/README.md` says so. All worktrees under
   `.claude/worktrees/` are merged and may be ignored (they vanish with the container).
 - DATA: universe/ = 293 MB of the 300 MB cap. Published builds commit to development: PULL before every push.
@@ -101,9 +101,9 @@ install), `docs/handoff/BODIES-PLAN.md` (the owner's rulings on the photoreal bo
     an atmosphere; atmospheric glow, with clouds and full night lights in realistic way".
 
 ## Next items, in order
-1. Read Checks on the development tip. If a Milky Way scenario fails on the merged code, that is the first
-   engineer item (files: js/universe/galaxymodel.js, shaders/galaxymodel.js, layers/galaxyglow.js, scene.js
-   layer order; the new scenario and thresholds `MWP` are at the end of tests/browser/run.mjs).
+1. Read Checks on the development tip (documents only since the green v172 code). Files of the Milky Way
+   pass, should it need work: js/universe/galaxymodel.js, shaders/galaxymodel.js, layers/galaxyglow.js, scene.js
+   layer order; its scenario and thresholds `MWP` are at the end of tests/browser/run.mjs.
 2. Ask the owner (multiple choice): the data cap (below); whether v172 goes live once green.
 3. South-polar look in the app (picture sent, no verdict): Antarctica reads tan-grey, not white, and a blurred
    dark patch lies above it. Unknown whether low-sun lighting, unloaded tiles at capture time, or the cloud

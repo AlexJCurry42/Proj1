@@ -5,9 +5,9 @@ Updated: 5 December 2026 (end of chat 6). Development: `claude/universe-map-v119
 - LIVE = v171, pushed on the owner's word with "All checks passed" green on the exact commit; the live branch's
   run 47580273616 deployed; live check after the deploy (run 47582418208) green on WebKit and Chromium.
   Nothing goes live without green Checks AND the owner's word, each time.
-- DEVELOPMENT = v172 = live + the Milky Way phone pass + browser-suite fixes. ITS CHECKS WERE RUNNING AT
-  HAND-OVER: READ THEM FIRST. The Milky Way patch was proven on v165 and grafted onto v171 (unit, lint, types
-  pass; its browser scenarios not yet run on the merged code).
+- DEVELOPMENT = v172 = live + the Milky Way phone pass + browser-suite fixes. Checks ALL GREEN on the v172
+  code (`41006be`, both engines, every shard); later commits are documents only (read the tip's run before live).
+  NOT live: needs the owner's word.
 - OWNER'S MANDATE (5 Dec): finish everything without asking (full text: NEXT-CHAT.md rule 12). Verdict on the
   v156-v171 pictures: "The clouds look good. So does everything else". No verdict yet: v172 phone sheet, the
   south-polar picture. His word on dragging items: wrap up soon; finishing touches may continue.
@@ -28,7 +28,7 @@ Updated: 5 December 2026 (end of chat 6). Development: `claude/universe-map-v119
   commit or dispatch; worktrees start on an OLD commit. Sandbox cannot reach artifact storage, NASA or Commons.
 
 ## Next items, in order (detail in docs/handoff/NEXT-CHAT.md; two engineers at a time)
-1. Read Checks on the development tip; fix a Milky Way scenario if one fails on the merged code.
+1. Read Checks on the development tip (v172 code was green); ask the owner whether v172 goes live.
 2. South-polar look: Antarctica tan-grey, a blurred dark patch (lighting, unloaded tiles or cloud data: unknown).
 3. Milky Way finishing touches (ray at 10^20.15 m, blotchy patch near the Sun, hatching edge-on; real phone).
 4. With the owner's word on the cap: moon surface maps; relief for Mars, Mercury, Pluto.
